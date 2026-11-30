@@ -37,7 +37,7 @@ void main() {
     expect(recalculatedCell.value, 8880);
   });
 
-  test('a frozen pane is anchored by topLeftCell, not xSplit', () async {
+  test('frozenSplit panes retain the legacy anchor fallback', () async {
     final book = SmlWorkbook(
       sheets: [SmlWorksheet(name: 'Sheet1', sheetId: 1)],
     );
@@ -69,6 +69,64 @@ void main() {
     ).getPart('/xl/worksheets/sheet1.xml')!.readText();
     expect(reparsed, contains('topLeftCell="AK2"'));
   });
+
+  test('round-trips the frozen split independently of pane scroll', () async {
+    const uri = '/xl/worksheets/sheet1.xml';
+    final book = SmlWorkbook();
+    book.firstSheet
+      ..freezeRows = 2
+      ..freezeCols = 1
+      ..viewSelection = const SmlCellRef(6, 139);
+    final serializer = SheetSerializer();
+    final source = serializer.write(book);
+    final part = source.getPart(uri)!;
+    part.writeText(
+      part
+          .readText()
+          .replaceFirst('ySplit="2"', 'ySplit="2.0"')
+          .replaceFirst('topLeftCell="B3"', 'topLeftCell="E134"'),
+    );
+    final imported = SheetDeserializer().read(source).firstSheet;
+    expect(imported.freezeRows, 2);
+    expect(imported.freezeCols, 1);
+    expect(imported.frozenPaneTopLeft?.a1, 'E134');
+    expect(imported.viewSelection?.a1, 'G140');
+
+    final saved = await OfficeIsolateSave.workbook(
+      SheetDeserializer().read(source),
+    );
+    final reopened = SheetDeserializer().readBytes(saved).firstSheet;
+    expect(reopened.freezeRows, 2);
+    expect(reopened.freezeCols, 1);
+    expect(reopened.frozenPaneTopLeft?.a1, 'E134');
+    expect(reopened.viewSelection?.a1, 'G140');
+  });
+
+  test(
+    'preserves a 409.6-point automatic row height across XLSX saves',
+    () async {
+      const uri = '/xl/worksheets/sheet1.xml';
+      final writer = SheetSerializer();
+      final initial = SmlWorkbook();
+      initial.firstSheet.cellA1('A61').value = 'Wrapped text';
+      final source = writer.write(initial);
+      final part = source.getPart(uri)!;
+      part.writeText(
+        part.readText().replaceFirst('<row r="61"', '<row r="61" ht="409.6"'),
+      );
+      var book = SheetDeserializer().read(source);
+      final height = SmlWorksheet.rowHeightFromExcel(409.6);
+      for (var cycle = 0; cycle < 3; cycle++) {
+        expect(book.firstSheet.rowHeightAt(60), closeTo(height, 1e-9));
+        expect(book.firstSheet.hasImportedAutomaticRowHeight(60), isTrue);
+        book = SheetDeserializer().readBytes(
+          await OfficeIsolateSave.workbook(book),
+        );
+      }
+      expect(book.firstSheet.rowHeightAt(60), closeTo(height, 1e-9));
+      expect(book.firstSheet.hasImportedAutomaticRowHeight(60), isTrue);
+    },
+  );
 
   test('absent, empty and space-only formula caches stay distinct', () {
     final book = SmlWorkbook();

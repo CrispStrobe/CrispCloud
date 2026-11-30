@@ -22,12 +22,15 @@ enum XmlEventType {
 /// against a stack of `xmlns` declarations.
 class XmlPullReader {
   /// XmlPullReader API.
-  XmlPullReader(String source, {Map<String, String>? inheritedNamespaces})
-    : _source = _stripBom(source),
-      _namespaceScope =
-          inheritedNamespaces == null || inheritedNamespaces.isEmpty
-          ? _NsScope.root()
-          : _NsScope.inherited(inheritedNamespaces);
+  XmlPullReader(
+    String source, {
+    Map<String, String>? inheritedNamespaces,
+    this.preserveTextCarriageReturns = false,
+  }) : _source = _stripBom(source),
+       _namespaceScope =
+           inheritedNamespaces == null || inheritedNamespaces.isEmpty
+           ? _NsScope.root()
+           : _NsScope.inherited(inheritedNamespaces);
 
   /// fromBytes API.
   factory XmlPullReader.fromBytes(Uint8List bytes) {
@@ -35,6 +38,9 @@ class XmlPullReader {
   }
 
   final String _source;
+
+  /// Preserves character-reference CRs in text while normalizing literal line endings.
+  final bool preserveTextCarriageReturns;
   int _pos = 0;
 
   /// none API.
@@ -136,10 +142,16 @@ class XmlPullReader {
   /// text API.
   String get text {
     if (_type == XmlEventType.characters || _type == XmlEventType.cdata) {
+      final source = _source.substring(_textStart, _textEnd);
       if (_textHasEntities && _type == XmlEventType.characters) {
-        return decodeXmlEntities(_source.substring(_textStart, _textEnd));
+        return decodeXmlEntities(
+          source,
+          preserveCarriageReturnReferences: preserveTextCarriageReturns,
+        );
       }
-      return _source.substring(_textStart, _textEnd);
+      return preserveTextCarriageReturns
+          ? _normalizeXmlNewlines(source)
+          : source;
     }
     if (_type == XmlEventType.comment ||
         _type == XmlEventType.processingInstruction ||
@@ -667,7 +679,11 @@ class XmlPullReader {
 }
 
 /// Decodes XML predefined and numeric character entities.
-String decodeXmlEntities(String raw) {
+String decodeXmlEntities(
+  String raw, {
+  bool preserveCarriageReturnReferences = false,
+}) {
+  if (preserveCarriageReturnReferences) raw = _normalizeXmlNewlines(raw);
   var amp = raw.indexOf('&');
   if (amp < 0) return _normalizeXmlNewlines(raw);
 
@@ -690,7 +706,10 @@ String decodeXmlEntities(String raw) {
     amp = raw.indexOf('&', cursor);
   }
   if (cursor < end) out.write(raw.substring(cursor));
-  return _normalizeXmlNewlines(out.toString());
+  final decoded = out.toString();
+  return preserveCarriageReturnReferences
+      ? decoded
+      : _normalizeXmlNewlines(decoded);
 }
 
 String _normalizeXmlNewlines(String value) => value.contains('\r')

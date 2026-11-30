@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/services.dart';
@@ -201,6 +202,12 @@ class _WordContextIntent extends Intent {
   const _WordContextIntent();
 }
 
+/// A dropped file whose host may need to authorize access before reading.
+typedef WordDroppedFile =
+    Future<Uint8List?> Function(
+      Future<Uint8List?> Function(String path) readLocalPath,
+    );
+
 /// Embeddable Word surface with focus, IME, shortcuts, and chrome slots.
 class QudsWordEditor extends StatefulWidget {
   /// QudsWordEditor API.
@@ -215,6 +222,8 @@ class QudsWordEditor extends StatefulWidget {
     this.navigationBuilder,
     this.notesPaneBuilder,
     this.enableImageDrop = false,
+    this.fileDropBuilder,
+    this.onViewportChanged,
     this.onImageDropRejected,
     this.onSelectionChanged,
     this.onCommentContextMenuRequested,
@@ -266,6 +275,18 @@ class QudsWordEditor extends StatefulWidget {
 
   /// Allows importing images dragged onto the editable document canvas.
   final bool enableImageDrop;
+
+  /// Wraps the canvas with a host file-drop target. The host must keep any
+  /// needed file access available until the import callback completes.
+  final Widget Function(
+    Widget canvas,
+    Future<void> Function(Offset position, List<WordDroppedFile> files)
+    importFiles,
+  )?
+  fileDropBuilder;
+
+  /// Handles pointer-driven page and zoom changes independently of edits.
+  final VoidCallback? onViewportChanged;
 
   /// Called when a drop contains an image the editor cannot embed.
   final VoidCallback? onImageDropRejected;
@@ -325,6 +346,14 @@ class _QudsWordEditorState extends State<QudsWordEditor>
 
   Widget _withImageDrop(Widget canvas) {
     if (!widget.enableImageDrop || !_c.config.allowsMutation) return canvas;
+    if (widget.fileDropBuilder case final buildTarget?) {
+      return buildTarget(
+        canvas,
+        (position, files) => _receiveImageDrop(position, [
+          for (final file in files) () => file(WordImageImport.readLocalPath),
+        ]),
+      );
+    }
     return DropRegion(
       formats: const [Formats.fileUri, ...WordImageImport.formats],
       onDropOver: (event) {
@@ -343,42 +372,55 @@ class _QudsWordEditorState extends State<QudsWordEditor>
             : DropOperation.none;
       },
       onPerformDrop: (event) async {
-        // Request the items during the callback, then let the native drag
-        // finish while their bytes and pixels are processed asynchronously.
-        unawaited(_receiveImageDrop(event));
+        if (event.acceptedOperation != DropOperation.copy) return;
+        // Begin the reads during the native callback. Decoding can finish
+        // after the drag session has ended.
+        unawaited(
+          _receiveImageDrop(event.position.global, [
+            for (final item in event.session.items)
+              () async {
+                final reader = item.dataReader;
+                return reader == null
+                    ? null
+                    : WordImageImport.readBytes(reader, localFiles: true);
+              },
+          ]),
+        );
       },
       child: canvas,
     );
   }
 
-  Future<void> _receiveImageDrop(PerformDropEvent event) async {
-    if (_readingImageDrop ||
+  Future<void> _receiveImageDrop(
+    Offset position,
+    List<Future<Uint8List?> Function()> readers,
+  ) async {
+    if (!mounted ||
+        _readingImageDrop ||
+        !(_inputRoute?.isCurrent ?? true) ||
         !_c.canImportPictures ||
-        event.acceptedOperation != DropOperation.copy ||
-        event.session.items.length > WordImageImport.maxDropItems) {
+        readers.isEmpty ||
+        readers.length > WordImageImport.maxDropItems) {
       return;
     }
-    final items = List<DropItem>.of(event.session.items);
     final controller = _c;
+    final document = controller.document;
     final revision = controller.contentRevision;
     final render = _canvasKey.currentContext?.findRenderObject();
     final paragraph = render is RenderWordCanvas
-        ? render.bodyParagraphAt(event.position.global)
+        ? render.bodyParagraphAt(position)
         : null;
     if (paragraph == null) return;
     bool current() =>
         mounted &&
         identical(controller, _c) &&
+        identical(document, controller.document) &&
         (_inputRoute?.isCurrent ?? true) &&
         controller.canImportPictures &&
         controller.contentRevision == revision;
     _readingImageDrop = true;
     try {
-      final batches = await Future.wait([
-        for (final item in items)
-          if (item.dataReader case final reader?)
-            WordImageImport.readBytes(reader, localFiles: true),
-      ]);
+      final batches = await Future.wait([for (final read in readers) read()]);
       if (!current()) return;
       final pictures = <OfficeVisual>[];
       var size = 0;
@@ -403,7 +445,7 @@ class _QudsWordEditorState extends State<QudsWordEditor>
         return;
       }
       _focus.requestFocus();
-      if (pictures.length != items.length) {
+      if (pictures.length != readers.length) {
         widget.onImageDropRejected?.call();
       }
     } finally {
@@ -430,13 +472,14 @@ class _QudsWordEditorState extends State<QudsWordEditor>
     _c.input.inputAllowed = _inputGuard;
     _c.detachInput();
     _ticker = createTicker((Duration elapsed) {
-      if (!_c.config.showsCaret) {
-        return;
-      }
+      if (!_c.config.showsCaret) return;
       final bool before = _c.caret.visible;
       _c.caret.tick(elapsed);
       if (before != _c.caret.visible && mounted) {
-        setState(() {});
+        final render = _canvasKey.currentContext?.findRenderObject();
+        if (render is RenderWordCanvas && render.hasFocus) {
+          render.repaintCaret();
+        }
       }
     })..start();
     _c.addListener(_onCtrl);
@@ -1142,20 +1185,50 @@ class _QudsWordEditorState extends State<QudsWordEditor>
       }
     }
     if (_c.config.allowsSelection) {
-      if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-        _c.moveCaretVisual(toRight: false, extend: shift);
+      final keyboard = HardwareKeyboard.instance;
+      final mac = defaultTargetPlatform == TargetPlatform.macOS;
+      final byWord = mac
+          ? keyboard.isAltPressed &&
+                !keyboard.isMetaPressed &&
+                !keyboard.isControlPressed
+          : keyboard.isControlPressed &&
+                !keyboard.isAltPressed &&
+                !keyboard.isMetaPressed;
+      final command =
+          mac &&
+          keyboard.isMetaPressed &&
+          !keyboard.isAltPressed &&
+          !keyboard.isControlPressed;
+      final key = event.logicalKey;
+      if (key == LogicalKeyboardKey.arrowLeft ||
+          key == LogicalKeyboardKey.arrowRight) {
+        final right = key == LogicalKeyboardKey.arrowRight;
+        if (byWord) {
+          _c.moveCaretWord(forward: right, visual: true, extend: shift);
+        } else if (command) {
+          _c.moveCaretToBoundary(end: right, line: true, extend: shift);
+        } else {
+          _c.moveCaretVisual(toRight: right, extend: shift);
+        }
         return KeyEventResult.handled;
       }
-      if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-        _c.moveCaretVisual(toRight: true, extend: shift);
+      if (key == LogicalKeyboardKey.arrowUp ||
+          key == LogicalKeyboardKey.arrowDown) {
+        final down = key == LogicalKeyboardKey.arrowDown;
+        if (command || byWord) {
+          _c.moveCaretToBoundary(end: down, document: command, extend: shift);
+        } else {
+          _c.moveCaretLine(down ? 1 : -1, extend: shift);
+        }
         return KeyEventResult.handled;
       }
-      if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
-        _c.moveCaretLine(-1, extend: shift);
-        return KeyEventResult.handled;
-      }
-      if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-        _c.moveCaretLine(1, extend: shift);
+      if (key == LogicalKeyboardKey.home || key == LogicalKeyboardKey.end) {
+        _c.moveCaretToBoundary(
+          end: key == LogicalKeyboardKey.end,
+          line: !keyboard.isControlPressed,
+          document: keyboard.isControlPressed,
+          extend: shift,
+        );
         return KeyEventResult.handled;
       }
     }
@@ -1224,7 +1297,11 @@ class _QudsWordEditorState extends State<QudsWordEditor>
       if (ctrl || HardwareKeyboard.instance.isAltPressed) {
         return KeyEventResult.ignored;
       }
-      _c.insertParagraphBreak();
+      if (shift) {
+        _c.insertLineBreak();
+      } else {
+        _c.insertParagraphBreak();
+      }
       return KeyEventResult.handled;
     }
     // Fallback when IME is detached (e.g. after ribbon / language click).
@@ -1571,7 +1648,9 @@ class _QudsWordEditorState extends State<QudsWordEditor>
                                   onBeginRulerEdit: _c.beginRulerEdit,
                                   onPreviewRulerEdit: _c.previewRulerEdit,
                                   onCommitRulerEdit: _c.commitRulerEdit,
-                                  onViewportChanged: _c.refreshView,
+                                  onViewportChanged:
+                                      widget.onViewportChanged ??
+                                      _c.refreshView,
                                   onChanged: () {
                                     _c.clearNoteEditingTarget();
                                     _focus.requestFocus();
@@ -2397,6 +2476,9 @@ class _QudsSheetEditorState extends State<QudsSheetEditor> {
                         onMoveDrawing: _c.previewDrawingMove,
                         onResizeDrawing: _c.previewDrawingResize,
                         onCommitDrawingTransform: _c.commitDrawingTransform,
+                        onViewportChanged: (zoomChanged) {
+                          if (zoomChanged) _c.refresh();
+                        },
                         onChanged: () {
                           _focus.requestFocus();
                           _c.refresh();

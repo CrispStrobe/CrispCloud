@@ -20,6 +20,43 @@ void main() {
     expect(controller.sheet.rowHeightAt(4), 18);
   });
 
+  test('opens the active tab at its scrolled frozen pane', () {
+    final first = SmlWorksheet(name: 'First', sheetId: 1)
+      ..viewTabSelected = true;
+    final second = SmlWorksheet(name: 'Second', sheetId: 2)
+      ..viewTabSelected = true
+      ..freezeRows = 2
+      ..freezeCols = 1
+      ..importedFrozenPaneTopLeft = const SmlCellRef(4, 133)
+      ..viewSelection = const SmlCellRef(6, 139)
+      ..viewZoomPercent = 125
+      ..importedDefaultRowHeightPx = 18;
+    final source = SheetSerializer().write(
+      SmlWorkbook(sheets: [first, second]),
+    );
+    final book = source.getPart('/xl/workbook.xml')!;
+    book.writeText(
+      book.readText().replaceFirst(
+        '<sheets>',
+        '<bookViews><workbookView activeTab="1"/></bookViews><sheets>',
+      ),
+    );
+    final controller = SheetEditorController.fromBytes(source.save());
+    addTearDown(controller.dispose);
+    expect(controller.activeSheetIndex, 1);
+    expect(controller.sheet.freezeRows, 2);
+    expect(controller.sheet.freezeCols, 1);
+    expect(controller.activeCell.a1, 'G140');
+    expect(
+      controller.viewport.origin,
+      Offset(
+        (controller.sheet.columnLeft(4) - controller.sheet.columnLeft(1)) *
+            1.25,
+        (133 - 2) * 18 * 1.25,
+      ),
+    );
+  });
+
   testWidgets('the sheet editor gives the active cell an editable fx bar', (
     tester,
   ) async {

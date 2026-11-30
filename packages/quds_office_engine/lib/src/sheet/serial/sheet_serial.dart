@@ -25,6 +25,18 @@ import 'sheet_drawing_io.dart';
 
 part 'sheet_package_fidelity.dart';
 
+// Native files store automatic heights as high as 409.6 points. A
+// points/pixels round trip can move that value by a few floating-point units.
+const _maxImportedRowHeightPoints = 409.6 + 1e-9;
+
+const _printScalingAttributes = ['scale', 'fitToWidth', 'fitToHeight'];
+const _printerPreferences = [
+  'usePrinterDefaults',
+  'copies',
+  'cellComments',
+  'errors',
+];
+
 bool _hasOtherPartReference(
   OpcPackage package,
   String targetUri, {
@@ -149,7 +161,18 @@ class SheetDeserializer {
     );
     final workbookXml = wb.readText();
     final XmlPullReader reader = XmlPullReader(workbookXml);
+    var foundWorkbookView = false;
     while (reader.next()) {
+      if (!foundWorkbookView &&
+          reader.eventType == XmlEventType.startElement &&
+          reader.depth == 3 &&
+          reader.namespaceUri == OfficeNamespaces.x &&
+          reader.localName == 'workbookView') {
+        foundWorkbookView = true;
+        book.importedActiveSheetIndex = int.tryParse(
+          reader.getAttribute('activeTab') ?? '',
+        );
+      }
       if (reader.eventType == XmlEventType.startElement &&
           reader.localName == 'workbookPr' &&
           reader.depth == 2) {
@@ -344,10 +367,45 @@ class SheetDeserializer {
     if (sheet == null) return;
     final ref = raw.substring(bang + 1).replaceAll('\$', '').trim();
     try {
-      sheet.printArea = SmlRange.parse(ref);
+      final rows = RegExp(r'^([0-9]+):([0-9]+)$').firstMatch(ref);
+      final cols = RegExp(r'^([A-Za-z]+):([A-Za-z]+)$').firstMatch(ref);
+      final SmlRange area;
+      if (rows != null) {
+        area = SmlRange(
+          SmlCellRef(0, int.parse(rows[1]!) - 1),
+          SmlCellRef(
+            SmlWorksheet.excelColumnCount - 1,
+            int.parse(rows[2]!) - 1,
+          ),
+        );
+      } else if (cols != null) {
+        area = SmlRange(
+          SmlCellRef.parse('${cols[1]}1'),
+          SmlCellRef.parse('${cols[2]}${SmlWorksheet.excelRowCount}'),
+        );
+      } else {
+        area = SmlRange.parse(ref);
+      }
+      if (area.minCol >= 0 &&
+          area.maxCol < SmlWorksheet.excelColumnCount &&
+          area.minRow >= 0 &&
+          area.maxRow < SmlWorksheet.excelRowCount) {
+        sheet.printArea = area;
+      }
     } on FormatException {
       // Leave an unparseable print area untouched.
     }
+  }
+
+  static int? _readViewZoom(String? text, {bool allowAutomatic = false}) {
+    final zoom = text == null ? null : int.tryParse(text, radix: 10);
+    if (allowAutomatic && zoom == 0) return 0;
+    return zoom != null && zoom >= 10 && zoom <= 400 ? zoom : null;
+  }
+
+  static int? _readPrintDpi(String? text) {
+    final dpi = text == null ? null : int.tryParse(text, radix: 10);
+    return dpi != null && dpi >= 0 && dpi <= 0xffffffff ? dpi : null;
   }
 
   static String _elementText(XmlPullReader reader) {
@@ -425,13 +483,17 @@ class SheetDeserializer {
     String sheetUri,
     SmlStyleSheet? styles,
   ) {
-    final XmlPullReader reader = XmlPullReader(xml);
+    final XmlPullReader reader = XmlPullReader(
+      xml,
+      preserveTextCarriageReturns: true,
+    );
     SmlCell? current;
     String? valueType;
     // `t="shared"` masters by `si`: formula text and the cell it is written for.
     final Map<String, ({String formula, SmlCellRef anchor})> shared =
         <String, ({String formula, SmlCellRef anchor})>{};
     SmlPageSetup? pageSetup;
+    var foundPageSetup = false;
     SmlPageSetup ensurePageSetup() => pageSetup ??= SmlPageSetup();
     SmlRange? conditionalRange;
     SmlConditionalRule? conditionalRule;
@@ -464,24 +526,60 @@ class SheetDeserializer {
         foundView = readingView = true;
         final String? rtl = reader.getAttribute('rightToLeft');
         sheet.rightToLeft = rtl == '1' || rtl?.toLowerCase() == 'true';
-        final zoom = int.tryParse(reader.getAttribute('zoomScale') ?? '');
-        if (zoom != null && zoom >= 10 && zoom <= 400) {
-          sheet.viewZoomPercent = zoom;
-        }
+        sheet.viewZoomPercent = _readViewZoom(reader.getAttribute('zoomScale'));
+        sheet.viewNormalZoomPercent = _readViewZoom(
+          reader.getAttribute('zoomScaleNormal'),
+          allowAutomatic: true,
+        );
+        sheet.viewPageLayoutZoomPercent = _readViewZoom(
+          reader.getAttribute('zoomScalePageLayoutView'),
+          allowAutomatic: true,
+        );
+        sheet.viewPageBreakPreviewZoomPercent = _readViewZoom(
+          reader.getAttribute('zoomScaleSheetLayoutView'),
+          allowAutomatic: true,
+        );
         sheet.viewTopLeft = viewCell(reader.getAttribute('topLeftCell'));
+        sheet.viewTabSelected = switch (reader.getAttribute('tabSelected')) {
+          '1' || 'true' => true,
+          '0' || 'false' => false,
+          _ => null,
+        };
+        sheet.viewShowGridlines = switch (reader.getAttribute(
+          'showGridLines',
+        )) {
+          '1' || 'true' => true,
+          '0' || 'false' => false,
+          _ => null,
+        };
+        sheet.viewDefaultGridColor = switch (reader.getAttribute(
+          'defaultGridColor',
+        )) {
+          '1' || 'true' => true,
+          '0' || 'false' => false,
+          _ => null,
+        };
       }
       if (readingView &&
           reader.eventType == XmlEventType.startElement &&
           reader.depth == 4 &&
-          reader.localName == 'selection' &&
-          reader.getAttribute('pane') == null) {
-        sheet.viewSelection ??= viewCell(reader.getAttribute('activeCell'));
+          reader.localName == 'selection') {
+        sheet.importedPaneSelections.putIfAbsent(
+          reader.getAttribute('pane') ?? 'topLeft',
+          () => (
+            activeCell: viewCell(reader.getAttribute('activeCell'))?.a1,
+            rangeReferences: reader.getAttribute('sqref'),
+            activeRangeIndex: reader.getAttribute('activeCellId'),
+          ),
+        );
       }
       if (reader.eventType == XmlEventType.startElement &&
+          reader.depth == 2 &&
+          reader.namespaceUri == OfficeNamespaces.x &&
           reader.localName == 'autoFilter') {
         final String? ref = reader.getAttribute('ref');
         if (ref != null && ref.isNotEmpty) {
-          sheet.autoFilter = SmlAutoFilter(range: SmlRange.parse(ref));
+          sheet.autoFilter = SmlAutoFilter.imported(SmlRange.parse(ref));
         }
       }
       if (reader.eventType == XmlEventType.startElement &&
@@ -489,19 +587,29 @@ class SheetDeserializer {
         sheet.protection = SmlSheetProtection(enabled: true);
       }
       if (reader.eventType == XmlEventType.startElement &&
+          reader.depth == 2 &&
+          reader.namespaceUri == OfficeNamespaces.x &&
           reader.localName == 'headerFooter') {
         final scale = reader.getAttribute('scaleWithDoc');
         if (scale == '0' || scale == 'false') {
           (sheet.headerFooter ??= SmlHeaderFooter()).scaleWithDocument = false;
         }
+        final align = reader.getAttribute('alignWithMargins');
+        if (align == '0' || align == 'false') {
+          (sheet.headerFooter ??= SmlHeaderFooter()).alignWithMargins = false;
+        }
       }
       if (reader.eventType == XmlEventType.startElement &&
+          reader.depth == 3 &&
+          reader.namespaceUri == OfficeNamespaces.x &&
           reader.localName == 'oddHeader') {
         sheet.headerFooter ??= SmlHeaderFooter();
         final String text = _elementText(reader);
         _applyHeaderFooterSection(sheet.headerFooter!, text, header: true);
       }
       if (reader.eventType == XmlEventType.startElement &&
+          reader.depth == 3 &&
+          reader.namespaceUri == OfficeNamespaces.x &&
           reader.localName == 'oddFooter') {
         sheet.headerFooter ??= SmlHeaderFooter();
         final String text = _elementText(reader);
@@ -545,10 +653,21 @@ class SheetDeserializer {
                 'lessThanOrEqual' => SmlValidationOperator.lessThanOrEqual,
                 _ => SmlValidationOperator.between,
               },
-              allowBlank: reader.getAttribute('allowBlank') != '0',
+              allowBlank: _readBoolean(
+                reader.getAttribute('allowBlank'),
+                defaultValue: true,
+              ),
               promptTitle: reader.getAttribute('promptTitle') ?? '',
               prompt: reader.getAttribute('prompt') ?? '',
+              errorTitle: reader.getAttribute('errorTitle') ?? '',
+              error: reader.getAttribute('error') ?? '',
               errorStyle: reader.getAttribute('errorStyle') ?? 'stop',
+              showInputMessage: _readOptionalBoolean(
+                reader.getAttribute('showInputMessage'),
+              ),
+              showErrorMessage: _readOptionalBoolean(
+                reader.getAttribute('showErrorMessage'),
+              ),
             ),
           );
         }
@@ -716,29 +835,30 @@ class SheetDeserializer {
           }
         }
       }
-      if (reader.eventType == XmlEventType.startElement &&
+      if (readingView &&
+          reader.eventType == XmlEventType.startElement &&
+          reader.depth == 4 &&
           reader.localName == 'pane') {
-        // xSplit/ySplit are positional (1/20 pt) for frozen panes: Excel can
-        // write xSplit="1" while the frozen area is 36 columns wide. The
-        // authoritative anchor for a frozen pane is topLeftCell.
-        final String? state = reader.getAttribute('state');
-        final String? topLeft = reader.getAttribute('topLeftCell');
-        if (topLeft != null &&
-            (state == null || state == 'frozen' || state == 'frozenSplit')) {
-          final SmlCellRef anchor = SmlCellRef.parse(topLeft);
-          sheet.freezeCols = anchor.col.clamp(
-            0,
-            SmlWorksheet.excelColumnCount - 1,
-          );
-          sheet.freezeRows = anchor.row.clamp(
-            0,
-            SmlWorksheet.excelRowCount - 1,
-          );
-        } else {
-          final int x = int.tryParse(reader.getAttribute('xSplit') ?? '0') ?? 0;
-          final int y = int.tryParse(reader.getAttribute('ySplit') ?? '0') ?? 0;
-          sheet.freezeCols = x.clamp(0, SmlWorksheet.excelColumnCount - 1);
-          sheet.freezeRows = y.clamp(0, SmlWorksheet.excelRowCount - 1);
+        sheet.importedViewActivePane =
+            reader.getAttribute('activePane') ?? 'topLeft';
+        final state = reader.getAttribute('state');
+        final topLeft = viewCell(reader.getAttribute('topLeftCell'));
+        final columns = _paneSplit(reader.getAttribute('xSplit'));
+        final rows = _paneSplit(reader.getAttribute('ySplit'));
+        // frozenSplit can carry positional splits. Retain the imported
+        // anchor fallback for these and for older files that omit the state.
+        final anchorDefinesSplit =
+            topLeft != null && (state == null || state == 'frozenSplit');
+        sheet.freezeCols = (anchorDefinesSplit ? topLeft.col : columns).clamp(
+          0,
+          SmlWorksheet.excelColumnCount - 1,
+        );
+        sheet.freezeRows = (anchorDefinesSplit ? topLeft.row : rows).clamp(
+          0,
+          SmlWorksheet.excelRowCount - 1,
+        );
+        if (state == 'frozen' || anchorDefinesSplit) {
+          sheet.importedFrozenPaneTopLeft = topLeft;
         }
       }
       if (reader.eventType == XmlEventType.startElement &&
@@ -749,15 +869,22 @@ class SheetDeserializer {
         _readManualPageBreaks(reader, sheet);
       }
       if (reader.eventType == XmlEventType.startElement &&
+          reader.depth == 2 &&
+          reader.namespaceUri == OfficeNamespaces.x &&
           reader.localName == 'printOptions') {
         final setup = ensurePageSetup();
-        setup.printHeadings = reader.getAttribute('headings') == '1';
-        setup.printGridlines = reader.getAttribute('gridLines') == '1';
-        setup.centerHorizontally =
-            reader.getAttribute('horizontalCentered') == '1';
-        setup.centerVertically = reader.getAttribute('verticalCentered') == '1';
+        setup.printHeadings = _readBoolean(reader.getAttribute('headings'));
+        setup.printGridlines = _readBoolean(reader.getAttribute('gridLines'));
+        setup.centerHorizontally = _readBoolean(
+          reader.getAttribute('horizontalCentered'),
+        );
+        setup.centerVertically = _readBoolean(
+          reader.getAttribute('verticalCentered'),
+        );
       }
       if (reader.eventType == XmlEventType.startElement &&
+          reader.depth == 3 &&
+          reader.namespaceUri == OfficeNamespaces.x &&
           reader.localName == 'pageSetUpPr') {
         final fit = reader.getAttribute('fitToPage');
         if (fit != null) {
@@ -765,6 +892,8 @@ class SheetDeserializer {
         }
       }
       if (reader.eventType == XmlEventType.startElement &&
+          reader.depth == 2 &&
+          reader.namespaceUri == OfficeNamespaces.x &&
           reader.localName == 'pageMargins') {
         final setup = ensurePageSetup();
         setup.marginLeftIn =
@@ -787,13 +916,30 @@ class SheetDeserializer {
             setup.footerMarginIn;
       }
       if (reader.eventType == XmlEventType.startElement &&
+          reader.depth == 2 &&
+          reader.namespaceUri == OfficeNamespaces.x &&
           reader.localName == 'pageSetup') {
         final setup = ensurePageSetup();
+        foundPageSetup = true;
+        setup.importedPrintScalingAttributes = {
+          for (final name in _printScalingAttributes)
+            if (reader.getAttribute(name) != null) name,
+        };
+        setup.importedPrinterPreferences = {
+          for (final name in _printerPreferences)
+            name: ?reader.getAttribute(name),
+        };
+        setup.importedPrinterSettingsRelationshipId = reader.getAttribute(
+          'id',
+          namespaceUri: OfficeNamespaces.r,
+        );
         setup.orientation = reader.getAttribute('orientation') == 'landscape'
             ? SmlPageOrientation.landscape
             : SmlPageOrientation.portrait;
-        final paperSize = int.tryParse(reader.getAttribute('paperSize') ?? '');
-        if (paperSize != null) setup.setExcelPaperSize(paperSize);
+        final paperSize = reader.getAttribute('paperSize');
+        // CT_PageSetup defaults an omitted paperSize attribute to US Letter.
+        final paperCode = paperSize == null ? 1 : int.tryParse(paperSize);
+        if (paperCode != null) setup.setExcelPaperSize(paperCode);
         setup.printAcrossThenDown =
             reader.getAttribute('pageOrder') == 'overThenDown';
         setup.scale =
@@ -804,10 +950,19 @@ class SheetDeserializer {
         setup.fitToHeight =
             int.tryParse(reader.getAttribute('fitToHeight') ?? '') ??
             setup.fitToHeight;
-        setup.blackAndWhite = reader.getAttribute('blackAndWhite') == '1';
-        setup.draft = reader.getAttribute('draft') == '1';
-        setup.useFirstPageNumber =
-            reader.getAttribute('useFirstPageNumber') == '1';
+        setup.importedHorizontalDpi = _readPrintDpi(
+          reader.getAttribute('horizontalDpi'),
+        );
+        setup.importedVerticalDpi = _readPrintDpi(
+          reader.getAttribute('verticalDpi'),
+        );
+        setup.blackAndWhite = _readBoolean(
+          reader.getAttribute('blackAndWhite'),
+        );
+        setup.draft = _readBoolean(reader.getAttribute('draft'));
+        setup.useFirstPageNumber = _readBoolean(
+          reader.getAttribute('useFirstPageNumber'),
+        );
         setup.firstPageNumber = int.tryParse(
           reader.getAttribute('firstPageNumber') ?? '',
         );
@@ -820,7 +975,7 @@ class SheetDeserializer {
         if (height != null &&
             height.isFinite &&
             height > 0 &&
-            height <= 409.5) {
+            height <= _maxImportedRowHeightPoints) {
           sheet.importedDefaultRowHeightPx = SmlWorksheet.rowHeightFromExcel(
             height,
           );
@@ -872,22 +1027,56 @@ class SheetDeserializer {
       if (reader.eventType == XmlEventType.startElement &&
           reader.localName == 'row') {
         final int r = (int.tryParse(reader.getAttribute('r') ?? '1') ?? 1) - 1;
-        final double? ht = double.tryParse(reader.getAttribute('ht') ?? '');
-        if (ht != null && r >= 0 && r < SmlWorksheet.excelRowCount) {
-          sheet.rowHeights[r] = SmlWorksheet.rowHeightFromExcel(ht);
-        }
-        final hidden = reader.getAttribute('hidden');
-        if ((hidden == '1' || hidden == 'true') &&
-            r >= 0 &&
-            r < SmlWorksheet.excelRowCount) {
-          sheet.hiddenRows.add(r);
-        }
-        final outline = int.tryParse(reader.getAttribute('outlineLevel') ?? '');
-        if (outline != null &&
-            outline > 0 &&
-            r >= 0 &&
-            r < SmlWorksheet.excelRowCount) {
-          sheet.rowOutlineLevels[r] = outline;
+        if (r >= 0 && r < SmlWorksheet.excelRowCount) {
+          final ht = double.tryParse(reader.getAttribute('ht') ?? '');
+          if (ht != null &&
+              ht.isFinite &&
+              ht >= 0 &&
+              ht <= _maxImportedRowHeightPoints) {
+            sheet.importRowHeight(
+              r,
+              SmlWorksheet.rowHeightFromExcel(ht),
+              automatic: !_readBoolean(reader.getAttribute('customHeight')),
+            );
+          }
+          if (_readBoolean(reader.getAttribute('hidden'))) {
+            sheet.hiddenRows.add(r);
+          }
+          final outline = int.tryParse(
+            reader.getAttribute('outlineLevel') ?? '',
+          );
+          if (outline != null && outline > 0) {
+            sheet.rowOutlineLevels[r] = outline;
+          }
+          final style = int.tryParse(reader.getAttribute('s') ?? '');
+          final customFormat = _readBoolean(
+            reader.getAttribute('customFormat'),
+          );
+          final thickTop = _readBoolean(reader.getAttribute('thickTop'));
+          final thickBottom = _readBoolean(reader.getAttribute('thickBot'));
+          final baselineDescent = double.tryParse(
+            reader.getAttribute(
+                  'dyDescent',
+                  namespaceUri: OfficeNamespaces.x14ac,
+                ) ??
+                '',
+          );
+          if (baselineDescent != null &&
+              baselineDescent.isFinite &&
+              baselineDescent >= 0) {
+            sheet.row(r).nativeBaselineDescentPx = baselineDescent;
+          }
+          if ((style != null && style >= 0) ||
+              customFormat ||
+              thickTop ||
+              thickBottom) {
+            sheet.row(r).nativeLayout = (
+              styleIndex: style != null && style >= 0 ? style : null,
+              customFormat: customFormat,
+              thickTop: thickTop,
+              thickBottom: thickBottom,
+            );
+          }
         }
       }
       if (reader.eventType == XmlEventType.startElement &&
@@ -929,7 +1118,10 @@ class SheetDeserializer {
       if (reader.eventType == XmlEventType.startElement &&
           reader.localName == 'is' &&
           current != null) {
-        current.value = _readInlineString(reader);
+        final item = SmlRichString.read(reader);
+        current
+          ..value = item.text
+          ..sourceRichString = item.rich;
       }
       if (reader.eventType == XmlEventType.startElement &&
           (reader.localName == 'v' || reader.localName == 'f') &&
@@ -941,14 +1133,31 @@ class SheetDeserializer {
         final String? sharedIndex = name == 'f'
             ? reader.getAttribute('si')
             : null;
+        final sharedRange = formulaKind == 'shared'
+            ? reader.getAttribute('ref')
+            : null;
         final String text = _readText(reader);
         if (name == 'f') {
           String? formula = text;
           if (formulaKind == 'shared' && sharedIndex != null) {
             final ({String formula, SmlCellRef anchor})? master =
                 shared[sharedIndex];
+            final groupIndex = int.tryParse(sharedIndex);
             if (text.isNotEmpty) {
               shared[sharedIndex] = (formula: text, anchor: current.ref);
+              if (groupIndex != null &&
+                  groupIndex >= 0 &&
+                  groupIndex <= 0xffffffff) {
+                final range = _sharedFormulaRange(sharedRange, current.ref);
+                if (master == null &&
+                    range != null &&
+                    !sheet.importedSharedFormulas.containsKey(groupIndex)) {
+                  sheet.importedSharedFormulas[groupIndex] =
+                      SmlSharedFormulaGroup(range);
+                } else {
+                  sheet.importedSharedFormulas.remove(groupIndex);
+                }
+              }
             } else if (master != null) {
               formula = FormulaRefShift.shift(
                 master.formula,
@@ -957,6 +1166,12 @@ class SheetDeserializer {
               );
             } else {
               formula = null;
+            }
+            final group = sheet.importedSharedFormulas[groupIndex];
+            if (group != null &&
+                formula != null &&
+                group.range.containsRef(current.ref)) {
+              group.members[(current.ref.col, current.ref.row)] = formula;
             }
           }
           if (formula != null && formula.isNotEmpty) {
@@ -968,7 +1183,10 @@ class SheetDeserializer {
                 : SmlCellType.formula;
           }
         } else if (valueType == 's' && int.tryParse(text) != null) {
-          current.value = sst[int.parse(text)];
+          final index = int.parse(text);
+          current
+            ..value = sst[index]
+            ..sourceRichString = sst.richAt(index);
         } else if (valueType == 'b') {
           current.value = text == '1' || text.toLowerCase() == 'true';
         } else if (valueType == 'str' ||
@@ -986,9 +1204,28 @@ class SheetDeserializer {
           sheet.merges.add(SmlMerge.parse(ref));
         }
       }
+      if (reader.eventType == XmlEventType.startElement &&
+          reader.depth == 3 &&
+          reader.namespaceUri == OfficeNamespaces.x &&
+          reader.localName == 'hyperlink') {
+        final ref = _worksheetHyperlinkRef(reader.getAttribute('ref'));
+        if (ref == null) continue;
+        final target = _worksheetHyperlinkTarget(
+          package.relationshipsFor(sheetUri),
+          id: reader.getAttribute('id', namespaceUri: OfficeNamespaces.r),
+          location: reader.getAttribute('location'),
+        );
+        if (target != null) sheet.cell(ref).hyperlink = target;
+      }
     }
-    if (pageSetup != null) {
-      sheet.pageSetup = pageSetup;
+    final primaryPane = sheet.importedViewActivePane ?? 'topLeft';
+    sheet.importedViewSelection =
+        sheet.importedPaneSelections[primaryPane] ??
+        sheet.importedPaneSelections['topLeft'];
+    sheet.viewSelection = viewCell(sheet.importedViewSelection?.activeCell);
+    if (pageSetup case final setup?) {
+      setup.importedWithoutPageSetup = !foundPageSetup;
+      sheet.pageSetup = setup;
     }
     SheetDrawingIo.readSheet(
       sheet,
@@ -999,6 +1236,31 @@ class SheetDeserializer {
     _readSheetExtras(sheet, package, sheetUri);
     sheet.sourceValidationState = sheet.validationState();
     sheet.sourceConditionalFormatState = sheet.conditionalFormatState();
+  }
+
+  static int _paneSplit(String? raw) {
+    final value = double.tryParse(raw ?? '');
+    return value != null && value.isFinite && value == value.truncateToDouble()
+        ? value.toInt()
+        : 0;
+  }
+
+  static SmlRange? _sharedFormulaRange(String? address, SmlCellRef master) {
+    if (address == null || address.length > 32) return null;
+    try {
+      final range = SmlRange.parse(address);
+      return range.start.col == master.col &&
+              range.start.row == master.row &&
+              range.minCol == master.col &&
+              range.minRow == master.row &&
+              range.maxCol < SmlWorksheet.excelColumnCount &&
+              range.maxRow < SmlWorksheet.excelRowCount &&
+              !range.isSingleCell
+          ? range
+          : null;
+    } on FormatException {
+      return null;
+    }
   }
 
   static void _readManualPageBreaks(XmlPullReader reader, SmlWorksheet sheet) {
@@ -1110,34 +1372,8 @@ class SheetDeserializer {
         _ => defaultValue,
       };
 
-  /// Text of an inline string (`<is>`): plain `<t>` or rich-text runs,
-  /// without phonetic (`<rPh>`) readings.
-  static String _readInlineString(XmlPullReader reader) {
-    if (reader.isEmptyElement) {
-      return '';
-    }
-    final StringBuffer buffer = StringBuffer();
-    final int depth = reader.depth;
-    var inText = false;
-    while (reader.next() && reader.depth >= depth) {
-      if (reader.eventType == XmlEventType.startElement) {
-        if (reader.localName == 'rPh') {
-          reader.skip();
-        } else if (reader.localName == 't') {
-          inText = !reader.isEmptyElement;
-        }
-      } else if (reader.eventType == XmlEventType.endElement) {
-        if (reader.localName == 't') {
-          inText = false;
-        }
-      } else if (inText &&
-          (reader.eventType == XmlEventType.characters ||
-              reader.eventType == XmlEventType.cdata)) {
-        buffer.write(reader.text);
-      }
-    }
-    return buffer.toString();
-  }
+  static bool? _readOptionalBoolean(String? value) =>
+      value == null ? null : _readBoolean(value);
 
   static String _readText(XmlPullReader reader) {
     if (reader.isEmptyElement) {
@@ -1161,14 +1397,29 @@ class SheetSerializer {
     SmlWorkbook book, {
     bool recalculate = true,
     String? password,
+    Map<int, String> externalWorkbookFiles = const {},
   }) {
-    return write(book, recalculate: recalculate).save(password: password);
+    return write(
+      book,
+      recalculate: recalculate,
+      externalWorkbookFiles: externalWorkbookFiles,
+    ).save(password: password);
   }
 
-  /// write API.
-  OpcPackage write(SmlWorkbook book, {bool recalculate = true}) {
+  /// Writes the workbook. [externalWorkbookFiles] explicitly replaces native
+  /// external link targets with XLSX filenames next to the saved workbook.
+  /// The one-based indices are the indices used in formulas. Link caches and
+  /// formulas are retained. Saving never opens or refreshes the linked files.
+  OpcPackage write(
+    SmlWorkbook book, {
+    bool recalculate = true,
+    Map<int, String> externalWorkbookFiles = const {},
+  }) {
     book.package?.assertUnsignedForEditing();
     final sourcePackage = book.package;
+    if (externalWorkbookFiles.isNotEmpty) {
+      _retargetExternalWorkbooks(sourcePackage, externalWorkbookFiles);
+    }
     final sourceComments = <SmlWorksheet, PackagePart?>{};
     if (sourcePackage != null) {
       // Capture only existing source-sheet ownership before any parts change.
@@ -1210,7 +1461,7 @@ class SheetSerializer {
     for (final SmlWorksheet sheet in book.sheets) {
       for (final SmlCell cell in sheet.allCells) {
         if (cell.type == SmlCellType.string || cell.value is String) {
-          sst.intern(cell.asString);
+          sst.intern(cell.asString, rich: cell.richString);
         }
       }
     }
@@ -1857,9 +2108,20 @@ class SheetSerializer {
             (match) => '\$${match[1]}\$${match[2]}',
           );
           final area = sheet.printArea!;
-          final ref = area.isSingleCell
-              ? absolute(area.start)
-              : '${absolute(area.start)}:${absolute(area.end)}';
+          final String ref;
+          if (area.minCol == 0 &&
+              area.maxCol == SmlWorksheet.excelColumnCount - 1) {
+            ref = '\$${area.minRow + 1}:\$${area.maxRow + 1}';
+          } else if (area.minRow == 0 &&
+              area.maxRow == SmlWorksheet.excelRowCount - 1) {
+            String col(int index) =>
+                SmlCellRef(index, 0).a1.replaceFirst('1', '');
+            ref = '\$${col(area.minCol)}:\$${col(area.maxCol)}';
+          } else {
+            ref = area.isSingleCell
+                ? absolute(area.start)
+                : '${absolute(area.start)}:${absolute(area.end)}';
+          }
           w.writeStartElement('definedName');
           w.writeAttribute('name', '_xlnm.Print_Area');
           w.writeAttribute('localSheetId', '$i');
@@ -1915,6 +2177,20 @@ class SheetSerializer {
     String sheetUri,
   ) {
     final sourceXml = package.getPart(sheetUri)?.readText();
+    final filter = sheet.autoFilter;
+    final preserveFilter =
+        sourceXml != null && filter?.retainsNativeSettings == true;
+    String? printerSettingsId;
+    if (sheet.pageSetup?.importedPrinterSettingsRelationshipId case final id?) {
+      final relationships = package.relationshipsFor(sheetUri);
+      final link = relationships.byId(id);
+      if (link != null &&
+          link.type == RelationshipTypes.printerSettings &&
+          link.targetMode == RelationshipTargetMode.internal &&
+          package.getPart(relationships.resolve(link)) != null) {
+        printerSettingsId = id;
+      }
+    }
     final preserveValidations =
         sheet.sourceValidationState != null &&
         sheet.sourceValidationState == sheet.validationState();
@@ -1925,12 +2201,7 @@ class SheetSerializer {
     w.writeStartDocument();
     w.writeStartElement('worksheet');
     w.writeAttribute('xmlns', OfficeNamespaces.x);
-    if (sheet.drawings.isNotEmpty ||
-        sheet.rows.values.any(
-          (row) => row.cells.values.any(
-            (cell) => cell.hyperlink?.contains('://') ?? false,
-          ),
-        )) {
+    if (printerSettingsId != null || sheet.drawings.isNotEmpty) {
       w.writeNamespace('r', OfficeNamespaces.r);
     }
     final writeFitToPage = sheet.pageSetup?.fitToPage == true;
@@ -1949,6 +2220,11 @@ class SheetSerializer {
     _writeSheetFormat(w, sheet, sourceXml);
     _writeCols(w, sheet);
     w.writeStartElement('sheetData');
+    if (sheet.rows.values.any((row) => row.nativeBaselineDescentPx != null)) {
+      w.writeNamespace('x14ac', OfficeNamespaces.x14ac);
+      w.writeNamespace('mc', OfficeNamespaces.mc);
+      w.writeAttribute('mc:Ignorable', 'x14ac');
+    }
     final Set<int> rowKeys = <int>{
       ...sheet.rows.keys,
       ...sheet.rowHeights.keys,
@@ -1956,10 +2232,21 @@ class SheetSerializer {
       ...sheet.rowOutlineLevels.keys,
     };
     final List<int> rowIdx = rowKeys.toList()..sort();
+    final sharedFormulas = _sharedFormulasForSave(sheet);
     for (final int r in rowIdx) {
       final SmlRow row = sheet.rows[r] ?? SmlRow(r);
       w.writeStartElement('row');
       w.writeAttribute('r', '${r + 1}');
+      if (row.nativeBaselineDescentPx case final descent?) {
+        w.writeAttribute('x14ac:dyDescent', '$descent');
+      }
+      if (row.nativeLayout case final native?) {
+        final style = native.styleIndex;
+        if (style != null) w.writeAttribute('s', '$style');
+        if (native.customFormat) w.writeAttribute('customFormat', '1');
+        if (native.thickTop) w.writeAttribute('thickTop', '1');
+        if (native.thickBottom) w.writeAttribute('thickBot', '1');
+      }
       if (sheet.hiddenRows.contains(r)) w.writeAttribute('hidden', '1');
       final outline = sheet.rowOutlineLevels[r];
       if (outline != null && outline > 0) {
@@ -1968,7 +2255,9 @@ class SheetSerializer {
       final double? ht = sheet.rowHeights[r];
       if (ht != null) {
         w.writeAttribute('ht', '${SmlWorksheet.rowHeightToExcel(ht)}');
-        w.writeAttribute('customHeight', '1');
+        if (!sheet.hasImportedAutomaticRowHeight(r)) {
+          w.writeAttribute('customHeight', '1');
+        }
       }
       final List<int> cols = row.cells.keys.toList()..sort();
       for (final int c in cols) {
@@ -1987,13 +2276,25 @@ class SheetSerializer {
                       cell.type == SmlCellType.string))) {
             w.writeAttribute('t', cell.type == SmlCellType.error ? 'e' : 'str');
           }
-          w.writeStartElement('f');
-          w.writeText(
-            cell.formula!.startsWith('=')
-                ? cell.formula!.substring(1)
-                : cell.formula!,
-          );
-          w.writeEndElement();
+          final shared = sharedFormulas[(c, r)];
+          if (shared != null && shared.range == null) {
+            w.writeEmptyElement(
+              'f',
+              attributes: {'t': 'shared', 'si': '${shared.index}'},
+            );
+          } else {
+            w.writeStartElement('f');
+            if (shared != null) {
+              w.writeAttribute('t', 'shared');
+              w.writeAttribute('si', '${shared.index}');
+              w.writeAttribute('ref', shared.range!);
+            }
+            final formula = cell.formula!;
+            w.writeText(
+              formula.startsWith('=') ? formula.substring(1) : formula,
+            );
+            w.writeEndElement();
+          }
           final value = cell.value;
           if (value != null) {
             w.writeStartElement('v');
@@ -2011,7 +2312,7 @@ class SheetSerializer {
         } else if (cell.type == SmlCellType.string || cell.value is String) {
           w.writeAttribute('t', 's');
           w.writeStartElement('v');
-          w.writeText('${sst.intern(cell.asString)}');
+          w.writeText('${sst.intern(cell.asString, rich: cell.richString)}');
           w.writeEndElement();
         } else if (cell.type == SmlCellType.boolean) {
           w.writeAttribute('t', 'b');
@@ -2028,8 +2329,7 @@ class SheetSerializer {
       w.writeEndElement();
     }
     w.writeEndElement();
-    if (sheet.autoFilter != null) {
-      final filter = sheet.autoFilter!;
+    if (filter != null && !preserveFilter) {
       final ref = '${filter.range.start.a1}:${filter.range.end.a1}';
       if (filter.hiddenValues.values.every((values) => values.isEmpty)) {
         w.writeEmptyElement('autoFilter', attributes: {'ref': ref});
@@ -2038,17 +2338,10 @@ class SheetSerializer {
         w.writeAttribute('ref', ref);
         for (final entry in filter.hiddenValues.entries) {
           if (entry.value.isEmpty) continue;
-          final column = filter.range.minCol + entry.key;
-          final values = <String>{};
-          for (
-            var row = filter.range.minRow + 1;
-            row <= filter.range.maxRow;
-            row++
-          ) {
-            final value = sheet.cell(SmlCellRef(column, row)).asString;
-            if (value.isNotEmpty) values.add(value);
-          }
-          final visible = values.difference(entry.value).toList()..sort();
+          final visible = filter
+              .uniqueValues(sheet, entry.key)
+              .where((value) => !entry.value.contains(value))
+              .toList();
           if (visible.isEmpty) continue;
           w.writeStartElement('filterColumn');
           w.writeAttribute('colId', '${entry.key}');
@@ -2086,6 +2379,12 @@ class SheetSerializer {
           '${rule.range.start.a1}:${rule.range.end.a1}',
         );
         w.writeAttribute('allowBlank', rule.allowBlank ? '1' : '0');
+        if (rule.showInputMessage case final show?) {
+          w.writeAttribute('showInputMessage', show ? '1' : '0');
+        }
+        if (rule.showErrorMessage case final show?) {
+          w.writeAttribute('showErrorMessage', show ? '1' : '0');
+        }
         if (rule.promptTitle.isNotEmpty) {
           w.writeAttribute('promptTitle', rule.promptTitle);
         }
@@ -2310,12 +2609,13 @@ class SheetSerializer {
       }
       w.writeEndElement();
     }
-    _writeHyperlinks(w, sheet, package, sheetUri);
-    _writePageSetup(w, sheet);
+    _writePageSetup(w, sheet, printerSettingsId);
     final SmlHeaderFooter? hf = sheet.headerFooter;
-    if (hf != null && !hf.isEmpty) {
+    if (hf != null &&
+        (!hf.isEmpty || !hf.scaleWithDocument || !hf.alignWithMargins)) {
       w.writeStartElement('headerFooter');
       if (!hf.scaleWithDocument) w.writeAttribute('scaleWithDoc', '0');
+      if (!hf.alignWithMargins) w.writeAttribute('alignWithMargins', '0');
       final String oddHeader = <String>[
         if (hf.headerLeft.isNotEmpty) '&L${hf.headerLeft}',
         if (hf.headerCenter.isNotEmpty) '&C${hf.headerCenter}',
@@ -2351,24 +2651,43 @@ class SheetSerializer {
       }
     }
     w.writeEndElement();
-    return _preserveSheetParts(sourceXml, w.toXml(), {
-      'sheetViews',
-      'cols',
-      'sheetData',
-      'sheetProtection',
-      'autoFilter',
-      if (!preserveConditional) 'conditionalFormatting',
-      if (!preserveValidations) 'dataValidations',
-      'mergeCells',
-      if (sheet.pageSetup != null) 'printOptions',
-      if (sheet.pageSetup != null) 'pageMargins',
-      if (sheet.pageSetup != null) 'pageSetup',
-      'headerFooter',
-      'drawing',
-    }, _worksheetOrder);
+    final hasHyperlinks =
+        sourceXml != null ||
+        sheet.allCells.any((cell) => cell.hyperlink?.isNotEmpty == true);
+    return _preserveSheetParts(
+      sourceXml,
+      w.toXml(),
+      {
+        'sheetViews',
+        'cols',
+        'sheetData',
+        'sheetProtection',
+        if (!preserveFilter) 'autoFilter',
+        if (!preserveConditional) 'conditionalFormatting',
+        if (!preserveValidations) 'dataValidations',
+        'mergeCells',
+        if (sheet.pageSetup != null) 'printOptions',
+        if (sheet.pageSetup != null) 'pageMargins',
+        if (sheet.pageSetup != null) 'pageSetup',
+        'headerFooter',
+        'drawing',
+      },
+      _worksheetOrder,
+      update: hasHyperlinks
+          ? (root) => _updateWorksheetHyperlinks(
+              root,
+              sheet,
+              package.relationshipsFor(sheetUri),
+            )
+          : null,
+    );
   }
 
-  static void _writePageSetup(XmlWriter w, SmlWorksheet sheet) {
+  static void _writePageSetup(
+    XmlWriter w,
+    SmlWorksheet sheet,
+    String? printerSettingsId,
+  ) {
     final setup = sheet.pageSetup;
     if (setup == null) return;
     if (setup.printGridlines ||
@@ -2396,6 +2715,34 @@ class SheetSerializer {
         'footer': '${setup.footerMarginIn}',
       },
     );
+    final optionalSettings = <String, String>{
+      for (final name in _printerPreferences)
+        name: ?setup.importedPrinterPreferences[name],
+      if (setup.printAcrossThenDown) 'pageOrder': 'overThenDown',
+      if (setup.useFirstPageNumber && setup.firstPageNumber != null)
+        'useFirstPageNumber': '1',
+      if (setup.useFirstPageNumber && setup.firstPageNumber != null)
+        'firstPageNumber': '${setup.firstPageNumber}',
+      if (setup.blackAndWhite) 'blackAndWhite': '1',
+      if (setup.draft) 'draft': '1',
+      if (setup.importedHorizontalDpi case final dpi?) 'horizontalDpi': '$dpi',
+      if (setup.importedVerticalDpi case final dpi?) 'verticalDpi': '$dpi',
+      'r:id': ?printerSettingsId,
+    };
+    if (setup.importedWithoutPageSetup &&
+        setup.paperSize == 9 &&
+        setup.orientation == SmlPageOrientation.portrait &&
+        setup.scale == 100 &&
+        setup.fitToWidth == 1 &&
+        setup.fitToHeight == 1 &&
+        optionalSettings.isEmpty) {
+      return;
+    }
+    final importedScale = setup.importedPrintScalingAttributes;
+    bool writeScaling(String name, int value, int defaultValue) =>
+        importedScale == null ||
+        importedScale.contains(name) ||
+        value != defaultValue;
     w.writeEmptyElement(
       'pageSetup',
       attributes: <String, String>{
@@ -2403,68 +2750,48 @@ class SheetSerializer {
         'orientation': setup.orientation == SmlPageOrientation.landscape
             ? 'landscape'
             : 'portrait',
-        'scale': '${setup.scale}',
-        if (setup.printAcrossThenDown) 'pageOrder': 'overThenDown',
-        'fitToWidth': '${setup.fitToWidth}',
-        'fitToHeight': '${setup.fitToHeight}',
-        if (setup.useFirstPageNumber && setup.firstPageNumber != null)
-          'useFirstPageNumber': '1',
-        if (setup.useFirstPageNumber && setup.firstPageNumber != null)
-          'firstPageNumber': '${setup.firstPageNumber}',
-        if (setup.blackAndWhite) 'blackAndWhite': '1',
-        if (setup.draft) 'draft': '1',
+        if (writeScaling('scale', setup.scale, 100)) 'scale': '${setup.scale}',
+        if (writeScaling('fitToWidth', setup.fitToWidth, 1))
+          'fitToWidth': '${setup.fitToWidth}',
+        if (writeScaling('fitToHeight', setup.fitToHeight, 1))
+          'fitToHeight': '${setup.fitToHeight}',
+        ...optionalSettings,
       },
     );
   }
 
-  static void _writeHyperlinks(
-    XmlWriter w,
+  static Map<(int, int), ({int index, String? range})> _sharedFormulasForSave(
     SmlWorksheet sheet,
-    OpcPackage package,
-    String sheetUri,
   ) {
-    final linked = <SmlCell>[
-      for (final row in sheet.rows.values)
-        for (final cell in row.cells.values)
-          if (cell.hyperlink case final link? when link.isNotEmpty) cell,
-    ];
-    if (linked.isEmpty) return;
-    final rels = package.relationshipsFor(sheetUri);
-    w.writeStartElement('hyperlinks');
-    for (final cell in linked) {
-      final link = cell.hyperlink!;
-      w.writeStartElement('hyperlink');
-      w.writeAttribute('ref', cell.ref.a1);
-      final external =
-          link.contains('://') ||
-          link.startsWith('mailto:') ||
-          link.startsWith('ftp:');
-      if (external) {
-        final existing = rels.items
-            .where(
-              (rel) =>
-                  rel.type == RelationshipTypes.hyperlink &&
-                  rel.targetMode == RelationshipTargetMode.external &&
-                  rel.target == link,
-            )
-            .firstOrNull;
-        final rel =
-            existing ??
-            rels.add(
-              type: RelationshipTypes.hyperlink,
-              target: link,
-              targetMode: RelationshipTargetMode.external,
-            );
-        w.writeAttribute('r:id', rel.id);
-      } else {
-        w.writeAttribute(
-          'location',
-          link.startsWith('#') ? link.substring(1) : link,
+    final result = <(int, int), ({int index, String? range})>{};
+    // Keep the source master only while its formula still agrees with the
+    // original. An edited follower can override the shared range on its own.
+    for (final group in sheet.importedSharedFormulas.entries) {
+      final info = group.value;
+      final range = info.range;
+      final anchor = range.start;
+      final anchorKey = (anchor.col, anchor.row);
+      final master = info.members[anchorKey];
+      if (master == null || sheet.cellOrNull(anchor)?.formula != master) {
+        continue;
+      }
+      var hasFollower = false;
+      for (final member in info.members.entries) {
+        final (col, row) = member.key;
+        if (member.key == anchorKey) continue;
+        if (sheet.rows[row]?.cells[col]?.formula == member.value) {
+          result[member.key] = (index: group.key, range: null);
+          hasFollower = true;
+        }
+      }
+      if (hasFollower) {
+        result[anchorKey] = (
+          index: group.key,
+          range: '${range.start.a1}:${range.end.a1}',
         );
       }
-      w.writeEndElement();
     }
-    w.writeEndElement();
+    return result;
   }
 
   static void _writeSheetFormat(
@@ -2503,15 +2830,40 @@ class SheetSerializer {
         sheet.freezeRows <= 0 &&
         sheet.freezeCols <= 0 &&
         sheet.viewZoomPercent == null &&
+        sheet.viewNormalZoomPercent == null &&
+        sheet.viewPageLayoutZoomPercent == null &&
+        sheet.viewPageBreakPreviewZoomPercent == null &&
         sheet.viewTopLeft == null &&
-        sheet.viewSelection == null) {
+        sheet.viewSelection == null &&
+        sheet.importedViewSelection == null &&
+        sheet.viewTabSelected == null &&
+        sheet.viewShowGridlines == null &&
+        sheet.viewDefaultGridColor == null) {
       return;
     }
     w.writeStartElement('sheetViews');
     w.writeStartElement('sheetView');
     w.writeAttribute('workbookViewId', '0');
+    if (sheet.viewTabSelected case final selected?) {
+      w.writeAttribute('tabSelected', selected ? '1' : '0');
+    }
+    if (sheet.viewShowGridlines case final show?) {
+      w.writeAttribute('showGridLines', show ? '1' : '0');
+    }
+    if (sheet.viewDefaultGridColor case final useDefault?) {
+      w.writeAttribute('defaultGridColor', useDefault ? '1' : '0');
+    }
     if (sheet.viewZoomPercent case final zoom?) {
       w.writeAttribute('zoomScale', '$zoom');
+    }
+    if (sheet.viewNormalZoomPercent case final zoom?) {
+      w.writeAttribute('zoomScaleNormal', '$zoom');
+    }
+    if (sheet.viewPageLayoutZoomPercent case final zoom?) {
+      w.writeAttribute('zoomScalePageLayoutView', '$zoom');
+    }
+    if (sheet.viewPageBreakPreviewZoomPercent case final zoom?) {
+      w.writeAttribute('zoomScaleSheetLayoutView', '$zoom');
     }
     if (sheet.viewTopLeft case final topLeft?) {
       w.writeAttribute('topLeftCell', topLeft.a1);
@@ -2519,29 +2871,81 @@ class SheetSerializer {
     if (sheet.rightToLeft) {
       w.writeAttribute('rightToLeft', '1');
     }
-    if (sheet.freezeRows > 0 || sheet.freezeCols > 0) {
-      w.writeStartElement('pane');
-      w.writeAttribute('xSplit', '${sheet.freezeCols}');
-      w.writeAttribute('ySplit', '${sheet.freezeRows}');
-      w.writeAttribute(
-        'topLeftCell',
-        SmlCellRef(sheet.freezeCols, sheet.freezeRows).a1,
-      );
-      w.writeAttribute('activePane', 'bottomRight');
-      w.writeAttribute('state', 'frozen');
-      w.writeEndElement();
-    }
-    if (sheet.viewSelection case final selection?) {
+    final frozenRows = sheet.freezeRows > 0;
+    final frozenCols = sheet.freezeCols > 0;
+    final selection = sheet.viewSelection;
+    final active = selection?.a1;
+    final imported = sheet.importedViewSelection;
+    final sameSelection = imported?.activeCell == active;
+    String? activePane;
+    if (frozenRows || frozenCols) {
+      final panes = {
+        'topLeft',
+        if (frozenCols) 'topRight',
+        if (frozenRows) 'bottomLeft',
+        if (frozenRows && frozenCols) 'bottomRight',
+      };
+      final originalPane = sheet.importedViewActivePane;
+      final inLowerPane =
+          frozenRows &&
+          (selection?.row ?? sheet.freezeRows) >= sheet.freezeRows;
+      final inRightPane =
+          frozenCols &&
+          (selection?.col ?? sheet.freezeCols) >= sheet.freezeCols;
+      activePane = selection == null && panes.contains(originalPane)
+          ? originalPane!
+          : switch ((inLowerPane, inRightPane)) {
+              (true, true) => 'bottomRight',
+              (true, false) => 'bottomLeft',
+              (false, true) => 'topRight',
+              (false, false) => 'topLeft',
+            };
       w.writeEmptyElement(
-        'selection',
-        attributes: <String, String>{
-          'activeCell': selection.a1,
-          'sqref': selection.a1,
+        'pane',
+        attributes: {
+          if (frozenCols) 'xSplit': '${sheet.freezeCols}',
+          if (frozenRows) 'ySplit': '${sheet.freezeRows}',
+          'topLeftCell':
+              (sheet.frozenPaneTopLeft ??
+                      SmlCellRef(sheet.freezeCols, sheet.freezeRows))
+                  .a1,
+          'activePane': activePane,
+          'state': 'frozen',
         },
       );
+      for (final pane in panes) {
+        if (pane == activePane) continue;
+        final previous = sheet.importedPaneSelections[pane];
+        if (previous != null) _writeViewSelection(w, previous, pane: pane);
+      }
+    }
+    if (imported != null && sameSelection) {
+      _writeViewSelection(w, imported, pane: activePane);
+    } else if (active != null) {
+      _writeViewSelection(w, (
+        activeCell: active,
+        activeRangeIndex: null,
+        rangeReferences: active,
+      ), pane: activePane);
     }
     w.writeEndElement();
     w.writeEndElement();
+  }
+
+  static void _writeViewSelection(
+    XmlWriter w,
+    SmlViewSelection selection, {
+    required String? pane,
+  }) {
+    w.writeEmptyElement(
+      'selection',
+      attributes: {
+        'pane': ?pane,
+        'activeCell': ?selection.activeCell,
+        'activeCellId': ?selection.activeRangeIndex,
+        'sqref': ?selection.rangeReferences,
+      },
+    );
   }
 
   static void _writeCols(XmlWriter w, SmlWorksheet sheet) {

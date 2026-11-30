@@ -319,6 +319,7 @@ class OfficeSurfaceConfig {
     this.mode = OfficeInteractionMode.editing,
     this.theme = OfficeTheme.light,
     this.showRulers = true,
+    this.showFormattingMarks = false,
     this.lengthUnit = OfficeLengthUnit.inches,
     this.showFormulaBar = true,
     this.showGridHeaders = true,
@@ -345,6 +346,9 @@ class OfficeSurfaceConfig {
 
   /// showRulers API.
   final bool showRulers;
+
+  /// Paint nonprinting Word marks on the editing surface.
+  final bool showFormattingMarks;
 
   final OfficeLengthUnit lengthUnit;
 
@@ -459,6 +463,7 @@ class OfficeSurfaceConfig {
     OfficeInteractionMode? mode,
     OfficeTheme? theme,
     bool? showRulers,
+    bool? showFormattingMarks,
     OfficeLengthUnit? lengthUnit,
     bool? showFormulaBar,
     bool? showGridHeaders,
@@ -480,6 +485,7 @@ class OfficeSurfaceConfig {
       mode: mode ?? this.mode,
       theme: theme ?? this.theme,
       showRulers: showRulers ?? this.showRulers,
+      showFormattingMarks: showFormattingMarks ?? this.showFormattingMarks,
       lengthUnit: lengthUnit ?? this.lengthUnit,
       showFormulaBar: showFormulaBar ?? this.showFormulaBar,
       showGridHeaders: showGridHeaders ?? this.showGridHeaders,

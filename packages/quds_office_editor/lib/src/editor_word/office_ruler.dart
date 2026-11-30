@@ -55,6 +55,38 @@ class WordRulerEdit {
   final WmlPageMargins? margins;
 }
 
+/// Holds the two ruler tick display lists for a Word surface.
+class WordRulerTickCache {
+  final _ticks = <bool, (Object, Picture)>{};
+
+  void _paint(
+    Canvas canvas, {
+    required bool horizontal,
+    required Object key,
+    required Offset offset,
+    required void Function(Canvas) record,
+  }) {
+    var cached = _ticks[horizontal];
+    if (cached == null || cached.$1 != key) {
+      cached?.$2.dispose();
+      final recorder = PictureRecorder();
+      record(Canvas(recorder));
+      cached = _ticks[horizontal] = (key, recorder.endRecording());
+    }
+    canvas.save();
+    canvas.translate(offset.dx, offset.dy);
+    canvas.drawPicture(cached.$2);
+    canvas.restore();
+  }
+
+  void clear() {
+    for (final (_, picture) in _ticks.values) {
+      picture.dispose();
+    }
+    _ticks.clear();
+  }
+}
+
 /// Page-aligned Word ruler: ticks, margins, indent triangles, and tabs.
 abstract final class WordRuler {
   /// Thickness of the painted bars (matches [OfficeChrome.rulerSize]).
@@ -763,6 +795,7 @@ abstract final class WordRuler {
     String? readout,
     double? contentLeft,
     double? contentRight,
+    WordRulerTickCache? tickCache,
   }) {
     // Rulers belong to the surrounding chrome, independently of the paper
     // colour. Keep the established light palette and honour dark/high-contrast
@@ -830,9 +863,9 @@ abstract final class WordRuler {
           ? contentR
           : null,
     );
-    _paintHTicks(
-      canvas,
-      pageLeft: pageLeft,
+    void paintHorizontalTicks(Canvas target, double left) => _paintHTicks(
+      target,
+      pageLeft: left,
       scale: scale,
       pageWidth: pageWidth,
       originPageX: originX,
@@ -841,6 +874,25 @@ abstract final class WordRuler {
       rtl: rtl,
       color: tickColor,
     );
+    if (tickCache == null) {
+      paintHorizontalTicks(canvas, pageLeft);
+    } else {
+      tickCache._paint(
+        canvas,
+        horizontal: true,
+        key: (
+          scale,
+          pageWidth,
+          originX,
+          unit,
+          theme.fontFamily,
+          rtl,
+          tickColor,
+        ),
+        offset: Offset(pageLeft, 0),
+        record: (target) => paintHorizontalTicks(target, 0),
+      );
+    }
     canvas.restore();
 
     canvas.save();
@@ -861,9 +913,9 @@ abstract final class WordRuler {
           ? contentB
           : null,
     );
-    _paintVTicks(
-      canvas,
-      pageTop: pageTop,
+    void paintVerticalTicks(Canvas target, double top) => _paintVTicks(
+      target,
+      pageTop: top,
       scale: scale,
       pageHeight: pageHeight,
       originPageY: originY,
@@ -871,6 +923,17 @@ abstract final class WordRuler {
       fontFamily: theme.fontFamily,
       color: tickColor,
     );
+    if (tickCache == null) {
+      paintVerticalTicks(canvas, pageTop);
+    } else {
+      tickCache._paint(
+        canvas,
+        horizontal: false,
+        key: (scale, pageHeight, originY, unit, theme.fontFamily, tickColor),
+        offset: Offset(0, pageTop),
+        record: (target) => paintVerticalTicks(target, 0),
+      );
+    }
     canvas.restore();
 
     canvas.drawRect(

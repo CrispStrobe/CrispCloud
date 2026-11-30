@@ -432,6 +432,7 @@ LaidOutLine _noteLine(
   hyperlink: line.hyperlink,
   sourceText: source,
   sourceParagraph: sourceParagraph ?? line.sourceParagraph,
+  emptyCaretOffset: line.emptyCaretOffset,
   proofingOffsets: proofingOffsets ?? line.proofingOffsets,
   boxX: line.boxX + dx,
   boxWidth: line.boxWidth,

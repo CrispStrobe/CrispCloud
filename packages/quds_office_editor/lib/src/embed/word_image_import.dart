@@ -33,20 +33,10 @@ abstract final class WordImageImport {
         if (file == null ||
             file.scheme != 'file' ||
             file.host.isNotEmpty ||
-            file.pathSegments.isEmpty ||
-            !RegExp(
-              r'\.(png|jpe?g|webp|gif)$',
-              caseSensitive: false,
-            ).hasMatch(file.pathSegments.last)) {
+            file.pathSegments.isEmpty) {
           return null;
         }
-        final source = File.fromUri(file);
-        if (await FileSystemEntity.type(source.path, followLinks: false) !=
-                FileSystemEntityType.file ||
-            await source.length() > maxInputBytes) {
-          return null;
-        }
-        return await _boundedBytes(source.openRead());
+        return await _readLocalFile(File.fromUri(file));
       }
       for (final format in formats) {
         if (!reader.canProvide(format)) continue;
@@ -73,6 +63,29 @@ abstract final class WordImageImport {
       return null;
     }
     return null;
+  }
+
+  static final _imageExtension = RegExp(
+    r'\.(png|jpe?g|webp|gif)$',
+    caseSensitive: false,
+  );
+
+  static Future<Uint8List?> readLocalPath(String path) async {
+    try {
+      return await _readLocalFile(File(path));
+    } on Object {
+      return null;
+    }
+  }
+
+  static Future<Uint8List?> _readLocalFile(File source) async {
+    if (!_imageExtension.hasMatch(source.path) ||
+        await FileSystemEntity.type(source.path, followLinks: false) !=
+            FileSystemEntityType.file ||
+        await source.length() > maxInputBytes) {
+      return null;
+    }
+    return _boundedBytes(source.openRead());
   }
 
   static Future<T?> _request<T>(

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:image/image.dart' as image;
 import 'package:quds_office_engine/quds_office_engine.dart';
 import 'package:test/test.dart';
 
@@ -60,6 +61,45 @@ void main() {
             .target,
         'embeddings/oleObject1.bin',
       );
+    });
+
+    test('DOCX stores encoded pictures and still deflates document XML', () {
+      final png = PngBytes.studioCard(width: 64, height: 32);
+      final jpeg = image.encodeJpg(image.Image(width: 64, height: 32));
+      final document = WmlDocument(
+        sections: [
+          WmlSection(
+            blocks: [
+              WmlParagraph(inlines: [WmlRun(text: 'Picture document')]),
+              for (final bytes in [png, jpeg])
+                WmlVisual(
+                  visual: OfficeVisual(
+                    kind: OfficeVisualKind.picture,
+                    width: 64,
+                    height: 32,
+                    imageBytes: bytes,
+                  ),
+                ),
+            ],
+          ),
+        ],
+      );
+      final bytes = WordSerializer().writeBytes(document);
+      final zip = ZipReader.open(MemoryByteSource(bytes));
+      expect(zip['word/document.xml']!.compressionMethod, zipMethodDeflate);
+      final media = zip.entries
+          .where((entry) => entry.fileName.startsWith('word/media/'))
+          .toList();
+      expect(media, hasLength(2));
+      for (final entry in media) {
+        expect(entry.compressionMethod, zipMethodStore);
+        expect(entry.compressedSize, entry.uncompressedSize);
+      }
+      final reopened = WordDeserializer().read(OpcPackage.openBytes(bytes));
+      expect(reopened.visuals.map((block) => block.visual.imageBytes), [
+        png,
+        jpeg,
+      ]);
     });
 
     test('text and binary writes own their part buffers', () {

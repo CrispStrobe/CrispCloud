@@ -612,24 +612,26 @@ Object? evaluateFormulaForCache(String source, FormulaContext ctx) =>
 
 /// Class FormulaEvaluator.
 class FormulaEvaluator {
+  /// Recognizes a native spreadsheet error code in a typed error cache.
+  static bool isNativeErrorCode(Object? value) => const {
+    '#NULL!',
+    '#DIV/0!',
+    '#VALUE!',
+    '#REF!',
+    '#NAME?',
+    '#NUM!',
+    '#N/A',
+    '#SPILL!',
+    '#CALC!',
+    '#GETTING_DATA',
+  }.contains(value);
+
   /// Recognizes an ambiguous spelling in an untyped, manually supplied cache.
   /// This never determines whether an evaluated result is text or an error.
   static bool hasErrorSpelling(Object? value) =>
-      value is String &&
-      (<String>{
-            '#NULL!',
-            '#DIV/0!',
-            '#VALUE!',
-            '#REF!',
-            '#NAME?',
-            '#NUM!',
-            '#N/A',
-            '#CIRC!',
-            '#SPILL!',
-            '#CALC!',
-            '#GETTING_DATA',
-          }.contains(value) ||
-          value.startsWith('#ERROR!'));
+      isNativeErrorCode(value) ||
+      value == '#CIRC!' ||
+      (value is String && value.startsWith('#ERROR!'));
 
   /// evaluate API.
   static Object? evaluate(String source, FormulaContext ctx) =>

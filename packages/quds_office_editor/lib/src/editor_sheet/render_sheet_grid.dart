@@ -9,6 +9,7 @@ import 'package:quds_office_engine/quds_office_engine.dart';
 
 import '../core/virtual_viewport.dart';
 import '../embed/office_context_menu.dart';
+import '../embed/office_host_fonts.dart';
 import '../embed/office_theme.dart';
 import '../editor_word/caret_engine.dart';
 import '../editor_word/paint_run_text.dart';
@@ -47,6 +48,7 @@ class SheetGrid extends LeafRenderObjectWidget {
     this.editBase = 0,
     this.cellLabel,
     this.onChanged,
+    this.onViewportChanged,
     this.onActivate,
     this.onSelectDrawing,
     this.onActivateDrawing,
@@ -134,6 +136,9 @@ class SheetGrid extends LeafRenderObjectWidget {
 
   /// onChanged API.
   final VoidCallback? onChanged;
+
+  /// Reports whether a pointer-driven viewport change also changed zoom.
+  final ValueChanged<bool>? onViewportChanged;
 
   /// onActivate API.
   final VoidCallback? onActivate;
@@ -236,6 +241,7 @@ class SheetGrid extends LeafRenderObjectWidget {
       editBase: editBase,
       cellLabel: cellLabel,
       onChanged: onChanged,
+      onViewportChanged: onViewportChanged,
       onActivate: onActivate,
       onSelectDrawing: onSelectDrawing,
       onActivateDrawing: onActivateDrawing,
@@ -286,6 +292,7 @@ class SheetGrid extends LeafRenderObjectWidget {
       ..editBase = editBase
       ..cellLabel = cellLabel
       ..onChanged = onChanged
+      ..onViewportChanged = onViewportChanged
       ..onActivate = onActivate
       ..onSelectDrawing = onSelectDrawing
       ..onActivateDrawing = onActivateDrawing
@@ -317,7 +324,9 @@ class SheetGrid extends LeafRenderObjectWidget {
 }
 
 /// Class RenderSheetGrid.
-class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
+class RenderSheetGrid extends RenderBox
+    with RelayoutWhenSystemFontsChangeMixin
+    implements MouseTrackerAnnotation {
   /// RenderSheetGrid API.
   RenderSheetGrid({
     required this.sheet,
@@ -341,6 +350,7 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
     this.editBase = 0,
     this.cellLabel,
     this.onChanged,
+    this.onViewportChanged,
     this.onActivate,
     this.onSelectDrawing,
     this.onActivateDrawing,
@@ -428,6 +438,7 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
 
   /// onChanged API.
   VoidCallback? onChanged;
+  ValueChanged<bool>? onViewportChanged;
 
   /// onActivate API.
   VoidCallback? onActivate;
@@ -527,8 +538,49 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
     decodedByteBudget: 32 * 1024 * 1024,
   );
 
+  final _cellTextPainters = <_CellTextLayout, TextPainter>{};
+  final _panePictures = <(bool, bool), _SheetPanePicture>{};
+  final _rowHeights = <int, double>{};
+  _SheetAxisOffsets? _columnOffsets;
+  _SheetAxisOffsets? _rowOffsets;
+  Map<String, int>? _findHitIndices;
+  Size? _scrollContentSize;
+  double? _scrollContentScale;
+
+  @override
+  bool get isRepaintBoundary => true;
+
+  @override
+  void markNeedsPaint() {
+    // Model and selection updates use this path. Panning preserves geometry
+    // and extent caches because it changes only their screen position.
+    _scrollContentSize = null;
+    _rowOffsets = null;
+    _columnOffsets = null;
+    _rowHeights.clear();
+    _findHitIndices = null;
+    _clearPanePictures();
+    super.markNeedsPaint();
+  }
+
+  void _clearPanePictures() {
+    for (final entry in _panePictures.values) {
+      entry.picture.dispose();
+    }
+    _panePictures.clear();
+  }
+
+  @override
+  void systemFontsDidChange() {
+    _clearCellTextPainters();
+    markNeedsPaint();
+    super.systemFontsDidChange();
+  }
+
   @override
   void dispose() {
+    _clearPanePictures();
+    _clearCellTextPainters();
     _images.dispose();
     super.dispose();
   }
@@ -613,7 +665,48 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
   }
 
   /// rowHeightAt API.
-  double _rowHAt(int row) => sheet.rowHeightAt(row) * viewport.scale;
+  double _rowHAt(int row) {
+    final cached = _rowHeights[row];
+    if (cached != null) return cached * viewport.scale;
+    if (_rowHeights.length >= 512) _rowHeights.remove(_rowHeights.keys.first);
+    final height = _rowHeights[row] = sheet.rowHeightAt(row);
+    return height * viewport.scale;
+  }
+
+  double _columnLeft(int col) {
+    final index = col.clamp(0, _excelCols);
+    if (sheet.columnWidths.isEmpty) return sheet.columnLeft(index);
+    return _columns.offset(index);
+  }
+
+  _SheetAxisOffsets get _columns => _columnOffsets ??= _SheetAxisOffsets(
+    sheet.columnWidths,
+    sheet.effectiveDefaultColumnWidthPx,
+    _excelCols,
+  );
+
+  double _rowTop(int row) {
+    final index = row.clamp(0, _excelRows);
+    if (sheet.rowHeights.isEmpty) return sheet.rowTop(index);
+    return _rows.offset(index);
+  }
+
+  _SheetAxisOffsets get _rows => _rowOffsets ??= _SheetAxisOffsets(
+    sheet.rowHeights,
+    sheet.effectiveDefaultRowHeightPx,
+    _excelRows,
+  );
+
+  int _columnAt(double x) => sheet.columnWidths.isEmpty
+      ? sheet.columnAt(x)
+      : _columns.indexAt(x, _excelCols);
+
+  int _rowAt(double y) =>
+      sheet.rowHeights.isEmpty ||
+          sheet.hiddenRows.isNotEmpty ||
+          sheet.autoFilter != null
+      ? sheet.rowAt(y)
+      : _rows.indexAt(y, _excelRows);
 
   int get _fr {
     final int n = frozenRows > 0 ? frozenRows : sheet.freezeRows;
@@ -626,10 +719,10 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
   }
 
   /// columnLeft API.
-  double get _frozenW => sheet.columnLeft(_fc) * viewport.scale;
+  double get _frozenW => _columnLeft(_fc) * viewport.scale;
 
   /// rowTop API.
-  double get _frozenH => sheet.rowTop(_fr) * viewport.scale;
+  double get _frozenH => _rowTop(_fr) * viewport.scale;
 
   Rect get _unfrozenRect {
     if (_rtl) {
@@ -723,21 +816,16 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
   }
 
   int _findHitIndex(int col, int row) {
-    if (findHits.isEmpty) {
-      return -1;
-    }
-    final String a1 = SmlCellRef(col, row).a1;
-    for (int i = 0; i < findHits.length; i++) {
-      final OfficeFindHit hit = findHits[i];
-      if (hit.a1 != a1) {
-        continue;
-      }
-      if (hit.sheetName != null && hit.sheetName != sheet.name) {
-        continue;
-      }
-      return i;
-    }
-    return -1;
+    if (findHits.isEmpty) return -1;
+    final indices = _findHitIndices ??= <String, int>{
+      for (var i = findHits.length - 1; i >= 0; i--)
+        if (findHits[i].a1 case final a1?)
+          if (findHits[i].sheetName == null ||
+              findHits[i].sheetName == sheet.name)
+            a1: i,
+    };
+    if (indices.isEmpty) return -1;
+    return indices[SmlCellRef(col, row).a1] ?? -1;
   }
 
   void _paintNativeBorders(Canvas canvas, int r0, int r1, int c0, int c1) {
@@ -749,7 +837,14 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
       paint
         ..color = _rgbColor(edge.color) ?? const Color(0xFF000000)
         ..strokeWidth = edge.widthPoints * 4 / 3;
-      canvas.drawLine(from, to, paint);
+      if (edge.isDouble) {
+        final width = paint.strokeWidth;
+        final offset = from.dx == to.dx ? Offset(width, 0) : Offset(0, width);
+        canvas.drawLine(from - offset, to - offset, paint);
+        canvas.drawLine(from + offset, to + offset, paint);
+      } else {
+        canvas.drawLine(from, to, paint);
+      }
     }
 
     for (int row = r0; row < r1; row++) {
@@ -786,7 +881,7 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
     required int c0,
     required int c1,
     required List<(FormulaRefSpan, Color)> formulaRefs,
-    required SmlConditionalResolver conditionalFormats,
+    required SmlConditionalResolver? conditionalFormats,
   }) {
     if (r1 <= r0 || c1 <= c0) {
       return;
@@ -806,9 +901,11 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
         final SmlCell? styled = sheet.cellOrNull(
           SmlCellRef(merge?.c0 ?? c, merge?.r0 ?? r),
         );
-        final conditional = conditionalFormats.resolve(
-          SmlCellRef(merge?.c0 ?? c, merge?.r0 ?? r),
-        );
+        final conditional =
+            conditionalFormats?.resolve(
+              SmlCellRef(merge?.c0 ?? c, merge?.r0 ?? r),
+            ) ??
+            const SmlConditionalStyle();
         final Color? fill = _rgbColor(conditional.fillRgb ?? styled?.fillRgb);
         final Color? band = fill == null ? _tableBand(c, r) : null;
         if (fill != null) {
@@ -910,7 +1007,8 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
         final bool isEdit = editing && _isEditCell(c, r, merge);
         final ref = SmlCellRef(textCol, textRow);
         final SmlCell data = sheet.cellOrNull(ref) ?? SmlCell(ref: ref);
-        final conditional = conditionalFormats.resolve(ref);
+        final conditional =
+            conditionalFormats?.resolve(ref) ?? const SmlConditionalStyle();
         final String label = isEdit
             ? editText
             : (cellLabel?.call(data) ?? data.asString);
@@ -972,7 +1070,7 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
           }
           _paintCellText(
             canvas,
-            textCell,
+            _indentedTextRect(textCell, data),
             label,
             isEdit: isEdit,
             align:
@@ -1003,8 +1101,87 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
     }
   }
 
+  void _paintPane(
+    Canvas canvas, {
+    required Rect clip,
+    required bool frozenRows,
+    required bool frozenCols,
+    required int r0,
+    required int r1,
+    required int c0,
+    required int c1,
+    required List<(FormulaRefSpan, Color)> formulaRefs,
+    required SmlConditionalResolver? conditionalFormats,
+  }) {
+    if (clip.isEmpty || r1 <= r0 || c1 <= c0) return;
+    canvas.save();
+    canvas.clipRect(clip);
+    if (editing || sheet.merges.isNotEmpty || (r1 - r0) * (c1 - c0) > 4096) {
+      _paintCellRange(
+        canvas,
+        r0: r0,
+        r1: r1,
+        c0: c0,
+        c1: c1,
+        formulaRefs: formulaRefs,
+        conditionalFormats: conditionalFormats,
+      );
+    } else {
+      final key = (frozenRows, frozenCols);
+      final pan = Offset(
+        frozenCols ? 0 : (_rtl ? viewport.origin.dx : -viewport.origin.dx),
+        frozenRows ? 0 : -viewport.origin.dy,
+      );
+      var cached = _panePictures[key];
+      if (cached == null ||
+          cached.scale != viewport.scale ||
+          cached.size != size ||
+          r0 < cached.r0 ||
+          r1 > cached.r1 ||
+          c0 < cached.c0 ||
+          c1 > cached.c1) {
+        cached?.picture.dispose();
+        // Record beyond the viewport so a small pan across a row or column
+        // boundary can still translate the existing display list.
+        final firstRow = frozenRows ? r0 : math.max(_fr, r0 - 6);
+        final lastRow = frozenRows ? r1 : math.min(_excelRows, r1 + 6);
+        final firstCol = frozenCols ? c0 : math.max(_fc, c0 - 2);
+        final lastCol = frozenCols ? c1 : math.min(_excelCols, c1 + 2);
+        final recorder = ui.PictureRecorder();
+        _paintCellRange(
+          Canvas(recorder),
+          r0: firstRow,
+          r1: lastRow,
+          c0: firstCol,
+          c1: lastCol,
+          formulaRefs: const [],
+          conditionalFormats: conditionalFormats,
+        );
+        cached = _panePictures[key] = (
+          picture: recorder.endRecording(),
+          r0: firstRow,
+          r1: lastRow,
+          c0: firstCol,
+          c1: lastCol,
+          pan: pan,
+          scale: viewport.scale,
+          size: size,
+        );
+      }
+      final delta = pan - cached.pan;
+      canvas.translate(delta.dx, delta.dy);
+      canvas.drawPicture(cached.picture);
+    }
+    canvas.restore();
+  }
+
   Size get _sheetContentSize {
-    return SheetScrollExtent.contentSize(
+    final scale = viewport.scale;
+    if (_scrollContentScale == scale && _scrollContentSize != null) {
+      return _scrollContentSize!;
+    }
+    _scrollContentScale = scale;
+    return _scrollContentSize = SheetScrollExtent.contentSize(
       sheet: sheet,
       selection: selection,
       scale: viewport.scale,
@@ -1019,10 +1196,22 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
     viewport.clampTo(content: _sheetContentSize, view: size);
   }
 
+  void _updateViewport(Offset origin, double scale) {
+    _clampViewport();
+    final zoomChanged = viewport.scale != scale;
+    if (viewport.origin == origin && !zoomChanged) return;
+    super.markNeedsPaint();
+    if (onViewportChanged case final notify?) {
+      notify(zoomChanged);
+    } else {
+      onChanged?.call();
+    }
+  }
+
   int _lastVisibleCol(int firstCol) {
     final double limit = viewport.origin.dx + size.width + 8;
     var col = firstCol;
-    while (col < _excelCols && sheet.columnLeft(col) * viewport.scale < limit) {
+    while (col < _excelCols && _columnLeft(col) * viewport.scale < limit) {
       col++;
       if (col - firstCol > 80) {
         break;
@@ -1034,7 +1223,7 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
   int _lastVisibleRow(int firstRow) {
     final double limit = viewport.origin.dy + size.height + 8;
     var row = firstRow;
-    while (row < _excelRows && sheet.rowTop(row) * viewport.scale < limit) {
+    while (row < _excelRows && _rowTop(row) * viewport.scale < limit) {
       row++;
       if (row - firstRow > 120) {
         break;
@@ -1249,6 +1438,8 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
         if (signal is! PointerScrollEvent) {
           return;
         }
+        final origin = viewport.origin;
+        final scale = viewport.scale;
         if (HardwareKeyboard.instance.isControlPressed ||
             HardwareKeyboard.instance.isMetaPressed) {
           viewport.setScale(
@@ -1259,9 +1450,7 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
         } else {
           viewport.pan(Offset(signal.scrollDelta.dx, signal.scrollDelta.dy));
         }
-        _clampViewport();
-        markNeedsPaint();
-        onChanged?.call();
+        _updateViewport(origin, scale);
       });
       return;
     }
@@ -1270,6 +1459,8 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
       return;
     }
     if (event is PointerPanZoomUpdateEvent) {
+      final origin = viewport.origin;
+      final scale = viewport.scale;
       final bool zoomKeys =
           HardwareKeyboard.instance.isControlPressed ||
           HardwareKeyboard.instance.isMetaPressed;
@@ -1282,9 +1473,7 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
       } else {
         viewport.pan(-event.localPanDelta);
       }
-      _clampViewport();
-      markNeedsPaint();
-      onChanged?.call();
+      _updateViewport(origin, scale);
       return;
     }
     if (event is PointerPanZoomEndEvent) {
@@ -1335,7 +1524,9 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
       if (bar != null) {
         _scrollH = bar == 'h';
         _scrollV = bar == 'v';
+        final origin = viewport.origin;
         _jumpScroll(event.localPosition);
+        _updateViewport(origin, viewport.scale);
         return;
       }
       if (config.allowsMutation) {
@@ -1481,9 +1672,9 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
           return;
         }
         if (_scrollH || _scrollV) {
+          final origin = viewport.origin;
           _dragScroll(details.delta);
-          markNeedsPaint();
-          onChanged?.call();
+          _updateViewport(origin, viewport.scale);
           return;
         }
         if (_drawingHandle != null && selectedDrawingIndex != null) {
@@ -1562,15 +1753,15 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
   double _colLeft(int col) {
     if (_rtl) {
       final double base =
-          size.width - _headW - sheet.columnLeft(col + 1) * viewport.scale;
+          size.width - _headW - _columnLeft(col + 1) * viewport.scale;
       return col < _fc ? base : base + viewport.origin.dx;
     }
-    final double base = _headW + sheet.columnLeft(col) * viewport.scale;
+    final double base = _headW + _columnLeft(col) * viewport.scale;
     return col < _fc ? base : base - viewport.origin.dx;
   }
 
   double _rowTopY(int row) {
-    final double base = _barH + _headH + sheet.rowTop(row) * viewport.scale;
+    final double base = _barH + _headH + _rowTop(row) * viewport.scale;
     return row < _fr ? base : base - viewport.origin.dy;
   }
 
@@ -1656,12 +1847,8 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
     if (!config.showGridHeaders || !config.allowsMutation) {
       return const <_SheetInsertHit>[];
     }
-    final int firstCol = sheet
-        .columnAt(viewport.origin.dx / viewport.scale)
-        .clamp(0, _excelCols - 1);
-    final int firstRow = sheet
-        .rowAt(viewport.origin.dy / viewport.scale)
-        .clamp(0, _excelRows - 1);
+    final int firstCol = _columnAt(viewport.origin.dx / viewport.scale);
+    final int firstRow = _rowAt(viewport.origin.dy / viewport.scale);
     final int lastCol = _lastVisibleCol(firstCol);
     final int lastRow = _lastVisibleRow(firstRow);
     final List<_SheetInsertHit> hits = <_SheetInsertHit>[];
@@ -1818,10 +2005,36 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
   double _cellTextSize(SmlCell? cell) =>
       (cell?.fontSize ?? 11) * 4 / 3 * viewport.scale;
 
+  Rect _indentedTextRect(Rect rect, SmlCell? cell) {
+    final align = cell?.horizontalAlign;
+    if (align != SmlHAlign.left && align != SmlHAlign.right) return rect;
+    final styles = workbook?.styles;
+    final level = styles?.indentationAt(cell!.styleIndex) ?? 0;
+    if (level == 0) return rect;
+    final normal = styles?.normalFont;
+    final metrics = normal == null
+        ? null
+        : OfficeHostFonts.paintMetrics(
+            normal.family,
+            normal.sizePoints,
+            codePoint: 0x20,
+            weight: normal.bold ? 700 : 400,
+            italic: normal.italic,
+          );
+    final space = metrics?.characterWidth(0x20) ?? 3;
+    final inset = math.min(rect.width, 4 * level * space * viewport.scale);
+    return Rect.fromLTRB(
+      rect.left + (align == SmlHAlign.left ? inset : 0),
+      rect.top,
+      rect.right - (align == SmlHAlign.right ? inset : 0),
+      rect.bottom,
+    );
+  }
+
   int _hitEditIndex(Offset local, SmlCellRef ref) {
-    final rect = _displayRect(ref.col, ref.row);
     final origin = sheet.mergeAtRef(ref)?.origin ?? ref;
     final cell = sheet.cellOrNull(origin);
+    final rect = _indentedTextRect(_displayRect(ref.col, ref.row), cell);
     final alignment = cell?.horizontalAlign ?? SmlHAlign.general;
     final width = rect.width - 4;
     if (width <= 0) return 0;
@@ -2178,6 +2391,41 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
     return Offset(x, y);
   }
 
+  TextPainter _layoutCellText(
+    _CellTextLayout key, {
+    required bool editing,
+    required bool retain,
+  }) {
+    if (retain) {
+      final cached = _cellTextPainters.remove(key);
+      if (cached != null) return _cellTextPainters[key] = cached;
+    }
+    final painter = _textPainter(
+      key.label,
+      colored: editing,
+      horizontal: key.align,
+      color: key.ink,
+      bold: key.bold,
+      fontSize: key.fontSize,
+      fontFamily: key.fontFamily,
+      wrap: key.wrap,
+    )..layout(maxWidth: key.maxWidth);
+    if (retain) {
+      if (_cellTextPainters.length >= 1024) {
+        _cellTextPainters.remove(_cellTextPainters.keys.first)!.dispose();
+      }
+      _cellTextPainters[key] = painter;
+    }
+    return painter;
+  }
+
+  void _clearCellTextPainters() {
+    for (final painter in _cellTextPainters.values) {
+      painter.dispose();
+    }
+    _cellTextPainters.clear();
+  }
+
   void _paintCellText(
     Canvas canvas,
     Rect cell,
@@ -2210,16 +2458,25 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
       authored,
       background: background,
     );
-    final TextPainter painter = _textPainter(
-      label,
-      colored: isEdit,
-      horizontal: align,
-      color: ink,
+    final retain = !isEdit && label.length <= 512;
+    _CellTextLayout textLayout(Color ink) => (
+      label: label,
+      align: align,
+      ink: ink,
       bold: bold,
       fontSize: fontSize,
-      fontFamily: fontFamily,
+      fontFamily: fontFamily?.isNotEmpty == true
+          ? fontFamily
+          : _theme.fontFamily,
+      rtl: _rtl,
       wrap: wrap,
-    )..layout(maxWidth: maxW);
+      maxWidth: maxW,
+    );
+    final painter = _layoutCellText(
+      textLayout(ink),
+      editing: isEdit,
+      retain: retain,
+    );
     final textOffset = _cellTextOffset(
       cell,
       painter,
@@ -2257,21 +2514,16 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
       );
       painter.paint(canvas, textOffset);
       canvas.restore();
-      final barPainter = _textPainter(
-        label,
-        colored: isEdit,
-        horizontal: align,
-        color: barInk,
-        bold: bold,
-        fontSize: fontSize,
-        fontFamily: fontFamily,
-        wrap: wrap,
-      )..layout(maxWidth: maxW);
+      final barPainter = _layoutCellText(
+        textLayout(barInk),
+        editing: isEdit,
+        retain: retain,
+      );
       canvas.save();
       canvas.clipRect(dataBarRect);
       barPainter.paint(canvas, textOffset);
       canvas.restore();
-      barPainter.dispose();
+      if (!retain) barPainter.dispose();
     } else {
       painter.paint(canvas, textOffset);
     }
@@ -2290,7 +2542,7 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
             PaintRunText.looksRtl(label),
       );
     }
-    painter.dispose();
+    if (!retain) painter.dispose();
     canvas.restore();
   }
 
@@ -2479,7 +2731,6 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
       final double t = ((local.dx - _hTrack.left) / _hTrack.width).clamp(0, 1);
       viewport.origin = Offset(maxX * t, viewport.origin.dy);
     }
-    _clampViewport();
   }
 
   void _dragScroll(Offset delta) {
@@ -2498,7 +2749,6 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
         viewport.origin.dy,
       );
     }
-    _clampViewport();
   }
 
   void _paintScrollBars(Canvas canvas) {
@@ -2584,8 +2834,8 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
     if (x < 0 && y < 0) {
       return const SmlCellRef(0, 0);
     }
-    final int col = sheet.columnAt(x / viewport.scale).clamp(0, _excelCols - 1);
-    final int row = sheet.rowAt(y / viewport.scale).clamp(0, _excelRows - 1);
+    final int col = _columnAt(x / viewport.scale);
+    final int row = _rowAt(y / viewport.scale);
     final SmlCellRef hit = SmlCellRef(col, row);
     return sheet.mergeAtRef(hit)?.origin ?? hit;
   }
@@ -2607,10 +2857,9 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
   @override
   /// paint API.
   void paint(PaintingContext context, Offset offset) {
-    final conditionalFormats = SmlConditionalResolver(
-      sheet: sheet,
-      workbook: workbook,
-    );
+    final conditionalFormats = sheet.conditionalFormats.isEmpty
+        ? null
+        : SmlConditionalResolver(sheet: sheet, workbook: workbook);
     final Canvas canvas = context.canvas;
     canvas.save();
     canvas.translate(offset.dx, offset.dy);
@@ -2646,10 +2895,11 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
     final (int selC0, int selC1, int selR0, int selR1) = _selectionBounds();
     canvas.save();
     canvas.clipRect(Rect.fromLTWH(0, _barH, size.width, size.height - _barH));
-    canvas.save();
-    canvas.clipRect(_unfrozenRect);
-    _paintCellRange(
+    _paintPane(
       canvas,
+      clip: _unfrozenRect,
+      frozenRows: false,
+      frozenCols: false,
       r0: scrollRow0,
       r1: lastRow,
       c0: scrollCol0,
@@ -2657,12 +2907,12 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
       formulaRefs: formulaRefs,
       conditionalFormats: conditionalFormats,
     );
-    canvas.restore();
     if (_fr > 0) {
-      canvas.save();
-      canvas.clipRect(_frozenRowScrollRect);
-      _paintCellRange(
+      _paintPane(
         canvas,
+        clip: _frozenRowScrollRect,
+        frozenRows: true,
+        frozenCols: false,
         r0: 0,
         r1: _fr,
         c0: scrollCol0,
@@ -2670,13 +2920,13 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
         formulaRefs: formulaRefs,
         conditionalFormats: conditionalFormats,
       );
-      canvas.restore();
     }
     if (_fc > 0) {
-      canvas.save();
-      canvas.clipRect(_frozenColBand);
-      _paintCellRange(
+      _paintPane(
         canvas,
+        clip: _frozenColBand,
+        frozenRows: false,
+        frozenCols: true,
         r0: scrollRow0,
         r1: lastRow,
         c0: 0,
@@ -2684,13 +2934,13 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
         formulaRefs: formulaRefs,
         conditionalFormats: conditionalFormats,
       );
-      canvas.restore();
     }
     if (_fr > 0 && _fc > 0) {
-      canvas.save();
-      canvas.clipRect(_frozenCornerRect);
-      _paintCellRange(
+      _paintPane(
         canvas,
+        clip: _frozenCornerRect,
+        frozenRows: true,
+        frozenCols: true,
         r0: 0,
         r1: _fr,
         c0: 0,
@@ -2698,7 +2948,6 @@ class RenderSheetGrid extends RenderBox implements MouseTrackerAnnotation {
         formulaRefs: formulaRefs,
         conditionalFormats: conditionalFormats,
       );
-      canvas.restore();
     }
     _paintSheetDrawings(canvas);
     if (config.showGridHeaders) {
@@ -2801,4 +3050,72 @@ class _SheetInsertHit {
 
   /// button API.
   final Rect button;
+}
+
+typedef _CellTextLayout = ({
+  String label,
+  SmlHAlign align,
+  Color ink,
+  bool bold,
+  double fontSize,
+  String? fontFamily,
+  bool rtl,
+  bool wrap,
+  double maxWidth,
+});
+
+/// Prefix sums for the sparse authored size overrides used by the grid.
+typedef _SheetPanePicture = ({
+  ui.Picture picture,
+  int r0,
+  int r1,
+  int c0,
+  int c1,
+  Offset pan,
+  double scale,
+  Size size,
+});
+
+final class _SheetAxisOffsets {
+  _SheetAxisOffsets(Map<int, double> sizes, this.defaultSize, int limit)
+    : _indices =
+          sizes.keys.where((index) => index >= 0 && index < limit).toList()
+            ..sort() {
+    for (final index in _indices) {
+      _adjustments.add(_adjustments.last + sizes[index]! - defaultSize);
+    }
+  }
+
+  final double defaultSize;
+  final List<int> _indices;
+  final List<double> _adjustments = [0];
+
+  double offset(int index) {
+    var first = 0;
+    var end = _indices.length;
+    while (first < end) {
+      final middle = (first + end) >> 1;
+      if (_indices[middle] < index) {
+        first = middle + 1;
+      } else {
+        end = middle;
+      }
+    }
+    return index * defaultSize + _adjustments[first];
+  }
+
+  int indexAt(double target, int limit) {
+    if (target <= 0) return 0;
+    var start = 0;
+    var end = limit;
+    while (start + 1 < end) {
+      final middle = (start + end) >> 1;
+      if (offset(middle) <= target) {
+        start = middle;
+      } else {
+        end = middle;
+      }
+    }
+    return start;
+  }
 }

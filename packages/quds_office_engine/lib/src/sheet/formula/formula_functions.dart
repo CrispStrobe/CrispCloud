@@ -196,7 +196,7 @@ abstract final class FormulaFunctions {
     }
     switch (n) {
       case 'SUM':
-        return _sum(vals);
+        return _sum(args, vals, ctx);
       case 'AVERAGE':
         return _avg(vals);
       case 'MIN':
@@ -507,7 +507,8 @@ abstract final class FormulaFunctions {
             'address' => ref.a1,
             'col' || 'column' => (ref.col + 1).toDouble(),
             'row' => (ref.row + 1).toDouble(),
-            'contents' => args.length > 1 ? vals[1] : ctx.sheet.cell(ref).value,
+            'contents' =>
+              args.length > 1 ? vals[1] : ctx.sheet.cellOrNull(ref)?.value,
             // The engine consumes workbook bytes without a file location.
             // Preserve any imported path result when recalculating.
             'filename' || 'dateiname' => const FormulaErrorValue(
@@ -517,7 +518,7 @@ abstract final class FormulaFunctions {
             'type' => () {
               final Object? v = args.length > 1
                   ? vals[1]
-                  : ctx.sheet.cell(ref).value;
+                  : ctx.sheet.cellOrNull(ref)?.value;
               if (v == null || v == '') {
                 return 'b';
               }
@@ -783,8 +784,53 @@ abstract final class FormulaFunctions {
     'UNIQUE': 'UNIQUE',
   };
 
-  static double _sum(List<Object?> vals) =>
-      flattenNumbers(vals).fold(0, (double s, double x) => s + x);
+  static Object _sum(
+    List<FormulaNode> args,
+    List<Object?> values,
+    FormulaContext ctx,
+  ) {
+    var total = 0.0;
+    for (var i = 0; i < values.length; i++) {
+      final value = values[i];
+      if (value is List || _isSumReference(args[i], ctx)) {
+        for (final number in flattenValues(value).whereType<num>()) {
+          total += number;
+        }
+        continue;
+      }
+      final number = asFormulaNumber(value);
+      if (number != null) {
+        total += number;
+      } else if (value is String) {
+        return ctx.error('#VALUE!');
+      }
+    }
+    return total;
+  }
+
+  static bool _isSumReference(FormulaNode node, FormulaContext ctx) {
+    switch (node) {
+      case CellNode() ||
+          ExternalCellNode() ||
+          RangeNode() ||
+          WholeAxisRangeNode():
+        return true;
+      case NamedRangeNode(:final name, :final sheetName):
+        if (sheetName == null) {
+          if (ctx.lets.containsKey(name.toUpperCase())) return false;
+          if (SmlTable.resolveRef(ctx.sheet, name) != null) return true;
+        }
+        return node.resolve(ctx.workbook, ctx.sheet) is SmlNamedRange;
+      case CallNode(:final name, :final args):
+        return switch (stripFutureFunctionPrefix(name.toUpperCase())) {
+          'OFFSET' || 'INDIRECT' => true,
+          'INDEX' => args.isNotEmpty && _isSumReference(args.first, ctx),
+          _ => false,
+        };
+      default:
+        return false;
+    }
+  }
 
   static Object? _avg(List<Object?> vals) {
     final List<double> n = flattenNumbers(vals);
@@ -2047,7 +2093,7 @@ abstract final class FormulaFunctions {
       final SmlWorksheet? sheet = first.sheetName == null
           ? ctx.sheet
           : ctx.workbook.sheetByName(first.sheetName!);
-      final String? formula = sheet?.cell(first.ref).formula;
+      final String? formula = sheet?.cellOrNull(first.ref)?.formula;
       if (formula == null || formula.isEmpty) {
         return const FormulaErrorValue('#N/A');
       }

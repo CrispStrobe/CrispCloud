@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:intl/date_symbol_data_local.dart';
 import 'package:intl/intl.dart';
 
 import '../../xml/xml_node.dart';
@@ -9,8 +12,8 @@ enum SmlHAlign { general, left, center, right }
 /// Supported authored vertical cell alignment.
 enum SmlVAlign { top, center, bottom }
 
-/// A visible solid edge in a native spreadsheet cell style.
-typedef SmlBorderEdge = ({String color, double widthPoints});
+/// A visible edge in a native spreadsheet cell style.
+typedef SmlBorderEdge = ({String color, double widthPoints, bool isDouble});
 
 /// Physical edges of a cell. Each side can use an independent style.
 typedef SmlCellBorders = ({
@@ -69,6 +72,7 @@ class SmlStyleSheet {
   final List<SmlCellBorders> _borders = [];
   final List<int> _cellXfsBorderIds = [];
   final List<String?> _verticalAlignments = [];
+  final List<int> _indentations = [];
 
   /// SmlStyleSheet API.
   SmlStyleSheet({
@@ -359,16 +363,22 @@ class SmlStyleSheet {
     SmlBorderEdge? edge(XmlElement border, String side) {
       final node = border.firstChild(side, namespaceUri: namespace);
       if (node == null) return null;
-      final width = switch (_attribute(node, 'style')) {
+      final style = _attribute(node, 'style');
+      final width = switch (style) {
         'hair' => 0.35,
         'thin' => 0.75,
+        'double' => 1.0,
         'medium' => 1.5,
         'thick' => 2.25,
         _ => null,
       };
       if (width == null) return null;
       final rgb = color(node.firstChild('color', namespaceUri: namespace));
-      return (color: rgb.isEmpty ? '000000' : rgb, widthPoints: width);
+      return (
+        color: rgb.isEmpty ? '000000' : rgb,
+        widthPoints: width,
+        isDouble: style == 'double',
+      );
     }
 
     for (final border in entries('borders', 'border')) {
@@ -381,9 +391,12 @@ class SmlStyleSheet {
     }
     String? vertical(XmlElement? alignment) =>
         alignment == null ? null : _attribute(alignment, 'vertical');
-    final baseVertical = [
+    int? indent(XmlElement? alignment) => alignment == null
+        ? null
+        : int.tryParse(_attribute(alignment, 'indent') ?? '')?.clamp(0, 250);
+    final baseAlignments = [
       for (final style in entries('cellStyleXfs', 'xf'))
-        vertical(style.firstChild('alignment', namespaceUri: namespace)),
+        style.firstChild('alignment', namespaceUri: namespace),
     ];
     for (final format in entries('cellXfs', 'xf')) {
       sheet._cellXfsBorderIds.add(
@@ -396,14 +409,20 @@ class SmlStyleSheet {
       final baseId = int.tryParse(_attribute(format, 'xfId') ?? '');
       final apply = _attribute(format, 'applyAlignment');
       final inherited =
-          baseId != null && baseId >= 0 && baseId < baseVertical.length
-          ? baseVertical[baseId]
+          baseId != null && baseId >= 0 && baseId < baseAlignments.length
+          ? baseAlignments[baseId]
           : null;
-      final direct = vertical(alignment);
+      final usesDirect = alignment != null && apply != '0' && apply != 'false';
       sheet._verticalAlignments.add(
-        alignment != null && apply != '0' && apply != 'false'
-            ? direct
-            : inherited ?? direct,
+        usesDirect
+            ? vertical(alignment)
+            : vertical(inherited) ?? vertical(alignment),
+      );
+      sheet._indentations.add(
+        (usesDirect
+                ? indent(alignment)
+                : indent(inherited) ?? indent(alignment)) ??
+            0,
       );
       sheet.cellXfsAlign.add(
         parseHAlign(
@@ -462,28 +481,71 @@ class SmlStyleSheet {
     return colors;
   }
 
+  int _numberFormatIdAt(int styleIndex) =>
+      styleIndex >= 0 && styleIndex < cellXfsNumFmt.length
+      ? cellXfsNumFmt[styleIndex]
+      : 0;
+
+  /// The number format code associated with this cell style.
+  String numberFormatCodeAt(int styleIndex) =>
+      numFmts[_numberFormatIdAt(styleIndex)] ?? 'General';
+
+  /// Character whose width the selected numeric section reserves at its end.
+  String? numberFormatTrailingSpacer(num value, int styleIndex) {
+    final code = numberFormatCodeAt(styleIndex);
+    if (!code.contains('_')) return null;
+    final sections = _numberFormatSections(code);
+    final section = sections[_numberFormatSectionIndex(sections, value)];
+    final tail = section.length - 2;
+    if (tail < 0 || section[tail] != '_') return null;
+    var quoted = false;
+    for (var i = 0; i <= tail; i++) {
+      final ch = section[i];
+      if (ch == '"') {
+        quoted = !quoted;
+      } else if (!quoted && (ch == r'\' || ch == '*' || ch == '_')) {
+        if (i == tail && ch == '_') return section[i + 1];
+        i++;
+      }
+    }
+    return null;
+  }
+
   /// format API.
-  String format(Object? value, int styleIndex, {String? locale}) {
-    final int numFmtId = styleIndex >= 0 && styleIndex < cellXfsNumFmt.length
-        ? cellXfsNumFmt[styleIndex]
-        : 0;
+  String format(
+    Object? value,
+    int styleIndex, {
+    String? locale,
+    bool uses1904Dates = false,
+  }) {
+    final int numFmtId = _numberFormatIdAt(styleIndex);
     final String code = numFmts[numFmtId] ?? 'General';
-    if (locale == null) return applyNumberFormat(value, code);
-    final verified = Intl.verifiedLocale(
-      locale,
-      NumberFormat.localeExists,
-      onFailure: (_) => 'en_US',
-    );
+    if (locale == null) {
+      return applyNumberFormat(value, code, uses1904Dates: uses1904Dates);
+    }
+    final verified =
+        Intl.verifiedLocale(
+          locale,
+          NumberFormat.localeExists,
+          onFailure: (_) => 'en_US',
+        ) ??
+        'en_US';
+    if (numFmtId == 14 && code == _builtIn[14]) {
+      return value is num && value.isFinite
+          ? _formatRegionalShortDate(value.toDouble(), verified, uses1904Dates)
+          : value?.toString() ?? '';
+    }
     final symbols = NumberFormat.decimalPattern(verified).symbols;
     return applyNumberFormat(
       value,
       code,
       displayDecimalSeparator: symbols.DECIMAL_SEP,
       displayGroupSeparator: symbols.GROUP_SEP,
+      uses1904Dates: uses1904Dates,
     );
   }
 
-  /// Returns the solid borders associated with a native cell style.
+  /// Returns the visible borders associated with a native cell style.
   SmlCellBorders? bordersAt(int styleIndex) {
     var index = styleIndex;
     // A font/fill edit can derive several xfs from the same native style.
@@ -536,6 +598,17 @@ class SmlStyleSheet {
       index = base;
     }
     return index < 0 ? null : _verticalAlignments[index];
+  }
+
+  /// Authored cell indent in three-space levels.
+  int indentationAt(int styleIndex) {
+    var index = styleIndex;
+    while (index >= _indentations.length) {
+      final base = _xfBases[index];
+      if (base == null) return 0;
+      index = base;
+    }
+    return index < 0 ? 0 : _indentations[index];
   }
 
   /// fillAt API.
@@ -648,6 +721,14 @@ class SmlStyleSheet {
     if (value == null) return false;
     final enabled = value.getAttribute('val', namespaceUri: '');
     return enabled == null || enabled == '1' || enabled.toLowerCase() == 'true';
+  }
+
+  /// Underline from the retained native cell font.
+  String underlineAt(int styleIndex) {
+    final font = _nativeFontAt(styleIndex);
+    final underline = font?.firstChild('u', namespaceUri: font.namespaceUri);
+    if (underline == null) return 'none';
+    return underline.getAttribute('val', namespaceUri: '') ?? 'single';
   }
 
   XmlElement? _nativeFontAt(int styleIndex) {
@@ -1467,6 +1548,68 @@ class SmlStyleSheet {
   }
 }
 
+final _shortDateFormats = <String, DateFormat>{};
+
+DateFormat _regionalShortDate(String locale) =>
+    _shortDateFormats.putIfAbsent(locale, () {
+      if (_shortDateFormats.isEmpty) {
+        // Bundled Intl date data installs synchronously.
+        unawaited(initializeDateFormatting());
+      }
+      final regional = DateFormat(null, locale);
+      // CLDR's short style includes regional padding as well as field order.
+      return DateFormat(regional.dateSymbols.DATEFORMATS.last, regional.locale);
+    });
+
+String _formatRegionalShortDate(
+  double serial,
+  String locale,
+  bool uses1904Dates,
+) {
+  final format = _regionalShortDate(locale);
+  final calendar = _numberFormatCalendar(serial.floorToDouble(), uses1904Dates);
+  final day = calendar.day;
+  if (day == null) return format.format(calendar.date);
+
+  // Intl supplies regional field order, separators and padding. Its DateTime
+  // input cannot represent Excel's day zero or February 29, 1900.
+  final pattern = format.pattern!.replaceAllMapped(
+    RegExp(r"'(?:[^']|'')*'|d{1,2}"),
+    (field) {
+      final token = field[0]!;
+      if (token.startsWith("'")) return token;
+      final literal = NumberFormat(
+        '0' * token.length,
+        format.locale,
+      ).format(day);
+      return "'$literal'";
+    },
+  );
+  return DateFormat(pattern, format.locale).format(calendar.date);
+}
+
+({DateTime date, int? day, int? weekday}) _numberFormatCalendar(
+  double serial,
+  bool uses1904Dates,
+) {
+  if (uses1904Dates) {
+    // January 1, 1904 is serial 1462 in the 1900 system.
+    return (date: excelSerialToDate(serial + 1462), day: null, weekday: null);
+  }
+  final days = serial.floor();
+  final early = days >= 0 && days < 60;
+  final date = excelSerialToDate(early ? serial + 1 : serial);
+  return (
+    date: days == 0 ? date.add(const Duration(days: 1)) : date,
+    day: switch (days) {
+      0 => 0,
+      60 => 29,
+      _ => null,
+    },
+    weekday: early ? (date.weekday + 5) % 7 + 1 : null,
+  );
+}
+
 /// ECMA-376 §18.8.30 number formats (common subset).
 String applyNumberFormat(
   Object? value,
@@ -1475,12 +1618,18 @@ String applyNumberFormat(
   String groupSeparator = ',',
   String? displayDecimalSeparator,
   String? displayGroupSeparator,
+  bool uses1904Dates = false,
 }) {
   if (value == null) {
     return '';
   }
-  if (code == 'General' || code == '@') {
-    if (value is num && value == value.roundToDouble()) {
+  if (code == 'General') {
+    return value is num
+        ? _generalNumber(value, displayDecimalSeparator ?? decimalSeparator)
+        : value.toString();
+  }
+  if (code == '@') {
+    if (value is num && value.isFinite && value == value.roundToDouble()) {
       return value.round().toString();
     }
     return value.toString();
@@ -1495,22 +1644,24 @@ String applyNumberFormat(
   }
 
   final List<String> sections = _numberFormatSections(code);
-  // Sections: positive; negative; zero. A negative section prints its own
-  // sign (e.g. parentheses), so the value is formatted without one.
-  var section = sections.first;
-  var shown = n;
-  if (n < 0 && sections.length > 1 && sections[1].isNotEmpty) {
-    section = sections[1];
-    shown = -n;
-  } else if (n == 0 && sections.length > 2 && sections[2].isNotEmpty) {
-    section = sections[2];
-  }
+  final sectionIndex = _numberFormatSectionIndex(sections, n);
+  final section = sections[sectionIndex];
+  // A negative section owns its sign or enclosing parentheses.
+  final shown = sectionIndex == 1 ? -n : n;
   final bool negativeRed = section.contains('[Red]');
   final String clean = section.replaceAll('[Red]', '');
 
   String out;
   if (_isDateFormat(clean) && !RegExp(r'[0#?]').hasMatch(_literalFree(clean))) {
-    out = formatExcelDate(excelSerialToDate(shown), clean);
+    if (!shown.isFinite) return value.toString();
+    final calendar = _numberFormatCalendar(shown, uses1904Dates);
+    out = formatExcelDate(
+      calendar.date,
+      clean,
+      serial: shown,
+      calendarDay: calendar.day,
+      calendarWeekday: calendar.weekday,
+    );
   } else {
     out = _formatNumberSection(
       shown,
@@ -1525,6 +1676,29 @@ String applyNumberFormat(
     return 'RED:$out';
   }
   return out;
+}
+
+String _generalNumber(num value, String decimalSeparator) {
+  if (value is int || !value.isFinite) return value.toString();
+  if (value == 0) return '0';
+  // Limit the displayed precision to suppress binary calculation artifacts
+  // while keeping the numeric value used by formulas and XLSX caches intact.
+  final parts = value.toStringAsPrecision(15).split('e');
+  var mantissa = parts.first;
+  if (mantissa.contains('.')) {
+    mantissa = mantissa.replaceFirst(RegExp(r'0+$'), '');
+    if (mantissa.endsWith('.')) {
+      mantissa = mantissa.substring(0, mantissa.length - 1);
+    }
+  }
+  final localized = mantissa.replaceFirst('.', decimalSeparator);
+  return parts.length == 1 ? localized : '${localized}e${parts.last}';
+}
+
+int _numberFormatSectionIndex(List<String> sections, num value) {
+  if (value < 0 && sections.length > 1 && sections[1].isNotEmpty) return 1;
+  if (value == 0 && sections.length > 2 && sections[2].isNotEmpty) return 2;
+  return 0;
 }
 
 // A literal semicolon must not turn one authored format into extra sections.

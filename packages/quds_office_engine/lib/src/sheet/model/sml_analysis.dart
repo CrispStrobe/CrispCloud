@@ -94,6 +94,8 @@ class SmlDataValidation {
     this.errorTitle = '',
     this.error = '',
     this.errorStyle = 'stop',
+    this.showInputMessage,
+    this.showErrorMessage,
     this.listSourceRange,
     this.listSourceSheet,
   });
@@ -130,6 +132,12 @@ class SmlDataValidation {
 
   /// Excel error style: stop, warning or information.
   String errorStyle;
+
+  /// Native XLSX input-message visibility, when explicitly configured.
+  bool? showInputMessage;
+
+  /// Native XLSX error-alert visibility, when explicitly configured.
+  bool? showErrorMessage;
 
   /// Optional range-backed list source retained for native ODF links.
   SmlRange? listSourceRange;
@@ -404,7 +412,20 @@ class SmlConditionalRule {
 class SmlAutoFilter {
   /// SmlAutoFilter API.
   SmlAutoFilter({required this.range, Map<int, Set<String>>? hiddenValues})
-    : hiddenValues = hiddenValues ?? <int, Set<String>>{};
+    : hiddenValues = hiddenValues ?? <int, Set<String>>{},
+      _importedRange = null;
+
+  /// A filter with native settings stored in the source XLSX worksheet.
+  SmlAutoFilter.imported(SmlRange range)
+    : range = range,
+      hiddenValues = <int, Set<String>>{},
+      _importedRange = range;
+
+  final SmlRange? _importedRange;
+
+  /// Use the native filter until the range or criteria are edited.
+  bool get retainsNativeSettings =>
+      identical(range, _importedRange) && hiddenValues.isEmpty;
 
   /// range API.
   SmlRange range;
@@ -428,7 +449,8 @@ class SmlAutoFilter {
         continue;
       }
       final int col = range.minCol + entry.key;
-      final String text = sheet.cell(SmlCellRef(col, row)).asString;
+      final String text =
+          sheet.cellOrNull(SmlCellRef(col, row))?.asString ?? '';
       if (entry.value.contains(text)) {
         return true;
       }

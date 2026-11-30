@@ -914,12 +914,40 @@ class RenderWordCanvas extends RenderBox
   final _pageParagraphRanges = <LaidOutPage, ({int first, int last})?>{};
   final _tableGeometry = <LaidOutPage, List<_TableGeom>>{};
 
+  final _pageProofingPictures = <LaidOutPage, ui.Picture>{};
+  final _pageBackdrops = <(Size, Color, Color), ui.Picture>{};
+  final _rulerTicks = WordRulerTickCache();
+  final _formattingMarkPainters = <(String, Color, String?), TextPainter>{};
+  TextPainter? _scrollTipPainter;
+  String? _scrollTipLabel;
+
+  /// Caret visibility changes do not invalidate page content.
+  void repaintCaret() => super.markNeedsPaint();
+
+  @override
+  void markNeedsPaint() {
+    // A model or proofing update may mutate findings behind the lookup.
+    for (final picture in _pageProofingPictures.values) {
+      picture.dispose();
+    }
+    _pageProofingPictures.clear();
+    super.markNeedsPaint();
+  }
+
   @override
   bool get isRepaintBoundary => true;
 
   @override
   void dispose() {
+    _rulerTicks.clear();
     _images.dispose();
+    for (final picture in _pageProofingPictures.values) {
+      picture.dispose();
+    }
+    for (final picture in _pageBackdrops.values) {
+      picture.dispose();
+    }
+    _scrollTipPainter?.dispose();
     _clearTextPainters();
     _proofingPaths.clear();
     _selectionPaths.clear();
@@ -929,6 +957,10 @@ class RenderWordCanvas extends RenderBox
 
   @override
   void systemFontsDidChange() {
+    _rulerTicks.clear();
+    _scrollTipPainter?.dispose();
+    _scrollTipPainter = null;
+    markNeedsPaint();
     _selectionPaths.clear();
     _clearTextPainters();
     _clearTextPictures();
@@ -944,6 +976,10 @@ class RenderWordCanvas extends RenderBox
     }
     _newTextPainters.clear();
     _reusedTextPainters.clear();
+    for (final painter in _formattingMarkPainters.values) {
+      painter.dispose();
+    }
+    _formattingMarkPainters.clear();
   }
 
   void _clearTextPictures() {
@@ -1376,7 +1412,7 @@ class RenderWordCanvas extends RenderBox
     );
     _clampViewport();
     _scrollPageTip = _pageAtViewport();
-    markNeedsPaint();
+    super.markNeedsPaint();
     _notifyViewportChanged();
   }
 
@@ -1393,18 +1429,23 @@ class RenderWordCanvas extends RenderBox
     if (tip == null) {
       return;
     }
-    final String label = '${tip + 1} / ${laidOut.pages.length}';
-    final TextPainter painter = TextPainter(
-      text: TextSpan(
-        text: label,
-        style: const TextStyle(
-          color: Color(0xFFFFFFFF),
-          fontSize: 11,
-          fontWeight: FontWeight.w600,
+    final label = '${tip + 1} / ${laidOut.pages.length}';
+    if (_scrollTipPainter == null || label != _scrollTipLabel) {
+      _scrollTipPainter?.dispose();
+      _scrollTipLabel = label;
+      _scrollTipPainter = TextPainter(
+        text: TextSpan(
+          text: label,
+          style: const TextStyle(
+            color: Color(0xFFFFFFFF),
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+          ),
         ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
+        textDirection: TextDirection.ltr,
+      )..layout();
+    }
+    final painter = _scrollTipPainter!;
     final double tipW = painter.width + 16;
     final double tipH = painter.height + 10;
     final double tipX = (_vTrack.left - tipW - 8).clamp(
@@ -1421,7 +1462,6 @@ class RenderWordCanvas extends RenderBox
     );
     canvas.drawRRect(bubble, Paint()..color = const Color(0xE62B2B2B));
     painter.paint(canvas, Offset(tipX + 8, tipY + 5));
-    painter.dispose();
   }
 
   @override
@@ -1478,7 +1518,7 @@ class RenderWordCanvas extends RenderBox
         if (_scrollDrag) {
           _scrollDrag = false;
           _scrollPageTip = null;
-          markNeedsPaint();
+          super.markNeedsPaint();
           _notifyViewportChanged();
           return;
         }
@@ -1526,10 +1566,11 @@ class RenderWordCanvas extends RenderBox
     callback();
   }
 
-  void _finishPointerScroll() {
+  void _finishPointerScroll(Offset origin, double scale) {
     _clampViewport();
+    if (origin == viewport.origin && scale == viewport.scale) return;
     _scrollPageTip = _pageAtViewport();
-    markNeedsPaint();
+    super.markNeedsPaint();
     _notifyViewportChanged();
   }
 
@@ -1556,6 +1597,8 @@ class RenderWordCanvas extends RenderBox
   }
 
   void _applyWheelScroll(PointerScrollEvent event) {
+    final origin = viewport.origin;
+    final scale = viewport.scale;
     if (_zoomKeys) {
       _zoomViewport(
         event.scrollDelta.dy > 0 ? 0.9 : 1.1,
@@ -1569,10 +1612,12 @@ class RenderWordCanvas extends RenderBox
       }
       viewport.pan(delta);
     }
-    _finishPointerScroll();
+    _finishPointerScroll(origin, scale);
   }
 
   void _applyPanZoom(PointerPanZoomUpdateEvent event) {
+    final origin = viewport.origin;
+    final scale = viewport.scale;
     if (_zoomKeys || (event.scale - _panZoomScale).abs() > 0.02) {
       final double current = _panZoomScale == 0 ? 1 : _panZoomScale;
       _zoomViewport(event.scale / current, focal: event.localPosition);
@@ -1580,7 +1625,7 @@ class RenderWordCanvas extends RenderBox
     } else {
       viewport.pan(-event.localPanDelta);
     }
-    _finishPointerScroll();
+    _finishPointerScroll(origin, scale);
   }
 
   @override
@@ -1614,7 +1659,7 @@ class RenderWordCanvas extends RenderBox
     if (event is PointerPanZoomEndEvent) {
       _panZoomScale = 1;
       _scrollPageTip = null;
-      markNeedsPaint();
+      super.markNeedsPaint();
       return;
     }
     if (event is PointerHoverEvent || event is PointerMoveEvent) {
@@ -1627,7 +1672,7 @@ class RenderWordCanvas extends RenderBox
       } else if (!_scrollDrag) {
         _scrollPageTip = null;
       }
-      markNeedsPaint();
+      super.markNeedsPaint();
     }
     if (event is PointerDownEvent &&
         !compact &&
@@ -1636,7 +1681,7 @@ class RenderWordCanvas extends RenderBox
       _jumpScroll(event.localPosition);
       _ensureRecognizers();
       _pan!.addPointer(event);
-      markNeedsPaint();
+      super.markNeedsPaint();
       _notifyViewportChanged();
       return;
     }
@@ -2616,11 +2661,20 @@ class RenderWordCanvas extends RenderBox
     final (pageIndex, local) = _hitPage(globalToLocal(globalPosition));
     if (pageIndex < 0 || pageIndex >= laidOut.pages.length) return null;
     final page = laidOut.pages[pageIndex];
-    if (page.headerBand.contains(local.dx, local.dy) ||
+    if (local.dx < 0 ||
+        local.dx > page.width ||
+        local.dy < 0 ||
+        local.dy > page.height ||
+        page.headerBand.contains(local.dx, local.dy) ||
         page.footerBand.contains(local.dx, local.dy)) {
       return null;
     }
-    return _lineAt(page, local)?.sourceParagraph;
+    final paragraph = _lineAt(page, local)?.sourceParagraph;
+    if (paragraph != null) return paragraph;
+    // Blank paragraphs occupy vertical space but have no painted line.
+    return document.sections[page.sectionIndex].blocks
+        .whereType<WmlParagraph>()
+        .firstOrNull;
   }
 
   LaidOutLine? _lineAt(LaidOutPage page, Offset local) {
@@ -3748,6 +3802,9 @@ class RenderWordCanvas extends RenderBox
             pageWidth: laidOut.pages.first.width,
             marginRight: _marginRightOf(laidOut.pages.first),
           );
+          if (config.showFormattingMarks) {
+            _paintFormattingMarks(canvas, laidOut.pages.first, line);
+          }
           if (config.showsCaret &&
               hasFocus &&
               caret.visible &&
@@ -3807,19 +3864,7 @@ class RenderWordCanvas extends RenderBox
         continue;
       }
       _fitPage(page);
-      canvas.drawShadow(
-        Path()..addRect(pageRect.inflate(1)),
-        const Color(0x66000000),
-        8,
-        false,
-      );
-      canvas.drawRect(pageRect, Paint()..color = _theme.pageBackground);
-      canvas.drawRect(
-        pageRect,
-        Paint()
-          ..color = _theme.pageBorder
-          ..style = PaintingStyle.stroke,
-      );
+      _paintPageBackdrop(canvas, pageRect);
 
       canvas.save();
       canvas.translate(pageLeft, top);
@@ -3874,10 +3919,14 @@ class RenderWordCanvas extends RenderBox
         // layer itself is recorded once per page and reused for caret moves,
         // proofing updates and unrelated repaints.
         final searchOnPage = _searchMayPaintOn(page);
-        if (zoteroRanges.isNotEmpty ||
-            searchOnPage ||
-            proofingLookup != null ||
-            proofingFindings.isNotEmpty) {
+        final hasProofing =
+            proofingLookup != null || proofingFindings.isNotEmpty;
+        if (hasProofing &&
+            zoteroRanges.isEmpty &&
+            !searchOnPage &&
+            page.frames.isEmpty) {
+          _paintPageProofing(canvas, page);
+        } else if (zoteroRanges.isNotEmpty || searchOnPage || hasProofing) {
           final lines = page.lines;
           final overlays = visibleInk == null || page.frames.isEmpty
               ? null
@@ -3911,24 +3960,8 @@ class RenderWordCanvas extends RenderBox
             }
             _paintZoteroFieldRanges(canvas, page, line, ranges);
             _paintFindHits(canvas, line, lineHits);
-            if (hasProofing) {
-              _paintProofing(canvas, line, findings: findings);
-              if (line.overlayText?.isNotEmpty == true) {
-                final painter = _overlayPainter(line);
-                final x = _overlayOrigin(
-                  line,
-                  painter,
-                  pageWidth: page.width,
-                  marginRight: _marginRightOf(page),
-                );
-                _paintProofingOverlay(
-                  canvas,
-                  line,
-                  painter,
-                  x,
-                  findings: findings,
-                );
-              }
+            if (findings != null && findings.isNotEmpty) {
+              _paintLineProofing(canvas, page, line, findings);
             }
             if (clip != null) canvas.restore();
           }
@@ -4012,6 +4045,7 @@ class RenderWordCanvas extends RenderBox
         readout: _rulerReadout,
         contentLeft: ruler.contentLeft,
         contentRight: ruler.contentRight,
+        tickCache: _rulerTicks,
       );
     }
     if (hasFocus) {
@@ -4123,6 +4157,154 @@ class RenderWordCanvas extends RenderBox
       _proofingLines.remove(_proofingLines.keys.first);
     }
     return _proofingLines[line] = _LineProofingGeometry(line);
+  }
+
+  void _paintPageBackdrop(Canvas canvas, Rect rect) {
+    final key = (rect.size, _theme.pageBackground, _theme.pageBorder);
+    var picture = _pageBackdrops[key];
+    if (picture == null) {
+      final recorder = ui.PictureRecorder();
+      final recording = Canvas(recorder);
+      final bounds = Offset.zero & rect.size;
+      recording.drawShadow(
+        Path()..addRect(bounds.inflate(1)),
+        const Color(0x66000000),
+        8,
+        false,
+      );
+      recording.drawRect(bounds, Paint()..color = key.$2);
+      recording.drawRect(
+        bounds,
+        Paint()
+          ..color = key.$3
+          ..style = PaintingStyle.stroke,
+      );
+      picture = recorder.endRecording();
+      if (_pageBackdrops.length >= 8) {
+        _pageBackdrops.remove(_pageBackdrops.keys.first)!.dispose();
+      }
+      _pageBackdrops[key] = picture;
+    }
+    canvas.save();
+    canvas.translate(rect.left, rect.top);
+    canvas.drawPicture(picture);
+    canvas.restore();
+  }
+
+  void _paintPageProofing(Canvas canvas, LaidOutPage page) {
+    if (_pageProofingPictures[page] case final picture?) {
+      canvas.drawPicture(picture);
+      return;
+    }
+    final recorder = ui.PictureRecorder();
+    final recording = Canvas(recorder);
+    for (final line in page.lines) {
+      final findings = _proofingFor(line.sourceParagraph);
+      if (findings != null && findings.isNotEmpty) {
+        _paintLineProofing(recording, page, line, findings);
+      }
+    }
+    final picture = recorder.endRecording();
+    canvas.drawPicture(picture);
+    if (picture.approximateBytesUsed > 1024 * 1024) {
+      picture.dispose();
+      return;
+    }
+    if (_pageProofingPictures.length >= _maxTextPicturePages) {
+      _pageProofingPictures.remove(_pageProofingPictures.keys.first)!.dispose();
+    }
+    _pageProofingPictures[page] = picture;
+  }
+
+  void _paintLineProofing(
+    Canvas canvas,
+    LaidOutPage page,
+    LaidOutLine line,
+    List<OfficeProofingFinding> findings,
+  ) {
+    _paintProofing(canvas, line, findings: findings);
+    if (line.overlayText?.isNotEmpty != true) return;
+    final painter = _overlayPainter(line);
+    final x = _overlayOrigin(
+      line,
+      painter,
+      pageWidth: page.width,
+      marginRight: _marginRightOf(page),
+    );
+    _paintProofingOverlay(canvas, line, painter, x, findings: findings);
+  }
+
+  void _paintFormattingMarks(
+    Canvas canvas,
+    LaidOutPage page,
+    LaidOutLine line,
+  ) {
+    final paragraph = line.sourceParagraph;
+    if (paragraph == null) return;
+    final rtl = _paragraphRtl(
+      line.paragraphIndex,
+      line: line,
+      sourceParagraph: paragraph,
+    );
+    final text = line.sourceText ?? paragraph.text;
+    final ink = _theme.resolveDocumentColor(_theme.focusRing);
+    TextPainter marker(String symbol) {
+      final key = (symbol, ink, _theme.fontFamily);
+      if (_formattingMarkPainters.length >= 24 &&
+          !_formattingMarkPainters.containsKey(key)) {
+        final oldest = _formattingMarkPainters.keys.first;
+        _formattingMarkPainters.remove(oldest)!.dispose();
+      }
+      return _formattingMarkPainters.putIfAbsent(
+        key,
+        () => PaintRunText.plain(
+          text: symbol,
+          fontSize: 10,
+          color: ink,
+          themeFamily: _theme.fontFamily,
+        )..layout(),
+      );
+    }
+
+    void paintAt(String symbol, double x, {bool centered = false}) {
+      final painter = marker(symbol);
+      final left = centered
+          ? x - painter.width / 2
+          : rtl
+          ? x - painter.width
+          : x;
+      painter.paint(
+        canvas,
+        Offset(left, line.y + (line.height - painter.height) / 2),
+      );
+    }
+
+    for (final glyph in line.glyphs) {
+      final symbol = switch (glyph.glyph.codePoint) {
+        0x20 => '·',
+        0x09 => rtl ? '←' : '→',
+        0x0A => '↵',
+        _ => null,
+      };
+      if (symbol != null && glyph.advance > 0) {
+        paintAt(symbol, glyph.x + glyph.advance / 2, centered: true);
+      }
+    }
+    final lastLine = _isLastParagraphLine(page, line);
+    final span = CaretEngine.logicalSpan(line);
+    final hardBreak =
+        span.max < text.length && text.codeUnitAt(span.max) == 0x0A;
+    if (!lastLine && !hardBreak) return;
+    final x = line.glyphs.isEmpty
+        ? line.x
+        : PaintRunText.caretXOnLine(
+            line,
+            lastLine ? text.length : span.max,
+            paragraph: text,
+            themeFamily: _theme.fontFamily,
+            paragraphRtl: rtl,
+          );
+    paintAt(lastLine ? '¶' : '↵', x);
   }
 
   void _paintProofing(
@@ -5278,6 +5460,7 @@ class RenderWordCanvas extends RenderBox
         marginRight: _marginRightOf(page),
         paintProofing: false,
       );
+      if (config.showFormattingMarks) _paintFormattingMarks(canvas, page, line);
       if (cell != null) canvas.restore();
     }
     final pictures = _CachedPageText(

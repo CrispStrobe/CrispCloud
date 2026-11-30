@@ -1,5 +1,135 @@
+import '../xml/namespaces.dart';
+import '../xml/xml_node.dart';
 import '../xml/xml_reader.dart';
 import '../xml/xml_writer.dart';
+import 'styles/sml_styles.dart';
+
+final _spreadsheetEscape = RegExp(r'_x([0-9A-Fa-f]{4})_');
+final _spreadsheetLiteralEscape = RegExp(r'_(?=x[0-9A-Fa-f]{4}_)');
+
+String _decodeText(String text) => text.replaceAllMapped(
+  _spreadsheetEscape,
+  (match) => String.fromCharCode(int.parse(match[1]!, radix: 16)),
+);
+
+String _encodeText(String text) => text
+    .replaceAll(_spreadsheetLiteralEscape, '_x005F_')
+    .replaceAll('\r', '_x000D_');
+
+/// Native text and run properties for one imported XLSX string.
+class SmlRichString {
+  SmlRichString._(this.text, this._source, this.runs);
+
+  /// Visible string, excluding phonetic guides.
+  final String text;
+  final XmlElement _source;
+
+  /// Inline styles in source order. Null properties inherit the cell font.
+  final List<SmlRichStringRun> runs;
+
+  /// Reads either a shared string item or an inline string.
+  static ({String text, SmlRichString? rich}) read(XmlPullReader reader) {
+    final node = XmlDocument.readElement(reader);
+    final runs = <SmlRichStringRun>[];
+    final text = StringBuffer();
+    for (final child in node.childElements) {
+      if (child.localName == 't') {
+        text.write(_readText(child));
+      } else if (child.localName == 'r') {
+        final value = _readText(child.firstChild('t'));
+        text.write(value);
+        runs.add(SmlRichStringRun._(value, child.firstChild('rPr')));
+      }
+    }
+    final visible = text.toString();
+    final hasAnnotations =
+        node.firstChild('rPh') != null || node.firstChild('phoneticPr') != null;
+    return (
+      text: visible,
+      rich: runs.isEmpty && !hasAnnotations
+          ? null
+          : SmlRichString._(visible, node, List.unmodifiable(runs)),
+    );
+  }
+
+  static String _readText(XmlElement? element) {
+    if (element == null) return '';
+    final source = element.text;
+    // Preserve CR characters read from XML entities when we re-emit the
+    // original rich string. Literal CRs in XML text normalize to LF.
+    if (source.contains('\r')) {
+      element.text = source.replaceAll('\r', '_x000D_');
+    }
+    return _decodeText(source);
+  }
+
+  void _writeSharedItem(XmlWriter writer) {
+    // The shared and inline string elements have the same content model.
+    final item = XmlElement(
+      localName: 'si',
+      namespaceUri: _source.namespaceUri,
+      prefix: _source.prefix,
+      attributes: _source.attributes,
+      children: _source.children,
+    );
+    item.writeTo(writer);
+  }
+}
+
+/// Native baseline position of an XLSX text run.
+enum SmlRunVerticalPosition { baseline, superscript, subscript }
+
+/// A font override for one segment of an XLSX cell.
+class SmlRichStringRun {
+  SmlRichStringRun._(this.text, XmlElement? properties)
+    : family = properties?.firstChild('rFont')?.getAttribute('val'),
+      size = _readSize(properties),
+      bold = _readFlag(properties, 'b'),
+      italic = _readFlag(properties, 'i'),
+      underline = _readUnderline(properties),
+      verticalPosition = switch (properties
+          ?.firstChild('vertAlign')
+          ?.getAttribute('val')) {
+        'superscript' => SmlRunVerticalPosition.superscript,
+        'subscript' => SmlRunVerticalPosition.subscript,
+        _ => SmlRunVerticalPosition.baseline,
+      },
+      rgb = SmlStyleSheet.normalizeRgb(
+        properties?.firstChild('color')?.getAttribute('rgb') ?? '',
+      );
+
+  final String text;
+  final String? family;
+  final double? size;
+  final bool? bold;
+  final bool? italic;
+  final String underline;
+  final SmlRunVerticalPosition verticalPosition;
+  final String rgb;
+
+  static double? _readSize(XmlElement? properties) {
+    final value = double.tryParse(
+      properties?.firstChild('sz')?.getAttribute('val') ?? '',
+    );
+    return value != null && value.isFinite && value > 0 && value <= 409
+        ? value
+        : null;
+  }
+
+  static bool? _readFlag(XmlElement? properties, String name) {
+    final flag = properties?.firstChild(name);
+    if (flag == null) return null;
+    final value = flag.getAttribute('val')?.trim();
+    return value != '0' && value != 'false';
+  }
+
+  static String _readUnderline(XmlElement? properties) {
+    final underline = properties?.firstChild('u');
+    return underline == null
+        ? 'none'
+        : underline.getAttribute('val') ?? 'single';
+  }
+}
 
 /// Streaming shared-string table with write-side deduplication.
 class SharedStringTable {
@@ -12,6 +142,11 @@ class SharedStringTable {
 
   final List<String> _strings;
   final Map<String, int> _index;
+  final _richAt = <int, SmlRichString>{};
+  final _richIndex = <SmlRichString, int>{};
+
+  /// Rich-text metadata associated with an imported index.
+  SmlRichString? richAt(int index) => _richAt[index];
 
   /// values API.
   List<String> get values => List<String>.unmodifiable(_strings);
@@ -22,35 +157,34 @@ class SharedStringTable {
   String operator [](int index) =>
       index >= 0 && index < _strings.length ? _strings[index] : '';
 
-  /// intern API.
-  int intern(String value) {
-    final int? existing = _index[value];
-    if (existing != null) {
-      return existing;
-    }
-    final int id = _strings.length;
+  /// Interns a plain string or preserves one native run sequence.
+  int intern(String value, {SmlRichString? rich}) {
+    final existing = rich == null ? _index[value] : _richIndex[rich];
+    if (existing != null) return existing;
+    return _append(value, rich);
+  }
+
+  int _append(String value, SmlRichString? rich) {
+    final id = _strings.length;
     _strings.add(value);
-    _index[value] = id;
+    if (rich == null) {
+      _index.putIfAbsent(value, () => id);
+    } else {
+      _richAt[id] = rich;
+      _richIndex[rich] = id;
+    }
     return id;
   }
 
-  /// parse API.
+  /// Reads the source indices without coalescing visually distinct strings.
   factory SharedStringTable.parse(String xml) {
-    final SharedStringTable table = SharedStringTable();
-    final XmlPullReader reader = XmlPullReader(xml);
-    final StringBuffer text = StringBuffer();
-    var inSi = false;
+    final table = SharedStringTable();
+    final reader = XmlPullReader(xml, preserveTextCarriageReturns: true);
     while (reader.next()) {
       if (reader.eventType == XmlEventType.startElement &&
           reader.localName == 'si') {
-        inSi = true;
-        text.clear();
-      } else if (reader.eventType == XmlEventType.characters && inSi) {
-        text.write(reader.text);
-      } else if (reader.eventType == XmlEventType.endElement &&
-          reader.localName == 'si') {
-        table.intern(text.toString());
-        inSi = false;
+        final item = SmlRichString.read(reader);
+        table._append(item.text, item.rich);
       }
     }
     return table;
@@ -61,17 +195,19 @@ class SharedStringTable {
     final XmlWriter w = XmlWriter();
     w.writeStartDocument();
     w.writeStartElement('sst');
-    w.writeAttribute(
-      'xmlns',
-      'http://schemas.openxmlformats.org/spreadsheetml/2006/main',
-    );
+    w.writeAttribute('xmlns', OfficeNamespaces.x);
     w.writeAttribute('count', '${_strings.length}');
     w.writeAttribute('uniqueCount', '${_strings.length}');
-    for (final String s in _strings) {
+    for (final (index, value) in _strings.indexed) {
+      final rich = _richAt[index];
+      if (rich != null) {
+        rich._writeSharedItem(w);
+        continue;
+      }
       w.writeStartElement('si');
       w.writeStartElement('t');
       w.writeAttribute('xml:space', 'preserve');
-      w.writeText(s);
+      w.writeText(_encodeText(value));
       w.writeEndElement();
       w.writeEndElement();
     }

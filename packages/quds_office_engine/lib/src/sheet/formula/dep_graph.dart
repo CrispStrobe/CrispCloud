@@ -46,8 +46,10 @@ class FormulaDepGraph {
   /// When [keepCachedOnUnsupported] is true, a formula this engine cannot
   /// evaluate (`#NAME?` for an unknown function, `#ERROR!` for unsupported
   /// reference syntax or incomplete parsing) keeps its imported value and type.
-  /// A dependent formula receives the unsupported marker, never the retained
-  /// stale cache. Dynamic references use this same resolver and cycle detector.
+  /// An incomplete dependency set can retain the code of a typed native error
+  /// even in strict mode. It remains unsupported during evaluation. A
+  /// dependent never receives an unchecked successful cached value.
+  /// Dynamic references use this same resolver and cycle detector.
   List<String> recalculate({
     bool keepCachedOnUnsupported = true,
     FormulaBudget? budget,
@@ -62,7 +64,8 @@ class FormulaDepGraph {
     Object? evaluateCell(SmlWorksheet sheet, SmlCellRef ref) {
       final key = _key(sheet, ref);
       if (results.containsKey(key)) return results[key];
-      final SmlCell cell = sheet.cell(ref);
+      final cell = sheet.cellOrNull(ref);
+      if (cell == null) return null;
       if (cell.formula == null || cell.formula!.isEmpty) {
         final value = cell.value;
         return cell.type == SmlCellType.error && value is String
@@ -79,10 +82,7 @@ class FormulaDepGraph {
       Object? result;
       try {
         result = _unmodeledDependencies.contains(key)
-            ? const FormulaErrorValue(
-                '#ERROR! Unmodeled formula dependencies',
-                isUnsupported: true,
-              )
+            ? _unmodeledResult(cell)
             : evaluateFormulaForCache(
                 cell.formula!,
                 FormulaContext(
@@ -133,6 +133,16 @@ class FormulaDepGraph {
           : SmlCellType.formula;
     }
     return order;
+  }
+
+  static FormulaErrorValue _unmodeledResult(SmlCell cell) {
+    final value = cell.value;
+    final code =
+        cell.type == SmlCellType.error &&
+            FormulaEvaluator.isNativeErrorCode(value)
+        ? value as String
+        : '#ERROR! Unmodeled formula dependencies';
+    return FormulaErrorValue(code, isUnsupported: true);
   }
 
   Set<String>? _collect(String formula, SmlWorksheet sheet) {

@@ -37,6 +37,73 @@ WmlRun _run(WmlParagraph paragraph, String text) => paragraph.inlines
     .firstWhere((run) => run.text.contains(text));
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'paste options format the inserted runs without reading the clipboard',
+    () async {
+      final document = WmlDocument.empty(text: 'left right');
+      final controller = WordEditorController(document: document);
+      final clipboard = OfficeClipboard.instance;
+      final system = clipboard.useSystem;
+      clipboard.useSystem = false;
+      addTearDown(controller.dispose);
+      addTearDown(() {
+        clipboard.clear();
+        clipboard.useSystem = system;
+      });
+      clipboard.writeLocal(
+        OfficeClipboardPayload(
+          kind: OfficeClipboardKind.richText,
+          plain: 'red\nnext',
+          paragraphs: [
+            [
+              OfficeClipboardSpan(
+                text: 'red',
+                props: WmlRunProps(bold: true, color: 'FF0000'),
+              ),
+            ],
+            [
+              OfficeClipboardSpan(
+                text: 'next',
+                props: WmlRunProps(italic: true),
+              ),
+            ],
+          ],
+        ),
+      );
+      controller.caret.logicalIndex = 5;
+      controller.caret.collapseSelection();
+      await controller.pasteFromClipboard(offerFormatting: true);
+      expect(controller.canFormatLastPaste, isTrue);
+      expect(document.paragraphs.map((p) => p.text), ['left red', 'nextright']);
+
+      clipboard.writeLocal(OfficeClipboardPayload.fromPlain('wrong clipboard'));
+      final pasted = controller.contentRevision;
+      controller.formatLastPaste(OfficePasteMode.keepSource);
+      expect(controller.contentRevision, pasted);
+      controller.caret.logicalIndex = 1;
+      controller.caret.collapseSelection();
+      controller.formatLastPaste(OfficePasteMode.mergeFormatting);
+      expect(_run(document.paragraphs.first, 'red').properties.bold, isTrue);
+      expect(_run(document.paragraphs.first, 'red').properties.color, '000000');
+      controller.formatLastPaste(OfficePasteMode.keepTextOnly);
+      expect(_run(document.paragraphs.first, 'red').properties.bold, isFalse);
+      expect(_run(document.paragraphs.last, 'next').properties.italic, isFalse);
+      expect(controller.caret.logicalIndex, 1);
+      expect(document.paragraphs.map((p) => p.text), ['left red', 'nextright']);
+      controller.formatLastPaste(OfficePasteMode.keepSource);
+      expect(_run(document.paragraphs.first, 'red').properties.color, 'FF0000');
+      expect(_run(document.paragraphs.last, 'next').properties.italic, isTrue);
+
+      controller.insertText('!');
+      expect(controller.canFormatLastPaste, isFalse);
+      final revision = controller.contentRevision;
+      controller.formatLastPaste(OfficePasteMode.keepTextOnly);
+      expect(controller.contentRevision, revision);
+    },
+  );
+
   test('browser HTML becomes styled and editable Word content', () async {
     final payload = await OfficeClipboard.readWordRepresentations(
       _ClipboardReader(

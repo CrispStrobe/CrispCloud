@@ -105,14 +105,17 @@ void main() {
 
       final lines = engine.layout(document).pages.first.lines;
 
-      expect(lines, hasLength(2));
+      expect(lines, hasLength(3));
+      expect(lines[1].glyphs, isEmpty);
+      expect(lines[1].emptyCaretOffset, 0);
       final lineHeight =
           FontMetrics(
             font: font,
             fontSizePoints: halfPoints / 2,
           ).typographicLineHeight *
           1.15;
-      expect(lines[1].y - lines[0].y, closeTo(lineHeight * 2, 1.0));
+      expect(lines[1].height, closeTo(lineHeight, 1.0));
+      expect(lines[2].y - lines[0].y, closeTo(lineHeight * 2, 1.0));
     });
   });
 

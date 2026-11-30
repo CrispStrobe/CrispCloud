@@ -235,7 +235,8 @@ class FormulaContext {
       return error('#CIRC!');
     }
     try {
-      final SmlCell cell = target.cell(ref);
+      final cell = target.cellOrNull(ref);
+      if (cell == null) return null;
       if (cell.formula != null &&
           cell.formula!.isNotEmpty &&
           (cell.value == null || cell.value == cell.formula)) {

@@ -47,6 +47,74 @@ void main() {
     expect(reopened.sheets[1].cellA1('A1').value, 21);
   });
 
+  test('reading missing formula inputs leaves the worksheet sparse', () {
+    final book = SmlWorkbook();
+    final sheet = book.firstSheet;
+    sheet.cellA1('A1').value = 7;
+    _formula(sheet, 'A5', 'SUM(A1:B4)', null);
+    _formula(sheet, 'B5', 'Z20', null);
+    _formula(sheet, 'C5', 'FORMULATEXT(Z20)', null);
+
+    final context = FormulaContext(
+      workbook: book,
+      sheet: sheet,
+      origin: const SmlCellRef(25, 19),
+    );
+    expect(FormulaEvaluator.evaluate('SUM(A1:B4)', context), 7);
+    expect(FormulaEvaluator.evaluate('CELL("type")', context), 'b');
+    expect(FormulaEvaluator.evaluate('FORMULATEXT(Z20)', context), '#N/A');
+    expect(sheet.rows.keys, unorderedEquals([0, 4]));
+    expect(sheet.allCells.length, 4);
+
+    FormulaDepGraph(book).recalculate(keepCachedOnUnsupported: false);
+    expect(sheet.cellA1('A5').value, 7);
+    expect(sheet.cellA1('B5').value, 0);
+    expect(sheet.cellA1('C5').value, '#N/A');
+    expect(sheet.rows.keys, unorderedEquals([0, 4]));
+    expect(sheet.allCells.length, 4);
+    final reopened = SheetDeserializer().readBytes(
+      SheetSerializer().writeBytes(book),
+    );
+    expect(reopened.firstSheet.rows.keys, unorderedEquals([0, 4]));
+    expect(reopened.firstSheet.allCells.length, 4);
+  });
+
+  test('SUM coerces scalar arguments and ignores text and logical cells', () {
+    final book = SmlWorkbook();
+    final sheet = book.firstSheet;
+    sheet.cellA1('A1').value = 15;
+    sheet.cellA1('A2').value = '5';
+    sheet.cellA1('A3').value = true;
+    book.namedRanges.add(
+      SmlNamedRange(
+        name: 'TextCell',
+        sheetName: sheet.name,
+        range: SmlRange.parse('A2'),
+      ),
+    );
+    final context = FormulaContext(
+      workbook: book,
+      sheet: sheet,
+      origin: const SmlCellRef(1, 0),
+    );
+    final expectations = {
+      'SUM(A1:A4)': 15,
+      'SUM(A:A)': 15,
+      'SUM(A2,A3,2)': 2,
+      'SUM("5",15,TRUE)': 21,
+      'SUM("not a number")': '#VALUE!',
+      'SUM(TextCell,2)': 2,
+      'SUM(INDIRECT("A2"),OFFSET(A2,0,0),INDEX(A1:A3,2),2)': 2,
+    };
+    for (final entry in expectations.entries) {
+      expect(
+        FormulaEvaluator.evaluate(entry.key, context),
+        entry.value,
+        reason: entry.key,
+      );
+    }
+  });
+
   test('whole-axis SUM preserves error and circular dependency semantics', () {
     final sheet = SmlWorksheet(name: 'Data', sheetId: 1);
     final book = SmlWorkbook(sheets: [sheet]);
@@ -184,6 +252,60 @@ void main() {
     expect(
       reopened.package!.relationshipsFor(uri).byId('outside')!.target,
       'file:///missing.xlsx',
+    );
+
+    final editablePackage = reopened.package!;
+    final externalPart = editablePackage.getPart(uri)!;
+    externalPart.writeText(
+      externalPart.readText().replaceFirst(
+        '<sheetNames>',
+        '<links:alternateUrls xmlns:links="http://schemas.microsoft.com/office/spreadsheetml/2021/extlinks2021">'
+            '<links:absoluteUrl r:id="oldAbsolute"/></links:alternateUrls><sheetNames>',
+      ),
+    );
+    editablePackage
+        .relationshipsFor(uri)
+        .add(
+          id: 'oldAbsolute',
+          type: '$r/externalLinkPath',
+          target: 'file:///old%5B2%5D.xlsx',
+          targetMode: RelationshipTargetMode.external,
+        );
+    expect(
+      () => SheetSerializer().writeBytes(
+        reopened,
+        externalWorkbookFiles: {1: 'Link Copy.xlsx', 2: '../outside.xlsx'},
+      ),
+      throwsArgumentError,
+    );
+    expect(
+      editablePackage.relationshipsFor(uri).byId('outside')!.target,
+      'file:///missing.xlsx',
+    );
+    final relinked = SheetDeserializer().readBytes(
+      SheetSerializer().writeBytes(
+        reopened,
+        externalWorkbookFiles: {1: 'Link Copy.xlsx'},
+      ),
+    );
+    final output = relinked.package!;
+    expect(
+      output.relationshipsFor(uri).byId('outside')!.target,
+      'Link%20Copy.xlsx',
+    );
+    expect(output.relationshipsFor(uri).byId('oldAbsolute'), isNull);
+    expect(output.getPart(uri)!.readText(), isNot(contains('alternateUrls')));
+    expect(
+      output
+          .relationshipsFor('/xl/externalLinks/externalLink1.xml')
+          .byId('outside')!
+          .target,
+      'file:///missing.xlsx',
+    );
+    FormulaDepGraph(relinked).recalculate();
+    expect(
+      List.generate(8, (i) => relinked.firstSheet.cellA1('A${i + 1}').value),
+      values,
     );
   });
 
@@ -388,6 +510,31 @@ void main() {
     },
   );
 
+  test(
+    'strict XLSX recalculation retains typed native errors for unparsed formulas',
+    () {
+      final book = SmlWorkbook();
+      final sheet = book.firstSheet;
+      const formula = '-Unknown transport operator. Thank you.';
+      _formula(sheet, 'A1', formula, '#NAME?', type: SmlCellType.error);
+      _formula(sheet, 'A2', formula, '#NAME?', type: SmlCellType.string);
+      _formula(sheet, 'A3', 'IFERROR(A1,7)', 41);
+      _formula(sheet, 'A4', '1/0', '#NAME?', type: SmlCellType.error);
+      final source = SheetSerializer().writeBytes(book, recalculate: false);
+      final imported = SheetDeserializer().readBytes(source);
+      FormulaDepGraph(imported).recalculate(keepCachedOnUnsupported: false);
+
+      final saved = SheetSerializer().writeBytes(imported, recalculate: false);
+      final reopened = SheetDeserializer().readBytes(saved).firstSheet;
+      expect(reopened.cellA1('A1').formula, formula);
+      expect(reopened.cellA1('A1').type, SmlCellType.error);
+      expect(reopened.cellA1('A1').value, '#NAME?');
+      expect(reopened.cellA1('A2').value, startsWith('#ERROR!'));
+      expect(reopened.cellA1('A3').value, '#NAME?');
+      expect(reopened.cellA1('A4').value, '#DIV/0!');
+    },
+  );
+
   test('a missing dependent cache receives an explicit unsupported error', () {
     final book = SmlWorkbook();
     final sheet = book.firstSheet;
@@ -441,8 +588,9 @@ void main() {
     'imported scalar cache types survive three direct/isolate saves',
     () async {
       final package = OpcPackage.openBytes(
-        File('test/fixtures/fidelity/sheet-rename-native.xlsx')
-            .readAsBytesSync(),
+        File(
+          'test/fixtures/fidelity/sheet-rename-native.xlsx',
+        ).readAsBytesSync(),
       );
       const worksheet = '/xl/worksheets/sheet2.xml';
       // Independently authored native values intentionally disagree with a
@@ -477,8 +625,9 @@ void main() {
             ? await OfficeIsolateSave.workbook(book)
             : SheetSerializer().writeBytes(book);
         final saved = OpcPackage.openBytes(bytes);
-        final root = XmlDocument.parse(saved.getPart(worksheet)!.readText())
-            .root!;
+        final root = XmlDocument.parse(
+          saved.getPart(worksheet)!.readText(),
+        ).root!;
         final cells = root
             .firstChild('sheetData')!
             .childrenNamed('row')

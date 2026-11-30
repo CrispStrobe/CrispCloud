@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' show Intl;
 import 'package:quds_office_engine/quds_office_engine.dart';
@@ -2541,6 +2542,30 @@ class WordEditorController extends OfficeController {
     viewport.origin = Offset(viewport.origin.dx, nextY < 0 ? 0 : nextY);
   }
 
+  void _keepBodyCaretInView() {
+    if (isEditingHeaderFooter ||
+        isEditingComment ||
+        viewport.extent.height <= 0) {
+      return;
+    }
+    final layout = documentLaidOut;
+    final current = _contentLineOfCaret(layout);
+    if (current == null) return;
+    final scale = viewport.scale * (96 / 72);
+    final top =
+        layout.pageStackTop(current.position.page, scale) +
+        current.line.y * scale;
+    final bottom = top + current.line.height * scale;
+    final origin = viewport.origin;
+    final margin = config.showRulers ? WordRuler.size + 8 : 8.0;
+    final screenBottom = origin.dy + viewport.extent.height;
+    if (top < origin.dy + margin) {
+      viewport.origin = Offset(origin.dx, math.max(0.0, top - margin));
+    } else if (bottom > screenBottom - 8) {
+      viewport.origin = Offset(origin.dx, bottom - viewport.extent.height + 8);
+    }
+  }
+
   /// Re-lays out then applies the same Flutter metrics used on screen.
   void fitPaintMetrics({String? themeFamily}) {
     relayout();
@@ -2702,6 +2727,117 @@ class WordEditorController extends OfficeController {
     selectedVisual = null;
     _stickyCaretX = null;
     _syncImeSelection();
+    notifyListeners();
+  }
+
+  /// Moves by a Unicode word boundary in the current text story.
+  void moveCaretWord({
+    required bool forward,
+    bool visual = false,
+    bool extend = false,
+  }) {
+    if (!config.allowsSelection) return;
+    final paras = _paragraphs;
+    if (paras.isEmpty) return;
+    final index = caret.paragraphIndex.clamp(0, paras.length - 1);
+    final paragraph = paras[index];
+    final text = paragraph.text;
+    final position = caret.logicalIndex.clamp(0, text.length);
+    final rtl =
+        paragraph.properties.rightToLeft ??
+        (paragraph.properties.bidiBaseLevel == 1 ||
+            OfficeTypeface.isRtlText(text));
+    if (visual && rtl) forward = !forward;
+    if (forward ? position == text.length : position == 0) {
+      final next = _nextNavigationParagraph(paras, index, forward ? 1 : -1);
+      if (next != null) {
+        _moveTextCaret(
+          paras,
+          next,
+          forward ? 0 : paras[next].text.length,
+          extend,
+        );
+      }
+      return;
+    }
+    final painter = TextPainter(
+      text: TextSpan(text: text),
+      textDirection: rtl ? TextDirection.rtl : TextDirection.ltr,
+    )..layout();
+    try {
+      final boundary = painter.wordBoundaries.moveByWordBoundary;
+      final target = forward
+          ? boundary.getTrailingTextBoundaryAt(position) ?? text.length
+          : boundary.getLeadingTextBoundaryAt(position - 1) ?? 0;
+      _moveTextCaret(paras, index, target, extend);
+    } finally {
+      painter.dispose();
+    }
+  }
+
+  /// Moves to the beginning or end of a text line, paragraph, or story.
+  void moveCaretToBoundary({
+    required bool end,
+    bool line = false,
+    bool document = false,
+    bool extend = false,
+  }) {
+    if (!config.allowsSelection) return;
+    final paras = _paragraphs;
+    if (paras.isEmpty) return;
+    final index = caret.paragraphIndex.clamp(0, paras.length - 1);
+    if (document) {
+      final target = end ? paras.length - 1 : 0;
+      _moveTextCaret(
+        paras,
+        target,
+        end ? paras[target].text.length : 0,
+        extend,
+      );
+      return;
+    }
+    if (line && !isEditingHeaderFooter && !isEditingComment) {
+      final current = _contentLineOfCaret(laidOut);
+      if (current != null) {
+        final stops = CaretEngine.visualStops(current.line);
+        if (stops.isNotEmpty) {
+          _moveTextCaret(
+            paras,
+            index,
+            end ? stops.last.index : stops.first.index,
+            extend,
+          );
+          return;
+        }
+      }
+    }
+    final boundary = end ? paras[index].text.length : 0;
+    if (!line && caret.logicalIndex == boundary) {
+      final next = _nextNavigationParagraph(paras, index, end ? 1 : -1);
+      if (next != null) {
+        _moveTextCaret(paras, next, end ? paras[next].text.length : 0, extend);
+        return;
+      }
+    }
+    _moveTextCaret(paras, index, boundary, extend);
+  }
+
+  void _moveTextCaret(
+    List<WmlParagraph> paragraphs,
+    int paragraphIndex,
+    int logicalIndex,
+    bool extend,
+  ) {
+    final paragraph = paragraphs[paragraphIndex];
+    caret
+      ..paragraphIndex = paragraphIndex
+      ..logicalIndex = logicalIndex.clamp(0, paragraph.text.length)
+      ..resetBlink();
+    if (!extend) caret.collapseSelection();
+    selectedVisual = null;
+    _stickyCaretX = null;
+    _keepBodyCaretInView();
+    _syncImeSelection(paragraph: paragraph);
     notifyListeners();
   }
 
@@ -3656,6 +3792,71 @@ class WordEditorController extends OfficeController {
   }
 
   var _readingWordClipboard = false;
+  _WordPasteFormatting? _lastPasteFormatting;
+
+  /// Whether the most recent paste can still be formatted in place.
+  bool get canFormatLastPaste {
+    final paste = _lastPasteFormatting;
+    return paste != null &&
+        canPaste &&
+        identical(paste.document, document) &&
+        paste.revision == contentRevision;
+  }
+
+  void discardLastPasteFormatting() => _lastPasteFormatting = null;
+
+  /// Changes the inserted text's formatting without reading the clipboard
+  /// again or changing the current selection.
+  void formatLastPaste(OfficePasteMode mode) {
+    final paste = _lastPasteFormatting;
+    if (paste == null || !canFormatLastPaste || mode == paste.mode) return;
+    _coalescingNotifications(() {
+      commands.beginBatch();
+      try {
+        for (final range in paste.ranges) {
+          final paragraph = range.paragraph;
+          _commitParagraphInlines(paragraph, () {
+            paragraph.inlines
+              ..clear()
+              ..addAll(_cloneInlinesFrom(range.source));
+            if (mode == OfficePasteMode.keepSource) return;
+            WmlRunEdit.splitAt(paragraph, range.end);
+            WmlRunEdit.splitAt(paragraph, range.start);
+            var offset = 0;
+            for (final run in paragraph.inlines.whereType<WmlRun>()) {
+              final end = offset + run.text.length;
+              if (offset >= range.start && end <= range.end && end > offset) {
+                final destination = paste.destination.copy();
+                final source = run.properties;
+                if (mode == OfficePasteMode.mergeFormatting) {
+                  destination
+                    ..bold = destination.bold || source.bold
+                    ..italic = destination.italic || source.italic
+                    ..strike = destination.strike || source.strike;
+                  if (source.underline != WmlUnderline.none) {
+                    destination.underline = source.underline;
+                  }
+                } else {
+                  run.hyperlink = null;
+                }
+                run.properties = destination;
+              }
+              offset = end;
+            }
+            WmlRunEdit.coalesce(paragraph);
+          });
+        }
+      } finally {
+        commands.endBatch();
+      }
+      paste
+        ..mode = mode
+        ..revision = contentRevision;
+      fitPaintMetrics(themeFamily: config.theme.fontFamily);
+      _syncImeSelection();
+      notifyListeners();
+    });
+  }
 
   @override
   /// pasteFromClipboard API.
@@ -3664,12 +3865,16 @@ class WordEditorController extends OfficeController {
   Future<void> pasteFromClipboard({
     OfficePasteMode mode = OfficePasteMode.keepSource,
     bool Function()? isCurrent,
+    bool offerFormatting = false,
   }) async {
     if (_readingWordClipboard || !canPaste || !(isCurrent?.call() ?? true)) {
       return;
     }
     final revision = contentRevision;
+    final sourceDocument = document;
     final destination = _activeParagraph;
+    final selection = caret.normalizedRange;
+    discardLastPasteFormatting();
     final OfficeClipboardPayload payload;
     _readingWordClipboard = true;
     try {
@@ -3681,7 +3886,12 @@ class WordEditorController extends OfficeController {
     } finally {
       _readingWordClipboard = false;
     }
-    if (!(isCurrent?.call() ?? true) || payload.isEmpty) {
+    if (!(isCurrent?.call() ?? true) ||
+        payload.isEmpty ||
+        !identical(sourceDocument, document) ||
+        contentRevision != revision ||
+        !identical(destination, _activeParagraph) ||
+        selection != caret.normalizedRange) {
       return;
     }
     final picture = payload.visual;
@@ -3703,15 +3913,49 @@ class WordEditorController extends OfficeController {
       _pasteWordVisual(payload.visual!);
       return;
     }
-    if (mode == OfficePasteMode.keepSource && payload.hasWordBlocks) {
-      _pasteWordBlocks(payload.wordBlocks, sections: payload.wordSections);
-      return;
+    if (mode == OfficePasteMode.keepSource &&
+        (payload.hasWordBlocks || payload.hasRichText)) {
+      final ranges = <(WmlParagraph, int, int)>[];
+      final target = offerFormatting
+          ? WmlRunEdit.propsAt(
+              _paragraphs[selection.startPara.clamp(0, _paragraphs.length - 1)],
+              selection.startIdx,
+            ).copy()
+          : null;
+      void record(WmlParagraph paragraph, int start, int end) {
+        if (start < end) ranges.add((paragraph, start, end));
+      }
+
+      final recordText = target == null ? null : record;
+      if (payload.hasWordBlocks) {
+        _pasteWordBlocks(
+          payload.wordBlocks,
+          sections: payload.wordSections,
+          recordText:
+              payload.wordBlocks.every(
+                (block) =>
+                    block is WmlParagraph &&
+                    block.inlines.every(
+                      (inline) =>
+                          inline is WmlBreak ||
+                          (inline is WmlRun && !inline.isAtomic),
+                    ),
+              )
+              ? recordText
+              : null,
+        );
+      } else {
+        _pasteWordRich(payload.paragraphs, recordText: recordText);
+      }
+      if (target != null && ranges.isNotEmpty) {
+        _lastPasteFormatting = _WordPasteFormatting(document, target, [
+          for (final (paragraph, start, end) in ranges)
+            _WordPasteRange(paragraph, start, end, _cloneInlines(paragraph)),
+        ], contentRevision);
+      }
+    } else {
+      _pasteWordPlain(payload.plain);
     }
-    if (mode == OfficePasteMode.keepSource && payload.hasRichText) {
-      _pasteWordRich(payload.paragraphs);
-      return;
-    }
-    _pasteWordPlain(payload.plain);
   }
 
   OfficeClipboardPayload _captureWordClipboard() {
@@ -3997,7 +4241,10 @@ class WordEditorController extends OfficeController {
     notifyListeners();
   }
 
-  void _pasteWordRich(List<List<OfficeClipboardSpan>> paragraphs) {
+  void _pasteWordRich(
+    List<List<OfficeClipboardSpan>> paragraphs, {
+    _RecordWordPasteText? recordText,
+  }) {
     if (paragraphs.isEmpty) {
       return;
     }
@@ -4012,7 +4259,9 @@ class WordEditorController extends OfficeController {
       if (i > 0) {
         _splitActiveParagraph();
       }
-      _insertSpansAtCaret(paragraphs[i]);
+      _insertInlinesAtCaret([
+        for (final span in paragraphs[i]) span.toRun(),
+      ], recordText: recordText);
     }
     commands.endBatch();
     relayout();
@@ -4021,7 +4270,11 @@ class WordEditorController extends OfficeController {
     notifyListeners();
   }
 
-  void _pasteWordBlocks(List<WmlBlock> blocks, {List<WmlSection>? sections}) {
+  void _pasteWordBlocks(
+    List<WmlBlock> blocks, {
+    List<WmlSection>? sections,
+    _RecordWordPasteText? recordText,
+  }) {
     if (blocks.isEmpty) {
       return;
     }
@@ -4081,7 +4334,7 @@ class WordEditorController extends OfficeController {
         }
         final WmlBlock block = clones[i];
         if (block is WmlParagraph) {
-          _insertInlinesAtCaret(block.inlines);
+          _insertInlinesAtCaret(block.inlines, recordText: recordText);
         }
       }
     } else if (_wordBodyIsBlank()) {
@@ -4090,8 +4343,9 @@ class WordEditorController extends OfficeController {
       } else {
         _replaceBodyWith(clones);
       }
+      _recordPastedParagraphs(clones, recordText);
     } else {
-      _insertWordBlocksAtCaret(clones);
+      _insertWordBlocksAtCaret(clones, recordText: recordText);
     }
     commands.endBatch();
     fitPaintMetrics(themeFamily: config.theme.fontFamily);
@@ -4199,7 +4453,10 @@ class WordEditorController extends OfficeController {
     _placeCaretAtEndOf(blocks);
   }
 
-  void _insertWordBlocksAtCaret(List<WmlBlock> blocks) {
+  void _insertWordBlocksAtCaret(
+    List<WmlBlock> blocks, {
+    _RecordWordPasteText? recordText,
+  }) {
     if (blocks.isEmpty) {
       return;
     }
@@ -4208,7 +4465,7 @@ class WordEditorController extends OfficeController {
     final WmlParagraphProps destProps = dest.properties.copy();
     final WmlBlock first = blocks.first;
     if (first is WmlParagraph) {
-      _insertInlinesAtCaret(first.inlines);
+      _insertInlinesAtCaret(first.inlines, recordText: recordText);
       if (destEmpty) {
         commands.commit(
           _CallbackCommand(
@@ -4224,10 +4481,20 @@ class WordEditorController extends OfficeController {
       if (blocks.length == 1) {
         return;
       }
-      _insertBlocksAfterCurrent(blocks.sublist(1));
-      return;
+      blocks = blocks.sublist(1);
     }
     _insertBlocksAfterCurrent(blocks);
+    _recordPastedParagraphs(blocks, recordText);
+  }
+
+  void _recordPastedParagraphs(
+    List<WmlBlock> blocks,
+    _RecordWordPasteText? record,
+  ) {
+    if (record == null) return;
+    for (final paragraph in blocks.whereType<WmlParagraph>()) {
+      record(paragraph, 0, paragraph.text.length);
+    }
   }
 
   void _insertBlocksAfterCurrent(List<WmlBlock> blocks) {
@@ -4277,13 +4544,10 @@ class WordEditorController extends OfficeController {
     caret.collapseSelection();
   }
 
-  void _insertSpansAtCaret(List<OfficeClipboardSpan> spans) {
-    _insertInlinesAtCaret(<WmlInline>[
-      for (final OfficeClipboardSpan span in spans) span.toRun(),
-    ]);
-  }
-
-  void _insertInlinesAtCaret(List<WmlInline> inlines) {
+  void _insertInlinesAtCaret(
+    List<WmlInline> inlines, {
+    _RecordWordPasteText? recordText,
+  }) {
     if (inlines.isEmpty) {
       return;
     }
@@ -4304,6 +4568,7 @@ class WordEditorController extends OfficeController {
     );
     caret.logicalIndex = start + added;
     caret.collapseSelection();
+    recordText?.call(para, start, caret.logicalIndex);
   }
 
   void _splitActiveParagraph({
@@ -5385,6 +5650,32 @@ class WordEditorController extends OfficeController {
     }
   }
 
+  /// Inserts a soft line break, keeping both lines in the same paragraph.
+  void insertLineBreak() {
+    if (!config.allowsMutation ||
+        selectedVisual != null ||
+        selectedEquation != null)
+      return;
+    _coalescingNotifications(() {
+      _assertSelectionCanChange();
+      final text = _activeParagraph.text;
+      commands.beginBatch();
+      try {
+        if (!caret.isCollapsed) _deleteNormalizedSelection();
+        _insertInlinesAtCaret([
+          WmlRun(text: '\n', properties: activeRunProps.copy()),
+        ]);
+      } finally {
+        commands.endBatch();
+      }
+      relayout(localEdit: true);
+      _keepBodyCaretInView();
+      _markLocalEdit(previousText: text);
+      attachInput();
+      notifyListeners();
+    });
+  }
+
   /// insertParagraphBreak API.
   void insertParagraphBreak() =>
       _coalescingNotifications(() => _insertParagraphBreak());
@@ -5416,6 +5707,7 @@ class WordEditorController extends OfficeController {
     );
     commands.endBatch();
     relayout(localEdit: !pageBreakBefore && !columnBreakBefore);
+    _keepBodyCaretInView();
     _markLocalEdit(previousText: text);
     attachInput();
     notifyListeners();
@@ -5451,17 +5743,44 @@ class WordEditorController extends OfficeController {
       case 'moveDownAndModifySelection':
         moveCaretLine(1, extend: true);
       case 'moveWordLeft':
-      case 'moveWordBackward':
-        moveCaret(-1);
+      case 'moveWordLeftAndModifySelection':
       case 'moveWordRight':
+      case 'moveWordRightAndModifySelection':
+        moveCaretWord(
+          forward: name.startsWith('moveWordRight'),
+          visual: true,
+          extend: extend || name.endsWith('AndModifySelection'),
+        );
+      case 'moveWordBackward':
+      case 'moveWordBackwardAndModifySelection':
       case 'moveWordForward':
-        moveCaret(1);
+      case 'moveWordForwardAndModifySelection':
+        moveCaretWord(
+          forward: name.startsWith('moveWordForward'),
+          extend: extend || name.endsWith('AndModifySelection'),
+        );
       case 'moveToLeftEndOfLine':
       case 'moveToBeginningOfLine':
-        moveCaretVisual(toRight: false);
+      case 'moveToLeftEndOfLineAndModifySelection':
+      case 'moveToBeginningOfLineAndModifySelection':
       case 'moveToRightEndOfLine':
       case 'moveToEndOfLine':
-        moveCaretVisual(toRight: true);
+      case 'moveToRightEndOfLineAndModifySelection':
+      case 'moveToEndOfLineAndModifySelection':
+        moveCaretToBoundary(
+          end: name.startsWith('moveToRight') || name.startsWith('moveToEnd'),
+          line: true,
+          extend: extend || name.endsWith('AndModifySelection'),
+        );
+      case 'moveToBeginningOfDocument':
+      case 'moveToBeginningOfDocumentAndModifySelection':
+      case 'moveToEndOfDocument':
+      case 'moveToEndOfDocumentAndModifySelection':
+        moveCaretToBoundary(
+          end: name.startsWith('moveToEnd'),
+          document: true,
+          extend: extend || name.endsWith('AndModifySelection'),
+        );
       case 'selectAll':
         selectAll();
       default:
@@ -5476,7 +5795,13 @@ class WordEditorController extends OfficeController {
       case 'deleteForward':
         deleteSelectionOr(backward: false);
       case 'insertNewline':
-        insertParagraphBreak();
+        if (extend) {
+          insertLineBreak();
+        } else {
+          insertParagraphBreak();
+        }
+      case 'insertLineBreak':
+        insertLineBreak();
       case 'undo':
         undo();
       case 'redo':
@@ -12450,7 +12775,7 @@ class SheetEditorController extends OfficeController {
     SmlWorkbook? workbook,
     String? formulaLocale,
     super.config,
-    this._activeSheet = 0,
+    int? activeSheet,
     this.columnMetricsResolver = SheetFontMetrics.measure,
   }) : workbook = workbook ?? SmlWorkbook() {
     this.workbook.formulaLocale =
@@ -12461,17 +12786,7 @@ class SheetEditorController extends OfficeController {
       commitOnNewline: true,
     );
     this.workbook.resolveColumnMetrics(columnMetricsResolver);
-    if (this.workbook.sheets.isNotEmpty) {
-      final active = this
-          .workbook
-          .sheets[_activeSheet.clamp(0, this.workbook.sheets.length - 1)];
-      if (active.hidden) {
-        final firstVisible = this.workbook.sheets.indexWhere(
-          (sheet) => !sheet.hidden,
-        );
-        if (firstVisible >= 0) _activeSheet = firstVisible;
-      }
-    }
+    _activeSheet = _initialSheetIndex(activeSheet);
     if (this.workbook.sheets.isNotEmpty) _restoreSheetView();
     recalculateWorkbook();
   }
@@ -12507,7 +12822,7 @@ class SheetEditorController extends OfficeController {
     return resolved;
   }
 
-  int _activeSheet;
+  int _activeSheet = 0;
 
   @override
   set config(OfficeSurfaceConfig value) {
@@ -12686,7 +13001,12 @@ class SheetEditorController extends OfficeController {
   String _formatDisplayedValue(Object? value, int styleIndex) {
     final SmlStyleSheet? styles = workbook.styles;
     if (styles != null) {
-      return styles.format(value, styleIndex, locale: workbook.formulaLocale);
+      return styles.format(
+        value,
+        styleIndex,
+        locale: workbook.formulaLocale,
+        uses1904Dates: workbook.uses1904Dates,
+      );
     }
     return _formatCellValue(value);
   }
@@ -12739,8 +13059,7 @@ class SheetEditorController extends OfficeController {
     opened.formulaLocale ??= workbook.formulaLocale;
     workbook = opened;
     workbook.resolveColumnMetrics(columnMetricsResolver);
-    _activeSheet = workbook.sheets.indexWhere((sheet) => !sheet.hidden);
-    if (_activeSheet < 0) _activeSheet = 0;
+    _activeSheet = _initialSheetIndex();
     selectedDrawingIndex = null;
     _restoreSheetView();
     if (recalculate) {
@@ -12750,6 +13069,23 @@ class SheetEditorController extends OfficeController {
     notifyListeners();
   }
 
+  int _initialSheetIndex([int? requested]) {
+    final sheets = workbook.sheets;
+    final index = requested ?? workbook.importedActiveSheetIndex;
+    if (index != null &&
+        index >= 0 &&
+        index < sheets.length &&
+        !sheets[index].hidden) {
+      return index;
+    }
+    final selected = sheets.indexWhere(
+      (sheet) => !sheet.hidden && sheet.viewTabSelected == true,
+    );
+    if (selected >= 0) return selected;
+    final firstVisible = sheets.indexWhere((sheet) => !sheet.hidden);
+    return firstVisible < 0 ? 0 : firstVisible;
+  }
+
   void _restoreSheetView() {
     final current = sheet;
     final scale = ((current.viewZoomPercent ?? 100) / 100).clamp(
@@ -12757,10 +13093,18 @@ class SheetEditorController extends OfficeController {
       viewport.clampMax,
     );
     viewport.scale = scale;
-    final start = current.viewTopLeft;
+    final paneStart = current.frozenPaneTopLeft;
+    final start = paneStart ?? current.viewTopLeft;
     viewport.origin = start == null
         ? Offset.zero
-        : Offset(current.columnLeft(start.col), current.rowTop(start.row)) *
+        : Offset(
+                current.columnLeft(start.col) -
+                    current.columnLeft(
+                      paneStart == null ? 0 : current.freezeCols,
+                    ),
+                current.rowTop(start.row) -
+                    current.rowTop(paneStart == null ? 0 : current.freezeRows),
+              ) *
               scale;
     selection.selectCell(
       current.viewSelection ?? start ?? const SmlCellRef(0, 0),
@@ -13779,19 +14123,9 @@ class SheetEditorController extends OfficeController {
   }
 
   Map<int, SmlColumnSnapshot>? _resizeFromCols;
-  Map<int, double?>? _resizeFromRows;
+  Map<int, SmlRowHeightSnapshot>? _resizeFromRows;
   SmlWorksheet? _columnResizeSheet;
   SmlWorksheet? _rowResizeSheet;
-
-  void _restoreRowResize(SmlWorksheet target, Map<int, double?> values) {
-    for (final entry in values.entries) {
-      if (entry.value == null) {
-        target.rowHeights.remove(entry.key);
-      } else {
-        target.rowHeights[entry.key] = entry.value!;
-      }
-    }
-  }
 
   void _cancelResize() {
     final columns = _resizeFromCols;
@@ -13803,7 +14137,9 @@ class SheetEditorController extends OfficeController {
     }
     final rows = _resizeFromRows;
     final rowTarget = _rowResizeSheet;
-    if (rows != null && rowTarget != null) _restoreRowResize(rowTarget, rows);
+    if (rows != null && rowTarget != null) {
+      rows.forEach(rowTarget.restoreRowHeight);
+    }
     _resizeFromCols = null;
     _resizeFromRows = null;
     _columnResizeSheet = null;
@@ -13838,10 +14174,10 @@ class SheetEditorController extends OfficeController {
       commitResize();
     }
     final List<int> rows = _rowsForResize(row);
-    final original = _resizeFromRows ??= <int, double?>{};
+    final original = _resizeFromRows ??= <int, SmlRowHeightSnapshot>{};
     _rowResizeSheet = target;
     for (final int r in rows) {
-      original.putIfAbsent(r, () => target.rowHeights[r]);
+      original.putIfAbsent(r, () => target.captureRowHeight(r));
       target.setRowHeight(r, px);
     }
     notifyListeners();
@@ -13903,24 +14239,24 @@ class SheetEditorController extends OfficeController {
         return;
       }
       final from = _resizeFromRows!;
-      final to = <int, double?>{
-        for (final int r in from.keys) r: target.rowHeights[r],
+      final to = <int, SmlRowHeightSnapshot>{
+        for (final int r in from.keys) r: target.captureRowHeight(r),
       };
       _resizeFromRows = null;
       _rowResizeSheet = null;
       final changed = from.keys.any(
         (r) =>
-            ((to[r] ?? SmlWorksheet.defaultRowHeightPx) -
-                    (from[r] ?? SmlWorksheet.defaultRowHeightPx))
+            ((to[r]!.pixels ?? target.effectiveDefaultRowHeightPx) -
+                    (from[r]!.pixels ?? target.effectiveDefaultRowHeightPx))
                 .abs() >=
             0.5,
       );
-      _restoreRowResize(target, from);
+      from.forEach(target.restoreRowHeight);
       if (!changed) return;
       commands.commit(
         _CallbackCommand(
-          executeFn: () => _restoreRowResize(target, to),
-          undoFn: () => _restoreRowResize(target, from),
+          executeFn: () => to.forEach(target.restoreRowHeight),
+          undoFn: () => from.forEach(target.restoreRowHeight),
         ),
       );
     }
@@ -17156,7 +17492,7 @@ class _HeadingSnap {
 
 class _SheetGridSnap {
   _SheetGridSnap._({
-    required this.rowIndices,
+    required this.rows,
     required this.cells,
     required this.widths,
     required this.heights,
@@ -17166,7 +17502,10 @@ class _SheetGridSnap {
   /// capture API.
   factory _SheetGridSnap.capture(SmlWorksheet sheet) {
     return _SheetGridSnap._(
-      rowIndices: List<int>.of(sheet.rows.keys),
+      rows: [
+        for (final row in sheet.rows.values)
+          (index: row.index, layout: row.nativeLayout),
+      ],
       cells: <({SmlCell target, SmlCell state})>[
         for (final SmlCell cell in sheet.allCells)
           (
@@ -17179,12 +17518,14 @@ class _SheetGridSnap {
               styleIndex: cell.styleIndex,
               hasExplicitStyleIndex: cell.hasExplicitStyleIndex,
               horizontalAlign: cell.horizontalAlign,
+              wrapText: cell.wrapText,
               fillRgb: cell.fillRgb,
               hasExplicitFillColorEdit: cell.hasExplicitFillColorEdit,
               fontRgb: cell.fontRgb,
               hasExplicitFontColorEdit: cell.hasExplicitFontColorEdit,
               fontBold: cell.fontBold,
               fontSize: cell.fontSize,
+              fontFamily: cell.fontFamily,
               borderRgb: cell.borderRgb,
               borderWidth: cell.borderWidth,
               locked: cell.locked,
@@ -17192,7 +17533,10 @@ class _SheetGridSnap {
           ),
       ],
       widths: sheet.captureColumns(),
-      heights: Map<int, double>.from(sheet.rowHeights),
+      heights: {
+        for (final row in sheet.rowHeights.keys)
+          row: sheet.captureRowHeight(row),
+      },
       merges: <SmlMerge>[
         for (final SmlMerge merge in sheet.merges) merge.copy(),
       ],
@@ -17200,7 +17544,7 @@ class _SheetGridSnap {
   }
 
   // Empty rows are part of the grid even when they contain no cells.
-  final List<int> rowIndices;
+  final List<({int index, SmlNativeRowLayout? layout})> rows;
 
   // Other history commands retain these cell objects. Copy their data without
   // replacing their identities when a grid edit is undone or redone.
@@ -17210,7 +17554,7 @@ class _SheetGridSnap {
   final Map<int, SmlColumnSnapshot> widths;
 
   /// heights API.
-  final Map<int, double> heights;
+  final Map<int, SmlRowHeightSnapshot> heights;
 
   /// merges API.
   final List<SmlMerge> merges;
@@ -17218,8 +17562,8 @@ class _SheetGridSnap {
   /// restore API.
   void restore(SmlWorksheet sheet) {
     sheet.rows.clear();
-    for (final int index in rowIndices) {
-      sheet.rows[index] = SmlRow(index);
+    for (final row in rows) {
+      sheet.rows[row.index] = SmlRow(row.index, nativeLayout: row.layout);
     }
     for (final ({SmlCell target, SmlCell state}) entry in cells) {
       final SmlCell cell = entry.state;
@@ -17246,9 +17590,7 @@ class _SheetGridSnap {
       sheet.row(cell.ref.row).cells[cell.ref.col] = target;
     }
     sheet.restoreColumns(widths);
-    sheet.rowHeights
-      ..clear()
-      ..addAll(heights);
+    sheet.restoreRowHeights(heights);
     sheet.merges
       ..clear()
       ..addAll(merges.map((SmlMerge merge) => merge.copy()));
@@ -17731,6 +18073,33 @@ final class _ZoteroDocumentSnapshot {
 
 class _WordProtectionCommand extends _CallbackCommand {
   _WordProtectionCommand({required super.executeFn, required super.undoFn});
+}
+
+typedef _RecordWordPasteText =
+    void Function(WmlParagraph paragraph, int start, int end);
+
+class _WordPasteRange {
+  _WordPasteRange(this.paragraph, this.start, this.end, this.source);
+
+  final WmlParagraph paragraph;
+  final int start;
+  final int end;
+  final List<WmlInline> source;
+}
+
+class _WordPasteFormatting {
+  _WordPasteFormatting(
+    this.document,
+    this.destination,
+    this.ranges,
+    this.revision,
+  );
+
+  final WmlDocument document;
+  final WmlRunProps destination;
+  final List<_WordPasteRange> ranges;
+  int revision;
+  OfficePasteMode mode = OfficePasteMode.keepSource;
 }
 
 class _CallbackCommand implements OfficeCommand {

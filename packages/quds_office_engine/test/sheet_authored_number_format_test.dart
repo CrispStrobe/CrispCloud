@@ -17,6 +17,61 @@ void main() {
     expect(styles.format(-1234.5, 0, locale: 'de_DE'), '-1.234,50 €');
   });
 
+  test(
+    'localizes the built-in short date while preserving authored patterns',
+    () {
+      final styles = SmlStyleSheet(cellXfsNumFmt: [14, 164, 165]);
+      styles.numFmts[164] = 'yyyy-mm-dd';
+      styles.numFmts[165] = 'mm-dd-yy';
+      expect(styles.format(45084, 0, locale: 'de_DE'), '07.06.23');
+      expect(styles.format(45084.75, 0, locale: 'de_DE'), '07.06.23');
+      expect(styles.format(45084, 0, locale: 'en_US'), '6/7/23');
+      expect(styles.format(45084, 0, locale: 'fr_FR'), '07/06/2023');
+      expect(styles.format(45084, 0), '06-07-23');
+      expect(styles.format(45084, 1, locale: 'de_DE'), '2023-06-07');
+      expect(styles.format(45084, 2, locale: 'de_DE'), '06-07-23');
+      expect(styles.format('45084', 0, locale: 'de_DE'), '45084');
+    },
+  );
+
+  test('cell formats use the workbook date system and Excel early dates', () {
+    final styles = SmlStyleSheet(cellXfsNumFmt: [14, 164]);
+    styles.numFmts[164] = 'yyyy-mm-dd hh:mm';
+    expect(styles.format(0, 0, locale: 'de_DE'), '00.01.00');
+    expect(styles.format(0.75, 0, locale: 'en_US'), '1/0/00');
+    expect(styles.format(1, 0, locale: 'de_DE'), '01.01.00');
+    expect(styles.format(59, 0, locale: 'de_DE'), '28.02.00');
+    expect(styles.format(60, 0, locale: 'de_DE'), '29.02.00');
+    expect(styles.format(61, 0, locale: 'de_DE'), '01.03.00');
+    expect(styles.format(0.75, 1), '1900-01-00 18:00');
+    expect(styles.format(60, 1), '1900-02-29 00:00');
+    expect(
+      styles.format(0, 0, locale: 'de_DE', uses1904Dates: true),
+      '01.01.04',
+    );
+    expect(styles.format(0.75, 1, uses1904Dates: true), '1904-01-01 18:00');
+    expect(applyNumberFormat(1.5, '[h]:mm', uses1904Dates: true), '36:00');
+  });
+
+  test('localizes General numbers without formatting text as numbers', () {
+    final styles = SmlStyleSheet();
+    expect(styles.format(3489.75, 0, locale: 'de_DE'), '3489,75');
+    expect(styles.format(3489.75, 0, locale: 'en_US'), '3489.75');
+    expect(styles.format(1.23e-7, 0, locale: 'de_DE'), '1,23e-7');
+    expect(styles.format(3489, 0, locale: 'de_DE'), '3489');
+    expect(styles.format('3489.75', 0, locale: 'de_DE'), '3489.75');
+  });
+
+  test('General display suppresses floating-point artifacts', () {
+    final styles = SmlStyleSheet();
+    final total = 3898.19 + 357;
+    expect(styles.format(total, 0, locale: 'de_DE'), '4255,19');
+    expect(styles.format(total, 0, locale: 'en_US'), '4255.19');
+    expect(styles.format(1.234567890123456, 0), '1.23456789012346');
+    expect(styles.format(123456789012345.0, 0), '123456789012345');
+    expect(styles.format(-0.0, 0), '0');
+  });
+
   test('an authored custom number format is written and reloads', () async {
     final book = SmlWorkbook(
       sheets: [SmlWorksheet(name: 'Sheet1', sheetId: 1)],

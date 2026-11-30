@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quds_office_editor/quds_office_editor.dart';
 import 'package:quds_office_editor/src/embed/word_image_import.dart';
@@ -144,6 +146,70 @@ void main() {
       expect(controller.document.sections.single.blocks, [first, second]);
     },
   );
+
+  testWidgets('native file drop inserts a PNG through the Word canvas', (
+    tester,
+  ) async {
+    final folder = Directory.systemTemp.createTempSync('crisp-native-drop-');
+    addTearDown(() => folder.deleteSync(recursive: true));
+    final file = File('${folder.path}/picture.PNG')
+      ..writeAsBytesSync(PngBytes.studioCard(width: 40, height: 20));
+    final controller = WordEditorController(document: WmlDocument.empty());
+    addTearDown(controller.dispose);
+    late Future<void> Function(Offset, List<WordDroppedFile>) importFiles;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: QudsWordEditor(
+          controller: controller,
+          enableImageDrop: true,
+          fileDropBuilder: (canvas, import) {
+            importFiles = import;
+            return canvas;
+          },
+          enableLiveProofing: false,
+        ),
+      ),
+    );
+    final center = tester.getCenter(find.byType(QudsWordEditor));
+    await tester.runAsync(
+      () => importFiles(center, [(read) => read(file.path)]),
+    );
+    expect(controller.document.visuals, hasLength(1));
+    controller.undo();
+    expect(controller.document.visuals, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('pointer scroll can update viewport without notifying edits', (
+    tester,
+  ) async {
+    final controller = WordEditorController(document: WmlDocument.empty());
+    addTearDown(controller.dispose);
+    var viewportChanges = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: QudsWordEditor(
+          controller: controller,
+          onViewportChanged: () => viewportChanges++,
+          enableLiveProofing: false,
+        ),
+      ),
+    );
+    await tester.pump();
+    var controllerChanges = 0;
+    controller.addListener(() => controllerChanges++);
+    final center = tester.getCenter(find.byType(QudsWordEditor));
+    for (var i = 0; i < 3; i++) {
+      tester.binding.handlePointerEvent(
+        PointerScrollEvent(position: center, scrollDelta: const Offset(0, 45)),
+      );
+      await tester.pump();
+    }
+    expect(controller.viewport.origin.dy, greaterThan(0));
+    expect(viewportChanges, 1);
+    expect(controllerChanges, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   test(
     'image import rejects disguised, malformed, oversized or remote data',

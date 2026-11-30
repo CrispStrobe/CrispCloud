@@ -59,17 +59,18 @@ void main() {
         36,
       );
       final laid = engine.layout(doc);
-      // Blank paragraphs are a line advance, without a visible glyph.
+      // A blank paragraph needs a caret line, with no visible glyphs.
       final expected = FontMetrics(
         font: mono,
         fontSizePoints: 36,
       ).typographicLineHeight;
       final next = read('<w:p><w:pPr>$mark</w:pPr></w:p><w:p>$text</w:p>');
-      expect(
-        engine.layout(next).pages.first.lines.first.y,
-        closeTo(72 + expected, .001),
-      );
-      expect(laid.pages, hasLength(1));
+      final blank = laid.pages.single.lines.single;
+      expect(blank.glyphs, isEmpty);
+      expect(blank.emptyCaretOffset, 0);
+      expect(blank.height, closeTo(expected, .001));
+      final visible = engine.layout(next).pages.first.lines.last;
+      expect(visible.y, closeTo(72 + expected, .001));
     },
   );
 

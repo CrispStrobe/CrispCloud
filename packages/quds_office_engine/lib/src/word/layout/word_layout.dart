@@ -175,6 +175,7 @@ class LaidOutLine {
     this.sourceText,
     this.sourceParagraph,
     this.proofingOffsets,
+    this.emptyCaretOffset,
     this.tocTargetParagraph,
     this.tocLeader = false,
     this.hyperlink,
@@ -187,6 +188,9 @@ class LaidOutLine {
 
   /// Exact model paragraph for this layout story, independent of body indexes.
   final WmlParagraph? sourceParagraph;
+
+  /// Source insertion point for a blank paragraph or an empty soft-break line.
+  final int? emptyCaretOffset;
 
   /// Note labels can add display-only UTF-16 units before/between source runs.
   /// A null entry denotes such a label; otherwise each entry is the original
@@ -2695,24 +2699,52 @@ class WordLayoutEngine {
       section.pageSize.width,
     );
     // Empty paragraphs are a full blank line in Word. A tab is content.
-    if (!text.contains('\t') &&
-        text.trim().isEmpty &&
+    if (text.isEmpty &&
         listLabel == null &&
         !paragraph.properties.pageNumberField &&
         paragraph.properties.noteId == null) {
       if (!measureBody) _breakCache[paragraph] = null;
       final lineExtent = paragraph.properties.spacingBefore + lineHeight;
       final gap = lineExtent + paragraph.properties.spacingAfter;
-      // Move the blank line itself when it will not fit. Advancing after
-      // consuming its height would lose it at a page or column boundary.
+      // A blank paragraph owns a caret line and can itself cross a page.
+      var top = y;
+      var page = pageIndex;
+      var origin = originX ?? section.margins.left;
       if (allowBreak &&
           flow != null &&
           y + lineExtent > flow.bottom &&
           (y > flow.columnTop || flow.hasContent)) {
         flow.nextColumn();
-        return (y: flow.y + gap, pageIndex: flow.pageIndex);
+        top = flow.y;
+        page = flow.pageIndex;
+        origin = flow.originX;
+        current = flow.current;
       }
-      return (y: y + gap, pageIndex: pageIndex);
+      final start = origin + textLeft + firstLineShift;
+      final x = switch (paragraph.properties.justification) {
+        WmlJustification.right => start + firstLineWidth,
+        WmlJustification.center => start + firstLineWidth / 2,
+        _ => start,
+      };
+      current.add(
+        LaidOutLine(
+          glyphs: const [],
+          x: x,
+          y: top + paragraph.properties.spacingBefore,
+          width: 0,
+          height: lineHeight,
+          pageIndex: page,
+          justification: paragraph.properties.justification,
+          paragraphIndex: paragraphIndex,
+          isParagraphStart: true,
+          sourceText: text,
+          sourceParagraph: paragraph,
+          emptyCaretOffset: 0,
+          boxX: start,
+          boxWidth: firstLineWidth,
+        ),
+      );
+      return (y: top + gap, pageIndex: page);
     }
     // Table cells and frames (laid out without page breaks) use a wider em
     // so the painted text stays inside their border.
@@ -3057,6 +3089,7 @@ class WordLayoutEngine {
         : reusedBreaks ??
               LineBreaker.breakLines(
                 text: text,
+                preserveFinalEmptyLine: true,
                 balanceLines: false,
                 hyphenationOffsets: hyphenationOffsets,
                 maxWidth: maxWidth,
@@ -3230,9 +3263,13 @@ class WordLayoutEngine {
     var lineNumber = 0;
     var segmentStartLine = 0;
     var wrappedOffset = 0;
+    var wrappedFinalEmptyLine = text.endsWith('\n') || text.endsWith('\r');
     while (wrapBreaker == null
         ? lineNumber < broken.length
-        : wrappedOffset < text.length || lineNumber == 0) {
+        : wrappedOffset < text.length ||
+              lineNumber == 0 ||
+              wrappedFinalEmptyLine) {
+      if (wrappedOffset == text.length) wrappedFinalEmptyLine = false;
       var line = wrapBreaker == null
           ? broken[lineNumber]
           : BrokenLine(
@@ -3499,6 +3536,7 @@ class WordLayoutEngine {
         isParagraphStart: lineNumber == 0,
         sourceText: sourceText ?? text,
         sourceParagraph: paragraph,
+        emptyCaretOffset: glyphs.isEmpty ? line.logicalStart : null,
         tocTargetParagraph: tocTargetParagraph,
         overlayText:
             (wrapBreaker == null

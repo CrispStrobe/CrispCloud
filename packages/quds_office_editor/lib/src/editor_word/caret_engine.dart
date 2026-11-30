@@ -472,6 +472,7 @@ class CaretEngine {
     double? contentRight,
   }) {
     if (line.glyphs.isEmpty) {
+      if (line.emptyCaretOffset != null) return line.x;
       if (paragraphRtl) {
         final double right = contentRight ?? (line.x + line.width);
         return right > line.x ? right : line.x;
@@ -615,7 +616,7 @@ class CaretEngine {
   /// Logical index for a click on [line] at page X [x].
   static int hitLogicalIndex(LaidOutLine line, double x) {
     if (line.glyphs.isEmpty) {
-      return 0;
+      return line.emptyCaretOffset ?? 0;
     }
     for (final glyph in line.glyphs) {
       if (glyph.glyph.isDiscretionaryHyphen || glyph.displayText == null) {
@@ -658,7 +659,8 @@ class CaretEngine {
   /// Inclusive logical range covered by [line] (min index … end after last).
   static ({int min, int max}) logicalSpan(LaidOutLine line) {
     if (line.glyphs.isEmpty) {
-      return (min: 0, max: 0);
+      final offset = line.emptyCaretOffset ?? 0;
+      return (min: offset, max: offset);
     }
     var min = line.glyphs.first.glyph.logicalIndex;
     var max = line.glyphs.first.logicalEnd;
@@ -684,7 +686,9 @@ class CaretEngine {
       return false;
     }
     if (line.glyphs.isEmpty) {
-      return lastOfParagraph;
+      return line.emptyCaretOffset == null
+          ? lastOfParagraph
+          : line.emptyCaretOffset == logicalIndex;
     }
     final (:int min, :int max) = logicalSpan(line);
     if (logicalIndex < min) {

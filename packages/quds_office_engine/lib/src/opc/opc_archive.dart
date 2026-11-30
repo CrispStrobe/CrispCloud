@@ -389,7 +389,15 @@ class OpcPackage {
         writer.copyFile(source, name);
       } else {
         _materialize(part);
-        writer.addFile(name, part.bytesView);
+        // PNG and JPEG already compress their payload. Deflating them again
+        // adds save latency for little or no reduction in package size.
+        writer.addFile(
+          name,
+          part.bytesView,
+          store:
+              part.contentType == 'image/png' ||
+              part.contentType == 'image/jpeg',
+        );
       }
     }
     final Uint8List zip = writer.close();

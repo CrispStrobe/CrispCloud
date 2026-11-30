@@ -17,6 +17,7 @@ import '../sheet/model/sml_conditional_format.dart';
 import '../sheet/model/sml_workbook.dart';
 import '../sheet/serial/sheet_print_pictures.dart';
 import '../sheet/serial/sheet_serial.dart';
+import '../sheet/shared_strings.dart';
 import '../sheet/styles/sml_styles.dart';
 import '../slide/model/pml_presentation.dart';
 import '../slide/serial/slide_serial.dart';
@@ -40,6 +41,17 @@ import 'pdf_image.dart';
 import 'pdf_save_options.dart';
 
 part 'office_pdf_sheet_header.dart';
+
+typedef _SheetLabelRun = ({
+  String text,
+  double size,
+  String? family,
+  bool bold,
+  bool italic,
+  String color,
+  String underline,
+  double baselineOffset,
+});
 
 /// Print layout for worksheet PDF (Office Print defaults to A4 portrait).
 class PdfSheetPrintOptions {
@@ -229,7 +241,7 @@ abstract final class OfficePdfExport {
   }) {
     final OfficeFontSet set = fonts ?? OfficeFontSet.single(font);
     final baseFileName = workbookFileName?.split(RegExp(r'[\\/]')).last ?? '';
-    final Set<int> cps = <int>{};
+    final Set<int> cps = <int>{0x2b, 0x2d, 0x2e, 0x2c};
     for (final SmlWorksheet sheet in book.sheets) {
       _collectShaped(sheet.name, cps);
       for (final SmlCell cell in sheet.allCells) {
@@ -1324,93 +1336,122 @@ abstract final class OfficePdfExport {
     final band = setup == null ? 18.0 : 0.0;
     final headingH = showHeadings ? 14.0 : 0.0;
 
-    var minCol = 0;
-    var maxCol = 0;
-    var minRow = 0;
-    var maxRow = 0;
-    var any = false;
-    final SmlRange? area = sheet.printArea;
-    if (area != null) {
-      minCol = area.minCol;
-      maxCol = area.maxCol;
-      minRow = area.minRow;
-      maxRow = area.maxRow;
-      any = true;
-    } else {
-      for (final SmlCell cell in sheet.allCells) {
-        if (!cell.hasContent &&
-            !(options.useWorksheetPageSetup &&
+    final filter = switch (sheet.autoFilter) {
+      final active? when active.enabled => active,
+      _ => null,
+    };
+    final filteredRows = <int, bool>{};
+    bool rowHidden(int row) =>
+        sheet.isRowHidden(row) ||
+        (filter != null &&
+            row > filter.range.minRow &&
+            row <= filter.range.maxRow &&
+            filteredRows.putIfAbsent(
+              row,
+              () => filter.isRowHidden(sheet, row),
+            ));
+
+    final authoredRows = options.useWorksheetPageSetup && book.package != null;
+    // An inferred native print range starts at A1, including empty leading
+    // rows and columns. An explicit print area supplies its own origin.
+    final useGridOrigin = authoredRows && setup != null;
+    final area = sheet.printArea;
+    final fixedCols =
+        area != null &&
+        (area.minCol != 0 || area.maxCol != SmlWorksheet.excelColumnCount - 1);
+    final fixedRows =
+        area != null &&
+        (area.minRow != 0 || area.maxRow != SmlWorksheet.excelRowCount - 1);
+    var minCol = area?.minCol ?? 0;
+    var maxCol = fixedCols ? area.maxCol : 0;
+    var minRow = area?.minRow ?? 0;
+    var maxRow = fixedRows ? area.maxRow : 0;
+    if (!fixedCols || !fixedRows) {
+      var found = false;
+      void include(int c0, int r0, int c1, int r1) {
+        if (fixedCols && (c1 < minCol || c0 > maxCol) ||
+            fixedRows && (r1 < minRow || r0 > maxRow)) {
+          return;
+        }
+        if (!fixedCols) {
+          minCol = !found && area == null && !useGridOrigin
+              ? c0
+              : math.min(minCol, c0);
+          maxCol = math.max(maxCol, c1);
+        }
+        if (!fixedRows) {
+          minRow = !found && area == null && !useGridOrigin
+              ? r0
+              : math.min(minRow, r0);
+          maxRow = math.max(maxRow, r1);
+        }
+        found = true;
+      }
+
+      for (final cell in sheet.allCells) {
+        if (sheet.isColumnHidden(cell.ref.col) || rowHidden(cell.ref.row)) {
+          continue;
+        }
+        if (cell.hasContent ||
+            (options.useWorksheetPageSetup &&
                 (cell.fillRgb.isNotEmpty ||
                     cell.borderRgb.isNotEmpty ||
                     book.styles?.bordersAt(cell.styleIndex) != null))) {
-          continue;
-        }
-        if (!any) {
-          minCol = maxCol = cell.ref.col;
-          minRow = maxRow = cell.ref.row;
-          any = true;
-        } else {
-          minCol = math.min(minCol, cell.ref.col);
-          maxCol = math.max(maxCol, cell.ref.col);
-          minRow = math.min(minRow, cell.ref.row);
-          maxRow = math.max(maxRow, cell.ref.row);
+          include(cell.ref.col, cell.ref.row, cell.ref.col, cell.ref.row);
         }
       }
-      for (final SmlDrawing drawing in sheet.drawings) {
-        if (!any) {
-          minCol = maxCol = drawing.col;
-          minRow = maxRow = drawing.row;
-          any = true;
-        }
+      for (final drawing in sheet.drawings) {
         final end = drawing.twoCellEnd;
-        final lastCol = end == null
-            ? drawing.col + 4
-            : math.max(drawing.col, end.col - (end.colEmu == 0 ? 1 : 0));
-        final lastRow = end == null
-            ? drawing.row + 8
-            : math.max(drawing.row, end.row - (end.rowEmu == 0 ? 1 : 0));
-        maxCol = math.max(maxCol, lastCol);
-        maxRow = math.max(maxRow, lastRow);
-        minCol = math.min(minCol, drawing.col);
-        minRow = math.min(minRow, drawing.row);
+        include(
+          drawing.col,
+          drawing.row,
+          end == null
+              ? drawing.col + 4
+              : math.max(drawing.col, end.col - (end.colEmu == 0 ? 1 : 0)),
+          end == null
+              ? drawing.row + 8
+              : math.max(drawing.row, end.row - (end.rowEmu == 0 ? 1 : 0)),
+        );
       }
-      for (final SmlMerge merge in sheet.merges) {
-        if (!any) {
-          minCol = merge.c0;
-          maxCol = merge.c1;
-          minRow = merge.r0;
-          maxRow = merge.r1;
-          any = true;
-        } else {
-          minCol = math.min(minCol, merge.c0);
-          maxCol = math.max(maxCol, merge.c1);
-          minRow = math.min(minRow, merge.r0);
-          maxRow = math.max(maxRow, merge.r1);
-        }
+      for (final merge in sheet.merges) {
+        // A merge across an entire axis paints within the occupied extent.
+        // Its far edge should not pull the whole grid into a print job.
+        include(
+          merge.c0,
+          merge.r0,
+          merge.c0 == 0 && merge.c1 == SmlWorksheet.excelColumnCount - 1
+              ? merge.c0
+              : merge.c1,
+          merge.r0 == 0 && merge.r1 == SmlWorksheet.excelRowCount - 1
+              ? merge.r0
+              : merge.r1,
+        );
       }
-    }
-    if (!any) {
-      minCol = 0;
-      maxCol = 4;
-      minRow = 0;
-      maxRow = 12;
+      if (!found && area == null) {
+        maxCol = 4;
+        maxRow = 12;
+      }
     }
 
     double printColumnWidth(int col) {
+      if (sheet.isColumnHidden(col)) return 0;
       if (setup != null && digitPoints != null && digitPoints > 0) {
         // Excel's macOS print layout quantizes the Normal digit in points,
         // then rounds each native character width in that coordinate space.
         final native = sheet.unchangedNativeColumnWidth(col);
-        if (native != null) return (native * digitPoints).roundToDouble();
-        if (book.package != null &&
-            sheet.nativeBaseColumnWidth == null &&
-            !sheet.columnWidths.containsKey(col)) {
-          // Excel's implicit width is eight Normal digits plus print padding.
-          return (8 * digitPoints + 5).toDouble();
+        if (native != null) {
+          return math.max(4, (native * digitPoints).roundToDouble());
+        }
+        if (book.package != null && !sheet.columnWidths.containsKey(col)) {
+          // Excel adds five print points after measuring the base width in
+          // whole-point Normal digits. The worksheet grid uses pixel padding.
+          final digits = sheet.nativeBaseColumnWidth ?? 8;
+          return (digits * digitPoints + 5).toDouble();
         }
       }
-      return _sheetPxToPt(
-        sheet.columnWidth(col, projectedDigitWidthPx: digitWidth),
+      return math.max(
+        4,
+        _sheetPxToPt(sheet.columnWidth(col, projectedDigitWidthPx: digitWidth)),
       );
     }
 
@@ -1428,7 +1469,154 @@ abstract final class OfficePdfExport {
         (cell.horizontalAlign == SmlHAlign.general ||
             cell.horizontalAlign == SmlHAlign.left);
 
-    final authoredRows = options.useWorksheetPageSetup && book.package != null;
+    final normalFont = book.styles?.normalFont;
+    final normalFontFamily = normalFont?.family.trim().toLowerCase();
+    // Each indent level is three whole-point spaces in Excel's Normal font.
+    final indentStep =
+        3 *
+        pack
+            .widthOf(
+              0x20,
+              normalFont?.sizePoints ?? 11,
+              family: normalFont?.family,
+              weight: normalFont?.bold == true ? 700 : 400,
+              italic: normalFont?.italic ?? false,
+            )
+            .round();
+    double indentation(SmlCell cell) {
+      if (cell.horizontalAlign != SmlHAlign.left &&
+          cell.horizontalAlign != SmlHAlign.right) {
+        return 0;
+      }
+      return ((book.styles?.indentationAt(cell.styleIndex) ?? 0) * indentStep)
+          .toDouble();
+    }
+
+    bool nativeWrappedLabel(String text) =>
+        authoredRows && _PageSink._winAnsiOnly(text);
+
+    bool simpleInlineLabel(SmlCell cell, String text) =>
+        !wraps(cell, text) &&
+        !text.contains('\r') &&
+        !text.contains('\u00ad') &&
+        _PageSink._winAnsiOnly(text);
+
+    bool nativeInlineLabel(SmlCell cell, String text) =>
+        authoredRows &&
+        simpleInlineLabel(cell, text) &&
+        book.styles?.verticalAlignAt(cell.styleIndex) == null;
+
+    _SheetLabelRun plainLabelRun(
+      SmlCell cell,
+      String text,
+      double size,
+      String color,
+    ) => (
+      text: text,
+      size: size,
+      color: color,
+      family: book.styles?.familyAt(cell.styleIndex),
+      bold: cell.fontBold,
+      italic: book.styles?.italicAt(cell.styleIndex) ?? false,
+      underline: book.styles?.underlineAt(cell.styleIndex) ?? 'none',
+      baselineOffset: 0,
+    );
+
+    List<_SheetLabelRun> richLabelRuns(
+      SmlCell cell,
+      String text,
+      double scale,
+      String color, {
+      String? conditionalColor,
+    }) {
+      final rich = cell.richString;
+      if (rich == null ||
+          rich.runs.isEmpty ||
+          (wraps(cell, text)
+              ? !_PageSink._winAnsiOnly(text)
+              : !simpleInlineLabel(cell, text)) ||
+          rich.runs.map((run) => run.text).join() != text) {
+        return const [];
+      }
+      final family = book.styles?.familyAt(cell.styleIndex);
+      final italic = book.styles?.italicAt(cell.styleIndex) ?? false;
+      final runs = <_SheetLabelRun>[];
+      for (final run in rich.runs) {
+        if (run.text.isEmpty) continue;
+        final base = run.size ?? cell.fontSize;
+        final position = run.verticalPosition;
+        // Excel reduces and positions scripts in whole points before zoom.
+        final scriptSize = math.max(1.0, (base * 2 / 3).floorToDouble());
+        final offset = switch (position) {
+          SmlRunVerticalPosition.superscript => -(base / 2).floorToDouble(),
+          SmlRunVerticalPosition.subscript => (base / 5).floorToDouble(),
+          SmlRunVerticalPosition.baseline => 0.0,
+        };
+        runs.add((
+          text: run.text,
+          size:
+              (position == SmlRunVerticalPosition.baseline
+                  ? base
+                  : scriptSize) *
+              scale,
+          family: run.family ?? family,
+          bold: run.bold ?? cell.fontBold,
+          italic: run.italic ?? italic,
+          color: conditionalColor ?? (run.rgb.isEmpty ? color : run.rgb),
+          underline: run.underline,
+          baselineOffset: offset * scale,
+        ));
+      }
+      return runs;
+    }
+
+    double labelWidth(
+      String text,
+      double size,
+      String? family,
+      bool bold,
+      bool italic,
+    ) {
+      var width = 0.0;
+      for (final cp in text.runes) {
+        if (cp < 32) continue;
+        width += pack.widthOf(
+          cp,
+          size,
+          family: family,
+          weight: bold ? 700 : 400,
+          italic: italic,
+        );
+      }
+      return width;
+    }
+
+    double worksheetGlyphAdvance(
+      _SheetLabelRun run,
+      int codePoint,
+      double scale,
+    ) {
+      final width = pack.widthOf(
+        codePoint,
+        authoredRows ? run.size / scale : run.size,
+        family: run.family,
+        weight: run.bold ? 700 : 400,
+        italic: run.italic,
+      );
+      // Excel rounds the unscaled glyph advance before applying print zoom.
+      return authoredRows ? width.roundToDouble() * scale : width;
+    }
+
+    double worksheetRunWidth(_SheetLabelRun run, double scale) {
+      var width = 0.0;
+      for (final codePoint in run.text.runes) {
+        if (codePoint >= 32) {
+          width += worksheetGlyphAdvance(run, codePoint, scale);
+        }
+      }
+      return width;
+    }
+
     String cellFill(int col, int row, SmlCell? cell) =>
         conditionalFormats.resolve(SmlCellRef(col, row)).fillRgb ??
         cell?.fillRgb ??
@@ -1444,82 +1632,356 @@ abstract final class OfficePdfExport {
     }
 
     final List<double> colPts = <double>[
-      for (int c = minCol; c <= maxCol; c++) math.max(4, printColumnWidth(c)),
+      for (int c = minCol; c <= maxCol; c++) printColumnWidth(c),
     ];
+    final labelOverflow = <int, Map<int, int>>{};
     if (options.useWorksheetPageSetup &&
         area == null &&
-        fit &&
-        fitWidth > 0 &&
-        !rtl) {
-      // In automatic print areas, unwrapped labels can occupy empty cells
-      // beyond the final populated column and take part in width fitting.
-      final colEnds = <double>[0];
-      for (final width in colPts) {
-        colEnds.add(colEnds.last + width);
-      }
+        !rtl &&
+        (authoredRows || (fit && fitWidth > 0))) {
+      // Unwrapped labels in an inferred print area can extend the printable
+      // range. This applies to both fitted and fixed-scale worksheet jobs.
       for (final cell in sheet.allCells) {
-        if (!cell.hasContent) continue;
+        if (!cell.hasContent ||
+            sheet.isColumnHidden(cell.ref.col) ||
+            rowHidden(cell.ref.row)) {
+          continue;
+        }
         final shown = _sheetDisplay(book, sheet, cell);
         if (shown.text.isEmpty ||
-            !canOverflow(cell, shown.numeric, wraps(cell, shown.text)) ||
+            !canOverflow(cell, shown.number != null, wraps(cell, shown.text)) ||
             sheet.mergeAtRef(cell.ref) != null) {
           continue;
         }
         final family = book.styles?.familyAt(cell.styleIndex);
         final italic = book.styles?.italicAt(cell.styleIndex) ?? false;
-        var remaining = 6.0;
-        for (final cp in shown.text.runes) {
-          if (cp < 32) continue;
-          remaining += pack.widthOf(
-            cp,
-            cell.fontSize,
-            family: family,
-            weight: cell.fontBold ? 700 : 400,
-            italic: italic,
-          );
-        }
-        if (remaining <= colEnds.last - colEnds[cell.ref.col - minCol]) {
-          continue;
-        }
+        final rich = richLabelRuns(cell, shown.text, 1, shown.color);
+        final runs = rich.isEmpty && nativeInlineLabel(cell, shown.text)
+            ? [plainLabelRun(cell, shown.text, cell.fontSize, shown.color)]
+            : rich;
+        final width = runs.isEmpty
+            ? labelWidth(
+                shown.text,
+                cell.fontSize,
+                family,
+                cell.fontBold,
+                italic,
+              )
+            : runs.fold<double>(
+                0,
+                (sum, run) => sum + worksheetRunWidth(run, 1),
+              );
+        final padding = authoredRows && runs.isNotEmpty ? 4.0 : 6.0;
+        var remaining =
+            width + padding + indentation(cell) - colPts[cell.ref.col - minCol];
+        if (remaining <= 0) continue;
         final sourceFill = cellFill(cell.ref.col, cell.ref.row, cell);
-        for (
-          var col = cell.ref.col;
-          col < SmlWorksheet.excelColumnCount;
-          col++
-        ) {
-          if (col != cell.ref.col &&
-              blocksOverflow(col, cell.ref.row, sourceFill)) {
-            break;
-          }
+        var end = cell.ref.col;
+        while (remaining > 0 && end + 1 < SmlWorksheet.excelColumnCount) {
+          final col = end + 1;
+          if (blocksOverflow(col, cell.ref.row, sourceFill)) break;
           if (col > maxCol) {
-            final width = math.max(4.0, printColumnWidth(col));
-            colPts.add(width);
-            colEnds.add(colEnds.last + width);
+            colPts.add(printColumnWidth(col));
             maxCol = col;
           }
           remaining -= colPts[col - minCol];
-          if (remaining <= 0) break;
+          end = col;
+        }
+        if (end > cell.ref.col) {
+          (labelOverflow[cell.ref.row] ??= {})[cell.ref.col] = end;
         }
       }
     }
     final fixedPrintPercent =
         options.scalePercentOverride ?? setup?.scale ?? 100;
+    final rowMeasure = _PageSink(0, 0, pack, images);
+    int nativeLineAdvance(double size) => (size * 1.25 - 1e-9).ceil();
+    bool nativeBottomLines(SmlCell cell, String text) =>
+        authoredRows &&
+        text.contains('\n') &&
+        book.styles?.verticalAlignAt(cell.styleIndex) == null;
+
+    double automaticRowHeight(int row, double stored) {
+      final sourceRow = sheet.rows[row];
+      final layout = sourceRow?.nativeLayout;
+      final hasThickBorder =
+          (layout?.thickTop ?? false) || (layout?.thickBottom ?? false);
+      // Fractional thick-bordered rows round up. Whole-point Calibri 12
+      // caches already include a grid allowance that Excel drops in print.
+      final cachedGridAllowance =
+          hasThickBorder &&
+          normalFontFamily == 'calibri' &&
+          normalFont?.sizePoints == 12 &&
+          stored == stored.roundToDouble();
+      var needed = cachedGridAllowance
+          ? stored - 1
+          : hasThickBorder
+          ? (stored + 1e-9).floorToDouble() + 1
+          : stored.roundToDouble();
+      final cells = sourceRow?.cells;
+      if (cells == null) return needed;
+      var largestPopulatedFont = 0.0;
+      SmlCell? largestCell;
+      SmlCell? largestBlank;
+      for (final cell in cells.values) {
+        if (cell.fontSize > (largestCell?.fontSize ?? 0)) largestCell = cell;
+        if (cell.hasContent) {
+          largestPopulatedFont = math.max(largestPopulatedFont, cell.fontSize);
+        } else if (cell.fontSize > (largestBlank?.fontSize ?? 0)) {
+          largestBlank = cell;
+        }
+      }
+      // This font combination uses a 15-point single-line print row even
+      // when Excel caches 16 points for the worksheet grid.
+      if (normalFontFamily == 'aptos narrow' &&
+          normalFont?.sizePoints == 11 &&
+          largestCell != null &&
+          largestCell.fontSize == 12 &&
+          book.styles?.familyAt(largestCell.styleIndex)?.trim().toLowerCase() ==
+              'franklin gothic book' &&
+          needed == 16 &&
+          !hasThickBorder &&
+          cells.values.every(
+            (cell) =>
+                !cell.hasContent ||
+                (!wraps(cell, cell.asString) && cell.richString == null),
+          )) {
+        return 15;
+      }
+      if (largestPopulatedFont > 0 &&
+          largestBlank != null &&
+          largestBlank.fontSize > largestPopulatedFont) {
+        final style = largestBlank.styleIndex;
+        final family = book.styles?.familyAt(style);
+        // A taller styled blank can set the row's minimum height.
+        // The native row already accounts for blanks in its Normal font.
+        if (!(cachedGridAllowance &&
+            largestBlank.fontSize == normalFont?.sizePoints &&
+            family?.trim().toLowerCase() == normalFontFamily)) {
+          final blankHeight = rowMeasure.lineHeight(
+            largestBlank.fontSize,
+            family: family,
+            bold: largestBlank.fontBold,
+            italic: book.styles?.italicAt(style) ?? false,
+          );
+          needed = math.max(needed, (blankHeight + 2).ceilToDouble());
+        }
+      }
+      // Excel refits uniform, top-aligned Arial rows at the print widths.
+      // The cached grid height can reflect a narrower, earlier layout.
+      final refitTopAlignedArial =
+          !hasThickBorder &&
+          (largestBlank?.fontSize ?? 0) <= largestPopulatedFont &&
+          cells.values.every(
+            (cell) =>
+                !cell.hasContent ||
+                (cell.fontSize == largestPopulatedFont &&
+                    book.styles?.familyAt(cell.styleIndex)?.toLowerCase() ==
+                        'arial' &&
+                    book.styles?.verticalAlignAt(cell.styleIndex) ==
+                        SmlVAlign.top &&
+                    cell.richString == null &&
+                    cell.ref.col >= minCol &&
+                    cell.ref.col <= maxCol &&
+                    !sheet.isColumnHidden(cell.ref.col) &&
+                    sheet.mergeAtRef(cell.ref) == null),
+          );
+      var refittedHeight = 0.0;
+      for (final cell in cells.values) {
+        final col = cell.ref.col;
+        if (col < minCol || col > maxCol || !cell.hasContent) continue;
+        if (sheet.isColumnHidden(col)) continue;
+        // Excel keeps the cached height when wrapped text sits in a merge.
+        if (sheet.mergeAtRef(cell.ref) != null) continue;
+        final shown = _sheetDisplay(book, sheet, cell);
+        if (shown.text.isEmpty || !wraps(cell, shown.text)) continue;
+        final width = colPts[col - minCol];
+        final family = book.styles?.familyAt(cell.styleIndex);
+        final italic = book.styles?.italicAt(cell.styleIndex) ?? false;
+        final rich = richLabelRuns(cell, shown.text, 1, shown.color);
+        final native = nativeWrappedLabel(shown.text);
+        final padding = native
+            ? (cell.horizontalAlign == SmlHAlign.right ? 5 : 4)
+            : 6;
+        final lines = rowMeasure.lineCount(
+          shown.text,
+          cell.fontSize,
+          maxWidth: math.max(1.0, width - padding - indentation(cell)),
+          nativeScale: native ? 1 : null,
+          family: family,
+          bold: cell.fontBold,
+          italic: italic,
+          forceLayout: true,
+          richRuns: rich,
+          preserveFinalEmptyLine: true,
+        );
+        var lineHeight = rowMeasure.lineHeight(
+          cell.fontSize,
+          family: family,
+          bold: cell.fontBold,
+          italic: italic,
+        );
+        var largest = cell.fontSize;
+        for (final run in rich) {
+          largest = math.max(largest, run.size);
+          lineHeight = math.max(
+            lineHeight,
+            rowMeasure.lineHeight(
+                  run.size,
+                  family: run.family,
+                  bold: run.bold,
+                  italic: run.italic,
+                ) +
+                run.baselineOffset.abs(),
+          );
+        }
+        final lineBox = (lineHeight + 3).ceil();
+        // Explicit lines at the default bottom alignment share the print
+        // baseline spacing. The first line carries the row's outside padding.
+        final explicitLines =
+            nativeBottomLines(cell, shown.text) &&
+            lines == '\n'.allMatches(shown.text).length + 1;
+        // Centered Calibri labels use the print line advance for the whole
+        // block. Charging a padded line box per line makes auto rows too tall.
+        final centeredCalibri =
+            native &&
+            rich.isEmpty &&
+            lines > 1 &&
+            family?.trim().toLowerCase() == 'calibri' &&
+            book.styles?.verticalAlignAt(cell.styleIndex) == SmlVAlign.center;
+        final measured = centeredCalibri
+            ? lines * nativeLineAdvance(largest)
+            : cachedGridAllowance && native && lines == 1
+            ? nativeLineAdvance(largest) + 1
+            : explicitLines
+            ? lineBox + (lines - 1) * nativeLineAdvance(largest)
+            : lines * lineBox;
+        if (refitTopAlignedArial) {
+          refittedHeight = math.max(
+            refittedHeight,
+            (native ? lines * nativeLineAdvance(largest) + 2 : measured)
+                .toDouble(),
+          );
+        }
+        needed = math.max(needed, measured.toDouble());
+      }
+      return math.min(409.5, refittedHeight > 0 ? refittedHeight : needed);
+    }
+
+    double? columnDefaultRowHeight() {
+      final styles = book.styles;
+      final columns = sheet.columnProperties;
+      if (styles == null || columns.length != SmlWorksheet.excelColumnCount) {
+        return null;
+      }
+      final style = int.tryParse(columns[0]?['style'] ?? '');
+      if (style == null || style < 0 || style >= styles.cellXfsFontId.length) {
+        return null;
+      }
+      final fontId = styles.cellXfsFontId[style];
+      for (var col = 1; col < SmlWorksheet.excelColumnCount; col++) {
+        final other = int.tryParse(columns[col]?['style'] ?? '');
+        if (other == null ||
+            other < 0 ||
+            other >= styles.cellXfsFontId.length ||
+            styles.cellXfsFontId[other] != fontId) {
+          return null;
+        }
+      }
+      // When all columns inherit the same font, Excel uses that font's
+      // metrics for default-height rows, including empty rows.
+      final family = styles.familyAt(style)?.trim().toLowerCase();
+      final size = styles.sizeAt(style);
+      final bold = styles.boldAt(style);
+      final italic = styles.italicAt(style);
+      if (family == null ||
+          (family == normalFont?.family.trim().toLowerCase() &&
+              size == normalFont?.sizePoints &&
+              bold == normalFont?.bold &&
+              italic == normalFont?.italic)) {
+        return null;
+      }
+      final stored = _sheetPxToPt(sheet.effectiveDefaultRowHeightPx);
+      if (family == 'arial narrow') {
+        // Excel's automatic print heights for these font sizes, in points.
+        // The cached grid height can differ from the printed row height.
+        const heights = <num, double>{
+          8: 11,
+          9: 12,
+          10: 13,
+          11: 14,
+          12: 16,
+          13: 17,
+          14: 18,
+          15: 19,
+          16: 20,
+        };
+        return heights[size] ?? stored.roundToDouble();
+      }
+      final face = pack.set.resolve(
+        65,
+        family: family,
+        weight: bold ? 700 : 400,
+        italic: italic,
+      );
+      if (face?.family.trim().toLowerCase() != family) {
+        return stored.roundToDouble();
+      }
+      return rowMeasure
+          .lineHeight(size, family: family, bold: bold, italic: italic)
+          .roundToDouble();
+    }
+
+    final styledDefaultRowHeight = authoredRows
+        ? columnDefaultRowHeight()
+        : null;
+    // These Normal fonts use Excel print heights independently of the
+    // cached worksheet grid height.
+    const calibriRowHeights = <num, double>{
+      9: 12,
+      10: 14,
+      11: 14,
+      12: 15,
+      13: 16,
+      14: 18,
+      15: 19,
+      16: 20,
+    };
+    final normalDefaultRowHeight = switch (normalFontFamily) {
+      'aptos narrow' => (normalFont!.sizePoints * 1.25).roundToDouble(),
+      'calibri' => calibriRowHeights[normalFont!.sizePoints],
+      _ => null,
+    };
     double printRowHeight(int row) {
       final pixels = sheet.rowHeightAt(row);
       final points = _sheetPxToPt(pixels);
-      final usesCustomDefault =
-          sheet.importedDefaultRowHeightIsCustom &&
+      if (authoredRows &&
+          pixels > 0 &&
+          sheet.hasImportedAutomaticRowHeight(row)) {
+        return automaticRowHeight(row, points);
+      }
+      final usesSheetDefault =
           (pixels - sheet.effectiveDefaultRowHeightPx).abs() < 1e-8;
       // A worksheet-wide custom row height is an authored dimension.
       // Preserve it before print scaling, including explicit matching rows.
-      return !authoredRows || usesCustomDefault
-          ? points
-          : (points + 1e-9).floorToDouble();
+      if (!authoredRows ||
+          (usesSheetDefault && sheet.importedDefaultRowHeightIsCustom)) {
+        return points;
+      }
+      // Excel rounds the automatic worksheet default to whole print points.
+      if (usesSheetDefault &&
+          sheet.importedDefaultRowHeightPx != null &&
+          !sheet.rowHeights.containsKey(row)) {
+        return styledDefaultRowHeight ??
+            normalDefaultRowHeight ??
+            points.roundToDouble();
+      }
+      return (points + 1e-9).floorToDouble();
     }
 
     final rowPts = [
       for (int row = minRow; row <= maxRow; row++)
-        math.max(4.0, printRowHeight(row)),
+        rowHidden(row) ? 0.0 : math.max(4.0, printRowHeight(row)),
     ];
 
     final double usableW = pageW - left - right - gutter;
@@ -1534,7 +1996,7 @@ abstract final class OfficePdfExport {
       var repeatedWidth = 0.0;
       if (sheet.printTitleCols case final titles? when authoredFit) {
         for (var col = titles.minCol; col <= titles.maxCol; col++) {
-          repeatedWidth += math.max(4, printColumnWidth(col));
+          repeatedWidth += printColumnWidth(col);
         }
       }
       // Excel reserves the title strip on each fitted horizontal page.
@@ -1569,8 +2031,17 @@ abstract final class OfficePdfExport {
         // A width-only job retains its continuous scale and row pagination.
         scale = (scale * 100 + 1e-9).floor() / 100;
       }
-      scale = math.max(options.fitOverride == true ? 1e-9 : 0.01, scale);
+      // Saved Excel fit settings paginate once they reach the 10% floor.
+      final minimum = switch (options.fitOverride) {
+        true => 1e-9,
+        null when authoredFit => 0.10,
+        _ => 0.01,
+      };
+      scale = math.max(minimum, scale);
     }
+    // At small print scales the usual device-space insets can consume
+    // the whole cell. Shrink those insets with the worksheet.
+    final cellInset = authoredRows ? math.min(1.0, 2 * scale) : 1.0;
     for (int i = 0; i < colPts.length; i++) {
       colPts[i] *= scale;
     }
@@ -1662,9 +2133,20 @@ abstract final class OfficePdfExport {
     final double headingReserve = showHeadings
         ? math.max(12.0, rowPts.isEmpty ? 16.0 : rowPts.first)
         : 0;
+    // Excel's native 100% pagination truncates the paper height and each
+    // margin to whole points. Keep the actual margins for placement.
+    final rowBudget =
+        useGridOrigin &&
+            !fit &&
+            scale == 1 &&
+            options.marginOverride == null &&
+            options.paperOverride == null
+        ? (pageH.floor() - (top + 1e-9).floor() - (bottom + 1e-9).floor())
+              .toDouble()
+        : usableH;
     final List<({int start, int end})> rowBands = _packSheetAxis(
       dataRowPts.isEmpty ? rowPts : dataRowPts,
-      usableH - headingReserve - titleRowsHeight,
+      rowBudget - headingReserve - titleRowsHeight,
       breaksBefore: useManualBreaks
           ? sheet.importedRowPageBreaks
                 .map((row) => row - firstPackedRow)
@@ -1699,6 +2181,13 @@ abstract final class OfficePdfExport {
         ? SheetPrintPictures.read(book.package, sheet.sourcePartUri)
         : const <SheetPrintPicture>[];
     final headerFooterScale = hf?.scaleWithDocument == true ? scale : 1.0;
+    // Excel uses its standard three-quarter-inch horizontal margins when
+    // headers and footers are independent of the worksheet margins.
+    final independentMargin = math.min(54.0, pageW / 2);
+    final headerLeft = hf?.alignWithMargins == false ? independentMargin : left;
+    final headerRight = hf?.alignWithMargins == false
+        ? independentMargin
+        : right;
     final placedPictures =
         <
           ({
@@ -1718,9 +2207,9 @@ abstract final class OfficePdfExport {
       final width = picture.width * headerFooterScale;
       final height = picture.height * headerFooterScale;
       final x = switch (picture.slot[0]) {
-        'L' => left,
-        'C' => (left + pageW - right - width) / 2,
-        _ => pageW - right - width,
+        'L' => headerLeft,
+        'C' => (headerLeft + pageW - headerRight - width) / 2,
+        _ => pageW - headerRight - width,
       };
       final y = picture.slot[1] == 'H'
           ? (setup == null ? top : setup.headerMarginIn * 72)
@@ -1776,11 +2265,20 @@ abstract final class OfficePdfExport {
       // Preserve every intervening page. Borders and fills on empty cells
       // count, as do continuation pages of a marked merged cell.
       for (final cell in sheet.allCells) {
-        if (hasInk(cell)) mark(cell.ref.col, cell.ref.row);
+        if (hasInk(cell) &&
+            !sheet.isColumnHidden(cell.ref.col) &&
+            !rowHidden(cell.ref.row)) {
+          mark(cell.ref.col, cell.ref.row);
+        }
       }
       for (final merge in sheet.merges) {
         final anchor = sheet.cellOrNull(merge.origin);
         if (anchor != null && hasInk(anchor)) mark(merge.c1, merge.r1);
+      }
+      for (final row in labelOverflow.entries) {
+        for (final end in row.value.values) {
+          mark(end, row.key);
+        }
       }
       for (final rule in sheet.conditionalFormats) {
         final range = rule.range;
@@ -1825,7 +2323,7 @@ abstract final class OfficePdfExport {
             bold: false,
             italic: false,
           );
-          final available = pageW - left - right;
+          final available = pageW - headerLeft - headerRight;
           for (final (slot, template) in sections.indexed) {
             if (template.isEmpty) continue;
             final lines = _sheetPrintLines(
@@ -1860,7 +2358,7 @@ abstract final class OfficePdfExport {
               ];
               final totalWidth = widths.fold(0.0, (sum, width) => sum + width);
               var x =
-                  left +
+                  headerLeft +
                   switch (slot) {
                     1 => (available - totalWidth) / 2,
                     2 => available - totalWidth,
@@ -1922,10 +2420,28 @@ abstract final class OfficePdfExport {
                     2,
               )
             : 0.0;
+        var printLeft = left;
+        if (useGridOrigin &&
+            options.marginOverride == null &&
+            !setup.centerHorizontally &&
+            !rtl) {
+          if (scale == 1) {
+            // Excel starts the grid at the first whole point inside the
+            // margin, even when the margin already lands on a whole point.
+            printLeft = (left + 1e-9).floorToDouble() + 1;
+          } else if (!fit && options.scalePercentOverride == null) {
+            if (fixedPrintPercent == 85 || fixedPrintPercent == 90) {
+              final marginPoints = (left + 1e-9).floor();
+              printLeft = ((marginPoints / scale + 1e-9).floor() + 1) * scale;
+            } else if (fixedPrintPercent == 95) {
+              printLeft = (left / scale + 1e-9).floor() * scale;
+            }
+          }
+        }
         final rowGutterX =
-            (rtl ? pageW - right - gutter : left) +
+            (rtl ? pageW - right - gutter : printLeft) +
             (rtl ? -horizontalInset : horizontalInset);
-        final gridLeft = (rtl ? left : left + gutter) + horizontalInset;
+        final gridLeft = (rtl ? left : printLeft + gutter) + horizontalInset;
         final gridRight =
             (rtl ? pageW - right - gutter : pageW - right) - horizontalInset;
         final gridY = top + band + verticalInset;
@@ -1957,9 +2473,19 @@ abstract final class OfficePdfExport {
         ) {
           if (edge == null) return;
           sink.canvas.setStrokeColor(edge.color);
-          sink.canvas.setLineWidth(edge.widthPoints * scale);
-          sink.canvas.moveTo(x1, y1);
-          sink.canvas.lineTo(x2, y2);
+          final width = edge.widthPoints * scale;
+          sink.canvas.setLineWidth(width);
+          if (edge.isDouble) {
+            final dx = x1 == x2 ? width : 0.0;
+            final dy = y1 == y2 ? width : 0.0;
+            sink.canvas.moveTo(x1 - dx, y1 - dy);
+            sink.canvas.lineTo(x2 - dx, y2 - dy);
+            sink.canvas.moveTo(x1 + dx, y1 + dy);
+            sink.canvas.lineTo(x2 + dx, y2 + dy);
+          } else {
+            sink.canvas.moveTo(x1, y1);
+            sink.canvas.lineTo(x2, y2);
+          }
           sink.canvas.stroke();
         }
 
@@ -1991,12 +2517,13 @@ abstract final class OfficePdfExport {
           var y = originY;
           for (int r = r0; r <= r1; r++) {
             final h = rowHAt(r);
+            if (h <= 0) continue;
             for (int c = minCol + cb.start; c <= minCol + cb.end; c++) {
               final cell = sheet.rows[r]?.cells[c];
               final edges = cell == null
                   ? null
                   : styles.bordersAt(cell.styleIndex);
-              if (edges == null) continue;
+              if (edges == null || colWAt(c) <= 0) continue;
               final x = colX(c);
               final endX = x + colWAt(c);
               final endY = y + h;
@@ -2019,6 +2546,11 @@ abstract final class OfficePdfExport {
         }
 
         void paintRowRange(int r0, int r1, double originY) {
+          var rangeHeight = 0.0;
+          for (var r = r0; r <= r1; r++) {
+            rangeHeight += rowHAt(r);
+          }
+          final rangeBottom = math.min(originY + rangeHeight, pageH - bottom);
           var yCursor = originY;
           for (int r = r0; r <= r1; r++) {
             final double h = rowHAt(r);
@@ -2027,6 +2559,16 @@ abstract final class OfficePdfExport {
             }
             final double y = yCursor;
             yCursor += h;
+            // Excel reserves a bottom inset for the tallest font in the row.
+            // Formatting on empty cells and cells on other page bands counts.
+            final double rowFontSize = authoredRows
+                ? sheet.rows[r]?.cells.values.fold<double>(
+                        0,
+                        (largest, cell) => math.max(largest, cell.fontSize),
+                      ) ??
+                      0
+                : 0;
+            final double rowBottomInset = rowFontSize * scale / 4;
             if (showHeadings) {
               sink.canvas.fillRect(rowGutterX, y, gutter, h, 'F2F2F2');
               if (showGridlines) {
@@ -2041,7 +2583,12 @@ abstract final class OfficePdfExport {
               );
             }
             final overflowingLabels = <void Function()>[];
-            for (int c = firstCol; c <= lastCol; c++) {
+            final rowOverflow = labelOverflow[r] ?? const <int, int>{};
+            for (final c in [
+              for (final spill in rowOverflow.entries)
+                if (spill.key < firstCol && spill.value >= firstCol) spill.key,
+              for (var col = firstCol; col <= lastCol; col++) col,
+            ]) {
               final SmlMerge? merge = sheet.mergeAt(c, r);
               final anchor = merge?.c0 ?? c;
               if (merge != null &&
@@ -2056,13 +2603,12 @@ abstract final class OfficePdfExport {
                 final end = math.min(merge.c1, maxCol) - minCol + 1;
                 spanW = columnOffsets[end] - columnOffsets[anchor - minCol];
                 spanH = 0;
-                for (int mr = merge.r0; mr <= merge.r1; mr++) {
-                  if (mr < minRow || mr > maxRow) {
-                    continue;
-                  }
+                final endRow = math.min(merge.r1, maxRow);
+                for (var mr = r; mr <= endRow; mr++) {
                   spanH += rowPts[mr - minRow];
                 }
               }
+              if (spanW <= 0) continue;
               final x = rtl
                   ? colX(anchor) + colWAt(anchor) - spanW
                   : colX(anchor);
@@ -2076,60 +2622,367 @@ abstract final class OfficePdfExport {
                 sink.canvas.save();
                 sink.canvas.clipRect(printedLeft, y, printedWidth, spanH);
               }
-              paintCellFrame(x, y, spanW, spanH, stored, conditional);
+              if (c >= firstCol) {
+                paintCellFrame(x, y, spanW, spanH, stored, conditional);
+              }
               if (splitMerge) sink.canvas.restore();
               final shown = stored == null
                   ? null
                   : _sheetDisplay(book, sheet, stored);
               if (shown == null || shown.text.isEmpty) continue;
-              final double size = math.max(4, stored!.fontSize * scale);
+              // Native fit-to-page jobs can legitimately print below 4 pt.
+              // A readability floor here changes wrapping and clips text in
+              // cells whose dimensions have already been scaled down.
+              final scaledSize = stored!.fontSize * scale;
+              final size = authoredRows
+                  ? scaledSize
+                  : math.max(4.0, scaledSize);
               final _TextAlign align = switch (stored.horizontalAlign) {
                 SmlHAlign.left => _TextAlign.left,
                 SmlHAlign.center => _TextAlign.center,
                 SmlHAlign.right => _TextAlign.right,
                 SmlHAlign.general =>
-                  shown.numeric ? _TextAlign.right : _TextAlign.auto,
+                  shown.number != null ? _TextAlign.right : _TextAlign.auto,
               };
               final wrap = wraps(stored, shown.text);
+              final indent = indentation(stored) * scale;
+              final leadingIndent = align == _TextAlign.left ? indent : 0.0;
+              final trailingIndent = align == _TextAlign.right ? indent : 0.0;
               final vertical = book.styles?.verticalAlignAt(stored.styleIndex);
+              final end = rowOverflow[anchor];
               var textSpan = spanW;
-              if (merge == null && canOverflow(stored, shown.numeric, wrap)) {
+              if (end != null) {
+                textSpan =
+                    columnOffsets[end - minCol + 1] -
+                    columnOffsets[anchor - minCol];
+              } else if (merge == null &&
+                  canOverflow(stored, shown.number != null, wrap)) {
                 final sourceFill = conditional.fillRgb ?? stored.fillRgb;
-                for (int next = c + 1; next <= minCol + cb.end; next++) {
+                for (int next = c + 1; next <= lastCol; next++) {
                   if (blocksOverflow(next, r, sourceFill)) break;
                   textSpan += colWAt(next);
                 }
               }
+              if (indent > 0 && indent >= textSpan - 2 * cellInset) continue;
+              if (_worksheetWebLink(stored.hyperlink) case final target?) {
+                final linkLeft = math.max(x, printedLeft);
+                final linkRight = math.min(
+                  x + spanW,
+                  printedLeft + printedWidth,
+                );
+                final linkBottom = math.min(y + spanH, rangeBottom);
+                if (linkRight > linkLeft && linkBottom > y) {
+                  sink.links.add(
+                    PdfLinkAnnot(
+                      x: linkLeft,
+                      y: y,
+                      width: linkRight - linkLeft,
+                      height: linkBottom - y,
+                      uri: target,
+                    ),
+                  );
+                }
+              }
+              final splitLabel =
+                  splitMerge ||
+                  (end != null && (anchor < firstCol || end > lastCol));
+              final rawInset = size * 0.28;
+              final family = book.styles
+                  ?.familyAt(stored.styleIndex)
+                  ?.trim()
+                  .toLowerCase();
+              // Excel quantizes these native single-line baselines before
+              // applying the worksheet print scale.
+              final printInset = authoredRows && !wrap
+                  ? switch (family) {
+                      'aptos narrow' => (rawInset / scale).round() * scale,
+                      'calibri' => (stored.fontSize / 4).round() * scale,
+                      _ => rawInset,
+                    }
+                  : rawInset;
+              final rowInset = authoredRows && family == 'calibri' && !wrap
+                  ? (rowBottomInset / scale).round() * scale
+                  : rowBottomInset;
+              final bottomInset = math.max(
+                math.max(2 * cellInset, printInset),
+                merge == null || merge.r0 == merge.r1 ? rowInset : 0,
+              );
+              final cellLeft = x + cellInset;
+              final cellRight = x + textSpan - cellInset;
+              final clip = splitLabel
+                  ? (
+                      left: math.max(cellLeft, printedLeft),
+                      right: math.min(cellRight, printedLeft + printedWidth),
+                    )
+                  : authoredRows
+                  ? (left: cellLeft, right: cellRight)
+                  : null;
               void paintLabel() {
-                if (splitMerge) {
+                if (splitLabel) {
                   sink.canvas.save();
                   sink.canvas.clipRect(printedLeft, y, printedWidth, spanH);
                 }
                 sink.canvas.save();
-                sink.canvas.clipRect(x + 1, y + 1, textSpan - 2, spanH - 2);
-                sink.drawText(
-                  shown.text,
-                  x + 3,
-                  vertical != null
-                      ? y + 1
-                      : wrap
-                      ? y + size
-                      : y + spanH - math.max(2, size * 0.28),
-                  size,
-                  conditional.fontRgb ?? shown.color,
-                  maxWidth: textSpan - 6,
-                  align: align,
-                  lineAdvance: wrap ? size * 1.1 : null,
-                  wrapText: !authoredRows || wrap,
-                  bold: stored.fontBold,
-                  family: book.styles?.familyAt(stored.styleIndex),
-                  italic: book.styles?.italicAt(stored.styleIndex) ?? false,
-                  cellBox: vertical == null
-                      ? null
-                      : (alignment: vertical, height: spanH - 2, wrap: wrap),
+                sink.canvas.clipRect(
+                  cellLeft,
+                  y + cellInset,
+                  cellRight - cellLeft,
+                  spanH - 2 * cellInset,
                 );
+                final color = conditional.fontRgb ?? shown.color;
+                final rich = richLabelRuns(
+                  stored,
+                  shown.text,
+                  scale,
+                  shown.color,
+                  conditionalColor: conditional.fontRgb,
+                );
+                final nativePlain =
+                    rich.isEmpty && nativeInlineLabel(stored, shown.text);
+                final nativeNumeric =
+                    nativePlain &&
+                    shown.number != null &&
+                    align == _TextAlign.right;
+                var runs = nativePlain
+                    ? [plainLabelRun(stored, shown.text, size, color)]
+                    : rich;
+                if (!wrap && runs.isNotEmpty) {
+                  var width = runs.fold<double>(
+                    0,
+                    (sum, run) => sum + worksheetRunWidth(run, scale),
+                  );
+                  final largest = runs.fold<double>(
+                    0,
+                    (size, run) => math.max(size, run.size),
+                  );
+                  // The right inset grows with the numeric cell font before
+                  // print zoom. Normal-sized amounts keep the existing inset.
+                  final inset = nativeNumeric
+                      ? math.max(3, (stored.fontSize / 6 + 0.5).ceil())
+                      : 2;
+                  final padding = authoredRows
+                      ? math.max(cellInset, inset * scale)
+                      : 3.0;
+                  var available = textSpan - padding * 2 - indent;
+                  final styles = book.styles;
+                  if (nativeNumeric) {
+                    final spacer = styles?.numberFormatTrailingSpacer(
+                      shown.number!,
+                      stored.styleIndex,
+                    );
+                    if (spacer != null) {
+                      final run = runs.single;
+                      // The formatted text contains a regular space for this
+                      // placeholder. Reserve the authored glyph's width.
+                      available +=
+                          worksheetGlyphAdvance(run, 0x20, scale) -
+                          worksheetGlyphAdvance(
+                            run,
+                            spacer.runes.single,
+                            scale,
+                          );
+                    }
+                  }
+                  if (nativeNumeric &&
+                      width > available &&
+                      styles != null &&
+                      styles.numberFormatCodeAt(stored.styleIndex) ==
+                          'General') {
+                    // A whole number can use the last point of the usual
+                    // right inset before General switches to an exponent.
+                    if (_sheetGeneralInteger.hasMatch(shown.text) &&
+                        width <= available + scale + 1e-9) {
+                      available += scale;
+                    } else {
+                      final decimalExample = styles.format(
+                        0.5,
+                        stored.styleIndex,
+                        locale: book.formulaLocale,
+                      );
+                      final fitted = _fitSheetGeneralNumber(
+                        shown.text,
+                        decimalExample.substring(1, decimalExample.length - 1),
+                        available,
+                        (candidate) => worksheetRunWidth(
+                          plainLabelRun(stored, candidate, size, color),
+                          scale,
+                        ),
+                      );
+                      runs = [plainLabelRun(stored, fitted, size, color)];
+                      width = worksheetRunWidth(runs.single, scale);
+                    }
+                  }
+                  final slack = available - width;
+                  var runX =
+                      x +
+                      padding +
+                      leadingIndent +
+                      switch (align) {
+                        _TextAlign.right => slack,
+                        _TextAlign.center => slack / 2,
+                        _ => 0,
+                      };
+                  final baseline =
+                      y +
+                      switch (vertical) {
+                        SmlVAlign.top => largest,
+                        SmlVAlign.center => (spanH + largest * 0.65) / 2,
+                        _ =>
+                          spanH -
+                              (nativePlain
+                                  ? bottomInset
+                                  : math.max(2 * cellInset, largest * 0.28)),
+                      };
+                  // Use the full source label only when it fits inside this
+                  // cell and page. A clipped label exports its visible fragment.
+                  final sameBaselineRichLabel =
+                      authoredRows &&
+                      rich.isNotEmpty &&
+                      rich.every(
+                        (run) => run.size == largest && run.baselineOffset == 0,
+                      );
+                  final canPreserveLabel = nativePlain || sameBaselineRichLabel;
+                  final preserveLabel =
+                      canPreserveLabel &&
+                      !splitLabel &&
+                      runX >= cellLeft &&
+                      runX + width <= cellRight;
+                  if (preserveLabel) {
+                    // Keep neighboring runs in reading order even when
+                    // synthetic bold draws parts of the label twice.
+                    sink.canvas.beginActualText(
+                      nativePlain ? runs.single.text : shown.text,
+                    );
+                  }
+                  for (final run in runs) {
+                    final start = runX;
+                    final fragment =
+                        canPreserveLabel &&
+                            !preserveLabel &&
+                            shown.number == null
+                        ? <({int codePoint, double x, double advance})>[]
+                        : null;
+                    void emit(int codePoint, double x, double advance) {
+                      sink._emit(
+                        oldGid: 0,
+                        codePoint: codePoint,
+                        x: x,
+                        y: baseline + run.baselineOffset,
+                        size: run.size,
+                        color: run.color,
+                        family: run.family,
+                        bold: run.bold,
+                        italic: run.italic,
+                        advance: advance,
+                      );
+                    }
+
+                    for (final codePoint in run.text.runes) {
+                      if (codePoint < 32) continue;
+                      final advance = worksheetGlyphAdvance(
+                        run,
+                        codePoint,
+                        scale,
+                      );
+                      final x = runX;
+                      runX += advance;
+                      if (clip != null &&
+                          !sink._sheetGlyphIntersects(
+                            codePoint,
+                            x,
+                            advance,
+                            clip,
+                            size: run.size,
+                            family: run.family,
+                            bold: run.bold,
+                            italic: run.italic,
+                          )) {
+                        continue;
+                      }
+                      if (fragment == null) {
+                        emit(codePoint, x, advance);
+                      } else {
+                        fragment.add((
+                          codePoint: codePoint,
+                          x: x,
+                          advance: advance,
+                        ));
+                      }
+                    }
+                    if (fragment != null && fragment.isNotEmpty) {
+                      sink.canvas.beginActualText(
+                        String.fromCharCodes(
+                          fragment.map((glyph) => glyph.codePoint),
+                        ),
+                      );
+                      for (final glyph in fragment) {
+                        emit(glyph.codePoint, glyph.x, glyph.advance);
+                      }
+                      sink.canvas.endActualText();
+                    }
+                    _paintSheetRunUnderline(sink, run, start, runX, baseline);
+                  }
+                  if (preserveLabel) sink.canvas.endActualText();
+                } else {
+                  final textVertical =
+                      vertical ??
+                      (authoredRows && wrap ? SmlVAlign.bottom : null);
+                  final largest = rich.fold<double>(
+                    stored.fontSize * scale,
+                    (largest, run) => math.max(largest, run.size),
+                  );
+                  final lineAdvance = authoredRows
+                      ? nativeLineAdvance(
+                              rich.isEmpty ? stored.fontSize : largest / scale,
+                            ) *
+                            scale
+                      : math.max(size, largest) * 1.1;
+                  final authoredLineBottom =
+                      nativeBottomLines(stored, shown.text) &&
+                          sheet.hasImportedAutomaticRowHeight(r) &&
+                          (merge == null || merge.r0 == merge.r1)
+                      ? y + spanH - math.max(cellInset, rowBottomInset)
+                      : null;
+                  final native = wrap && nativeWrappedLabel(shown.text);
+                  final leftInset =
+                      (native ? 2 * scale : 3 * cellInset) + leadingIndent;
+                  final rightInset =
+                      (native
+                          ? (align == _TextAlign.right ? 3 : 2) * scale
+                          : 3 * cellInset) +
+                      trailingIndent;
+                  sink.drawText(
+                    shown.text,
+                    x + leftInset,
+                    textVertical != null
+                        ? y + cellInset
+                        : wrap
+                        ? y + size
+                        : y + spanH - bottomInset,
+                    size,
+                    conditional.fontRgb ?? shown.color,
+                    maxWidth: textSpan - leftInset - rightInset,
+                    nativeScale: native ? scale : null,
+                    align: align,
+                    lineAdvance: wrap ? lineAdvance : null,
+                    authoredLineBottom: authoredLineBottom,
+                    richRuns: rich,
+                    sheetClip: clip,
+                    wrapText: !authoredRows || wrap,
+                    bold: stored.fontBold,
+                    family: book.styles?.familyAt(stored.styleIndex),
+                    italic: book.styles?.italicAt(stored.styleIndex) ?? false,
+                    cellBox: textVertical == null
+                        ? null
+                        : (
+                            alignment: textVertical,
+                            height: spanH - 2 * cellInset,
+                            wrap: wrap,
+                          ),
+                  );
+                }
                 sink.canvas.restore();
-                if (splitMerge) sink.canvas.restore();
+                if (splitLabel) sink.canvas.restore();
               }
 
               // Neighboring fills must be painted before text that spills
@@ -2293,6 +3146,45 @@ abstract final class OfficePdfExport {
     );
   }
 
+  static final _invalidSheetUrlCharacter = RegExp(r'[\x00-\x20\x7f\\]');
+
+  static String? _worksheetWebLink(String? target) {
+    if (target == null || _invalidSheetUrlCharacter.hasMatch(target)) {
+      return null;
+    }
+    final uri = Uri.tryParse(target);
+    return uri != null &&
+            (uri.scheme == 'http' || uri.scheme == 'https') &&
+            uri.host.isNotEmpty &&
+            uri.userInfo.isEmpty
+        ? target
+        : null;
+  }
+
+  static void _paintSheetRunUnderline(
+    _PageSink sink,
+    _SheetLabelRun run,
+    double from,
+    double to,
+    double baseline,
+  ) {
+    final lines = switch (run.underline) {
+      'single' || 'singleAccounting' => 1,
+      'double' || 'doubleAccounting' => 2,
+      _ => 0,
+    };
+    if (lines == 0 || to <= from) return;
+    sink.canvas.setStrokeColor(run.color);
+    sink.canvas.setLineWidth(math.max(0.3, run.size / 18));
+    final offset = math.max(0.65, run.size / 8);
+    for (var line = 1; line <= lines; line++) {
+      final at = baseline + run.baselineOffset + offset * line;
+      sink.canvas.moveTo(from, at);
+      sink.canvas.lineTo(to, at);
+      sink.canvas.stroke();
+    }
+  }
+
   /// Packs variable-size axis segments into bands that fit [budget].
   static List<({int start, int end})> _packSheetAxis(
     List<double> sizes,
@@ -2336,7 +3228,51 @@ abstract final class OfficePdfExport {
     return lo;
   }
 
-  static ({String text, String color, bool numeric}) _sheetDisplay(
+  static final _sheetGeneralInteger = RegExp(r'^-?\d+$');
+  static final _sheetGeneralDecimal = RegExp(r'^-?[0-9]+\.(\d+)$');
+  static final _sheetFractionZeros = RegExp(r'\.?0+$');
+
+  static String _fitSheetGeneralNumber(
+    String text,
+    String separator,
+    double available,
+    double Function(String) measure,
+  ) {
+    final invariant = text.replaceFirst(separator, '.');
+    final value = double.tryParse(invariant);
+    if (value == null || !value.isFinite || value == 0) return text;
+    // Keep as much precision as the column allows. Print formatting leaves
+    // the stored value intact.
+    final decimal = _sheetGeneralDecimal.firstMatch(invariant);
+    if (decimal != null) {
+      for (var digits = decimal[1]!.length - 1; digits >= 0; digits--) {
+        final fixed = value.toStringAsFixed(digits);
+        final trimmed = digits == 0
+            ? fixed
+            : fixed.replaceFirst(_sheetFractionZeros, '');
+        if (trimmed == '0' || trimmed == '-0') break;
+        final candidate = trimmed.replaceFirst('.', separator);
+        if (measure(candidate) <= available + 1e-9) return candidate;
+      }
+    }
+    // Integers that are too wide, or decimals that would round to zero,
+    // can use General's narrower scientific notation.
+    for (var digits = 14; digits >= 0; digits--) {
+      final parts = value.toStringAsExponential(digits).split('e');
+      final coefficient = digits == 0
+          ? parts.first
+          : parts.first.replaceFirst(_sheetFractionZeros, '');
+      final exponent = int.parse(parts.last);
+      final sign = exponent < 0 ? '-' : '+';
+      final magnitude = exponent.abs().toString().padLeft(2, '0');
+      final candidate =
+          '${coefficient.replaceFirst('.', separator)}E$sign$magnitude';
+      if (measure(candidate) <= available + 1e-9) return candidate;
+    }
+    return text;
+  }
+
+  static ({String text, String color, num? number}) _sheetDisplay(
     SmlWorkbook book,
     SmlWorksheet sheet,
     SmlCell cell,
@@ -2345,32 +3281,29 @@ abstract final class OfficePdfExport {
         ? FormulaEvaluator.evaluateCell(book, sheet, cell)
         : cell.value;
     if (value == null) {
-      return (text: '', color: '222222', numeric: false);
+      return (text: '', color: '222222', number: null);
     }
-    final bool numeric = value is num;
+    final num? number = value is num ? value : null;
     final String ink = cell.fontRgb.isNotEmpty ? cell.fontRgb : '222222';
     if (book.styles != null) {
       final String formatted = book.styles!.format(
         value,
         cell.styleIndex,
         locale: book.formulaLocale,
+        uses1904Dates: book.uses1904Dates,
       );
       if (formatted.startsWith('RED:')) {
-        return (
-          text: formatted.substring(4),
-          color: 'C00000',
-          numeric: numeric,
-        );
+        return (text: formatted.substring(4), color: 'C00000', number: number);
       }
-      return (text: formatted, color: ink, numeric: numeric);
+      return (text: formatted, color: ink, number: number);
     }
     if (value is num) {
       if (value == value.roundToDouble()) {
-        return (text: '${value.round()}', color: ink, numeric: true);
+        return (text: '${value.round()}', color: ink, number: value);
       }
-      return (text: value.toStringAsFixed(2), color: ink, numeric: true);
+      return (text: value.toStringAsFixed(2), color: ink, number: value);
     }
-    return (text: value.toString(), color: ink, numeric: false);
+    return (text: value.toString(), color: ink, number: null);
   }
 
   static void _paintShape(
@@ -3665,6 +4598,7 @@ String? _brokenLineActualText(
   String source,
   BrokenLine line, {
   required bool first,
+  bool preservePaintedText = false,
 }) {
   var start = line.logicalStart;
   final end = line.logicalEnd;
@@ -3676,7 +4610,30 @@ String? _brokenLineActualText(
         .where((glyph) => glyph.codePoint >= 32)
         .map((glyph) => glyph.codePoint),
   );
-  return text == painted ? null : text;
+  return !preservePaintedText && text == painted ? null : text;
+}
+
+// Preserve logical source order for visible shaped glyphs. Avoid taking a
+// single substring across bidi runs, which can contain off-page characters.
+String? _sheetFragmentActualText(String source, Iterable<ShapedGlyph> glyphs) {
+  final ordered = glyphs.toList();
+  ordered.sort((a, b) => a.logicalIndex.compareTo(b.logicalIndex));
+  final text = StringBuffer();
+  var end = 0;
+  for (final glyph in ordered) {
+    final start = glyph.logicalIndex;
+    if (start < 0 || start >= source.length || glyph.isDiscretionaryHyphen) {
+      continue;
+    }
+    final cp = source.codeUnitAt(start);
+    final length = glyph.sourceLength ?? (cp >= 0xd800 && cp <= 0xdbff ? 2 : 1);
+    final next = math.min(source.length, start + length);
+    if (next <= end) continue;
+    text.write(source.substring(math.max(start, end), next));
+    end = next;
+  }
+  final logical = text.toString();
+  return logical.isEmpty ? null : logical;
 }
 
 bool _invisibleSourceRange(String source, int start, int end) =>
@@ -3922,6 +4879,60 @@ class _PageSink {
     );
   }
 
+  bool _sheetGlyphIntersects(
+    int codePoint,
+    double x,
+    double advance,
+    ({double left, double right}) clip, {
+    required double size,
+    required String? family,
+    required bool bold,
+    required bool italic,
+  }) {
+    final left = clip.left;
+    final right = clip.right;
+    if (right <= left) return false;
+    if (x >= left && x + advance <= right) return true;
+    final face = pack.set.resolve(
+      codePoint,
+      family: family,
+      weight: bold ? 700 : 400,
+      italic: italic,
+    );
+    if (face != null) {
+      final font = face.font;
+      final glyph = font.glyphIdFor(codePoint);
+      final glyf = font.tables['glyf'];
+      final offsets = font.glyphOffsets;
+      if (glyf != null && glyph + 1 < offsets.length && font.unitsPerEm > 0) {
+        final start = offsets[glyph];
+        final end = offsets[glyph + 1];
+        if (end == start) return x < right && x + advance > left;
+        if (start >= 0 && end - start >= 10 && end <= glyf.length) {
+          final bounds = ByteData.sublistView(
+            font.bytes,
+            glyf.offset + start,
+            glyf.offset + start + 10,
+          );
+          final shear = italic && !face.italic ? 0.25 : 0.0;
+          final units = size / font.unitsPerEm;
+          final min = (bounds.getInt16(2) + shear * bounds.getInt16(4)) * units;
+          final max = (bounds.getInt16(6) + shear * bounds.getInt16(8)) * units;
+          final embolden = bold && face.weight < 600
+              ? math.max(0.35, size * 0.05)
+              : 0.0;
+          // Leave room for rasterizers to round a glyph touching the clip.
+          const edgeAllowance = 0.5;
+          return x + min < right + edgeAllowance &&
+              x + max + embolden > left - edgeAllowance;
+        }
+      }
+    }
+    // Keep nearby overhang when an installed glyph's bounds are unavailable.
+    final allowance = size * 0.25;
+    return x - allowance < right && x + advance + allowance > left;
+  }
+
   /// drawGlyph API.
   void drawGlyph(LaidOutGlyph g) {
     _emit(
@@ -3952,7 +4963,11 @@ class _PageSink {
     String? family,
     int? baseLevel,
     double? lineAdvance,
+    double? authoredLineBottom,
+    double? nativeScale,
+    List<_SheetLabelRun> richRuns = const [],
     bool wrapText = true,
+    ({double left, double right})? sheetClip,
     ({SmlVAlign alignment, double height, bool wrap})? cellBox,
   }) {
     if (text.isEmpty || size <= 0) {
@@ -3961,7 +4976,10 @@ class _PageSink {
     if (pack.layoutFont != null ||
         _needsAuthoredLtr(text, baseLevel) ||
         lineAdvance != null ||
-        cellBox != null) {
+        cellBox != null ||
+        sheetClip != null ||
+        richRuns.isNotEmpty) {
+      final styles = _sheetRunStyles(richRuns);
       final List<BrokenLine> lines = _layoutLines(
         text,
         size,
@@ -3971,10 +4989,16 @@ class _PageSink {
         family: family,
         baseLevel: baseLevel,
         justify: cellBox == null,
+        runStyles: styles,
+        nativeScale: nativeScale,
+        preserveFinalEmptyLine: cellBox?.wrap == true,
       );
       final advance = lineAdvance ?? size * 1.25;
       var cy = y;
-      if (cellBox != null) {
+      if (authoredLineBottom != null &&
+          lines.length == '\n'.allMatches(text).length + 1) {
+        cy = authoredLineBottom - (lines.length - 1) * advance;
+      } else if (cellBox != null) {
         final font = pack.fontFor(
           0x41,
           family: family,
@@ -3984,8 +5008,29 @@ class _PageSink {
         final metrics = font == null
             ? null
             : FontMetrics(font: font, fontSizePoints: size);
-        final ascent = metrics?.typographicAscender ?? size * 0.8;
-        final lineHeight = metrics?.typographicLineHeight ?? size;
+        var ascent = metrics?.typographicAscender ?? size * 0.8;
+        var lineHeight = metrics?.typographicLineHeight ?? size;
+        for (final run in richRuns) {
+          final face = pack.fontFor(
+            0x41,
+            family: run.family,
+            weight: run.bold ? 700 : 400,
+            italic: run.italic,
+          );
+          final runMetrics = face == null
+              ? null
+              : FontMetrics(font: face, fontSizePoints: run.size);
+          ascent = math.max(
+            ascent,
+            (runMetrics?.typographicAscender ?? run.size * 0.8) -
+                run.baselineOffset,
+          );
+          lineHeight = math.max(
+            lineHeight,
+            (runMetrics?.typographicLineHeight ?? run.size) +
+                run.baselineOffset.abs(),
+          );
+        }
         final slack = math.max(
           0.0,
           cellBox.height - lineHeight - math.max(0, lines.length - 1) * advance,
@@ -4015,25 +5060,85 @@ class _PageSink {
             _TextAlign.right => slack,
           };
         }
-        final logicalText = _brokenLineActualText(text, line, first: i == 0);
-        if (logicalText != null) canvas.beginActualText(logicalText);
-        for (final ShapedGlyph g in line.glyphs) {
-          if (g.codePoint < 32) {
-            continue;
+        Set<ShapedGlyph>? hidden;
+        if (sheetClip != null) {
+          var glyphX = cx;
+          for (final glyph in line.glyphs) {
+            if (glyph.codePoint < 32) continue;
+            final style = styles.isEmpty ? null : styles[glyph.logicalIndex];
+            if (!_sheetGlyphIntersects(
+              glyph.codePoint,
+              glyphX + glyph.paintDx,
+              glyph.advance,
+              sheetClip,
+              size: style?.size ?? size,
+              family: style?.family ?? family,
+              bold: style?.bold ?? bold,
+              italic: style?.italic ?? italic,
+            )) {
+              (hidden ??= {}).add(glyph);
+            }
+            glyphX += glyph.advance;
           }
-          _emit(
-            oldGid: g.glyphId,
-            codePoint: g.codePoint,
-            x: cx + g.paintDx,
-            y: cy - g.paintDy,
-            size: size,
-            color: color,
-            bold: bold,
-            italic: italic,
-            family: family,
-            advance: g.advance,
-          );
+        }
+        final logicalText = hidden == null
+            ? _brokenLineActualText(
+                text,
+                line,
+                first: i == 0,
+                // A native worksheet label is still one string when it
+                // paints as individually positioned glyphs.
+                preservePaintedText: sheetClip != null && !wrapText,
+              )
+            : _sheetFragmentActualText(
+                text,
+                line.glyphs.where(
+                  (glyph) => glyph.codePoint >= 32 && !hidden!.contains(glyph),
+                ),
+              );
+        if (logicalText != null) canvas.beginActualText(logicalText);
+        _SheetLabelRun? active;
+        var runStart = cx;
+        for (final g in line.glyphs) {
+          if (g.codePoint < 32) continue;
+          final style = styles.isEmpty ? null : styles[g.logicalIndex];
+          if (style != active) {
+            if (active != null) {
+              OfficePdfExport._paintSheetRunUnderline(
+                this,
+                active,
+                runStart,
+                cx,
+                cy,
+              );
+            }
+            active = style;
+            runStart = cx;
+          }
+          if (hidden?.contains(g) != true) {
+            _emit(
+              oldGid: g.glyphId,
+              codePoint: g.codePoint,
+              x: cx + g.paintDx,
+              y: cy - g.paintDy + (style?.baselineOffset ?? 0),
+              size: style?.size ?? size,
+              color: style?.color ?? color,
+              bold: style?.bold ?? bold,
+              italic: style?.italic ?? italic,
+              family: style?.family ?? family,
+              advance: g.advance,
+            );
+          }
           cx += g.advance;
+        }
+        if (active != null) {
+          OfficePdfExport._paintSheetRunUnderline(
+            this,
+            active,
+            runStart,
+            cx,
+            cy,
+          );
         }
         if (logicalText != null) canvas.endActualText();
         cy += advance;
@@ -4171,6 +5276,12 @@ class _PageSink {
   static bool _needsAuthoredLtr(String text, int? baseLevel) =>
       baseLevel == 0 && !_letters.hasMatch(text);
 
+  // The line breaker reports authored UTF-16 offsets after wrapping.
+  static List<_SheetLabelRun> _sheetRunStyles(List<_SheetLabelRun> runs) => [
+    for (final run in runs)
+      for (var offset = 0; offset < run.text.length; offset++) run,
+  ];
+
   /// Use one line plan for numeric drawing, wrapping, alignment and height.
   /// A nonpainting LTR override keeps explicitly LTR number groups in authored
   /// order; the breaker otherwise resolves their separating spaces as RTL.
@@ -4185,30 +5296,58 @@ class _PageSink {
     String? family,
     int? baseLevel,
     bool justify = true,
+    List<_SheetLabelRun> runStyles = const [],
+    double? nativeScale,
+    bool preserveFinalEmptyLine = false,
   }) {
-    final bool anchor = _needsAuthoredLtr(text, baseLevel);
+    final bool anchor = runStyles.isEmpty && _needsAuthoredLtr(text, baseLevel);
     final SfntFont? layoutFont = pack.layoutFont;
+    double advance(
+      int cp,
+      double size,
+      String? family,
+      bool bold,
+      bool italic,
+    ) {
+      final width = pack.widthOf(
+        cp,
+        size / (nativeScale ?? 1),
+        family: family,
+        weight: bold ? 700 : 400,
+        italic: italic,
+      );
+      return nativeScale == null ? width : width.roundToDouble() * nativeScale;
+    }
+
     final List<BrokenLine> lines = LineBreaker.breakLines(
       text: anchor ? '\u202d$text' : text,
       baseLevel: baseLevel,
       maxWidth: maxWidth,
-      widthOf: (int cp) => pack.widthOf(
-        cp,
-        size,
-        family: family,
-        weight: bold ? 700 : 400,
-        italic: italic,
-      ),
+      widthOf: (cp) => advance(cp, size, family, bold, italic),
       glyphIdOf: (int cp) => pack.glyphIdOf(
         cp,
         family: family,
         weight: bold ? 700 : 400,
         italic: italic,
       ),
+      widthAt: runStyles.isEmpty
+          ? null
+          : (cp, offset) {
+              final style = runStyles[offset];
+              return advance(
+                cp,
+                style.size,
+                style.family,
+                style.bold,
+                style.italic,
+              );
+            },
       // These slide paragraphs are left/center/right aligned, not justified.
       // Their measured width must match the advances that are actually drawn.
       justify: anchor ? false : justify,
-      breakLongWords: anchor,
+      balanceLines: runStyles.isEmpty && nativeScale == null,
+      breakLongWords: anchor || nativeScale != null,
+      preserveFinalEmptyLine: preserveFinalEmptyLine,
       markAttachOf: layoutFont == null
           ? null
           : GposMarkToBase.fnFor(
@@ -4277,8 +5416,12 @@ class _PageSink {
     String? family,
     int? baseLevel,
     bool forceLayout = false,
+    double? nativeScale,
+    List<_SheetLabelRun> richRuns = const [],
+    bool preserveFinalEmptyLine = false,
   }) {
     if (!forceLayout &&
+        richRuns.isEmpty &&
         pack.layoutFont == null &&
         !_needsAuthoredLtr(text, baseLevel)) {
       return math.max(1, text.split('\n').length);
@@ -4293,6 +5436,10 @@ class _PageSink {
         italic: italic,
         family: family,
         baseLevel: baseLevel,
+        runStyles: _sheetRunStyles(richRuns),
+        justify: richRuns.isEmpty && nativeScale == null,
+        nativeScale: nativeScale,
+        preserveFinalEmptyLine: preserveFinalEmptyLine,
       ).length,
     );
   }

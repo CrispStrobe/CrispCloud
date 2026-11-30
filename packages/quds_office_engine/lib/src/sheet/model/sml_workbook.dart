@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../../office/office_document_properties.dart';
 import '../../opc/opc_archive.dart';
 import '../../visual/office_visual.dart';
+import '../shared_strings.dart';
 import '../styles/sml_styles.dart';
 import 'sml_analysis.dart';
 import 'sml_sparkline.dart';
@@ -217,6 +218,15 @@ class SmlCell {
   /// value API.
   Object? value;
 
+  /// Imported run formatting for the original cell value.
+  SmlRichString? sourceRichString;
+
+  /// Rich formatting when the current value still matches the source text.
+  SmlRichString? get richString {
+    final source = sourceRichString;
+    return formula == null && value == source?.text ? source : null;
+  }
+
   /// formula API.
   String? formula;
 
@@ -314,11 +324,29 @@ class SmlCell {
   }
 }
 
+/// Native XLSX row formatting and border flags used for automatic sizing.
+typedef SmlNativeRowLayout = ({
+  int? styleIndex,
+  bool customFormat,
+  bool thickTop,
+  bool thickBottom,
+});
+
 /// Class SmlRow.
 class SmlRow {
   /// SmlRow API.
-  SmlRow(this.index, {Map<int, SmlCell>? cells})
-    : cells = cells ?? <int, SmlCell>{};
+  SmlRow(
+    this.index, {
+    Map<int, SmlCell>? cells,
+    this.nativeLayout,
+    this.nativeBaselineDescentPx,
+  }) : cells = cells ?? <int, SmlCell>{};
+
+  /// Imported XLSX row format.
+  SmlNativeRowLayout? nativeLayout;
+
+  /// Native baseline distance from the bottom of the row at 100% zoom.
+  double? nativeBaselineDescentPx;
 
   /// index API.
   final int index;
@@ -342,6 +370,7 @@ class SmlHeaderFooter {
     this.footerCenter = '',
     this.footerRight = '',
     this.scaleWithDocument = true,
+    this.alignWithMargins = true,
   });
 
   /// headerLeft API.
@@ -365,6 +394,9 @@ class SmlHeaderFooter {
   /// Applies the worksheet print scale to header/footer text and pictures.
   bool scaleWithDocument;
 
+  /// Uses the worksheet's horizontal margins for headers and footers.
+  bool alignWithMargins;
+
   /// True when any section has text.
   bool get isEmpty =>
       headerLeft.isEmpty &&
@@ -383,6 +415,7 @@ class SmlHeaderFooter {
     footerCenter: footerCenter,
     footerRight: footerRight,
     scaleWithDocument: scaleWithDocument,
+    alignWithMargins: alignWithMargins,
   );
 }
 
@@ -487,8 +520,27 @@ class SmlPageSetup {
   /// Print in draft quality.
   bool draft;
 
+  /// The imported worksheet had margins or print options but no page setup.
+  bool importedWithoutPageSetup = false;
+
+  /// Explicit scale and fit attributes in an imported XLSX page setup.
+  /// Null denotes a page setup created by the app.
+  Set<String>? importedPrintScalingAttributes;
+
+  /// Native printer preferences preserved for XLSX save without interpreting
+  /// them in the PDF renderer.
+  Map<String, String> importedPrinterPreferences = const {};
+
+  /// Horizontal and vertical device resolution stored in native XLSX.
+  int? importedHorizontalDpi;
+  int? importedVerticalDpi;
+
+  /// Relationship to the source XLSX worksheet's native printer settings.
+  String? importedPrinterSettingsRelationshipId;
+
   /// Applies a known Excel paper code while retaining unfamiliar codes.
   void setExcelPaperSize(int code) {
+    importedWithoutPageSetup = false;
     paperSize = code;
     final dimensions = switch (code) {
       1 => (8.5, 11.0),
@@ -508,6 +560,9 @@ class SmlPageSetup {
   }
 }
 
+/// Height metadata captured for worksheet resize and grid undo.
+typedef SmlRowHeightSnapshot = ({double? pixels, bool automatic});
+
 /// Reversible column state, retaining imported width precision and the metric
 /// under which its pixel projection was captured.
 class SmlColumnSnapshot {
@@ -522,6 +577,21 @@ class SmlColumnSnapshot {
   final double? nativeWidth;
   final int maximumDigitWidthPx;
   final Map<String, String> properties;
+}
+
+/// Native selection of a worksheet pane.
+typedef SmlViewSelection = ({
+  String? activeCell,
+  String? rangeReferences,
+  String? activeRangeIndex,
+});
+
+/// Source XLSX shared formula and its expanded formulas by cell coordinate.
+class SmlSharedFormulaGroup {
+  SmlSharedFormulaGroup(this.range);
+
+  final SmlRange range;
+  final Map<(int, int), String> members = {};
 }
 
 /// Class SmlWorksheet.
@@ -586,7 +656,7 @@ class SmlWorksheet {
   String? sourceValidationState;
   String? sourceConditionalFormatState;
 
-  /// Snapshot of every editable validation property, optionally rewriting refs.
+  /// Snapshot of editable XLSX validation settings, optionally rewriting refs.
   String validationState([String Function(String)? rewrite]) => jsonEncode([
     for (final rule in validations)
       [
@@ -595,9 +665,15 @@ class SmlWorksheet {
         rule.kind.name,
         rewrite?.call(rule.formula1) ?? rule.formula1,
         rewrite?.call(rule.formula2) ?? rule.formula2,
+        rule.operator.name,
         rule.allowBlank,
+        rule.promptTitle,
+        rule.prompt,
         rule.errorTitle,
         rule.error,
+        rule.errorStyle,
+        rule.showInputMessage,
+        rule.showErrorMessage,
       ],
   ]);
 
@@ -667,8 +743,43 @@ class SmlWorksheet {
 
   /// Native zoom and position saved in the primary Excel worksheet view.
   int? viewZoomPercent;
+
+  /// Native zoom presets for the other worksheet views. Zero is automatic.
+  int? viewNormalZoomPercent;
+  int? viewPageLayoutZoomPercent;
+  int? viewPageBreakPreviewZoomPercent;
+
   SmlCellRef? viewTopLeft;
   SmlCellRef? viewSelection;
+
+  /// Original selection references for the active pane in the primary view.
+  SmlViewSelection? importedViewSelection;
+
+  /// Native pane and selections in the primary worksheet view.
+  String? importedViewActivePane;
+  SmlCellRef? importedFrozenPaneTopLeft;
+
+  /// First visible cell of the scrolling pane for the current split.
+  SmlCellRef? get frozenPaneTopLeft {
+    final topLeft = importedFrozenPaneTopLeft;
+    if (topLeft == null || (freezeCols == 0 && freezeRows == 0)) return null;
+    return SmlCellRef(
+      topLeft.col < freezeCols ? freezeCols : topLeft.col,
+      topLeft.row < freezeRows ? freezeRows : topLeft.row,
+    );
+  }
+
+  final Map<String, SmlViewSelection> importedPaneSelections = {};
+
+  /// Shared formula groups eligible for reuse on XLSX export.
+  final Map<int, SmlSharedFormulaGroup> importedSharedFormulas = {};
+
+  /// Selection of this worksheet tab in the imported workbook view.
+  bool? viewTabSelected;
+
+  /// Native worksheet gridline visibility and default-color preference.
+  bool? viewShowGridlines;
+  bool? viewDefaultGridColor;
 
   /// Authored default row height in CSS pixels, before per-row overrides.
   double? importedDefaultRowHeightPx;
@@ -697,6 +808,12 @@ class SmlWorksheet {
   /// Retained column formatting attributes, including hidden/grouping flags,
   /// default cell style, bestFit and phonetic. Width/min/max are modeled apart.
   final Map<int, Map<String, String>> columnProperties;
+
+  /// Whether the worksheet explicitly hides this column.
+  bool isColumnHidden(int col) => switch (columnProperties[col]?['hidden']) {
+    '1' || 'true' => true,
+    _ => false,
+  };
 
   // Preserve original character widths when an import is saved unchanged:
   // several stored widths can map to the same integral pixel width.
@@ -860,8 +977,47 @@ class SmlWorksheet {
     _maximumDigitWidthPx = maximumDigitWidth;
   }
 
-  /// Custom row heights in CSS pixels, keyed by 0-based row index.
+  /// Stored row heights in CSS pixels, keyed by 0-based row index.
   final Map<int, double> rowHeights;
+  final Map<int, double> _importedAutomaticRowHeights = {};
+
+  /// Retains a native height cache separately from manually sized rows.
+  void importRowHeight(int row, double pixels, {required bool automatic}) {
+    rowHeights[row] = pixels;
+    if (automatic) {
+      _importedAutomaticRowHeights[row] = pixels;
+    } else {
+      _importedAutomaticRowHeights.remove(row);
+    }
+  }
+
+  /// Whether the native automatic height is still in effect.
+  bool hasImportedAutomaticRowHeight(int row) {
+    final height = _importedAutomaticRowHeights[row];
+    return height != null && height == rowHeights[row];
+  }
+
+  /// Captures the stored height and its sizing mode.
+  SmlRowHeightSnapshot captureRowHeight(int row) =>
+      (pixels: rowHeights[row], automatic: hasImportedAutomaticRowHeight(row));
+
+  /// Restores a row height after undo or a canceled resize.
+  void restoreRowHeight(int row, SmlRowHeightSnapshot snapshot) {
+    final pixels = snapshot.pixels;
+    if (pixels != null) {
+      importRowHeight(row, pixels, automatic: snapshot.automatic);
+    } else {
+      rowHeights.remove(row);
+      _importedAutomaticRowHeights.remove(row);
+    }
+  }
+
+  /// Replaces the stored heights after a structural sheet edit is undone.
+  void restoreRowHeights(Map<int, SmlRowHeightSnapshot> snapshots) {
+    rowHeights.clear();
+    _importedAutomaticRowHeights.clear();
+    snapshots.forEach(restoreRowHeight);
+  }
 
   /// Merged cell rectangles (`mergeCells`).
   final List<SmlMerge> merges;
@@ -1207,6 +1363,7 @@ class SmlWorksheet {
     if (row < 0 || row >= excelRowCount) {
       return;
     }
+    _importedAutomaticRowHeights.remove(row);
     final double v = px.clamp(minRowHeightPx, maxRowHeightPx);
     if ((v - effectiveDefaultRowHeightPx).abs() < 0.5) {
       rowHeights.remove(row);
@@ -1516,6 +1673,7 @@ class SmlWorksheet {
       ..clear()
       ..addAll(next);
     _shiftKeyedMap(rowHeights, index, count, remove: false);
+    _shiftKeyedMap(_importedAutomaticRowHeights, index, count, remove: false);
     _shiftMerges(row: true, index: index, count: count, remove: false);
   }
 
@@ -1554,6 +1712,7 @@ class SmlWorksheet {
       ..clear()
       ..addAll(next);
     _shiftKeyedMap(rowHeights, index, count, remove: true);
+    _shiftKeyedMap(_importedAutomaticRowHeights, index, count, remove: true);
     _shiftMerges(row: true, index: index, count: count, remove: true);
   }
 
@@ -1572,7 +1731,11 @@ class SmlWorksheet {
   }
 
   static SmlRow _moveRow(SmlRow source, int newIndex) {
-    final SmlRow moved = SmlRow(newIndex);
+    final SmlRow moved = SmlRow(
+      newIndex,
+      nativeLayout: source.nativeLayout,
+      nativeBaselineDescentPx: source.nativeBaselineDescentPx,
+    );
     for (final MapEntry<int, SmlCell> e in source.cells.entries) {
       e.value.ref = SmlCellRef(e.key, newIndex);
       moved.cells[e.key] = e.value;
@@ -1696,6 +1859,9 @@ class SmlWorkbook {
   /// sheets API.
   List<SmlWorksheet> sheets;
 
+  /// The active worksheet index saved in the primary XLSX workbook view.
+  int? importedActiveSheetIndex;
+
   /// sharedStrings API.
   List<String> sharedStrings;
 
@@ -1767,6 +1933,7 @@ class SmlWorkbook {
             sheetName(sheet.name),
             range(sheet.printTitleRows),
             range(sheet.printTitleCols),
+            range(sheet.printArea),
           ],
       ],
     ]);

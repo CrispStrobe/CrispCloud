@@ -48,6 +48,10 @@ abstract final class OfficeNamespaces {
   static const String x =
       'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 
+  /// SpreadsheetML row and font compatibility extensions (`x14ac:`).
+  static const String x14ac =
+      'http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac';
+
   /// VML (`v:`).
   static const String v = 'urn:schemas-microsoft-com:vml';
 
@@ -298,6 +302,9 @@ abstract final class RelationshipTypes {
   /// drawing API.
   static const String drawing =
       'http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing';
+
+  /// Native worksheet printer-settings part.
+  static const String printerSettings = '${OfficeNamespaces.r}/printerSettings';
 
   /// footnotes API.
   static const String footnotes =
