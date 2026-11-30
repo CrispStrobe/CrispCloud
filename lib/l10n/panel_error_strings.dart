@@ -31,6 +31,7 @@ String localizedPanelError(BuildContext context, AppError error) {
 
 const Map<String, Map<String, String>> _messages = {
   'en': {
+    "relaunchRequired": "CrispCloud was moved, replaced or deleted while it was running, so macOS no longer grants it folder access or shows the folder picker. Quit and reopen CrispCloud.",
     "fullTextSearchFailed": "Full-text search failed: {error}",
     "findFailed": "Find failed: {error}",
     "searchUnsupported": "Search is not supported by {provider}.",
@@ -61,6 +62,7 @@ const Map<String, Map<String, String>> _messages = {
     "cloudSearchFailed": "Search failed: {error}",
   },
   'de': {
+    "relaunchRequired": "CrispCloud wurde während der Ausführung verschoben, ersetzt oder gelöscht. macOS gewährt deshalb keinen Ordnerzugriff mehr und zeigt keine Ordnerauswahl an. Beenden Sie CrispCloud und öffnen Sie es erneut.",
     "fullTextSearchFailed": "Volltextsuche fehlgeschlagen: {error}",
     "findFailed": "Dateisuche fehlgeschlagen: {error}",
     "searchUnsupported": "Die Suche wird von {provider} nicht unterstützt.",
@@ -92,6 +94,7 @@ const Map<String, Map<String, String>> _messages = {
     "cloudSearchFailed": "Suche fehlgeschlagen: {error}",
   },
   'fr': {
+    "relaunchRequired": "CrispCloud a été déplacé, remplacé ou supprimé pendant son exécution : macOS ne lui accorde plus l’accès aux dossiers et n’affiche plus le sélecteur de dossier. Quittez puis rouvrez CrispCloud.",
     "fullTextSearchFailed": "Échec de la recherche en texte intégral : {error}",
     "findFailed": "Échec de la recherche de fichiers : {error}",
     "searchUnsupported":
@@ -125,6 +128,7 @@ const Map<String, Map<String, String>> _messages = {
     "cloudSearchFailed": "Échec de la recherche : {error}",
   },
   'es': {
+    "relaunchRequired": "CrispCloud se movió, reemplazó o eliminó mientras se ejecutaba, por lo que macOS ya no le concede acceso a carpetas ni muestra el selector de carpetas. Cierra y vuelve a abrir CrispCloud.",
     "fullTextSearchFailed": "Error en la búsqueda de texto completo: {error}",
     "findFailed": "Error al buscar archivos: {error}",
     "searchUnsupported": "{provider} no admite búsquedas.",
@@ -157,6 +161,7 @@ const Map<String, Map<String, String>> _messages = {
     "cloudSearchFailed": "Error de búsqueda: {error}",
   },
   'pt': {
+    "relaunchRequired": "O CrispCloud foi movido, substituído ou apagado enquanto estava em execução, por isso o macOS já não concede acesso a pastas nem mostra o seletor de pastas. Feche e reabra o CrispCloud.",
     "fullTextSearchFailed": "Falha na pesquisa de texto integral: {error}",
     "findFailed": "Falha ao procurar ficheiros: {error}",
     "searchUnsupported": "{provider} não suporta pesquisas.",
@@ -189,6 +194,7 @@ const Map<String, Map<String, String>> _messages = {
     "cloudSearchFailed": "Falha na pesquisa: {error}",
   },
   'zh': {
+    "relaunchRequired": "CrispCloud 在运行期间被移动、替换或删除，因此 macOS 不再授予其文件夹访问权限，也不再显示文件夹选择器。请退出并重新打开 CrispCloud。",
     "fullTextSearchFailed": "全文搜索失败：{error}",
     "findFailed": "查找文件失败：{error}",
     "searchUnsupported": "{provider} 不支持搜索。",
@@ -218,6 +224,7 @@ const Map<String, Map<String, String>> _messages = {
     "cloudSearchFailed": "搜索失败：{error}",
   },
   'ja': {
+    "relaunchRequired": "CrispCloud が実行中に移動、置き換え、または削除されたため、macOS はフォルダーへのアクセスを許可せず、フォルダー選択画面も表示しません。CrispCloud を終了して再度開いてください。",
     "fullTextSearchFailed": "全文検索に失敗しました: {error}",
     "findFailed": "ファイル検索に失敗しました: {error}",
     "searchUnsupported": "{provider} は検索に対応していません。",
@@ -247,6 +254,7 @@ const Map<String, Map<String, String>> _messages = {
     "cloudSearchFailed": "検索に失敗しました: {error}",
   },
   'ko': {
+    "relaunchRequired": "CrispCloud가 실행 중에 이동, 교체 또는 삭제되어 macOS가 더 이상 폴더 접근을 허용하거나 폴더 선택기를 표시하지 않습니다. CrispCloud를 종료한 후 다시 여세요.",
     "fullTextSearchFailed": "전체 텍스트 검색 실패: {error}",
     "findFailed": "파일 찾기 실패: {error}",
     "searchUnsupported": "{provider}에서 검색을 지원하지 않습니다.",
@@ -276,6 +284,7 @@ const Map<String, Map<String, String>> _messages = {
     "cloudSearchFailed": "검색 실패: {error}",
   },
   'ar': {
+    "relaunchRequired": "تم نقل CrispCloud أو استبداله أو حذفه أثناء تشغيله، لذلك لم يعد macOS يمنحه الوصول إلى المجلدات أو يعرض منتقي المجلدات. أغلق CrispCloud ثم أعد فتحه.",
     "fullTextSearchFailed": "فشل البحث النصي الكامل: {error}",
     "findFailed": "فشل العثور على الملفات: {error}",
     "searchUnsupported": "لا يدعم {provider} البحث.",

@@ -6003,6 +6003,25 @@ class PanelNotifier extends ChangeNotifier {
           ? p.dirname(archive)
           : (Platform.environment['HOME'] ?? '/');
     }
+    if (_relaunchRequired()) {
+      // The folder picker would fail without a window and return null, which
+      // looks exactly like a cancel. Say what is wrong instead.
+      _ref
+          .read(errorProvider)
+          .addError(
+            _relaunchRequiredMessage,
+            code: PanelErrorCode.relaunchRequired,
+          );
+      if (_directoryListingFailure?.code == PanelErrorCode.permissionDenied) {
+        _directoryListingFailure = AppError(
+          _relaunchRequiredMessage,
+          code: PanelErrorCode.relaunchRequired,
+          cause: _directoryListingFailure!.cause,
+        );
+      }
+      notifyListeners();
+      return false;
+    }
     final String? granted = await _localFileService.requestDirectoryAccess(
       initialDirectory: target,
     );
@@ -6027,6 +6046,20 @@ class PanelNotifier extends ChangeNotifier {
   }
 
   Future<bool> grantAccessToCurrentPath() => grantAccessToPath(currentPath);
+
+  static const _relaunchRequiredMessage =
+      'CrispCloud was moved, replaced or deleted while it was running, so '
+      'macOS no longer grants it folder access or shows the folder picker. '
+      'Quit and reopen CrispCloud.';
+
+  bool _relaunchRequired() {
+    if (kIsWeb) return false;
+    try {
+      return _ref.read(appBundleIntegrityProvider).relaunchRequired;
+    } catch (_) {
+      return false;
+    }
+  }
 
   /// Normalise user-entered paths and repair the common macOS failure where
   /// an absolute path was appended to the current directory by a non-selecting
@@ -8857,6 +8890,16 @@ class PanelNotifier extends ChangeNotifier {
           (e is PathAccessException ||
               e.toString().contains('Operation not permitted'))) {
         _files = [];
+        if (_relaunchRequired()) {
+          // A new grant cannot help: macOS no longer recognises this process.
+          _directoryListingFailure = AppError(
+            _relaunchRequiredMessage,
+            code: PanelErrorCode.relaunchRequired,
+            cause: e,
+          );
+          notifyListeners();
+          return;
+        }
         _directoryListingFailure = AppError(
           'Permission denied. Use the Browse button to grant access.',
           code: PanelErrorCode.permissionDenied,

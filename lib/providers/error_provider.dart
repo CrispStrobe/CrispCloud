@@ -25,6 +25,7 @@ enum PanelErrorCode {
   accessCancelled,
   localUnsupported,
   permissionDenied,
+  relaunchRequired,
   homeFallback,
   cloudTransferFailed,
   cloudCompareFailed,

@@ -90,6 +90,7 @@ import 'services/credential_storage_first_setup.dart';
 import 'services/credential_storage_first_setup_io.dart';
 import 'widgets/credential_storage_setup.dart';
 import 'widgets/lock_screen.dart';
+import 'services/app_bundle_integrity.dart';
 import 'services/media_video_backend.dart' show registerMediaVideoLicenses;
 
 /// Displays initialization failures without depending on app providers.
@@ -298,6 +299,7 @@ const _appVersion = String.fromEnvironment(
 );
 
 Future<void> main([List<String> arguments = const []]) async {
+  AppBundleIntegrity.recordLaunch();
   // Files passed on the command line (Windows/Linux "Open with", double-click
   // on a registered type) open once the file browser is shown.
   if (!kIsWeb && (Platform.isWindows || Platform.isLinux)) {

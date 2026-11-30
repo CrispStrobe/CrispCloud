@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:crisp_cloud/l10n/app_localizations.dart';
 import 'package:crisp_cloud/models/panel_side.dart';
 import 'package:crisp_cloud/providers/providers.dart';
+import 'package:crisp_cloud/services/app_bundle_integrity.dart';
 import 'package:crisp_cloud/services/cloud_storage_interface.dart';
 import 'package:crisp_cloud/services/local_file_service.dart';
 import 'package:crisp_cloud/services/panel_source_service.dart';
@@ -119,8 +120,12 @@ void main() {
   late _Auth auth;
   late _Local local;
   late PanelNotifier panel;
+  final launchedAt = DateTime(2026, 11, 29, 11, 47);
+  // Modification time of the running executable; null once it is deleted.
+  DateTime? executableModified;
 
   setUp(() async {
+    executableModified = launchedAt.subtract(const Duration(seconds: 1));
     SharedPreferences.setMockInitialValues({});
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
@@ -135,6 +140,13 @@ void main() {
         authProvider.overrideWith((_) => auth),
         localFileServiceProvider.overrideWithValue(local),
         drivesProvider.overrideWith((_) async => const <DriveEntry>[]),
+        appBundleIntegrityProvider.overrideWithValue(
+          AppBundleIntegrity(
+            executable: '/Applications/CrispCloud.app/Contents/MacOS/CrispCloud',
+            launchedAt: launchedAt,
+            modified: (_) => executableModified,
+          ),
+        ),
       ],
     );
     panel = container.read(panelProvider(PanelSide.remote));
@@ -340,6 +352,83 @@ void main() {
     expect(panel.directoryListingError, isNull);
     expect(state(PanelListingState.failed), findsNothing);
     expect(tester.takeException(), isNull);
+    await unmount(tester);
+  });
+
+  // Regression: the app bundle was trashed while the app kept running. macOS
+  // then denied ~/Downloads and refused to show the folder picker, so Grant
+  // Access spun briefly and did nothing.
+  testWidgets(
+    'grant access after the bundle was deleted explains the relaunch',
+    (tester) async {
+      final origin = panel.resolveStorageReference(
+        storageReferenceForSource(const LocalPanelSource('/locked')),
+        '/locked',
+      );
+      local.denied = true;
+      await panel.navigateToPath('/locked', origin: origin!);
+      await mount(tester, mode: ViewMode.column);
+      expect(find.text('Grant Access'), findsOneWidget);
+
+      final reported = <PanelErrorCode?>[];
+      final errors = container.read(errorProvider);
+      void record() => reported.add(errors.lastAppError?.code);
+      errors.addListener(record);
+      addTearDown(() => errors.removeListener(record));
+
+      executableModified = null; // bundle emptied from the Trash
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Grant Access'));
+      await tester.pumpAndSettle();
+
+      expect(local.grants, isEmpty, reason: 'the picker cannot appear');
+      expect(reported, contains(PanelErrorCode.relaunchRequired));
+      expect(
+        panel.directoryListingError?.code,
+        PanelErrorCode.relaunchRequired,
+      );
+      // Shown in the placeholder and in the snackbar for the click.
+      expect(find.textContaining('Quit and reopen CrispCloud'), findsWidgets);
+      expect(find.text('Grant Access'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await unmount(tester);
+    },
+  );
+
+  testWidgets(
+    'a denied listing after the bundle was replaced asks for a relaunch',
+    (tester) async {
+      executableModified = launchedAt.add(const Duration(hours: 3));
+      final origin = panel.resolveStorageReference(
+        storageReferenceForSource(const LocalPanelSource('/locked')),
+        '/locked',
+      );
+      local.denied = true;
+      await panel.navigateToPath('/locked', origin: origin!);
+      await mount(tester, mode: ViewMode.column);
+      expect(state(PanelListingState.failed), findsOneWidget);
+      expect(find.textContaining('Quit and reopen CrispCloud'), findsOneWidget);
+      expect(find.text('Grant Access'), findsNothing);
+      expect(local.grants, isEmpty);
+      await unmount(tester);
+    },
+  );
+
+  testWidgets('an intact bundle keeps the ordinary grant prompt', (
+    tester,
+  ) async {
+    final origin = panel.resolveStorageReference(
+      storageReferenceForSource(const LocalPanelSource('/locked')),
+      '/locked',
+    );
+    local.denied = true;
+    await panel.navigateToPath('/locked', origin: origin!);
+    await mount(tester, mode: ViewMode.column);
+    expect(
+      panel.directoryListingError?.code,
+      PanelErrorCode.permissionDenied,
+    );
+    expect(find.textContaining('Quit and reopen'), findsNothing);
+    expect(find.text('Grant Access'), findsOneWidget);
     await unmount(tester);
   });
 

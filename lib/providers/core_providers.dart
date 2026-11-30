@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/panel_side.dart';
+import '../services/app_bundle_integrity.dart';
 import '../services/audit_service.dart';
 import '../services/directory_cache_service.dart';
 import 'panel_cache_provider.dart';
@@ -32,6 +33,12 @@ final configPathProvider = Provider<String>((ref) {
 final localFileServiceProvider = Provider<LocalFileService>((ref) {
   return LocalFileService();
 });
+
+/// Whether macOS can still verify this process's code on disk. Folder grants
+/// and the folder picker stop working once the bundle is deleted or replaced.
+final appBundleIntegrityProvider = Provider<AppBundleIntegrity>(
+  (ref) => AppBundleIntegrity.current(),
+);
 
 /// In-memory directory listing cache for instant source switching.
 final directoryCacheProvider = Provider<DirectoryCacheService>((ref) {
