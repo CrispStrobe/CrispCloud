@@ -126,8 +126,8 @@ class PdfRendererViewState extends State<PdfRendererView> {
               growable: false,
             ),
           )
-            ..onOpenUri = (raw) => openPdfLink(context, raw)
-            ..addListener(_changed);
+            ..addListener(_changed)
+            ..onOpenUri = (raw) => openPdfLink(context, raw);
         } else {
           _document = editor.PdfDocument.open(widget.bytes, password: password);
         }

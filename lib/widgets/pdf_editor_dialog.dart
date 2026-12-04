@@ -463,8 +463,8 @@ class _PdfEditorDialogState extends ConsumerState<PdfEditorDialog> {
             mode: office.OfficeInteractionMode.editing,
           ),
         )
-          ..onOpenUri = (raw) => openPdfLink(context, raw)
-          ..markClean();
+          ..markClean()
+          ..onOpenUri = (raw) => openPdfLink(context, raw);
       }
       _copyOnly = PdfSignature.of(candidate.document).isNotEmpty;
       _updateRedactionStatus(candidate.document);
