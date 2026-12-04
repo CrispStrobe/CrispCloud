@@ -1,13 +1,13 @@
 # Link safety packages
 
 The canonical Dart checker and CLI and their Flutter integration are maintained
-in [CrispOffice at the integrated source revision](https://github.com/CrispStrobe/CrispOffice/tree/07c7850bc5f1cc1a1e933f9885cbe8bec5181551/packages).
+in [CrispOffice at the integrated source revision](https://github.com/CrispStrobe/CrispOffice/tree/1c5cef5e2d93f958d16eb7263faecacd787a9cdf/packages).
 CrispCloud vendors the complete packages so normal builds use fixed local paths.
 
 | Directory under packages/ | Git tree at the source revision |
 | --- | --- |
-| crisp_link_safety | 252c78796b601e68322760f3a89f73db3f9ad7f2 |
-| crisp_link_safety_flutter | 09a4319711d61c55baa05c3c14cfb25b690b6a43 |
+| crisp_link_safety | 7467dcc8d5f85125c145b58c7677f2e086c23666 |
+| crisp_link_safety_flutter | 18716b5d99d7c860d652f34afd82a4c24cbf75c6 |
 
 For an update, copy both package directories from the same reviewed supplier
 revision and update this record. Exclude generated build and dependency caches.

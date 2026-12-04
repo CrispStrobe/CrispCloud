@@ -8,3 +8,5 @@ abstract interface class SnapshotStore {
   Future<void> write(String key, String value);
   Future<void> remove(String key);
 }
+
+String get protectionSettingsKey => platform.settingsKey;

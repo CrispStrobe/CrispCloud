@@ -2,6 +2,8 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'storage.dart';
 
+String get settingsKey => 'crisp_link_safety.enabled.v1';
+
 class PlatformStore implements SnapshotStore {
   Future<File> _file(String key) async {
     final root = await getApplicationSupportDirectory();

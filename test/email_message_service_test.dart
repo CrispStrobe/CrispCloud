@@ -181,7 +181,8 @@ Content-Type: text/html; charset=utf-8
       expect(email.webLinks.first.destination, 'https://target.test/p?x=1&y=2');
       expect(
         email.safeHtml,
-        contains('<a data-crisp-link="0"><b>https://display.test</b></a>'),
+        contains('<a data-crisp-link="0"><b>'
+            '${const HtmlEscape().convert("https://display.test")}</b></a>'),
       );
       expect(
         email.safeHtml,

@@ -45,7 +45,7 @@ class LinkSafetyController extends ChangeNotifier {
   Future<void> _restore() async {
     try {
       _prefs = await SharedPreferences.getInstance();
-      enabled = _prefs!.getBool('crisp_link_safety.enabled.v1') ?? true;
+      enabled = _prefs!.getBool(protectionSettingsKey) ?? true;
     } catch (_) {
       settingsError = true;
     }
@@ -75,7 +75,7 @@ class LinkSafetyController extends ChangeNotifier {
     notifyListeners();
     try {
       final prefs = _prefs ??= await SharedPreferences.getInstance();
-      if (!await prefs.setBool('crisp_link_safety.enabled.v1', value)) {
+      if (!await prefs.setBool(protectionSettingsKey, value)) {
         throw StateError('Settings');
       }
       enabled = value;

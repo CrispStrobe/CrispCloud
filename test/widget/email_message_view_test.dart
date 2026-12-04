@@ -10,6 +10,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+// The controller's initial filesystem read runs in runAsync; continuations on
+// its cached future can outlive the gesture's fake-async microtask queue.
+Future<void> settleLinkTap(WidgetTester tester) async {
+  await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   testWidgets(
     'shows message and opens original attachment bytes through host',
@@ -113,11 +120,12 @@ void main() {
       expect(opened, isEmpty);
       expect(find.byType(Image), findsNothing);
       final label = find.text('https://display.example', findRichText: true);
-      // RichText spans occupy only the start of their full-width paragraph.
       Future<void> clickLink() async {
         await tester.ensureVisible(label);
-        await tester.tapAt(tester.getTopLeft(label) + const Offset(4, 8));
-        await tester.pumpAndSettle();
+        await tester.tapOnText(
+          find.textRange.ofSubstring('https://display.example'),
+        );
+        await settleLinkTap(tester);
       }
 
       await clickLink();
@@ -129,7 +137,7 @@ void main() {
       expect(opened, isEmpty);
       await clickLink();
       await tester.tap(find.text('Open anyway'));
-      await tester.pumpAndSettle();
+      await settleLinkTap(tester);
       expect(opened, ['https://actual.example/access?token=private']);
     },
   );
@@ -160,8 +168,10 @@ void main() {
       );
       final label = find.text(text, findRichText: true);
       await tester.ensureVisible(label);
-      await tester.tapAt(tester.getTopLeft(label) + const Offset(20, 8));
-      await tester.pumpAndSettle();
+      await tester.tapOnText(
+        find.textRange.ofSubstring('https://docs.example'),
+      );
+      await settleLinkTap(tester);
       expect(opened, ['https://docs.example/wiki/Link_(guide)']);
     },
   );
