@@ -1,3 +1,4 @@
+import 'package:crisp_link_safety_flutter/crisp_link_safety_flutter.dart';
 import '../widgets/external_open_handler.dart';
 import '../widgets/document_print_scope.dart';
 import '../services/document_printing.dart' show printPdfSnapshot, textPrintPdf;
@@ -157,6 +158,7 @@ class FileBrowserScreen extends ConsumerStatefulWidget {
 class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
   static const _log = Log('FileBrowser');
   bool _textInputFocused = false;
+  late final AppLifecycleListener _linkSafetyLifecycle;
   late final MacBrowserToolbar _nativeToolbar;
   bool _nativeToolbarReady = false;
 
@@ -165,6 +167,11 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
   @override
   void initState() {
     super.initState();
+    unawaited(LinkSafetyController.instance.start());
+    _linkSafetyLifecycle = AppLifecycleListener(
+      onResume: () => unawaited(LinkSafetyController.instance.resume()),
+      onHide: LinkSafetyController.instance.pause,
+    );
     _nativeToolbar = MacBrowserToolbar(_onNativeToolbarAction);
     FocusManager.instance.addListener(_updateMenuFocus);
     // Files from other apps ("Open with", share sheet).
@@ -191,6 +198,8 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
 
   @override
   void dispose() {
+    _linkSafetyLifecycle.dispose();
+    LinkSafetyController.instance.pause();
     FocusManager.instance.removeListener(_updateMenuFocus);
     _externalOpen?.dispose();
     unawaited(_nativeToolbar.dispose());

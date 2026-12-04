@@ -1,3 +1,4 @@
+import 'preview_web_link.dart';
 // lib/widgets/preview_pane.dart
 //
 // Toggleable preview pane that shows file details and content previews.
@@ -919,6 +920,8 @@ class _PreviewPaneState extends ConsumerState<PreviewPane> {
       return Container(
         color: theme.colorScheme.surfaceContainerLowest,
         child: Markdown(
+          onTapLink: (text, href, _) =>
+              openPreviewWebLink(context, href, displayedText: text),
           data: _textContent!,
           selectable: true,
           padding: const EdgeInsets.all(12),
@@ -959,7 +962,7 @@ class _PreviewPaneState extends ConsumerState<PreviewPane> {
               ],
               HtmlWidget(
                 safeHtml,
-                factoryBuilder: OfficeHtmlWidgetFactory.new,
+                factoryBuilder: () => OfficeHtmlWidgetFactory(context),
                 textStyle: const TextStyle(
                   fontFamily: 'Liberation Sans',
                   fontFamilyFallback: documentFontFallbacks,

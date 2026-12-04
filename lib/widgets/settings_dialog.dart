@@ -1,3 +1,4 @@
+import 'package:crisp_link_safety_flutter/crisp_link_safety_flutter.dart';
 import 'notification_settings.dart';
 import 'pdf_open_settings.dart';
 import 'storage_tools_settings.dart';
@@ -123,6 +124,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
             const PdfOpenSettings(),
             const OfficeSpacySettings(),
             const OfficeFontDownloadsSettings(),
+            const LinkSafetyDownloadsPanel(),
           ],
           _SettingsPage.connections => [
             _NetworkSection(),

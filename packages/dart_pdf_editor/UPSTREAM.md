@@ -58,7 +58,7 @@ modified contain a local change notice or an entry here.
 | `lib/src/overprint_rerecord_worker.dart` | Select native dispatch only when `dart.library.io` is available. |
 | `lib/src/overprint_rerecord_worker_native.dart` | Preserve the upstream transferable-byte handoff, pure Dart rendering, populated-range handling, image decoding ratio, and result serialization. |
 | `lib/src/overprint_rerecord_worker_stub.dart` | Report unsupported and return `null` for optional retries on the browser. |
-| `lib/src/pdf_editor_view.dart` | Apply the tools filter to keyboard shortcuts, find-to-redact entry points, and text-selection redaction; disarm a pre-existing redaction tool when binding a restricted host. |
+| `lib/src/pdf_editor_view.dart` | Apply the tools filter to keyboard shortcuts, find-to-redact entry points, and text-selection redaction; disarm a pre-existing redaction tool when binding a restricted host. Forward the optional host URL launcher through the ordinary and progressive editor views so link reviews also apply inside the editor. |
 | `lib/src/pdf_viewer.dart` | Add a default-on redaction gate for desktop text menus, touch chips, and tool actions, including the last-tool shortcut. |
 | `lib/src/search_panel.dart` | Add a default-on find-to-redact gate that also overrides an already-expanded saved preference. |
 | `lib/src/editing/editor_commands.dart` | Honor the host's tools filter for direct tool commands, group defaults, and selected-text redaction. |

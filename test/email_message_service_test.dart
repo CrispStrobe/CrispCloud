@@ -157,8 +157,40 @@ Content-Type: text/html; charset=utf-8
           expect(email.safeHtml, isNot(contains(unsafe)));
         }
         expect(email.safeHtml, contains('<b>today</b>'));
+        expect(email.webLinks.single.destination, 'https://tracker.test');
+        expect(email.webLinks.single.displayedText, 'Link text');
       },
     );
+
+    test('only explicit web anchors become locally generated link markers', () {
+      final email = parseEmailMessage(
+        _eml(
+          'Subject: Links\nContent-Type: text/html\n\n'
+          '<a href="https://target.test/p?x=1&amp;y=2" onclick="bad()">'
+          '<b>https://display.test</b><script>hidden</script></a> '
+          '<a href="https://target.test/p?x=1&amp;y=2">Second label</a> '
+          '<a data-crisp-link="0" href="crisp-email-link:0">Spoof</a>'
+          '<a href="file:///tmp/example">File</a><a href="//example.test">Relative</a>',
+        ),
+        'anchors.eml',
+      );
+      expect(email.webLinks.map((l) => l.displayedText), [
+        'https://display.test',
+        'Second label',
+      ]);
+      expect(email.webLinks.first.destination, 'https://target.test/p?x=1&y=2');
+      expect(
+        email.safeHtml,
+        contains('<a data-crisp-link="0"><b>https://display.test</b></a>'),
+      );
+      expect(
+        email.safeHtml,
+        contains('<a data-crisp-link="1">Second label</a>'),
+      );
+      expect(email.safeHtml, contains('SpoofFileRelative'));
+      expect(email.safeHtml, isNot(contains('target.test')));
+      expect(email.safeHtml, isNot(contains('href=')));
+    });
 
     test(
       'attached email stays an attachment and cannot replace outer headers',

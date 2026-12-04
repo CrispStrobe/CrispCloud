@@ -1,3 +1,4 @@
+import 'preview_web_link.dart';
 import '../services/viewer_text_decoder.dart';
 import '../services/editor_document.dart';
 import '../services/document_printing.dart';
@@ -4363,6 +4364,8 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
         return _buildImageBody();
       case ViewerMode.markdown:
         return Markdown(
+          onTapLink: (text, href, _) =>
+              openPreviewWebLink(context, href, displayedText: text),
           controller: _vScroll,
           data: _richText ?? '',
           selectable: true,
@@ -4591,6 +4594,7 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
         padding: const EdgeInsets.all(12),
         child: HtmlWidget(
           text,
+          factoryBuilder: () => PreviewHtmlWidgetFactory(context),
           textStyle: TextStyle(fontSize: 13 * _zoom, height: 1.45),
           onTapUrl: (_) => true,
         ),
@@ -4960,7 +4964,7 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
               padding: const EdgeInsets.all(12),
               child: HtmlWidget(
                 safeHtml,
-                factoryBuilder: OfficeHtmlWidgetFactory.new,
+                factoryBuilder: () => OfficeHtmlWidgetFactory(context),
                 textStyle: TextStyle(
                   fontFamily: 'Liberation Sans',
                   fontFamilyFallback: documentFontFallbacks,
@@ -4987,6 +4991,8 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
           );
         }
         return Markdown(
+          onTapLink: (text, href, _) =>
+              openPreviewWebLink(context, href, displayedText: text),
           controller: _vScroll,
           data: markdown,
           selectable: true,

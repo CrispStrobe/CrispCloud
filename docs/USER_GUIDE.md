@@ -105,6 +105,13 @@ The viewer handles text/hex, images, HTML, PDF, supported Office/ODF documents,
 archives and audio/video where the platform codec exists. Large files use
 bounded pages and report their limit.
 
+Tap a web link in a saved email, HTML, Markdown, PDF or supported Office preview to
+open it in your browser. CrispCloud checks the link locally, including the
+displayed address when available. A warning lets you cancel before the browser
+opens. In **Settings → Documents and language**, the link safety panel controls
+the optional threat list and its downloads. The basic checks work offline on
+first use. Email previews keep remote images disabled.
+
 The text editor provides syntax highlighting, find/replace, folding, wrapping,
 encoding and line-ending controls. Saves stay bound to the original account and
 path. A changed or disconnected source requires review.

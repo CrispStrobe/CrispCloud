@@ -1,3 +1,4 @@
+import 'preview_web_link.dart';
 import 'app_scaffold_messenger.dart';
 
 import 'dart:async';
@@ -1617,6 +1618,7 @@ class _PdfOperationsDialogState extends State<PdfOperationsDialog> {
       Expanded(
         child: PdfMaterialHost(
           child: PdfViewer(
+            onLaunchUrl: (uri) => openPdfLink(context, uri.toString()),
             key: ValueKey(_result),
             document: _preview!,
             controller: _viewer,

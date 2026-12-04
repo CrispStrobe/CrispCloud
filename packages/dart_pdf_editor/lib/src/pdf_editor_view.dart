@@ -261,6 +261,7 @@ class PdfEditorView extends StatefulWidget {
     this.onSplitPages,
     this.thumbnailDropController,
     this.onAction,
+    this.onLaunchUrl,
     this.onAnnotationTap,
     this.pageOverlayBuilder,
     this.annotationMenuBuilder,
@@ -371,6 +372,7 @@ class PdfEditorView extends StatefulWidget {
     this.onSplitPages,
     this.thumbnailDropController,
     this.onAction,
+    this.onLaunchUrl,
     this.onAnnotationTap,
     this.pageOverlayBuilder,
     this.annotationMenuBuilder,
@@ -586,6 +588,9 @@ class PdfEditorView extends StatefulWidget {
 
   /// See [PdfViewer.onAction].
   final PdfActionHandler? onAction;
+
+  /// See [PdfViewer.onLaunchUrl].
+  final PdfUrlLauncher? onLaunchUrl;
 
   /// See [PdfViewer.onAnnotationTap].
   final PdfAnnotationTapHandler? onAnnotationTap;
@@ -1050,6 +1055,7 @@ class _PdfEditorViewState extends State<PdfEditorView> {
         thumbnailDropController:
             complete ? widget.thumbnailDropController : null,
         onAction: widget.onAction,
+        onLaunchUrl: widget.onLaunchUrl,
         onAnnotationTap: widget.onAnnotationTap,
         pageOverlayBuilder: widget.pageOverlayBuilder,
         annotationMenuBuilder: widget.annotationMenuBuilder,
@@ -2067,6 +2073,7 @@ class _PdfEditorViewState extends State<PdfEditorView> {
                           controller: _viewer,
                           editing: session,
                           onAction: widget.onAction,
+                          onLaunchUrl: widget.onLaunchUrl,
                           onAnnotationTap: widget.onAnnotationTap,
                           onPlainTap: autoHide ? _chrome.toggle : null,
                           pageOverlayBuilder: widget.pageOverlayBuilder,

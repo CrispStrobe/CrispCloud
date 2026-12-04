@@ -1,3 +1,4 @@
+import 'preview_web_link.dart';
 import 'app_scaffold_messenger.dart';
 
 import 'package:quds_office_editor/quds_office_editor.dart' as office;
@@ -461,7 +462,9 @@ class _PdfEditorDialogState extends ConsumerState<PdfEditorDialog> {
           config: const office.OfficeSurfaceConfig(
             mode: office.OfficeInteractionMode.editing,
           ),
-        )..markClean();
+        )
+          ..onOpenUri = (raw) => openPdfLink(context, raw)
+          ..markClean();
       }
       _copyOnly = PdfSignature.of(candidate.document).isNotEmpty;
       _updateRedactionStatus(candidate.document);
@@ -1143,6 +1146,7 @@ class _PdfEditorDialogState extends ConsumerState<PdfEditorDialog> {
       builder: (context, constraints) {
         final floating = constraints.maxWidth >= 800;
         final view = PdfEditorView(
+          onLaunchUrl: (uri) => openPdfLink(context, uri.toString()),
           controller: _controller!,
           commands: _commands,
           viewerController: _viewer,

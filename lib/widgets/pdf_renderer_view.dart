@@ -1,3 +1,4 @@
+import 'preview_web_link.dart';
 import 'dart:typed_data';
 import 'dart:math' as math;
 
@@ -124,7 +125,9 @@ class PdfRendererViewState extends State<PdfRendererView> {
               (index) => _DeferredOfficePdfPage(file, index),
               growable: false,
             ),
-          )..addListener(_changed);
+          )
+            ..onOpenUri = (raw) => openPdfLink(context, raw)
+            ..addListener(_changed);
         } else {
           _document = editor.PdfDocument.open(widget.bytes, password: password);
         }
@@ -285,6 +288,7 @@ class PdfRendererViewState extends State<PdfRendererView> {
                       ),
                     )
                   : editor.PdfViewer(
+                      onLaunchUrl: (uri) => openPdfLink(context, uri.toString()),
                       document: _document,
                       autoRenderWorker: widget.autoRenderWorker,
                       controller: _viewer,

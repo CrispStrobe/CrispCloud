@@ -9,6 +9,8 @@ environment:
   flutter: '>=3.47.0'
 
 dependencies:
+  crisp_link_safety_flutter:
+    path: packages/crisp_link_safety_flutter
   crisp_catalog:
     path: packages/crisp_catalog
   crisperbooks:

@@ -1,11 +1,13 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
 
 import '../l10n/email_viewer_strings.dart';
 import '../services/email_message_service.dart';
+import 'preview_web_link.dart';
 
 /// A saved-message preview. Attachments open through the host's bounded viewer;
-/// this widget never follows email links or loads remote content.
+/// web links open only after a tap and remote resources stay disabled.
 class EmailMessageView extends StatefulWidget {
   const EmailMessageView({
     super.key,
@@ -26,6 +28,81 @@ class EmailMessageView extends StatefulWidget {
 
 class _EmailMessageViewState extends State<EmailMessageView> {
   bool _formatted = true;
+  List<({int start, int end, TapGestureRecognizer tap})>? _plainLinks;
+
+  void _discardRecognizers() {
+    if (_plainLinks case final links?) {
+      for (final link in links) {
+        link.tap.dispose();
+      }
+    }
+    _plainLinks = null;
+  }
+
+  @override
+  void didUpdateWidget(EmailMessageView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.message != oldWidget.message) _discardRecognizers();
+  }
+
+  @override
+  void dispose() {
+    _discardRecognizers();
+    super.dispose();
+  }
+
+  Future<bool> _tapHtmlLink(String token) {
+    const prefix = 'crisp-email-link:';
+    if (token.startsWith(prefix)) {
+      final index = int.tryParse(token.substring(prefix.length));
+      final links = widget.message.webLinks;
+      if (index != null && index >= 0 && index < links.length) {
+        final link = links[index];
+        return openPreviewWebLink(
+          context,
+          link.destination,
+          displayedText: link.displayedText,
+        );
+      }
+    }
+    return Future.value(true);
+  }
+
+  Widget _plainBody(String text, TextStyle style) {
+    final links = _plainLinks ??= [
+      for (final link in _plainWebLinks(text))
+        (
+          start: link.start,
+          end: link.end,
+          tap: TapGestureRecognizer()
+            ..onTap = () => openPreviewWebLink(
+              context,
+              text.substring(link.start, link.end),
+            ),
+        ),
+    ];
+    if (links.isEmpty) return Text(text, style: style);
+
+    var cursor = 0;
+    final spans = <TextSpan>[];
+    final linkStyle = TextStyle(
+      color: Theme.of(context).colorScheme.primary,
+      decoration: TextDecoration.underline,
+    );
+    for (final link in links) {
+      spans.add(TextSpan(text: text.substring(cursor, link.start)));
+      spans.add(
+        TextSpan(
+          text: text.substring(link.start, link.end),
+          style: linkStyle,
+          recognizer: link.tap,
+        ),
+      );
+      cursor = link.end;
+    }
+    spans.add(TextSpan(text: text.substring(cursor)));
+    return Text.rich(TextSpan(children: spans), style: style);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -145,7 +222,8 @@ class _EmailMessageViewState extends State<EmailMessageView> {
             HtmlWidget(
               message.safeHtml!,
               textStyle: textStyle,
-              onTapUrl: (_) => true,
+              factoryBuilder: _EmailHtmlFactory.new,
+              onTapUrl: _tapHtmlLink,
               customWidgetBuilder: (element) =>
                   const {
                     'img',
@@ -159,11 +237,11 @@ class _EmailMessageViewState extends State<EmailMessageView> {
                   : null,
             )
           else
-            Text(
+            _plainBody(
               message.plainText.isEmpty
                   ? strings.text('emptyBody')
                   : message.plainText,
-              style: textStyle,
+              textStyle,
             ),
         ],
       ),
@@ -174,5 +252,47 @@ class _EmailMessageViewState extends State<EmailMessageView> {
     if (bytes < 1024) return '$bytes B';
     if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KiB';
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MiB';
+  }
+}
+
+// Only locally generated numeric markers become tappable. The real URL stays
+// outside the renderer, including when the user copies or selects mail text.
+class _EmailHtmlFactory extends WidgetFactory {
+  @override
+  void parse(BuildTree tree) {
+    final element = tree.element;
+    if (element.localName == 'a') {
+      final marker = element.attributes['data-crisp-link'];
+      element.attributes.remove('href');
+      if (marker != null) {
+        element.attributes['href'] = 'crisp-email-link:$marker';
+      }
+    }
+    super.parse(tree);
+  }
+}
+
+final _plainUrl = RegExp(r'''\bhttps?://[^\s<>"']+''', caseSensitive: false);
+
+Iterable<({int start, int end})> _plainWebLinks(String text) sync* {
+  var count = 0;
+  for (final match in _plainUrl.allMatches(text)) {
+    if (match.end - match.start > 8192) continue;
+    var end = match.end;
+    // Prose often surrounds a URL with parentheses or ends it with a period.
+    final target = match[0]!;
+    var extraClose =
+        ')'.allMatches(target).length - '('.allMatches(target).length;
+    while (end > match.start) {
+      final last = text[end - 1];
+      if (last == ')' && extraClose > 0) {
+        extraClose--;
+      } else if (!'.,;:!?'.contains(last)) {
+        break;
+      }
+      end--;
+    }
+    yield (start: match.start, end: end);
+    if (++count == 1024) break;
   }
 }

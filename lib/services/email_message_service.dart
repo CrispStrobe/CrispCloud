@@ -39,6 +39,13 @@ class EmailAttachment {
   final String? contentId;
 }
 
+/// An explicit mail link. Its destination stays outside the rendered HTML.
+class EmailWebLink {
+  const EmailWebLink(this.destination, this.displayedText);
+  final String destination;
+  final String displayedText;
+}
+
 class EmailMessageDocument {
   const EmailMessageDocument({
     required this.subject,
@@ -49,6 +56,7 @@ class EmailMessageDocument {
     required this.date,
     required this.plainText,
     required this.safeHtml,
+    this.webLinks = const [],
     required this.attachments,
     required this.warnings,
   });
@@ -61,8 +69,9 @@ class EmailMessageDocument {
   final String date;
   final String plainText;
 
-  /// Formatting-only HTML: no links, images, CSS, attributes, or active content.
+  /// Formatting-only HTML. Link markers contain only locally generated indices.
   final String? safeHtml;
+  final List<EmailWebLink> webLinks;
   final List<EmailAttachment> attachments;
   final List<EmailPreviewWarning> warnings;
 
@@ -144,7 +153,8 @@ class _EmailParser {
         (content.html?.length ?? 0) > _maxBodyBytes) {
       throw const FormatException('Email body exceeds the 8 MiB preview limit');
     }
-    var html = content.html == null ? null : _safeHtml(content.html!);
+    final links = <EmailWebLink>[];
+    var html = content.html == null ? null : _safeHtml(content.html!, links);
     final htmlText = html == null ? '' : _htmlText(html);
     if (htmlText.trim().isEmpty) html = null;
     return EmailMessageDocument(
@@ -158,6 +168,7 @@ class _EmailParser {
           ? content.text!
           : htmlText,
       safeHtml: html,
+      webLinks: List.unmodifiable(links),
       attachments: List.unmodifiable(_attachments),
       warnings: List.unmodifiable(_warnings),
     );
@@ -428,7 +439,8 @@ class _EmailParser {
     if (body.length > _maxBodyBytes || html.length > _maxBodyBytes) {
       throw const FormatException('Email body exceeds the preview size limit');
     }
-    var safeHtml = html.isEmpty ? null : _safeHtml(html);
+    final links = <EmailWebLink>[];
+    var safeHtml = html.isEmpty ? null : _safeHtml(html, links);
     final htmlText = safeHtml == null ? '' : _htmlText(safeHtml);
     if (htmlText.trim().isEmpty) safeHtml = null;
     if (body.trim().isEmpty) body = htmlText;
@@ -479,6 +491,7 @@ class _EmailParser {
           : _msgDate(cfb, root),
       plainText: body,
       safeHtml: safeHtml,
+      webLinks: List.unmodifiable(links),
       attachments: List.unmodifiable(_attachments),
       warnings: List.unmodifiable(_warnings),
     );
@@ -908,7 +921,9 @@ String _defaultAttachmentName(String type, int index) =>
       _ => '.bin',
     }}';
 
-String _safeHtml(String source) {
+final _absoluteWebLink = RegExp(r'^https?://', caseSensitive: false);
+
+String _safeHtml(String source, [List<EmailWebLink>? links]) {
   final fragment = html_parser.parseFragment(source);
   const allowed = {
     'p',
@@ -956,18 +971,39 @@ String _safeHtml(String source) {
     'template',
   };
   final out = StringBuffer();
-  void visit(dom.Node node, int depth) {
+  void visit(dom.Node node, int depth, [StringBuffer? label]) {
     if (depth > 64) return;
     if (node is dom.Text) {
       out.write(const HtmlEscape().convert(node.data));
+      label?.write(node.data);
       return;
     }
     final tag = node is dom.Element ? node.localName : null;
     if (discarded.contains(tag)) return;
+    if (tag == 'a' &&
+        node is dom.Element &&
+        label == null &&
+        links != null &&
+        links.length < 1024) {
+      final target = node.attributes['href']?.trim();
+      if (target != null &&
+          target.length <= 8192 &&
+          _absoluteWebLink.hasMatch(target)) {
+        final displayed = StringBuffer();
+        out.write('<a data-crisp-link="${links.length}">');
+        for (final child in node.nodes) {
+          visit(child, depth + 1, displayed);
+        }
+        out.write('</a>');
+        links.add(EmailWebLink(target, displayed.toString().trim()));
+        return;
+      }
+    }
+    if (tag == 'br') label?.write(' ');
     final keep = allowed.contains(tag);
     if (keep) out.write('<$tag>');
     for (final child in node.nodes) {
-      visit(child, depth + 1);
+      visit(child, depth + 1, label);
     }
     if (keep && tag != 'br' && tag != 'hr') out.write('</$tag>');
   }

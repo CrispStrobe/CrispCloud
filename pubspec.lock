@@ -256,6 +256,20 @@ packages:
       relative: true
     source: path
     version: "0.1.0"
+  crisp_link_safety:
+    dependency: transitive
+    description:
+      path: "packages/crisp_link_safety"
+      relative: true
+    source: path
+    version: "0.1.0"
+  crisp_link_safety_flutter:
+    dependency: "direct main"
+    description:
+      path: "packages/crisp_link_safety_flutter"
+      relative: true
+    source: path
+    version: "0.1.0"
   crisp_storage:
     dependency: "direct main"
     description:

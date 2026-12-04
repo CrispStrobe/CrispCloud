@@ -7,13 +7,16 @@ import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart
 
 import '../services/document_font_catalog.dart';
 import '../services/office_css_font.dart';
+import 'preview_web_link.dart';
 
 /// Images in parser-generated Office markup are self-contained data URIs.
 ///
 /// The core HTML factory otherwise sends SVG bytes to Flutter's raster codec.
 /// Keep this factory scoped to the bounded, fixed-tag Office renderer; it is
 /// deliberately not used for arbitrary HTML documents or email content.
-class OfficeHtmlWidgetFactory extends WidgetFactory {
+class OfficeHtmlWidgetFactory extends PreviewHtmlWidgetFactory {
+  OfficeHtmlWidgetFactory([super.previewContext]);
+
   static const _svgPrefix = 'data:image/svg+xml;base64,';
   static const _maxDataUriLength = 4 * 1024 * 1024;
 
