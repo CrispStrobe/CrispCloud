@@ -59,7 +59,7 @@ abstract final class LinkSafetyGuard {
     LinkSafetyController? controller,
   }) async {
     final checks = controller ?? LinkSafetyController.instance;
-    await checks.load();
+    if (!checks.ready) await checks.load();
     if (!context.mounted) return null;
     final result = checks.assess(href, displayedText: displayedText);
     final blocked = result.uri == null;
