@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../l10n/email_viewer_strings.dart';
+import '../l10n/preview_link_strings.dart';
 
 /// Handles a renderer's link callback completely, including cancellation.
 /// Returning true prevents an HTML renderer from trying another launcher.
@@ -28,11 +28,8 @@ Future<bool> openPreviewWebLink(
     // Include neither the URL nor platform exceptions in diagnostics.
   }
   if (context.mounted) {
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      SnackBar(
-        content: Text(EmailViewerStrings(context).text('openLinkError')),
-      ),
-    );
+    ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(SnackBar(content: Text(previewLinkOpenError(context))));
   }
   return true;
 }
