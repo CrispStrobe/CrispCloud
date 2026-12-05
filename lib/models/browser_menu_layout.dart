@@ -319,6 +319,48 @@ class BrowserMenuLayout {
     );
   }
 
+  /// One-time upgrade adding Share to a saved layout: after Properties when
+  /// present, otherwise at the end of the File menu.
+  BrowserMenuLayout withShareCommand() {
+    const command = 'workflow:share';
+    if (nodes.any((e) => e.commandId == command)) return this;
+    final used = nodes.map((e) => e.id).toSet();
+    var id = 'share-selection';
+    for (var n = 1; used.contains(id); n++) {
+      id = 'share-selection-$n';
+    }
+    final node = BrowserMenuNode(
+      id: id,
+      kind: BrowserMenuNodeKind.command,
+      commandId: command,
+    );
+    var inserted = false;
+    List<BrowserMenuNode> afterProperties(List<BrowserMenuNode> entries) {
+      final out = <BrowserMenuNode>[];
+      for (final entry in entries) {
+        out.add(
+          entry.kind == BrowserMenuNodeKind.submenu
+              ? entry.withChildren(afterProperties(entry.children))
+              : entry,
+        );
+        if (!inserted && entry.commandId == 'workflow:properties') {
+          out.add(node);
+          inserted = true;
+        }
+      }
+      return out;
+    }
+
+    final updated = afterProperties(menus);
+    if (inserted) return BrowserMenuLayout(updated);
+    final index = menus.indexWhere((e) => e.labelKey == 'file');
+    if (index < 0) return this;
+    return BrowserMenuLayout(
+      menus.toList()
+        ..[index] = menus[index].withChildren([...menus[index].children, node]),
+    );
+  }
+
   /// One-time upgrade adding Clear selection and direct ZIP/7z packing to a
   /// saved layout without disturbing the user's existing groups.
   BrowserMenuLayout withSelectionAndPackCommands() {
@@ -409,6 +451,7 @@ class BrowserMenuLayout {
           'newFolder',
         ]),
         ...workflows(['properties']),
+        ...workflows(['share']),
         separator(),
         ...workflows(['archiveCreateZip', 'archiveCreate7z']),
         separator(),

@@ -28,6 +28,9 @@ import '../services/media_video_backend.dart';
 import '../services/panel_source_service.dart';
 import 'media_editor_controls.dart';
 import 'media_editor_preview.dart';
+import 'document_print_scope.dart';
+import '../services/document_printing.dart';
+import '../utils/formatters.dart';
 
 /// A portable default name, leaving room for the unique suffix and extension
 /// within the store's 240-byte filename limit. Iterate Unicode code points so
@@ -594,228 +597,259 @@ class _MediaEditorDialogState extends ConsumerState<MediaEditorDialog> {
     super.dispose();
   }
 
+  Future<void> _printDocument() async {
+    final info = _session?.info;
+    if (info == null) return;
+    final lines = <String>[
+      widget.file.name,
+      '',
+      'Type: ${info.kind == MediaKind.audio ? 'Audio' : 'Video'}',
+      'Duration: ${formatDuration(info.duration)}',
+      if (info.width != null && info.height != null)
+        'Dimensions: ${info.width} × ${info.height}',
+      if (info.frameRate != null)
+        'Frame rate: ${info.frameRate!.toStringAsFixed(2)} fps',
+      if (info.sampleRate != null) 'Sample rate: ${info.sampleRate} Hz',
+      if (info.channels != null) 'Channels: ${info.channels}',
+    ];
+    final bytes = await textPrintPdf(lines.join('\n'), widget.file.name);
+    if (mounted) await printPdfSnapshot(context, bytes, widget.file.name);
+  }
+
   @override
   Widget build(BuildContext context) {
     final session = _session;
     final title = mediaKindForFileName(widget.file.name) == MediaKind.audio
         ? 'Audio editor'
         : 'Video editor';
-    return PopScope(
-      canPop: _allowPop,
-      onPopInvokedWithResult: (didPop, result) {
-        if (!didPop) unawaited(_requestClose());
-      },
-      child: CallbackShortcuts(
-        bindings: {
-          const SingleActivator(LogicalKeyboardKey.keyS, control: true): () =>
-              _perform(MediaEditorAction.exportCopy),
-          const SingleActivator(LogicalKeyboardKey.keyS, meta: true): () =>
-              _perform(MediaEditorAction.exportCopy),
-          const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () =>
-              _perform(MediaEditorAction.undo),
-          const SingleActivator(LogicalKeyboardKey.keyZ, meta: true): () =>
-              _perform(MediaEditorAction.undo),
-          const SingleActivator(
-            LogicalKeyboardKey.keyZ,
-            control: true,
-            shift: true,
-          ): () =>
-              _perform(MediaEditorAction.redo),
-          const SingleActivator(
-            LogicalKeyboardKey.keyZ,
-            meta: true,
-            shift: true,
-          ): () =>
-              _perform(MediaEditorAction.redo),
-          const SingleActivator(LogicalKeyboardKey.escape): () =>
-              _perform(MediaEditorAction.close),
+    return DocumentPrintScope(
+      enabled: session != null && !_busy && !_loading,
+      onPrint: _printDocument,
+      child: PopScope(
+        canPop: _allowPop,
+        onPopInvokedWithResult: (didPop, result) {
+          if (!didPop) unawaited(_requestClose());
         },
-        child: Focus(
-          autofocus: true,
-          child: Scaffold(
-            appBar: AppBar(
-              automaticallyImplyLeading: false,
-              leading: IconButton(
-                tooltip: context.mediaTr('Close editor'),
-                onPressed: _busy ? null : _requestClose,
-                icon: const Icon(Icons.close),
-              ),
-              title: Text(
-                '${context.mediaTr(title)} · ${widget.file.name}',
-                overflow: TextOverflow.ellipsis,
-              ),
-              actions: [
-                IconButton(
-                  tooltip: context.mediaTr('Undo'),
-                  onPressed: !_busy && (session?.canUndo ?? false)
-                      ? () => _perform(MediaEditorAction.undo)
-                      : null,
-                  icon: const Icon(Icons.undo),
+        child: CallbackShortcuts(
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.keyS, control: true): () =>
+                _perform(MediaEditorAction.exportCopy),
+            const SingleActivator(LogicalKeyboardKey.keyS, meta: true): () =>
+                _perform(MediaEditorAction.exportCopy),
+            const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () =>
+                _perform(MediaEditorAction.undo),
+            const SingleActivator(LogicalKeyboardKey.keyZ, meta: true): () =>
+                _perform(MediaEditorAction.undo),
+            const SingleActivator(
+              LogicalKeyboardKey.keyZ,
+              control: true,
+              shift: true,
+            ): () =>
+                _perform(MediaEditorAction.redo),
+            const SingleActivator(
+              LogicalKeyboardKey.keyZ,
+              meta: true,
+              shift: true,
+            ): () =>
+                _perform(MediaEditorAction.redo),
+            const SingleActivator(LogicalKeyboardKey.escape): () =>
+                _perform(MediaEditorAction.close),
+          },
+          child: Focus(
+            autofocus: true,
+            child: Scaffold(
+              appBar: AppBar(
+                automaticallyImplyLeading: false,
+                leading: IconButton(
+                  tooltip: context.mediaTr('Close editor'),
+                  onPressed: _busy ? null : _requestClose,
+                  icon: const Icon(Icons.close),
                 ),
-                IconButton(
-                  tooltip: context.mediaTr('Redo'),
-                  onPressed: !_busy && (session?.canRedo ?? false)
-                      ? () => _perform(MediaEditorAction.redo)
-                      : null,
-                  icon: const Icon(Icons.redo),
+                title: Text(
+                  '${context.mediaTr(title)} · ${widget.file.name}',
+                  overflow: TextOverflow.ellipsis,
                 ),
-                Padding(
-                  padding: const EdgeInsetsDirectional.only(end: 8),
-                  child: IconButton.filledTonal(
-                    tooltip: context.mediaTr('Export copy'),
-                    onPressed: !_busy && session != null ? _exportCopy : null,
-                    icon: const Icon(Icons.file_upload_outlined),
+                actions: [
+                  IconButton(
+                    tooltip: context.mediaTr('Undo'),
+                    onPressed: !_busy && (session?.canUndo ?? false)
+                        ? () => _perform(MediaEditorAction.undo)
+                        : null,
+                    icon: const Icon(Icons.undo),
                   ),
-                ),
-              ],
-            ),
-            body: SafeArea(
-              child: _loading
-                  ? Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const CircularProgressIndicator(),
-                          const SizedBox(height: 16),
-                          Text(context.mediaTr('Loading media…')),
-                        ],
-                      ),
-                    )
-                  : SingleChildScrollView(
-                      padding: const EdgeInsets.all(20),
-                      child: Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 900),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              if (_errorKey != null) ...[
-                                Semantics(
-                                  liveRegion: true,
-                                  child: Text(
-                                    context.mediaTr(_errorKey!),
-                                    style: TextStyle(
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .error,
+                  IconButton(
+                    tooltip: context.mediaTr('Redo'),
+                    onPressed: !_busy && (session?.canRedo ?? false)
+                        ? () => _perform(MediaEditorAction.redo)
+                        : null,
+                    icon: const Icon(Icons.redo),
+                  ),
+                  Padding(
+                    padding: const EdgeInsetsDirectional.only(end: 8),
+                    child: IconButton.filledTonal(
+                      tooltip: context.mediaTr('Export copy'),
+                      onPressed: !_busy && session != null ? _exportCopy : null,
+                      icon: const Icon(Icons.file_upload_outlined),
+                    ),
+                  ),
+                  const DocumentPrintButton(),
+                ],
+              ),
+              body: SafeArea(
+                child: _loading
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const CircularProgressIndicator(),
+                            const SizedBox(height: 16),
+                            Text(context.mediaTr('Loading media…')),
+                          ],
+                        ),
+                      )
+                    : SingleChildScrollView(
+                        padding: const EdgeInsets.all(20),
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 900),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (_errorKey != null) ...[
+                                  Semantics(
+                                    liveRegion: true,
+                                    child: Text(
+                                      context.mediaTr(_errorKey!),
+                                      style: TextStyle(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .error,
+                                      ),
                                     ),
                                   ),
-                                ),
-                                const SizedBox(height: 12),
-                                if (session == null)
-                                  OutlinedButton(
-                                    onPressed: _startLoad,
-                                    child: Text(context.mediaTr('Retry')),
-                                  ),
-                              ],
-                              if (session != null) ...[
-                                Text(
-                                  context.mediaTr(
-                                    _previewingRendered
-                                        ? 'Edited preview'
-                                        : 'Source preview',
-                                  ),
-                                  style: Theme.of(context).textTheme.titleSmall,
-                                ),
-                                MediaEditorPreview(
-                                  key: ValueKey(
-                                    _previewingRendered
-                                        ? _renderedPath!
-                                        : _inputPath!,
-                                  ),
-                                  path: _previewingRendered
-                                      ? _renderedPath!
-                                      : _inputPath!,
-                                  info: _previewingRendered
-                                      ? _renderedInfo!
-                                      : session.info,
-                                  edit: _previewingRendered
-                                      ? MediaEdit(
-                                          start: Duration.zero,
-                                          end: _renderedInfo!.duration,
-                                        )
-                                      : session.edit,
-                                  enabled: !_busy,
-                                  playbackAvailable: _canPreview,
-                                ),
-                                const SizedBox(height: 16),
-                                MediaEditorControls(
-                                  key: _controlsKey,
-                                  info: session.info,
-                                  edit: session.edit,
-                                  onChanged: _apply,
-                                  peaks: _peaks,
-                                  enabled: !_busy,
-                                ),
-                                const SizedBox(height: 24),
-                                if (_working) ...[
+                                  const SizedBox(height: 12),
+                                  if (session == null)
+                                    OutlinedButton(
+                                      onPressed: _startLoad,
+                                      child: Text(context.mediaTr('Retry')),
+                                    ),
+                                ],
+                                if (session != null) ...[
                                   Text(
                                     context.mediaTr(
-                                      _saving ? 'Saving copy…' : 'Exporting…',
+                                      _previewingRendered
+                                          ? 'Edited preview'
+                                          : 'Source preview',
                                     ),
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleSmall,
                                   ),
-                                  const SizedBox(height: 8),
-                                  LinearProgressIndicator(
-                                    value: _saving ? null : _progress,
+                                  MediaEditorPreview(
+                                    key: ValueKey(
+                                      _previewingRendered
+                                          ? _renderedPath!
+                                          : _inputPath!,
+                                    ),
+                                    path: _previewingRendered
+                                        ? _renderedPath!
+                                        : _inputPath!,
+                                    info: _previewingRendered
+                                        ? _renderedInfo!
+                                        : session.info,
+                                    edit: _previewingRendered
+                                        ? MediaEdit(
+                                            start: Duration.zero,
+                                            end: _renderedInfo!.duration,
+                                          )
+                                        : session.edit,
+                                    enabled: !_busy,
+                                    playbackAvailable: _canPreview,
                                   ),
-                                  if (!_saving)
-                                    TextButton(
-                                      onPressed: () => _cancellation?.cancel(),
-                                      child: Text(
-                                        context.mediaTr('Cancel export'),
+                                  const SizedBox(height: 16),
+                                  MediaEditorControls(
+                                    key: _controlsKey,
+                                    info: session.info,
+                                    edit: session.edit,
+                                    onChanged: _apply,
+                                    peaks: _peaks,
+                                    enabled: !_busy,
+                                  ),
+                                  const SizedBox(height: 24),
+                                  if (_working) ...[
+                                    Text(
+                                      context.mediaTr(
+                                        _saving ? 'Saving copy…' : 'Exporting…',
                                       ),
                                     ),
-                                ] else
-                                  Wrap(
-                                    spacing: 12,
-                                    runSpacing: 8,
-                                    children: [
-                                      FilledButton.icon(
-                                        onPressed: _busy ? null : _exportCopy,
-                                        icon: const Icon(
-                                          Icons.file_upload_outlined,
-                                        ),
-                                        label: Text(
-                                          context.mediaTr('Export copy'),
+                                    const SizedBox(height: 8),
+                                    LinearProgressIndicator(
+                                      value: _saving ? null : _progress,
+                                    ),
+                                    if (!_saving)
+                                      TextButton(
+                                        onPressed: () =>
+                                            _cancellation?.cancel(),
+                                        child: Text(
+                                          context.mediaTr('Cancel export'),
                                         ),
                                       ),
-                                      if (_canPreview)
-                                        OutlinedButton.icon(
-                                          onPressed: _busy
-                                              ? null
-                                              : () => _startRender(),
+                                  ] else
+                                    Wrap(
+                                      spacing: 12,
+                                      runSpacing: 8,
+                                      children: [
+                                        FilledButton.icon(
+                                          onPressed: _busy ? null : _exportCopy,
                                           icon: const Icon(
-                                            Icons.play_circle_outline,
+                                            Icons.file_upload_outlined,
                                           ),
                                           label: Text(
-                                            context.mediaTr('Preview edit'),
+                                            context.mediaTr('Export copy'),
                                           ),
                                         ),
-                                    ],
-                                  ),
-                                if (_statusKey != null)
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 12,
+                                        if (_canPreview)
+                                          OutlinedButton.icon(
+                                            onPressed: _busy
+                                                ? null
+                                                : () => _startRender(),
+                                            icon: const Icon(
+                                              Icons.play_circle_outline,
+                                            ),
+                                            label: Text(
+                                              context.mediaTr('Preview edit'),
+                                            ),
+                                          ),
+                                      ],
                                     ),
-                                    child: Semantics(
-                                      liveRegion: true,
-                                      child: Text(context.mediaTr(_statusKey!)),
+                                  if (_statusKey != null)
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 12,
+                                      ),
+                                      child: Semantics(
+                                        liveRegion: true,
+                                        child: Text(
+                                          context.mediaTr(_statusKey!),
+                                        ),
+                                      ),
                                     ),
+                                  const SizedBox(height: 16),
+                                  Text(
+                                    context.mediaTr(
+                                      'Exports use WAV audio or MP4 video. The source file is kept.',
+                                    ),
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall,
                                   ),
-                                const SizedBox(height: 16),
-                                Text(
-                                  context.mediaTr(
-                                    'Exports use WAV audio or MP4 video. The source file is kept.',
-                                  ),
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
+                                ],
                               ],
-                            ],
+                            ),
                           ),
                         ),
                       ),
-                    ),
+              ),
             ),
           ),
         ),

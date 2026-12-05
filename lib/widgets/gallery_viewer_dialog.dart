@@ -1,6 +1,7 @@
 import 'viewer_escape_scope.dart';
 import 'app_scaffold_messenger.dart';
 import 'document_print_scope.dart';
+import 'document_menus.dart';
 
 import 'dart:async';
 import 'dart:math' as math;
@@ -262,6 +263,7 @@ class _GalleryViewerDialogState extends State<GalleryViewerDialog>
   bool _sourceExpired = false;
   _Background _background = _Background.checkerboard;
   _SlideshowOptions _slideshow = const _SlideshowOptions();
+  final _documentMenu = DocumentMenuRegistration();
 
   FileItem? get _file => widget.files.isEmpty ? null : widget.files[_index];
   _ImageSlot? get _active => _slots[_index];
@@ -315,6 +317,12 @@ class _GalleryViewerDialogState extends State<GalleryViewerDialog>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _documentMenu.attach(context);
+  }
+
+  @override
   void didUpdateWidget(GalleryViewerDialog oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!widget.isSourceCurrent && !_sourceExpired) {
@@ -331,6 +339,7 @@ class _GalleryViewerDialogState extends State<GalleryViewerDialog>
 
   @override
   void dispose() {
+    _documentMenu.detach();
     WidgetsBinding.instance.removeObserver(this);
     _slideshowTimer?.cancel();
     for (final slot in _slots.values) {
@@ -704,8 +713,110 @@ class _GalleryViewerDialogState extends State<GalleryViewerDialog>
     return KeyEventResult.handled;
   }
 
+  DocumentMenuActions _documentMenuActions(BuildContext context) {
+    final loaded = _active?.data != null;
+    final current = _isSourceCurrent;
+    final file = _file;
+    DocumentMenuCommand command(
+      String label,
+      VoidCallback? onSelected, {
+      SingleActivator? shortcut,
+    }) => DocumentMenuCommand(
+      label: _t(label),
+      onSelected: onSelected,
+      shortcut: shortcut,
+    );
+    return DocumentMenuActions(
+      title: file?.name ?? '',
+      close: _close,
+      file: <DocumentMenuCommand>[
+        if (widget.originalExporter != null)
+          command(
+            'Save original copy',
+            current && !_saving && file != null
+                ? () => unawaited(_saveOriginal())
+                : null,
+          ),
+        if (widget.onAnnotate != null)
+          command(
+            'Catalog annotations',
+            current && file != null ? () => unawaited(_annotate()) : null,
+          ),
+      ],
+      edit: <DocumentMenuCommand>[
+        command('Rotate left', loaded ? () => _rotate(-1) : null),
+        command('Rotate right', loaded ? () => _rotate(1) : null),
+        command('Flip horizontally', loaded ? () => _flip() : null),
+        command('Flip vertically', loaded ? () => _flip(vertical: true) : null),
+        command('Reset view', loaded ? _resetView : null),
+        if (_canEdit)
+          command(
+            'Edit image',
+            current ? () => _close(edit: true) : null,
+            shortcut: const SingleActivator(LogicalKeyboardKey.f4),
+          ),
+      ],
+      view: <DocumentMenuCommand>[
+        command(
+          'Previous image',
+          current && _index > 0 ? () => _step(-1) : null,
+          shortcut: const SingleActivator(
+            LogicalKeyboardKey.arrowLeft,
+            meta: true,
+          ),
+        ),
+        command(
+          'Next image',
+          current && _index + 1 < widget.files.length ? () => _step(1) : null,
+          shortcut: const SingleActivator(
+            LogicalKeyboardKey.arrowRight,
+            meta: true,
+          ),
+        ),
+        command(
+          'Fit image',
+          loaded ? _fit : null,
+          shortcut: const SingleActivator(LogicalKeyboardKey.digit0),
+        ),
+        command(
+          'Actual size (1:1)',
+          loaded ? _actualSize : null,
+          shortcut: const SingleActivator(LogicalKeyboardKey.digit1),
+        ),
+        command(
+          'Zoom in',
+          loaded ? () => _zoom(1.25) : null,
+          shortcut: const SingleActivator(LogicalKeyboardKey.equal, meta: true),
+        ),
+        command(
+          'Zoom out',
+          loaded ? () => _zoom(1 / 1.25) : null,
+          shortcut: const SingleActivator(LogicalKeyboardKey.minus, meta: true),
+        ),
+        command(_showFilmstrip ? 'Hide filmstrip' : 'Filmstrip', () {
+          setState(() => _showFilmstrip = !_showFilmstrip);
+          if (_showFilmstrip) _scrollFilmstripToCurrent();
+        }),
+        command(
+          _showMetadata ? 'Hide metadata' : 'Metadata',
+          () => setState(() => _showMetadata = !_showMetadata),
+        ),
+        command(
+          _playing ? 'Pause slideshow' : 'Play slideshow',
+          current && widget.files.length > 1 && _active?.error == null
+              ? _togglePlaying
+              : null,
+        ),
+        command('Slideshow options', () => unawaited(_configureSlideshow())),
+        if (_canCompare)
+          command(_compare ? 'Single image' : 'Compare images', _toggleCompare),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    _documentMenu.schedule(() => _documentMenuActions(context));
     final scheme = Theme.of(context).colorScheme;
     return DocumentPrintScope(
       enabled: _canPrint,

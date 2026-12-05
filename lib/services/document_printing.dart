@@ -79,6 +79,43 @@ Future<Uint8List> textPrintPdf(String text, String title) async {
   return officePrintPdf(await office.OfficeIsolateSave.word(document));
 }
 
+/// A classic 16-byte-per-row hex dump, bounded so the text print limit is not
+/// hit by a multi-gigabyte editor document.
+Future<Uint8List> hexPrintPdf(
+  Uint8List bytes,
+  String title, {
+  int maxBytes = 1024 * 1024,
+  int? totalBytes,
+}) async {
+  final total = totalBytes ?? bytes.length;
+  final shown = bytes.length > maxBytes
+      ? Uint8List.sublistView(bytes, 0, maxBytes)
+      : bytes;
+  final out = StringBuffer();
+  for (var offset = 0; offset < shown.length; offset += 16) {
+    final end = math.min(offset + 16, shown.length);
+    final hex = StringBuffer();
+    final ascii = StringBuffer();
+    for (var index = offset; index < end; index++) {
+      final value = shown[index];
+      hex.write(value.toRadixString(16).padLeft(2, '0'));
+      hex.write(index + 1 == end ? '' : ' ');
+      ascii.write(
+        value >= 32 && value < 127 ? String.fromCharCode(value) : '.',
+      );
+    }
+    out.writeln(
+      '${offset.toRadixString(16).padLeft(8, '0')}  '
+      '${hex.toString().padRight(47)}  ${ascii.toString()}',
+    );
+  }
+  if (total > shown.length) {
+    out.writeln();
+    out.writeln('[Showing first ${shown.length} of $total bytes]');
+  }
+  return textPrintPdf(out.toString(), title);
+}
+
 Future<Uint8List> officePrintPdf(Uint8List bytes) async =>
     (await convertOfficeToPdfResult(bytes)).bytes;
 

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
@@ -16,11 +17,14 @@ import '../services/archive_workspace.dart';
 import '../services/archive_writer_worker.dart';
 import '../services/archive_endpoint.dart';
 import '../services/archive_publication_journal.dart';
+import '../services/document_printing.dart';
 import '../services/editor_document.dart';
 import '../services/file_operation_backend.dart';
 import '../services/file_operation_service.dart';
 import '../utils/file_editability.dart';
 import '../utils/formatters.dart';
+import 'document_menus.dart';
+import 'document_print_scope.dart';
 import 'file_operation_dialog.dart';
 import 'internal_viewer_dialog.dart';
 import 'archive_endpoint_dialog.dart';
@@ -169,6 +173,7 @@ class _ArchiveWorkspaceDialogState
   String _path = '/';
   bool _busy = false;
   bool _cancelled = false;
+  final _documentMenu = DocumentMenuRegistration();
   FileOperationControl? _importControl;
   bool _replaceOnAdd = false;
   String? _error;
@@ -179,6 +184,12 @@ class _ArchiveWorkspaceDialogState
     super.initState();
     _authority = _ArchiveWorkspaceAuthority(widget.origin, widget.location);
     unawaited(_openInitial());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _documentMenu.attach(context);
   }
 
   Future<void> _openInitial() async {
@@ -214,6 +225,7 @@ class _ArchiveWorkspaceDialogState
 
   @override
   void dispose() {
+    _documentMenu.detach();
     _authority.viewOpen = false;
     _cancelled = true;
     _importControl?.cancel();
@@ -808,8 +820,115 @@ class _ArchiveWorkspaceDialogState
     if (mounted) Navigator.pop(context);
   }
 
+  Future<void> _printDocument() async {
+    final workspace = _workspace;
+    if (workspace == null || !workspace.isCurrent) return;
+    final files = _files;
+    final out = StringBuffer()
+      ..writeln(
+        [widget.file.name, ...?widget.location?.nestedMembers].join('!/'),
+      )
+      ..writeln(_path)
+      ..writeln();
+    for (final file in files) {
+      out.writeln(
+        '${file.isFolder ? 'd' : '-'}\t'
+        '${file.size == null ? '' : formatBytes(file.size!)}\t'
+        '${file.name}\t'
+        '${file.path ?? ''}',
+      );
+    }
+    final bytes = await textPrintPdf(out.toString(), widget.file.name);
+    if (mounted) await printPdfSnapshot(context, bytes, widget.file.name);
+  }
+
+  DocumentMenuActions _documentMenuActions(BuildContext context) {
+    final workspace = _workspace;
+    final enabled = !_busy && workspace?.isCurrent == true;
+    final editable = enabled && workspace!.canUpdate;
+    final selected = _selection;
+    DocumentMenuCommand command(
+      String label,
+      VoidCallback? onSelected, {
+      SingleActivator? shortcut,
+    }) => DocumentMenuCommand(
+      label: label,
+      onSelected: onSelected,
+      shortcut: shortcut,
+    );
+    return DocumentMenuActions(
+      title: widget.file.name,
+      close: () => unawaited(_close()),
+      file: <DocumentMenuCommand>[
+        command(
+          context.commanderTr('Copy out with options…'),
+          enabled && selected.isNotEmpty ? () => unawaited(_copyOut()) : null,
+        ),
+        command(
+          context.commanderTr('Move out with options…'),
+          editable && selected.isNotEmpty ? () => unawaited(_moveOut()) : null,
+        ),
+        command(
+          context.commanderTr('Add files…'),
+          editable ? () => unawaited(_add()) : null,
+        ),
+        command(
+          context.commanderTr('New folder'),
+          editable ? () => unawaited(_createDirectory()) : null,
+        ),
+      ],
+      edit: <DocumentMenuCommand>[
+        command(
+          context.commanderTr('Select all'),
+          enabled ? _selectAll : null,
+          shortcut: const SingleActivator(LogicalKeyboardKey.keyA, meta: true),
+        ),
+        command(
+          context.commanderTr('Clear selection'),
+          enabled && selected.isNotEmpty
+              ? () => setState(_selected.clear)
+              : null,
+        ),
+        command(
+          context.commanderTr('Edit member…'),
+          enabled && selected.length == 1 ? () => unawaited(_edit()) : null,
+        ),
+        command(
+          context.commanderTr('Delete selection'),
+          editable && selected.isNotEmpty ? () => unawaited(_remove()) : null,
+        ),
+        command(
+          _replaceOnAdd
+              ? context.commanderTr('New files replace existing entries')
+              : context.commanderTr('New files are added alongside existing'),
+          editable
+              ? () => setState(() => _replaceOnAdd = !_replaceOnAdd)
+              : null,
+        ),
+      ],
+      view: <DocumentMenuCommand>[
+        command(
+          context.commanderTr('Up'),
+          enabled && _path != '/'
+              ? () => setState(() {
+                  _path = p.posix.dirname(_path);
+                  _selected.clear();
+                })
+              : null,
+        ),
+      ],
+    );
+  }
+
+  void _selectAll() => setState(() {
+    _selected
+      ..clear()
+      ..addAll(_files.map((file) => file.path!));
+  });
+
   @override
   Widget build(BuildContext context) {
+    _documentMenu.schedule(() => _documentMenuActions(context));
     final workspace = _workspace;
     // An invalidated source remains visible with its error instead of causing
     // a rebuild to read the disconnected archive.
@@ -820,313 +939,329 @@ class _ArchiveWorkspaceDialogState
     final enabled = !_busy && workspace?.isCurrent == true;
     final editable = enabled && workspace!.canUpdate;
     final size = MediaQuery.sizeOf(context);
-    return PopScope(
-      canPop: _workspaceHandedOff || (!_busy && workspace?.dirty != true),
-      child: Dialog(
-        child: SizedBox(
-          width: math.min(960, size.width * .95),
-          height: size.height * .9,
-          child: Column(
-            children: [
-              Expanded(
-                child: CustomScrollView(
-                  slivers: [
-                    SliverToBoxAdapter(
-                      child: Column(
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Row(
-                              children: [
-                                const Icon(Icons.archive_outlined),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    [
-                                      widget.file.name,
-                                      ...?widget.location?.nestedMembers,
-                                    ].join('!/'),
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .titleLarge,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                                IconButton(
-                                  tooltip: context.commanderTr("Close archive"),
-                                  onPressed: _busy ? null : _close,
-                                  icon: const Icon(Icons.close),
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (workspace?.dirty == true)
-                            Text(context.commanderTr("Unsaved changes")),
-                          if (workspace != null)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                              ),
-                              child: Text(
-                                '${workspace.format.toUpperCase()} · ${context.commanderTr(workspace.updateSupport)}',
-                              ),
-                            ),
-                          if (workspace?.supportsLargeFiles == true)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                              ),
-                              child: Text(
-                                archiveEndpointText(
-                                  context,
-                                  switch (workspace!.format) {
-                                    'iso' => 'streamedIsoBounds',
-                                    'dmg' => 'streamedDmgBounds',
-                                    _ => 'streamedBounds',
-                                  },
-                                ),
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                            ),
-                          Padding(
-                            padding: const EdgeInsets.all(8),
-                            child: Wrap(
-                              spacing: 8,
-                              runSpacing: 4,
-                              children: [
-                                TextButton.icon(
-                                  onPressed: enabled && _path != '/'
-                                      ? () => setState(() {
-                                          _path = p.posix.dirname(_path);
-                                          _selected.clear();
-                                        })
-                                      : null,
-                                  icon: const Icon(Icons.arrow_upward),
-                                  label: Text(context.commanderTr("Up")),
-                                ),
-                                TextButton(
-                                  onPressed: enabled
-                                      ? () => setState(() {
-                                          _selected
-                                            ..clear()
-                                            ..addAll(
-                                              files.map((file) => file.path!),
-                                            );
-                                        })
-                                      : null,
-                                  child: Text(
-                                    context.commanderTr("Select all"),
-                                  ),
-                                ),
-                                TextButton.icon(
-                                  onPressed: enabled && selected.isNotEmpty
-                                      ? _copyOut
-                                      : null,
-                                  icon: const Icon(Icons.copy),
-                                  label: Text(
-                                    context.commanderTr(
-                                      "Copy out with options…",
-                                    ),
-                                  ),
-                                ),
-                                TextButton.icon(
-                                  onPressed: editable && selected.isNotEmpty
-                                      ? _moveOut
-                                      : null,
-                                  icon: const Icon(
-                                    Icons.drive_file_move_outline,
-                                  ),
-                                  label: Text(
-                                    context.commanderTr(
-                                      "Move out with options…",
-                                    ),
-                                  ),
-                                ),
-                                TextButton.icon(
-                                  onPressed: editable ? _add : null,
-                                  icon: const Icon(Icons.add),
-                                  label: Text(
-                                    context.commanderTr("Add from other panel"),
-                                  ),
-                                ),
-                                TextButton.icon(
-                                  onPressed: editable ? _createDirectory : null,
-                                  icon: const Icon(
-                                    Icons.create_new_folder_outlined,
-                                  ),
-                                  label: Text(
-                                    archiveEndpointText(
-                                      context,
-                                      'createDirectory',
-                                    ),
-                                  ),
-                                ),
-                                FilterChip(
-                                  label: Text(
-                                    context.commanderTr(
-                                      "Replace members on add",
-                                    ),
-                                  ),
-                                  selected: _replaceOnAdd,
-                                  onSelected: editable
-                                      ? (value) => setState(
-                                          () => _replaceOnAdd = value,
-                                        )
-                                      : null,
-                                ),
-                                TextButton(
-                                  onPressed:
-                                      editable &&
-                                          selected.length == 1 &&
-                                          !selected.single.isFolder &&
-                                          isTextEditableName(
-                                            selected.single.name,
-                                          )
-                                      ? _edit
-                                      : null,
-                                  child: Text(context.commanderTr("Edit text")),
-                                ),
-                                TextButton(
-                                  onPressed: editable && selected.length == 1
-                                      ? _rename
-                                      : null,
-                                  child: Text(context.commanderTr("Rename")),
-                                ),
-                                TextButton.icon(
-                                  key: const ValueKey(
-                                    'archive-workspace-move-within',
-                                  ),
-                                  onPressed:
-                                      editable &&
-                                          workspace.canMoveMembers &&
-                                          selected.isNotEmpty
-                                      ? _moveWithin
-                                      : null,
-                                  icon: const Icon(
-                                    Icons.drive_file_move_outline,
-                                  ),
-                                  label: Text(
-                                    archiveMemberMoveText(context, 'action'),
-                                  ),
-                                ),
-                                TextButton(
-                                  onPressed: editable && selected.isNotEmpty
-                                      ? _remove
-                                      : null,
-                                  child: Text(context.commanderTr("Remove")),
-                                ),
-                              ],
-                            ),
-                          ),
-                          SelectableText(_path),
-                          if (_error != null)
-                            Padding(
-                              padding: const EdgeInsets.all(8),
-                              child: Text(
-                                _error!,
-                                style: TextStyle(
-                                  color: Theme.of(context).colorScheme.error,
-                                ),
-                              ),
-                            ),
-                          if (_message != null)
-                            Padding(
-                              padding: const EdgeInsets.all(8),
-                              child: Semantics(
-                                liveRegion: true,
-                                child: Text(_message!(context)),
-                              ),
-                            ),
-                          if (_busy) const LinearProgressIndicator(),
-                          if (workspace != null && !workspace.isCurrent)
-                            Padding(
-                              padding: const EdgeInsets.all(8),
-                              child: Text(
-                                context.commanderTr(
-                                  "The original account is unavailable. Reconnect and reopen this archive.",
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    SliverList.builder(
-                      itemCount: files.length,
-                      itemBuilder: (context, index) {
-                        final file = files[index];
-                        return Row(
+    return DocumentPrintScope(
+      enabled: workspace?.isCurrent == true,
+      onPrint: _printDocument,
+      child: PopScope(
+        canPop: _workspaceHandedOff || (!_busy && workspace?.dirty != true),
+        child: Dialog(
+          child: SizedBox(
+            width: math.min(960, size.width * .95),
+            height: size.height * .9,
+            child: Column(
+              children: [
+                Expanded(
+                  child: CustomScrollView(
+                    slivers: [
+                      SliverToBoxAdapter(
+                        child: Column(
                           children: [
-                            Checkbox(
-                              value: _selected.contains(file.path),
-                              onChanged: enabled
-                                  ? (value) => setState(() {
-                                      value!
-                                          ? _selected.add(file.path!)
-                                          : _selected.remove(file.path);
-                                    })
-                                  : null,
-                              semanticLabel: context.commanderTr("Select {0}", [
-                                file.name,
-                              ]),
-                            ),
-                            Expanded(
-                              child: ListTile(
-                                leading: Icon(
-                                  file.isFolder
-                                      ? Icons.folder_outlined
-                                      : Icons.insert_drive_file_outlined,
-                                ),
-                                title: Text(file.name),
-                                subtitle: file.isFolder
-                                    ? null
-                                    : Text(formatBytes(file.size ?? 0)),
-                                onTap: enabled ? () => _view(file) : null,
+                            Padding(
+                              padding: const EdgeInsets.all(16),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.archive_outlined),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      [
+                                        widget.file.name,
+                                        ...?widget.location?.nestedMembers,
+                                      ].join('!/'),
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleLarge,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: context.commanderTr(
+                                      "Close archive",
+                                    ),
+                                    onPressed: _busy ? null : _close,
+                                    icon: const Icon(Icons.close),
+                                  ),
+                                  const DocumentPrintButton(),
+                                ],
                               ),
                             ),
+                            if (workspace?.dirty == true)
+                              Text(context.commanderTr("Unsaved changes")),
+                            if (workspace != null)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                ),
+                                child: Text(
+                                  '${workspace.format.toUpperCase()} · ${context.commanderTr(workspace.updateSupport)}',
+                                ),
+                              ),
+                            if (workspace?.supportsLargeFiles == true)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                ),
+                                child: Text(
+                                  archiveEndpointText(
+                                    context,
+                                    switch (workspace!.format) {
+                                      'iso' => 'streamedIsoBounds',
+                                      'dmg' => 'streamedDmgBounds',
+                                      _ => 'streamedBounds',
+                                    },
+                                  ),
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              ),
+                            Padding(
+                              padding: const EdgeInsets.all(8),
+                              child: Wrap(
+                                spacing: 8,
+                                runSpacing: 4,
+                                children: [
+                                  TextButton.icon(
+                                    onPressed: enabled && _path != '/'
+                                        ? () => setState(() {
+                                            _path = p.posix.dirname(_path);
+                                            _selected.clear();
+                                          })
+                                        : null,
+                                    icon: const Icon(Icons.arrow_upward),
+                                    label: Text(context.commanderTr("Up")),
+                                  ),
+                                  TextButton(
+                                    onPressed: enabled
+                                        ? () => setState(() {
+                                            _selected
+                                              ..clear()
+                                              ..addAll(
+                                                files.map((file) => file.path!),
+                                              );
+                                          })
+                                        : null,
+                                    child: Text(
+                                      context.commanderTr("Select all"),
+                                    ),
+                                  ),
+                                  TextButton.icon(
+                                    onPressed: enabled && selected.isNotEmpty
+                                        ? _copyOut
+                                        : null,
+                                    icon: const Icon(Icons.copy),
+                                    label: Text(
+                                      context.commanderTr(
+                                        "Copy out with options…",
+                                      ),
+                                    ),
+                                  ),
+                                  TextButton.icon(
+                                    onPressed: editable && selected.isNotEmpty
+                                        ? _moveOut
+                                        : null,
+                                    icon: const Icon(
+                                      Icons.drive_file_move_outline,
+                                    ),
+                                    label: Text(
+                                      context.commanderTr(
+                                        "Move out with options…",
+                                      ),
+                                    ),
+                                  ),
+                                  TextButton.icon(
+                                    onPressed: editable ? _add : null,
+                                    icon: const Icon(Icons.add),
+                                    label: Text(
+                                      context.commanderTr(
+                                        "Add from other panel",
+                                      ),
+                                    ),
+                                  ),
+                                  TextButton.icon(
+                                    onPressed: editable
+                                        ? _createDirectory
+                                        : null,
+                                    icon: const Icon(
+                                      Icons.create_new_folder_outlined,
+                                    ),
+                                    label: Text(
+                                      archiveEndpointText(
+                                        context,
+                                        'createDirectory',
+                                      ),
+                                    ),
+                                  ),
+                                  FilterChip(
+                                    label: Text(
+                                      context.commanderTr(
+                                        "Replace members on add",
+                                      ),
+                                    ),
+                                    selected: _replaceOnAdd,
+                                    onSelected: editable
+                                        ? (value) => setState(
+                                            () => _replaceOnAdd = value,
+                                          )
+                                        : null,
+                                  ),
+                                  TextButton(
+                                    onPressed:
+                                        editable &&
+                                            selected.length == 1 &&
+                                            !selected.single.isFolder &&
+                                            isTextEditableName(
+                                              selected.single.name,
+                                            )
+                                        ? _edit
+                                        : null,
+                                    child: Text(
+                                      context.commanderTr("Edit text"),
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: editable && selected.length == 1
+                                        ? _rename
+                                        : null,
+                                    child: Text(context.commanderTr("Rename")),
+                                  ),
+                                  TextButton.icon(
+                                    key: const ValueKey(
+                                      'archive-workspace-move-within',
+                                    ),
+                                    onPressed:
+                                        editable &&
+                                            workspace.canMoveMembers &&
+                                            selected.isNotEmpty
+                                        ? _moveWithin
+                                        : null,
+                                    icon: const Icon(
+                                      Icons.drive_file_move_outline,
+                                    ),
+                                    label: Text(
+                                      archiveMemberMoveText(context, 'action'),
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: editable && selected.isNotEmpty
+                                        ? _remove
+                                        : null,
+                                    child: Text(context.commanderTr("Remove")),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            SelectableText(_path),
+                            if (_error != null)
+                              Padding(
+                                padding: const EdgeInsets.all(8),
+                                child: Text(
+                                  _error!,
+                                  style: TextStyle(
+                                    color: Theme.of(context).colorScheme.error,
+                                  ),
+                                ),
+                              ),
+                            if (_message != null)
+                              Padding(
+                                padding: const EdgeInsets.all(8),
+                                child: Semantics(
+                                  liveRegion: true,
+                                  child: Text(_message!(context)),
+                                ),
+                              ),
+                            if (_busy) const LinearProgressIndicator(),
+                            if (workspace != null && !workspace.isCurrent)
+                              Padding(
+                                padding: const EdgeInsets.all(8),
+                                child: Text(
+                                  context.commanderTr(
+                                    "The original account is unavailable. Reconnect and reopen this archive.",
+                                  ),
+                                ),
+                              ),
                           ],
-                        );
-                      },
-                    ),
-                  ],
+                        ),
+                      ),
+                      SliverList.builder(
+                        itemCount: files.length,
+                        itemBuilder: (context, index) {
+                          final file = files[index];
+                          return Row(
+                            children: [
+                              Checkbox(
+                                value: _selected.contains(file.path),
+                                onChanged: enabled
+                                    ? (value) => setState(() {
+                                        value!
+                                            ? _selected.add(file.path!)
+                                            : _selected.remove(file.path);
+                                      })
+                                    : null,
+                                semanticLabel: context.commanderTr(
+                                  "Select {0}",
+                                  [file.name],
+                                ),
+                              ),
+                              Expanded(
+                                child: ListTile(
+                                  leading: Icon(
+                                    file.isFolder
+                                        ? Icons.folder_outlined
+                                        : Icons.insert_drive_file_outlined,
+                                  ),
+                                  title: Text(file.name),
+                                  subtitle: file.isFolder
+                                      ? null
+                                      : Text(formatBytes(file.size ?? 0)),
+                                  onTap: enabled ? () => _view(file) : null,
+                                ),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.all(12),
-                child: Wrap(
-                  spacing: 12,
-                  children: [
-                    if (_busy)
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Wrap(
+                    spacing: 12,
+                    children: [
+                      if (_busy)
+                        TextButton(
+                          onPressed: _backgroundAdmission
+                              ? null
+                              : () {
+                                  setState(() => _cancelled = true);
+                                  _importControl?.cancel();
+                                },
+                          child: Text(context.commanderTr("Stop")),
+                        ),
                       TextButton(
-                        onPressed: _backgroundAdmission
-                            ? null
-                            : () {
-                                setState(() => _cancelled = true);
-                                _importControl?.cancel();
-                              },
-                        child: Text(context.commanderTr("Stop")),
+                        onPressed: _busy ? null : _close,
+                        child: Text(context.commanderTr("Close")),
                       ),
-                    TextButton(
-                      onPressed: _busy ? null : _close,
-                      child: Text(context.commanderTr("Close")),
-                    ),
-                    if (supportsArchiveWriterWorker)
-                      OutlinedButton.icon(
-                        key: const ValueKey('archive-workspace-background'),
-                        onPressed: editable && workspace.dirty
-                            ? _saveInBackground
-                            : null,
-                        icon: const Icon(Icons.queue),
-                        label: Text(context.commanderTr('Save in background')),
+                      if (supportsArchiveWriterWorker)
+                        OutlinedButton.icon(
+                          key: const ValueKey('archive-workspace-background'),
+                          onPressed: editable && workspace.dirty
+                              ? _saveInBackground
+                              : null,
+                          icon: const Icon(Icons.queue),
+                          label: Text(
+                            context.commanderTr('Save in background'),
+                          ),
+                        ),
+                      FilledButton.icon(
+                        onPressed: editable && workspace.dirty ? _save : null,
+                        icon: const Icon(Icons.save),
+                        label: Text(context.commanderTr("Save archive")),
                       ),
-                    FilledButton.icon(
-                      onPressed: editable && workspace.dirty ? _save : null,
-                      icon: const Icon(Icons.save),
-                      label: Text(context.commanderTr("Save archive")),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

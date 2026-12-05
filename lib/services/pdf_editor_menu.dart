@@ -5,6 +5,7 @@ enum PdfEditorMenuAction {
   save,
   saveCopy,
   exportCopy,
+  print,
   close,
   undo,
   redo,
@@ -18,6 +19,7 @@ class PdfEditorMenuActions {
     required this.canSave,
     required this.canSaveCopy,
     required this.canExport,
+    this.canPrint = false,
     required this.canClose,
     required this.canUndo,
     required this.canRedo,
@@ -30,6 +32,7 @@ class PdfEditorMenuActions {
   final bool canSave;
   final bool canSaveCopy;
   final bool canExport;
+  final bool canPrint;
   final bool canClose;
   final bool canUndo;
   final bool canRedo;
@@ -42,6 +45,7 @@ class PdfEditorMenuActions {
       PdfEditorMenuAction.save => canSave,
       PdfEditorMenuAction.saveCopy => canSaveCopy,
       PdfEditorMenuAction.exportCopy => canExport,
+      PdfEditorMenuAction.print => canPrint,
       PdfEditorMenuAction.close => canClose,
       PdfEditorMenuAction.undo => canUndo,
       PdfEditorMenuAction.redo => canRedo,

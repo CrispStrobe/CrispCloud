@@ -41,6 +41,7 @@ class ShareLinkStrings {
 const _translations = <String, Map<String, String>>{
   "de": {
     "Share — {name}": "Teilen — {name}",
+    "Share…": "Teilen…",
     "Generate Link": "Link erstellen",
     "Copy Link": "Link kopieren",
     "Link copied to clipboard": "Link in die Zwischenablage kopiert",
@@ -72,6 +73,7 @@ const _translations = <String, Map<String, String>>{
   },
   "fr": {
     "Share — {name}": "Partager — {name}",
+    "Share…": "Partager…",
     "Generate Link": "Créer le lien",
     "Copy Link": "Copier le lien",
     "Link copied to clipboard": "Lien copié dans le presse-papiers",
@@ -103,6 +105,7 @@ const _translations = <String, Map<String, String>>{
   },
   "es": {
     "Share — {name}": "Compartir — {name}",
+    "Share…": "Compartir…",
     "Generate Link": "Generar enlace",
     "Copy Link": "Copiar enlace",
     "Link copied to clipboard": "Enlace copiado al portapapeles",
@@ -133,6 +136,7 @@ const _translations = <String, Map<String, String>>{
   },
   "pt": {
     "Share — {name}": "Partilhar — {name}",
+    "Share…": "Partilhar…",
     "Generate Link": "Gerar ligação",
     "Copy Link": "Copiar ligação",
     "Link copied to clipboard": "Ligação copiada para a área de transferência",
@@ -163,6 +167,7 @@ const _translations = <String, Map<String, String>>{
   },
   "zh": {
     "Share — {name}": "分享 — {name}",
+    "Share…": "分享…",
     "Generate Link": "生成链接",
     "Copy Link": "复制链接",
     "Link copied to clipboard": "链接已复制到剪贴板",
@@ -191,6 +196,7 @@ const _translations = <String, Map<String, String>>{
   },
   "ja": {
     "Share — {name}": "共有 — {name}",
+    "Share…": "共有…",
     "Generate Link": "リンクを生成",
     "Copy Link": "リンクをコピー",
     "Link copied to clipboard": "リンクをクリップボードにコピーしました",
@@ -220,6 +226,7 @@ const _translations = <String, Map<String, String>>{
   },
   "ko": {
     "Share — {name}": "공유 — {name}",
+    "Share…": "공유…",
     "Generate Link": "링크 생성",
     "Copy Link": "링크 복사",
     "Link copied to clipboard": "링크가 클립보드에 복사됨",
@@ -249,6 +256,7 @@ const _translations = <String, Map<String, String>>{
   },
   "ar": {
     "Share — {name}": "مشاركة — {name}",
+    "Share…": "مشاركة…",
     "Generate Link": "إنشاء رابط",
     "Copy Link": "نسخ الرابط",
     "Link copied to clipboard": "تم نسخ الرابط إلى الحافظة",

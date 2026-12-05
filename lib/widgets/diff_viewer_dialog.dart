@@ -6,6 +6,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -21,6 +22,7 @@ import '../services/editor_document.dart';
 import '../l10n/diff_viewer_strings.dart';
 import '../services/document_printing.dart';
 import 'document_print_scope.dart';
+import 'document_menus.dart';
 export '../services/file_comparison_service.dart' show DiffLine, DiffType;
 
 /// Unified-style text for printing a computed line diff: `-` left only,
@@ -157,6 +159,7 @@ class _DiffViewerDialogState extends ConsumerState<_DiffViewerDialog> {
   int _navigationGeneration = 0;
   String? _error;
   int _comparedBytes = 0;
+  final _documentMenu = DocumentMenuRegistration();
 
   @override
   void initState() {
@@ -166,6 +169,12 @@ class _DiffViewerDialogState extends ConsumerState<_DiffViewerDialog> {
         (_leftFile.size ?? 0) > MergeDocumentSession.maxTextBytes ||
         (_rightFile.size ?? 0) > MergeDocumentSession.maxTextBytes;
     _loadFiles();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _documentMenu.attach(context);
   }
 
   FileOperationBackend _source(FileItem file, PanelSide side) {
@@ -509,17 +518,138 @@ class _DiffViewerDialogState extends ConsumerState<_DiffViewerDialog> {
     Navigator.pop(context);
   }
 
+  void _swap() {
+    setState(() {
+      _swapped = !_swapped;
+      final previousLeftSource = _leftSource;
+      _leftSource = _rightSource;
+      _rightSource = previousLeftSource;
+      final previousLeftOrigin = _leftOrigin;
+      _leftOrigin = _writeOrigin;
+      _writeOrigin = previousLeftOrigin;
+      final previousVersion = _leftVersion;
+      _leftVersion = _rightVersion;
+      _rightVersion = previousVersion;
+      final previousEncoding = _leftEncoding;
+      _leftEncoding = _rightEncoding;
+      _rightEncoding = previousEncoding;
+      _leftDocument = null;
+      _rightDocument = null;
+      _rows = [];
+      _hunks = [];
+    });
+    _loadFiles();
+  }
+
+  Future<void> _copyMerged() async {
+    final text = _merged.text;
+    if (text.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(SnackBar(content: Text(context.commanderTr('Copied.'))));
+  }
+
+  DocumentMenuActions _documentMenuActions(BuildContext context) {
+    final busy = _loading || _binaryBusy;
+    DocumentMenuCommand command(
+      String label,
+      VoidCallback? onSelected, {
+      SingleActivator? shortcut,
+    }) => DocumentMenuCommand(
+      label: label,
+      onSelected: onSelected,
+      shortcut: shortcut,
+    );
+    return DocumentMenuActions(
+      title: '${_leftFile.name} ↔ ${_rightFile.name}',
+      close: () => unawaited(_close()),
+      file: <DocumentMenuCommand>[
+        if (!_binary)
+          command(
+            context.commanderTr('Save merge to right'),
+            !busy && _dirty && _writeOrigin?.isCurrent == true
+                ? () => unawaited(_save())
+                : null,
+            shortcut: const SingleActivator(
+              LogicalKeyboardKey.keyS,
+              meta: true,
+            ),
+          ),
+      ],
+      edit: <DocumentMenuCommand>[
+        command(
+          context.commanderTr('Swap files and merge target'),
+          busy || _dirty || _leftSource == null || _rightSource == null
+              ? null
+              : _swap,
+        ),
+        command(
+          context.commanderTr('Use left block'),
+          busy || _hunks.isEmpty ? null : _useLeftHunk,
+        ),
+        command(
+          '${context.commanderTr('Ignore whitespace')}'
+          '${_ignoreWhitespace ? ' ✓' : ''}',
+          busy || _leftDocument == null || _rightDocument == null
+              ? null
+              : () => setState(() {
+                  _ignoreWhitespace = !_ignoreWhitespace;
+                  _recompute();
+                }),
+        ),
+        command(
+          '${context.commanderTr('Ignore case')}'
+          '${_ignoreCase ? ' ✓' : ''}',
+          busy || _leftDocument == null || _rightDocument == null
+              ? null
+              : () => setState(() {
+                  _ignoreCase = !_ignoreCase;
+                  _recompute();
+                }),
+        ),
+        command(
+          context.commanderTr('Copy merged text'),
+          _merged.text.isEmpty ? null : () => unawaited(_copyMerged()),
+        ),
+      ],
+      view: <DocumentMenuCommand>[
+        command(
+          '${context.commanderTr('Binary')}${_binary ? ' ✓' : ''}',
+          busy || _dirty
+              ? null
+              : () {
+                  setState(() => _binary = !_binary);
+                  _loadFiles();
+                },
+        ),
+        command(
+          context.commanderTr('Previous difference'),
+          busy || _hunks.isEmpty ? null : () => _jump(-1),
+        ),
+        command(
+          context.commanderTr('Next difference'),
+          busy || _hunks.isEmpty ? null : () => _jump(1),
+        ),
+      ],
+    );
+  }
+
   @override
-  Widget build(BuildContext context) => DocumentPrintScope(
-    enabled:
-        !_binary &&
-        !_loading &&
-        !_binaryBusy &&
-        _error == null &&
-        _rows.isNotEmpty,
-    onPrint: () => _printDiff(context, _rows, _leftFile.name, _rightFile.name),
-    child: _buildDialog(context),
-  );
+  Widget build(BuildContext context) {
+    _documentMenu.schedule(() => _documentMenuActions(context));
+    return DocumentPrintScope(
+      enabled:
+          !_binary &&
+          !_loading &&
+          !_binaryBusy &&
+          _error == null &&
+          _rows.isNotEmpty,
+      onPrint: () =>
+          _printDiff(context, _rows, _leftFile.name, _rightFile.name),
+      child: _buildDialog(context),
+    );
+  }
 
   Widget _buildDialog(BuildContext context) => PopScope(
     canPop: !_loading && !_binaryBusy && !_dirty,
@@ -577,28 +707,7 @@ class _DiffViewerDialogState extends ConsumerState<_DiffViewerDialog> {
                               _leftSource == null ||
                               _rightSource == null
                           ? null
-                          : () {
-                              setState(() {
-                                _swapped = !_swapped;
-                                final previousLeftSource = _leftSource;
-                                _leftSource = _rightSource;
-                                _rightSource = previousLeftSource;
-                                final previousLeftOrigin = _leftOrigin;
-                                _leftOrigin = _writeOrigin;
-                                _writeOrigin = previousLeftOrigin;
-                                final previousVersion = _leftVersion;
-                                _leftVersion = _rightVersion;
-                                _rightVersion = previousVersion;
-                                final previousEncoding = _leftEncoding;
-                                _leftEncoding = _rightEncoding;
-                                _rightEncoding = previousEncoding;
-                                _leftDocument = null;
-                                _rightDocument = null;
-                                _rows = [];
-                                _hunks = [];
-                              });
-                              _loadFiles();
-                            },
+                          : _swap,
                       icon: const Icon(Icons.swap_horiz),
                     ),
                     FilterChip(
@@ -1067,6 +1176,7 @@ class _DiffViewerDialogState extends ConsumerState<_DiffViewerDialog> {
 
   @override
   void dispose() {
+    _documentMenu.detach();
     _cancel = true;
     ++_loadGeneration;
     ++_navigationGeneration;

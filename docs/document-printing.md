@@ -6,11 +6,24 @@ while a print request is already active. Print commits pending inline fields
 but does not save the source or mark it clean. Errors return control to the
 document; the user can retry.
 
-Supported editors: PDF, Office documents, text/code, images and EPUB.
+Every viewer and editor publishes the same guarded print action, a Print
+button in its own toolbar, and File → Print in the desktop menu: PDF, Office
+documents, text/code, images, EPUB, internal F3 previews, image galleries,
+diffs, hex/binary editors, the log viewer, archive workspaces, media editors
+and KeePass databases. The macOS PDF window toolbar also carries Print beside
+Save and Export.
+
 Supported F3 modes: PDF, supported Office documents, text/code/XML, CSV,
-images, Markdown, HTML and saved email. Unsupported modes do not offer an
-image/screenshot fallback. CSV prints as a table with literal cell values.
-Images preserve aspect ratio. Text uses the bundled monospace font.
+images, Markdown, HTML, saved email, hex/ASCII/binary dumps, LRC lyrics,
+media metadata, font specimens, archive member lists and 3D preview summaries.
+Unsupported modes do not offer an image/screenshot fallback. CSV prints as a
+table with literal cell values. Images preserve aspect ratio. Text uses the
+bundled monospace font. Hex dumps are bounded to the first 1 MiB and state the
+original size when truncation occurs.
+
+KeePass printing lists entry titles, usernames and groups only. Passwords are
+never included in printed output. Archive workspaces print the current member
+listing; the log viewer prints the currently filtered rows.
 
 Markdown, HTML and EPUB print a reflowed **text layout**, labelled explicitly
 in the job title. This is not a browser or publisher layout: CSS, scripts and

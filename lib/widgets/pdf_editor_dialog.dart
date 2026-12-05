@@ -211,6 +211,7 @@ class _PdfEditorDialogState extends ConsumerState<PdfEditorDialog> {
     final signature = <bool>[
       dirty,
       operational,
+      controller != null,
       _copyOnly,
       canUndo,
       canRedo,
@@ -223,6 +224,7 @@ class _PdfEditorDialogState extends ConsumerState<PdfEditorDialog> {
       canSave: operational && (dirty || _copyOnly),
       canSaveCopy: operational,
       canExport: operational,
+      canPrint: operational && controller != null,
       canClose: !_busy,
       canUndo: canUndo,
       canRedo: canRedo,
@@ -244,6 +246,9 @@ class _PdfEditorDialogState extends ConsumerState<PdfEditorDialog> {
         break;
       case PdfEditorMenuAction.exportCopy:
         unawaited(_exportDevice());
+        break;
+      case PdfEditorMenuAction.print:
+        unawaited(_printDocument());
         break;
       case PdfEditorMenuAction.close:
         unawaited(_requestClose());
@@ -456,15 +461,16 @@ class _PdfEditorDialogState extends ConsumerState<PdfEditorDialog> {
         throw const _PdfOpenMessage('This PDF contains no pages.');
       }
       if (widget.backend == PdfEditorBackend.crispOffice) {
-        officeCandidate = office.PdfEditorController.fromBytes(
-          bytes,
-          password: password,
-          config: const office.OfficeSurfaceConfig(
-            mode: office.OfficeInteractionMode.editing,
-          ),
-        )
-          ..markClean()
-          ..onOpenUri = (raw) => openPdfLink(context, raw);
+        officeCandidate =
+            office.PdfEditorController.fromBytes(
+                bytes,
+                password: password,
+                config: const office.OfficeSurfaceConfig(
+                  mode: office.OfficeInteractionMode.editing,
+                ),
+              )
+              ..markClean()
+              ..onOpenUri = (raw) => openPdfLink(context, raw);
       }
       _copyOnly = PdfSignature.of(candidate.document).isNotEmpty;
       _updateRedactionStatus(candidate.document);

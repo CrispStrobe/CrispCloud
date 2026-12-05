@@ -8,6 +8,7 @@ import 'package:crisp_cloud/services/file_list_printing.dart';
 import 'package:crisp_cloud/services/gallery_media_service.dart';
 import 'package:crisp_cloud/services/office_editor_menu.dart';
 import 'package:crisp_cloud/widgets/diff_viewer_dialog.dart';
+import 'package:crisp_cloud/widgets/document_menus.dart';
 import 'package:crisp_cloud/widgets/document_print_scope.dart';
 import 'package:crisp_cloud/widgets/gallery_viewer_dialog.dart';
 import 'package:crisp_cloud/widgets/office_editor_ribbon.dart';
@@ -41,6 +42,66 @@ void _expectPdf(Uint8List bytes) {
 }
 
 void main() {
+  testWidgets('document menus add File, Edit and View around Print', (
+    tester,
+  ) async {
+    late List<PlatformMenuItem> menus;
+    var printed = 0;
+    await tester.pumpWidget(
+      _app(
+        Builder(
+          builder: (context) {
+            menus = buildDocumentPlatformMenus(
+              context,
+              actions: DocumentMenuActions(
+                title: 'document.txt',
+                file: <DocumentMenuCommand>[
+                  DocumentMenuCommand(label: 'Save', onSelected: () {}),
+                ],
+                edit: <DocumentMenuCommand>[
+                  DocumentMenuCommand(label: 'Copy', onSelected: () {}),
+                ],
+                view: <DocumentMenuCommand>[
+                  DocumentMenuCommand(label: 'Zoom In', onSelected: () {}),
+                ],
+              ),
+              printing: DocumentPrintAction(
+                run: () async => printed++,
+                isEnabled: () => true,
+                close: () {},
+              ),
+            );
+            return const SizedBox.shrink();
+          },
+        ),
+      ),
+    );
+    expect(menus.map((menu) => (menu as PlatformMenu).label), <String>[
+      'File',
+      'Edit',
+      'View',
+    ]);
+    final items = <PlatformMenuItem>[
+      for (final menu in menus.cast<PlatformMenu>()) ...menu.menus,
+    ];
+    Iterable<String> labelsOf(Iterable<PlatformMenuItem> entries) sync* {
+      for (final entry in entries) {
+        if (entry is PlatformMenuItemGroup) {
+          yield* labelsOf(entry.members);
+        } else {
+          yield entry.label;
+        }
+      }
+    }
+
+    final labels = labelsOf(items).toList();
+    expect(labels, contains('Print…'));
+    expect(labels, contains('Save'));
+    expect(labels, contains('Close'));
+    expect(labels, contains('Copy'));
+    expect(labels, contains('Zoom In'));
+  });
+
   testWidgets('toolbar Print button shares the guarded print action', (
     tester,
   ) async {
@@ -185,6 +246,14 @@ void main() {
     _expectPdf(printed.single.$1);
   });
 
+  test('hex print produces a PDF with the byte dump', () async {
+    final bytes = await hexPrintPdf(
+      Uint8List.fromList(List<int>.generate(40, (index) => index)),
+      'sample.bin',
+    );
+    _expectPdf(bytes);
+  });
+
   test('diff print text marks removed and added lines', () {
     final text = diffPrintText(
       const [
@@ -220,6 +289,39 @@ void main() {
     expect(text, contains('<DIR>'));
     expect(text, contains('2.0 KB  2026-11-21 09:05'));
     expect(lines, contains(long));
+  });
+
+  test('saved browser menus gain Share after Properties once', () {
+    final layout = BrowserMenuLayout([
+      BrowserMenuNode(
+        id: 'file',
+        kind: BrowserMenuNodeKind.submenu,
+        labelKey: 'file',
+        children: [
+          BrowserMenuNode(
+            id: 'p',
+            kind: BrowserMenuNodeKind.command,
+            commandId: 'workflow:properties',
+          ),
+          BrowserMenuNode(
+            id: 'c',
+            kind: BrowserMenuNodeKind.command,
+            commandId: 'action:connect',
+          ),
+        ],
+      ),
+    ]);
+    final upgraded = layout.withShareCommand();
+    expect(upgraded.menus.single.children.map((e) => e.commandId), [
+      'workflow:properties',
+      'workflow:share',
+      'action:connect',
+    ]);
+    expect(identical(upgraded.withShareCommand(), upgraded), isTrue);
+    expect(
+      BrowserMenuLayout.defaults().nodes.map((e) => e.commandId),
+      contains('workflow:share'),
+    );
   });
 
   test('saved browser menus gain Print file list after Properties once', () {

@@ -2,6 +2,10 @@
 
 Choose **Customize menus** in **Menu controls** or **More actions** to edit the file browser's menus. On macOS, the same command is in the application menu. The saved layout supplies the native browser menu bar on macOS and the in-app browser menus on other platforms.
 
+**Share…** is part of the File menu and every platform's **More actions** (...) menu. For a local selection it opens the system share sheet; for one remote file it opens the provider's share-link dialog, or exports a temporary copy when the provider has no link API. Multiple remote files and archive members are not shared through this command.
+
+Viewers and editors publish File/Edit/View snapshots while they own the screen. The browser turns those snapshots into native macOS menus and the Windows in-app menu row, so commands such as Close, Print, Undo, Find and Reload stay reachable without a toolbar. Closing the viewer releases its menu ownership back to the browser.
+
 The editor supports submenu groups, command entries and separators. Select a group to edit its contents, search for an available command, reorder entries, move them to another group, rename groups, or remove entries. **Preview** opens the draft menu with command execution disabled. **Save** applies and persists the draft; **Cancel** leaves the current layout unchanged. **Reset menus** loads the default layout into the editor for review and requires **Save** to apply it.
 
 ## Commands and context

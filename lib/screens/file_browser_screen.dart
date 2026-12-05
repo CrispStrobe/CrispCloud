@@ -1,6 +1,9 @@
 import 'package:crisp_link_safety_flutter/crisp_link_safety_flutter.dart';
+
 import '../widgets/external_open_handler.dart';
 import '../widgets/document_print_scope.dart';
+import '../widgets/document_menus.dart';
+import '../widgets/share_actions.dart';
 import '../services/document_printing.dart' show printPdfSnapshot, textPrintPdf;
 import '../services/file_list_printing.dart';
 import '../widgets/new_document_dialog.dart';
@@ -216,7 +219,8 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
       ref.read(pdfEditorMenuProvider) == null &&
       ref.read(ebookEditorMenuProvider) == null &&
       ref.read(codeEditorMenuProvider) == null &&
-      ref.read(mediaEditorMenuProvider) == null;
+      ref.read(mediaEditorMenuProvider) == null &&
+      ref.read(documentMenuProvider) == null;
 
   PlatformMenuItem _browserMenuCommand(
     BuildContext context,
@@ -291,6 +295,7 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
       ebookEditorMenuProvider,
     );
     final TerminalMenuActions? terminal = ref.watch(terminalMenuProvider);
+    final DocumentMenuActions? document = ref.watch(documentMenuProvider);
     final auth = ref.watch(authProvider);
     final showPreview = ref.watch(showPreviewProvider);
     ref.watch(synchronizedBrowsingProvider);
@@ -321,7 +326,8 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
         ebookEditor == null &&
         codeEditor == null &&
         mediaEditor == null &&
-        terminal == null;
+        terminal == null &&
+        document == null;
     _configureNativeToolbar(context, auth, showTopToolbar);
     final scaffold = Scaffold(
       // Windows keeps its application menus even when the optional toolbar is
@@ -693,6 +699,12 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
       BrowserMenuStrings(context).text('printFileList'),
       () => unawaited(_printFileList(context, ref)),
       available: () => _activePanel(ref).displayedFiles != null,
+    );
+    add(
+      'share',
+      shareLabel(context),
+      () => unawaited(shareSelection(context, ref)),
+      available: () => canShareSelection(ref),
     );
     add(
       'deselectPattern',
@@ -1173,6 +1185,11 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
         shortcut: const SingleActivator(LogicalKeyboardKey.keyP, meta: true),
         onSelected: printing.isEnabled() ? () => printing.run() : null,
       ),
+    if (canShareSelection(ref))
+      PlatformMenuItem(
+        label: shareLabel(context),
+        onSelected: () => unawaited(shareSelection(context, ref)),
+      ),
     PlatformMenuItem(
       label: documentTr(context, 'New…'),
       shortcut: const SingleActivator(LogicalKeyboardKey.keyN, meta: true),
@@ -1217,7 +1234,8 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
     TerminalMenuActions? terminal,
   ) {
     ref.watch(documentWorkspaceSessionProvider);
-    ref.watch(documentPrintProvider);
+    final printing = ref.watch(documentPrintProvider);
+    final document = ref.watch(documentMenuProvider);
     final appMenu = PlatformMenu(
       label: context.commanderTr("CrispCloud"),
       menus: <PlatformMenuItem>[
@@ -1319,6 +1337,17 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
       ];
     }
 
+    if (document != null) {
+      return <PlatformMenuItem>[
+        appMenu,
+        ...buildDocumentPlatformMenus(
+          context,
+          actions: document,
+          printing: printing,
+        ),
+      ];
+    }
+
     if (terminal != null && editor == null) {
       return <PlatformMenuItem>[
         appMenu,
@@ -1369,7 +1398,6 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
       ];
     }
 
-    final printing = ref.watch(documentPrintProvider);
     if (editor == null && printing != null) {
       return [
         appMenu,
@@ -2611,6 +2639,7 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
           'Export a copy',
           'square.and.arrow.up',
         ),
+        (PdfEditorMenuAction.print, 'Print…', 'printer'),
       ];
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted || !identical(ref.read(pdfEditorMenuProvider), pdf)) {
@@ -2624,7 +2653,9 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
             for (final spec in specs)
               {
                 'id': 'pdf:${pdf.sessionId}:${spec.$1.name}',
-                'label': context.commanderTr(pdfWorkspaceTr(context, spec.$2)),
+                'label': spec.$1 == PdfEditorMenuAction.print
+                    ? printLabel(context)
+                    : context.commanderTr(pdfWorkspaceTr(context, spec.$2)),
                 'symbol': spec.$3,
                 'enabled': pdf.isEnabled(spec.$1),
               },
@@ -2928,6 +2959,10 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
         showCustomCommandsDialog(context, ref, ref.read(activePanelProvider));
       case 'command_entry':
         if (commandEntryAvailable(ref)) showCommandEntryDialog(context, ref);
+      case 'share':
+        if (canShareSelection(ref)) {
+          unawaited(shareSelection(context, ref));
+        }
       case 'external_compare':
         if (const NativeCommandEntryHost().platform != null) {
           showExternalComparisonForSelection(context, ref);
@@ -3145,6 +3180,11 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
             Icons.terminal,
             CommandEntryStrings(context).text('title'),
           ),
+        ),
+        PopupMenuItem(
+          value: 'share',
+          enabled: canShareSelection(ref),
+          child: _overflowItem(Icons.share, shareLabel(context)),
         ),
         PopupMenuItem(
           value: 'external_compare',

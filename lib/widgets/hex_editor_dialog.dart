@@ -4,15 +4,20 @@ import '../services/document_activity.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:madedit2_hex/madedit2_hex.dart';
 
 import '../models/file_item.dart';
 import '../models/panel_side.dart';
 import '../providers/providers.dart';
+import '../l10n/commander_strings.dart';
+import '../services/document_printing.dart';
 import '../services/file_operation_service.dart';
 import '../services/hex_file_session.dart';
 import '../services/editor_kind.dart';
+import 'document_menus.dart';
+import 'document_print_scope.dart';
 import 'file_editor_dialog.dart' show showTextHexEditorSession;
 
 /// Capture the file's verified storage before navigation. Neither a later tab
@@ -70,10 +75,17 @@ class _HexFileEditorPageState extends State<HexFileEditorPage> {
   int _progress = 0;
   int? _total;
   Future<bool>? _activeSave;
+  final _documentMenu = DocumentMenuRegistration();
   @override
   void initState() {
     super.initState();
     unawaited(_open());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _documentMenu.attach(context);
   }
 
   void _progressChanged(int done, int? total) {
@@ -284,121 +296,218 @@ class _HexFileEditorPageState extends State<HexFileEditorPage> {
     }
   }
 
+  Future<void> _printDocument() async {
+    final controller = _controller;
+    if (controller == null) return;
+    final snapshot = controller.document.snapshot;
+    const limit = 1024 * 1024;
+    final count = snapshot.length < limit ? snapshot.length : limit;
+    final bytes = await snapshot.read(0, count);
+    final pdf = await hexPrintPdf(
+      bytes,
+      widget.file.name,
+      totalBytes: snapshot.length,
+    );
+    if (mounted) await printPdfSnapshot(context, pdf, widget.file.name);
+  }
+
+  DocumentMenuActions _documentMenuActions(BuildContext context) {
+    final controller = _controller;
+    final enabled = controller != null && !_saving && !_closing && !_loading;
+    final editable = enabled && !controller.readOnly;
+    DocumentMenuCommand command(
+      String label,
+      VoidCallback? onSelected, {
+      SingleActivator? shortcut,
+    }) => DocumentMenuCommand(
+      label: label,
+      onSelected: onSelected,
+      shortcut: shortcut,
+    );
+    return DocumentMenuActions(
+      title: widget.file.name,
+      close: () => unawaited(_close()),
+      file: <DocumentMenuCommand>[
+        command(
+          context.commanderTr('Save'),
+          enabled && controller.isDirty ? () => unawaited(_save()) : null,
+          shortcut: const SingleActivator(LogicalKeyboardKey.keyS, meta: true),
+        ),
+        command(
+          context.commanderTr('Save a copy'),
+          enabled ? () => unawaited(_saveCopy()) : null,
+        ),
+      ],
+      edit: <DocumentMenuCommand>[
+        command(
+          context.commanderTr('Undo'),
+          editable && controller.document.canUndo
+              ? () => unawaited(controller.undo())
+              : null,
+          shortcut: const SingleActivator(LogicalKeyboardKey.keyZ, meta: true),
+        ),
+        command(
+          context.commanderTr('Redo'),
+          editable && controller.document.canRedo
+              ? () => unawaited(controller.redo())
+              : null,
+          shortcut: const SingleActivator(
+            LogicalKeyboardKey.keyZ,
+            meta: true,
+            shift: true,
+          ),
+        ),
+        command(
+          context.commanderTr('Cut'),
+          editable ? () => unawaited(controller.copy(cut: true)) : null,
+          shortcut: const SingleActivator(LogicalKeyboardKey.keyX, meta: true),
+        ),
+        command(
+          context.commanderTr('Copy'),
+          enabled ? () => unawaited(controller.copy()) : null,
+          shortcut: const SingleActivator(LogicalKeyboardKey.keyC, meta: true),
+        ),
+        command(
+          context.commanderTr('Paste'),
+          editable ? () => unawaited(controller.paste()) : null,
+          shortcut: const SingleActivator(LogicalKeyboardKey.keyV, meta: true),
+        ),
+        command(
+          context.commanderTr('Select All'),
+          enabled ? () => unawaited(controller.selectAll()) : null,
+          shortcut: const SingleActivator(LogicalKeyboardKey.keyA, meta: true),
+        ),
+      ],
+      view: <DocumentMenuCommand>[
+        command(
+          'Open in Text Editor',
+          enabled ? () => unawaited(_switchToText()) : null,
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    _documentMenu.schedule(() => _documentMenuActions(context));
     final controller = _controller;
-    return PopScope(
-      canPop: _canPop,
-      onPopInvokedWithResult: (didPop, result) {
-        if (!didPop) unawaited(_close());
-      },
-      child: Scaffold(
-        appBar: AppBar(
-          automaticallyImplyLeading: false,
-          leading: IconButton(
-            tooltip: 'Close hex editor',
-            icon: const Icon(Icons.close),
-            onPressed: _saving || _closing ? null : () => unawaited(_close()),
-          ),
-          title: Text(
-            '${widget.file.name} — Hex${controller?.isDirty == true ? ' *' : ''}',
-          ),
-          actions: [
-            // Available for every file; undecodable bytes are reported by
-            // the text editor and never written back.
-            IconButton(
-              tooltip: 'Open in Text Editor',
-              icon: const Icon(Icons.code),
-              onPressed: _saving || _closing || _loading || controller == null
-                  ? null
-                  : () => unawaited(_switchToText()),
+    return DocumentPrintScope(
+      enabled: controller != null && !_saving && !_closing && !_loading,
+      onPrint: _printDocument,
+      child: PopScope(
+        canPop: _canPop,
+        onPopInvokedWithResult: (didPop, result) {
+          if (!didPop) unawaited(_close());
+        },
+        child: Scaffold(
+          appBar: AppBar(
+            automaticallyImplyLeading: false,
+            leading: IconButton(
+              tooltip: 'Close hex editor',
+              icon: const Icon(Icons.close),
+              onPressed: _saving || _closing ? null : () => unawaited(_close()),
             ),
-            IconButton(
-              tooltip: 'Save a separate copy',
-              icon: const Icon(Icons.save_as_outlined),
-              onPressed: controller == null || _saving || _closing
-                  ? null
-                  : () => unawaited(_saveCopy()),
+            title: Text(
+              '${widget.file.name} — Hex${controller?.isDirty == true ? ' *' : ''}',
             ),
-            IconButton(
-              tooltip: 'Save original (Ctrl/Cmd+S)',
-              icon: const Icon(Icons.save_outlined),
-              onPressed:
-                  controller == null ||
-                      _saving ||
-                      _closing ||
-                      !controller.isDirty
-                  ? null
-                  : () => unawaited(_save()),
-            ),
-          ],
-        ),
-        body: Column(
-          children: [
-            if (_error != null)
-              Material(
-                color: Theme.of(context).colorScheme.errorContainer,
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: SelectableText(_error!),
-                ),
+            actions: [
+              const DocumentPrintButton(),
+              // Available for every file; undecodable bytes are reported by
+              // the text editor and never written back.
+              IconButton(
+                tooltip: 'Open in Text Editor',
+                icon: const Icon(Icons.code),
+                onPressed: _saving || _closing || _loading || controller == null
+                    ? null
+                    : () => unawaited(_switchToText()),
               ),
-            if (_loading || _saving)
-              Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  children: [
-                    LinearProgressIndicator(
-                      value: _total != null && _total! > 0
-                          ? (_progress / _total!).clamp(0.0, 1.0)
-                          : null,
-                    ),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            _loading
-                                ? 'Preparing an immutable editing copy… $_progress bytes'
-                                : 'Verifying and saving… $_progress bytes',
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: () => setState(() => _cancelled = true),
-                          child: const Text('Cancel before commit'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
+              IconButton(
+                tooltip: 'Save a separate copy',
+                icon: const Icon(Icons.save_as_outlined),
+                onPressed: controller == null || _saving || _closing
+                    ? null
+                    : () => unawaited(_saveCopy()),
               ),
-            if (controller != null)
-              Expanded(
-                child: AbsorbPointer(
-                  absorbing: _closing,
-                  child: ExcludeFocus(
-                    excluding: _closing,
-                    child: HexEditor(
-                      controller: controller,
-                      saving: _saving || _closing,
-                      onSave: () {
-                        if (_closing) return;
-                        if (!_saving) {
-                          unawaited(_save());
-                        } else {
-                          _saveAgain = true;
-                        }
-                      },
-                    ),
+              IconButton(
+                tooltip: 'Save original (Ctrl/Cmd+S)',
+                icon: const Icon(Icons.save_outlined),
+                onPressed:
+                    controller == null ||
+                        _saving ||
+                        _closing ||
+                        !controller.isDirty
+                    ? null
+                    : () => unawaited(_save()),
+              ),
+            ],
+          ),
+          body: Column(
+            children: [
+              if (_error != null)
+                Material(
+                  color: Theme.of(context).colorScheme.errorContainer,
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: SelectableText(_error!),
                   ),
                 ),
-              )
-            else if (!_loading)
-              const Expanded(
-                child: Center(
-                  child: Text('The original file has not been modified.'),
+              if (_loading || _saving)
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    children: [
+                      LinearProgressIndicator(
+                        value: _total != null && _total! > 0
+                            ? (_progress / _total!).clamp(0.0, 1.0)
+                            : null,
+                      ),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              _loading
+                                  ? 'Preparing an immutable editing copy… $_progress bytes'
+                                  : 'Verifying and saving… $_progress bytes',
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => setState(() => _cancelled = true),
+                            child: const Text('Cancel before commit'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-          ],
+              if (controller != null)
+                Expanded(
+                  child: AbsorbPointer(
+                    absorbing: _closing,
+                    child: ExcludeFocus(
+                      excluding: _closing,
+                      child: HexEditor(
+                        controller: controller,
+                        saving: _saving || _closing,
+                        onSave: () {
+                          if (_closing) return;
+                          if (!_saving) {
+                            unawaited(_save());
+                          } else {
+                            _saveAgain = true;
+                          }
+                        },
+                      ),
+                    ),
+                  ),
+                )
+              else if (!_loading)
+                const Expanded(
+                  child: Center(
+                    child: Text('The original file has not been modified.'),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -406,6 +515,7 @@ class _HexFileEditorPageState extends State<HexFileEditorPage> {
 
   @override
   void dispose() {
+    _documentMenu.detach();
     _workspace?.dispose();
     _disposed = true;
     _cancelled = true;

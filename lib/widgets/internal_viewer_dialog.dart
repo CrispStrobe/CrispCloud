@@ -3,6 +3,8 @@ import '../services/viewer_text_decoder.dart';
 import '../services/editor_document.dart';
 import '../services/document_printing.dart';
 import 'document_print_scope.dart';
+import 'document_menus.dart';
+import 'share_actions.dart';
 import 'viewer_escape_scope.dart';
 import '../services/document_activity.dart';
 // lib/widgets/internal_viewer_dialog.dart
@@ -386,6 +388,7 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
   String? _error;
   String? _richError;
   String? _viewNote;
+  final _documentMenu = DocumentMenuRegistration();
 
   // ---- Mode ----------------------------------------------------------------
   ViewerMode _autoMode = ViewerMode.text;
@@ -626,6 +629,7 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _documentMenu.attach(context);
     if (_initialLoadStarted) return;
     _initialLoadStarted = true;
     // The synchronous error path formats localized messages. Inherited
@@ -635,6 +639,7 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
 
   @override
   void dispose() {
+    _documentMenu.detach();
     _searchGeneration++;
     ++_loadToken;
     ++_prepareToken;
@@ -3376,17 +3381,47 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
       !_loading &&
       !_preparing &&
       _error == null &&
-      const {
-        ViewerMode.text,
-        ViewerMode.markdown,
-        ViewerMode.csv,
-        ViewerMode.image,
-        ViewerMode.pdf,
-        ViewerMode.office,
-        ViewerMode.email,
-        ViewerMode.html,
-        ViewerMode.xml,
-      }.contains(_mode);
+      _mode != ViewerMode.unsupported;
+
+  String _mediaPrintText() {
+    final value = _videoController?.value;
+    final buffer = StringBuffer()
+      ..writeln(_viewName)
+      ..writeln();
+    if (value == null) {
+      buffer.writeln('Media preview is not available yet.');
+      return buffer.toString();
+    }
+    final duration = value.duration;
+    final minutes = duration.inMinutes;
+    final seconds = duration.inSeconds % 60;
+    buffer.writeln('Duration: ${minutes > 0 ? '$minutes min ' : ''}$seconds s');
+    if (value.size.width > 0 && value.size.height > 0) {
+      buffer.writeln(
+        'Dimensions: ${value.size.width.round()} × ${value.size.height.round()}',
+      );
+    }
+    return buffer.toString();
+  }
+
+  String _archivePrintText() {
+    final archive = _archive;
+    final buffer = StringBuffer()
+      ..writeln(_viewName)
+      ..writeln();
+    if (archive == null) return buffer.toString();
+    buffer.writeln('Format: ${archive.formatName}');
+    buffer.writeln('Members: ${archive.members.length}');
+    buffer.writeln();
+    for (final member in archive.members) {
+      buffer.writeln(
+        '${member.isFile ? '-' : 'd'}\t'
+        '${member.size}\t'
+        '${member.name}',
+      );
+    }
+    return buffer.toString();
+  }
 
   Future<void> _printDocument() async {
     if (!_canPrintDocument) return;
@@ -3427,6 +3462,29 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
         _viewName,
         markdown: mode == ViewerMode.markdown,
       );
+    } else if (mode == ViewerMode.hex ||
+        mode == ViewerMode.ascii ||
+        mode == ViewerMode.binary) {
+      final source = await _readDocumentBytes(printInputLimit, _prepareToken);
+      if (source == null) throw StateError('Bytes are unavailable.');
+      bytes = await hexPrintPdf(source, _viewName, totalBytes: _source?.size);
+    } else if (mode == ViewerMode.lyrics) {
+      final text = _lrcDocument?.source ?? _decodedText;
+      if (text == null) throw StateError('Lyrics are unavailable.');
+      bytes = await textPrintPdf(text, _viewName);
+    } else if (mode == ViewerMode.media) {
+      bytes = await textPrintPdf(_mediaPrintText(), _viewName);
+    } else if (mode == ViewerMode.archive) {
+      bytes = await textPrintPdf(_archivePrintText(), _viewName);
+    } else if (mode == ViewerMode.font) {
+      bytes = await textPrintPdf(
+        '$_viewName\n\n'
+        'The quick brown fox jumps over the lazy dog.\n'
+        '0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz',
+        _viewName,
+      );
+    } else if (mode == ViewerMode.model3d) {
+      bytes = await textPrintPdf('3D model preview: $_viewName', _viewName);
     } else {
       String? text;
       if (mode == ViewerMode.text || mode == ViewerMode.xml) {
@@ -3461,8 +3519,90 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
     );
   }
 
+  DocumentMenuActions _documentMenuActions(BuildContext context) {
+    final strings = InternalViewerStrings(context);
+    final ready = !_loading && !_preparing && _error == null;
+    DocumentMenuCommand command(
+      String label,
+      VoidCallback? onSelected, {
+      SingleActivator? shortcut,
+    }) => DocumentMenuCommand(
+      label: label,
+      onSelected: onSelected,
+      shortcut: shortcut,
+    );
+    return DocumentMenuActions(
+      title: _viewName,
+      close: () => Navigator.of(context).maybePop(),
+      file: <DocumentMenuCommand>[
+        command(
+          shareLabel(context),
+          () => unawaited(
+            shareSelection(context, ref, file: widget.file, side: widget.side),
+          ),
+        ),
+      ],
+      edit: <DocumentMenuCommand>[
+        command(
+          strings.text('copyAll'),
+          ready ? () => unawaited(_copyAll()) : null,
+        ),
+        command(
+          strings.text('search'),
+          ready ? _toggleSearch : null,
+          shortcut: const SingleActivator(LogicalKeyboardKey.keyF, meta: true),
+        ),
+        command(
+          strings.text('gotoMenu'),
+          ready && _modeHasRows ? () => unawaited(_showGotoDialog()) : null,
+          shortcut: const SingleActivator(LogicalKeyboardKey.keyG, meta: true),
+        ),
+      ],
+      view: <DocumentMenuCommand>[
+        command(
+          strings.text('zoomIn'),
+          ready ? () => _adjustZoom(0.1) : null,
+          shortcut: const SingleActivator(LogicalKeyboardKey.equal, meta: true),
+        ),
+        command(
+          strings.text('zoomOut'),
+          ready ? () => _adjustZoom(-0.1) : null,
+          shortcut: const SingleActivator(LogicalKeyboardKey.minus, meta: true),
+        ),
+        command(
+          context.commanderTr('Toggle Word Wrap'),
+          _canWrapText ? _toggleWordWrap : null,
+        ),
+        command(
+          strings.text('reload'),
+          ready ? () => _reload() : null,
+          shortcut: const SingleActivator(LogicalKeyboardKey.f5),
+        ),
+        command(
+          context.commanderTr('Follow end of file'),
+          ready ? _toggleTail : null,
+        ),
+        if (_mode == ViewerMode.hex) ...<DocumentMenuCommand>[
+          command(
+            InternalViewerStrings(context).withNumber('hexRows', 8),
+            ready ? () => setState(() => _bytesPerLine = 8) : null,
+          ),
+          command(
+            InternalViewerStrings(context).withNumber('hexRows', 16),
+            ready ? () => setState(() => _bytesPerLine = 16) : null,
+          ),
+          command(
+            InternalViewerStrings(context).withNumber('hexRows', 32),
+            ready ? () => setState(() => _bytesPerLine = 32) : null,
+          ),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    _documentMenu.schedule(() => _documentMenuActions(context));
     final theme = Theme.of(context);
     final printContent = CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
