@@ -83,7 +83,6 @@ abstract final class PaintPdfDisplayList {
           :final double size,
           :final int color,
           :final String text,
-          :final String? embeddedGlyph,
           :final bool italic,
           :final bool bold,
           :final String fontFamily,
@@ -105,9 +104,7 @@ abstract final class PaintPdfDisplayList {
               : (italic ? FontStyle.italic : FontStyle.normal);
           final TextPainter painter = TextPainter(
             text: TextSpan(
-              text: PdfFontFaces.isEmbedded(family)
-                  ? embeddedGlyph ?? text
-                  : text,
+              text: text,
               style: TextStyle(
                 inherit: false,
                 color: Color(color),
@@ -146,14 +143,7 @@ abstract final class PaintPdfDisplayList {
             painter.paint(canvas, Offset.zero);
             canvas.restore();
           } else {
-            final baselineY = embeddedGlyph == null
-                ? y
-                : y +
-                      size -
-                      painter.computeDistanceToActualBaseline(
-                        TextBaseline.alphabetic,
-                      );
-            painter.paint(canvas, Offset(x, baselineY));
+            painter.paint(canvas, Offset(x, y));
           }
           painter.dispose();
         case PdfDrawImage(

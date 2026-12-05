@@ -1035,20 +1035,22 @@ Uint8List _cmapTable(Map<int, int> cmap) {
   }
   segs.add((start: 0xFFFF, end: 0xFFFF, delta: 1));
   final int segCount = segs.length;
-  var search = 2, entry = 0;
-  while (search * 2 <= segCount * 2) {
+  var search = 1, entry = 0;
+  while (search * 2 <= segCount) {
     search *= 2;
     entry++;
   }
+  final int searchRange = search * 2;
+  final int rangeShift = segCount * 2 - searchRange;
   final int length = 16 + segCount * 8;
   final _Buf fmt = _Buf()
     ..u16(4)
     ..u16(length)
     ..u16(0)
     ..u16(segCount * 2)
-    ..u16(search)
+    ..u16(searchRange)
     ..u16(entry)
-    ..u16(segCount * 2 - search);
+    ..u16(rangeShift);
   for (final s in segs) {
     fmt.u16(s.end);
   }

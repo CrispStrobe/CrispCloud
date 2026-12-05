@@ -66,18 +66,33 @@ class PdfToUnicode {
           }
           final int from = _cid(xs[0].group(1)!);
           final int to = _cid(xs[1].group(1)!);
-          final int dest = _cid(xs[2].group(1)!);
+          final String destination = xs[2].group(1)!;
+          final int dest = _cid(destination);
           if (searchBudget != null) {
             if (from < 0 ||
                 to > 0xffff ||
                 to < from ||
-                dest > 0x10ffff - (to - from)) {
+                (_singleCodeUnit(destination) &&
+                    dest > 0x10ffff - (to - from))) {
               searchBudget.exceeded();
             }
             searchBudget.steps(to - from + 1);
           }
-          for (int c = from; c <= to; c++) {
-            map[c] = String.fromCharCode(dest + (c - from));
+          if (from == to) {
+            map[from] = _ucs(destination);
+          } else if (_singleCodeUnit(destination)) {
+            for (int c = from; c <= to; c++) {
+              map[c] = String.fromCharCode(dest + (c - from));
+            }
+          } else {
+            // A bfrange destination may itself be a multi-code-unit string
+            // (for example an 'i' followed by a combining macron). Increment
+            // its big-endian UTF-16 value instead of treating the whole
+            // string as one Unicode scalar.
+            final List<int> units = _utf16Units(destination);
+            for (int c = from; c <= to; c++) {
+              map[c] = _incrementUtf16(units, c - from);
+            }
           }
         }
       }
@@ -99,6 +114,32 @@ class PdfToUnicode {
       }
     });
     return out;
+  }
+
+  /// A destination is one UTF-16 code unit when it is a 4-digit value or a
+  /// zero-padded UTF-32 value (`00000041`). Surrogate pairs and combining
+  /// sequences use the multi-unit path.
+  static bool _singleCodeUnit(String hex) =>
+      hex.length <= 4 || (hex.length == 8 && hex.startsWith('0000'));
+
+  static List<int> _utf16Units(String hex) {
+    final units = <int>[];
+    for (var i = 0; i < hex.length; i += 4) {
+      final end = i + 4 <= hex.length ? i + 4 : hex.length;
+      units.add(int.parse(hex.substring(i, end).padLeft(4, '0'), radix: 16));
+    }
+    return units.isEmpty ? const <int>[0] : units;
+  }
+
+  static String _incrementUtf16(List<int> units, int delta) {
+    final out = List<int>.of(units);
+    var carry = delta;
+    for (var i = out.length - 1; i >= 0 && carry != 0; i--) {
+      final value = out[i] + carry;
+      out[i] = value & 0xffff;
+      carry = value >> 16;
+    }
+    return String.fromCharCodes(out);
   }
 
   static int _cid(String hex) => int.parse(hex, radix: 16);
