@@ -111,6 +111,24 @@ void main() {
     expect(WordTable.gridWidth(table), closeTo(400, 1));
   });
 
+  test(
+    'AutoFit Window fits the width with minimum shares for narrow columns',
+    () {
+      final table = WmlTable(
+        grid: [1, 21, 200],
+        rows: [
+          WmlTableRow(cells: [WmlTableCell(), WmlTableCell(gridSpan: 2)]),
+        ],
+      );
+      WordTable.autoFit(table, WordTableAutoFit.window, contentWidth: 100);
+      expect(table.grid, [24, 24, 52]);
+      expect(table.rows.single.cells.last.width, 76);
+      WordTable.autoFit(table, WordTableAutoFit.window, contentWidth: 40);
+      expect(WordTable.gridWidth(table), closeTo(40, .001));
+      expect(table.grid, everyElement(closeTo(40 / 3, .001)));
+    },
+  );
+
   test('insertColumn inserts at the boundary and grows the grid', () {
     final WmlDocument doc = tableDoc();
     final WmlTable table = doc.sections.first.blocks.first as WmlTable;

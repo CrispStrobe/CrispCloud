@@ -6,11 +6,13 @@ import '../../../fonts/sfnt_parser.dart';
 import '../cos/pdf_cos.dart';
 import '../cos/pdf_cos_reader.dart';
 import '../cos/pdf_open_error.dart';
+import '../cos/pdf_search_budget.dart';
 import '../cos/pdf_store.dart';
 import '../decode/pdf_dct.dart';
 import '../decode/pdf_filters.dart';
 import '../decode/pdf_large_rgb.dart';
 import '../model/pdf_extra.dart';
+import '../model/pdf_optional_content.dart';
 import '../model/pdf_page_info.dart';
 import '../text/pdf_cff_host.dart';
 import '../text/pdf_std14.dart';
@@ -18,23 +20,72 @@ import '../text/pdf_text_string.dart';
 import '../text/pdf_tounicode.dart';
 import 'pdf_display_list.dart';
 
+typedef _PageContentStream = ({int end, PdfCosRef? ref});
+
 /// Interprets a page content stream into a [PdfDisplayList].
 class PdfInterpreter {
   /// Maximum source pixels for one image XObject or inline image.
   static const int maxImagePixels = 32 * 1024 * 1024;
 
   /// PdfInterpreter API.
-  PdfInterpreter(this.store, {this.maxFormDepth = 32, List<PdfLayer>? layers})
-    : layers = layers ?? const <PdfLayer>[];
+  PdfInterpreter(
+    this.store, {
+    this.maxFormDepth = 32,
+    List<PdfLayer>? layers,
+    this.printing = false,
+    Map<int, bool>? layerStates,
+  }) : _layerStatesOverride = layerStates,
+       layers = layers ?? const <PdfLayer>[];
 
   /// store API.
   final PdfCosStore store;
+  PdfSearchBudget? get _searchBudget => store.reader.searchBudget;
+
+  static const _textOperators = {
+    'q',
+    'Q',
+    'cm',
+    'BT',
+    'ET',
+    'Td',
+    'TD',
+    'Tm',
+    'T*',
+    'Tc',
+    'Tw',
+    'Tz',
+    'TL',
+    'Ts',
+    'Tr',
+    'Tf',
+    'Tj',
+    'TJ',
+    "'",
+    '"',
+    'Do',
+    'BMC',
+    'BDC',
+    'EMC',
+  };
 
   /// maxFormDepth API.
   final int maxFormDepth;
 
   /// Optional content groups from the catalog (visibility at interpret time).
   final List<PdfLayer> layers;
+
+  /// Whether annotation appearances follow their print flags.
+  final bool printing;
+
+  final Map<int, bool>? _layerStatesOverride;
+
+  late final _layerStates =
+      _layerStatesOverride ??
+      {for (final layer in layers) ?layer.objectId: layer.visible};
+
+  bool _visible(PdfCos? optionalContent) =>
+      optionalContent == null ||
+      pdfOptionalContentVisible(store, optionalContent, _layerStates);
 
   /// interpret API.
   PdfDisplayList interpret({
@@ -45,12 +96,14 @@ class PdfInterpreter {
     final _Frame frame = _Frame(page, this);
     final PdfCosDict resources =
         store.asDict(pageDict['Resources']) ?? PdfCosDict();
-    final Uint8List content = _pageContent(pageDict, frame.issues);
-    _run(content, resources, frame, 0);
-    try {
-      _paintAnnotAppearances(pageDict, frame, 0);
-    } on Exception catch (error) {
-      frame.recordFailure('Annotations: $error');
+    final (content, streams) = _pageContent(pageDict, frame.issues);
+    _run(content, resources, frame, 0, pageStreams: streams);
+    if (_searchBudget == null) {
+      try {
+        _paintAnnotAppearances(pageDict, frame, 0);
+      } on Exception catch (error) {
+        frame.recordFailure('Annotations: $error');
+      }
     }
     return PdfDisplayList(
       page: page,
@@ -69,8 +122,14 @@ class PdfInterpreter {
     }
     for (final PdfCos item in arr.items) {
       final PdfCosDict? dict = store.asDict(item);
-      if (dict == null) {
+      if (dict == null || !_visible(dict['OC'])) {
         continue;
+      }
+      if (printing) {
+        final flags = pdfCosInt(store.deref(dict['F'])) ?? 0;
+        // Hidden suppresses both viewing and printing. NoView applies to the
+        // viewer only, so a printable NoView annotation still has a plate.
+        if ((flags & 4) == 0 || (flags & 2) != 0) continue;
       }
       final PdfCosStream? form = _annotAppearance(dict);
       if (form == null) {
@@ -113,7 +172,13 @@ class PdfInterpreter {
           store.asDict(form.dict['Resources']) ?? PdfCosDict();
       final Uint8List? bytes = store.streamBytes(form);
       if (bytes != null) {
-        _run(bytes, inner, frame, depth + 1);
+        _run(
+          bytes,
+          inner,
+          frame,
+          depth + 1,
+          annotation: item is PdfCosRef ? item : null,
+        );
       }
       frame.ops.add(const PdfRestoreGState());
       frame.restore();
@@ -141,10 +206,13 @@ class PdfInterpreter {
     return null;
   }
 
-  Uint8List _pageContent(PdfCosDict pageDict, Set<PdfPageRenderIssue> issues) {
+  (Uint8List, List<_PageContentStream>) _pageContent(
+    PdfCosDict pageDict,
+    Set<PdfPageRenderIssue> issues,
+  ) {
     final PdfCos? value = pageDict['Contents'];
     if (value == null || value is PdfCosNull) {
-      return Uint8List(0);
+      return (Uint8List(0), const []);
     }
     final PdfCos? contents = store.deref(value);
 
@@ -152,7 +220,8 @@ class PdfInterpreter {
       final result = store.streamResult(stream, maxOutputBytes: maxBytes);
       if (result.limitExceeded) {
         issues.add(PdfPageRenderIssue.contentLimit);
-      } else if (result.bytes == null || result.jpegEncoded ||
+      } else if (result.bytes == null ||
+          result.jpegEncoded ||
           result.jpxImage != null) {
         issues.add(PdfPageRenderIssue.contentStream);
         return null;
@@ -162,9 +231,14 @@ class PdfInterpreter {
 
     const maxBytes = PdfFilters.maxDecodedBytes;
     if (contents is! PdfCosArray) {
-      return read(contents, maxBytes) ?? Uint8List(0);
+      final bytes = read(contents, maxBytes) ?? Uint8List(0);
+      return (
+        bytes,
+        [(end: bytes.length, ref: value is PdfCosRef ? value : null)],
+      );
     }
     final out = BytesBuilder(copy: false);
+    final streams = <_PageContentStream>[];
     for (final item in contents.items) {
       final separatorBytes = out.isEmpty ? 0 : 1;
       final remaining = maxBytes - out.length - separatorBytes;
@@ -175,50 +249,96 @@ class PdfInterpreter {
       final part = read(item, remaining);
       if (part != null && part.isNotEmpty) {
         if (out.isNotEmpty) {
-          out.addByte(0x20);
+          out.addByte(0x0A);
         }
         out.add(part);
+        streams.add((end: out.length, ref: item is PdfCosRef ? item : null));
       }
     }
-    return out.takeBytes();
+    return (out.takeBytes(), streams);
   }
 
-  void _run(Uint8List data, PdfCosDict resources, _Frame frame, int depth) {
+  void _run(
+    Uint8List data,
+    PdfCosDict resources,
+    _Frame frame,
+    int depth, {
+    List<_PageContentStream>? pageStreams,
+    PdfCosRef? stream,
+    PdfCosRef? annotation,
+  }) {
+    final budget = _searchBudget;
     if (depth > maxFormDepth) {
+      budget?.exceeded();
       return;
     }
     final List<Object> stack = <Object>[];
-    final _Lexer lex = _Lexer(data);
+    final _Lexer lex = _Lexer(data, searchBudget: budget);
     final int initialGraphicsDepth = frame._stack.length;
-    while (true) {
-      final _Tok? tok = lex.next();
-      if (tok == null) {
-        break;
-      }
-      if (tok.op == 'BI') {
-        if (!_inlineImage(lex, resources, frame)) {
-          frame.issues.add(PdfPageRenderIssue.inlineImage);
-          while (frame._stack.length > initialGraphicsDepth) {
-            frame.restore();
-            frame.ops.add(const PdfRestoreGState());
-          }
+    final previous = (
+      frame._stream,
+      frame._inPageContent,
+      frame._annotation,
+      frame._markBase,
+    );
+    frame._stream = stream;
+    frame._inPageContent = pageStreams != null;
+    frame._annotation = annotation ?? frame._annotation;
+    frame._markBase = frame._marks.length;
+    var segment = 0;
+    try {
+      while (true) {
+        final _Tok? tok = lex.next();
+        if (tok == null) {
           break;
         }
-        stack.clear();
-        continue;
-      }
-      if (tok.op != null) {
-        try {
-          _exec(tok.op!, stack, resources, frame, depth);
-        } on Exception catch (error) {
-          // Keep the operations already produced and report the failing
-          // operator. Programming errors still escape to fuzzing.
-          frame.recordFailure('${tok.op}: $error');
+        if (tok.op == 'BDC' && pageStreams != null && pageStreams.isNotEmpty) {
+          while (segment + 1 < pageStreams.length &&
+              lex._i > pageStreams[segment].end) {
+            segment++;
+          }
+          frame._stream = pageStreams[segment].ref;
         }
-        stack.clear();
-      } else if (tok.value != null) {
-        stack.add(tok.value!);
+        if (tok.op == 'BI') {
+          if (!_inlineImage(lex, resources, frame)) {
+            frame.issues.add(PdfPageRenderIssue.inlineImage);
+            while (frame._stack.length > initialGraphicsDepth) {
+              frame.restore();
+              frame.ops.add(const PdfRestoreGState());
+            }
+            break;
+          }
+          stack.clear();
+          continue;
+        }
+        if (tok.op != null) {
+          if (budget != null) {
+            if (_textOperators.contains(tok.op)) {
+              _exec(tok.op!, stack, resources, frame, depth);
+            }
+            stack.clear();
+            continue;
+          }
+          try {
+            _exec(tok.op!, stack, resources, frame, depth);
+          } on Exception catch (error) {
+            // Keep the operations already produced and report the failing
+            // operator. Programming errors still escape to fuzzing.
+            frame.recordFailure('${tok.op}: $error');
+          }
+          stack.clear();
+        } else if (tok.value != null) {
+          stack.add(tok.value!);
+        }
       }
+    } finally {
+      while (frame._marks.length > frame._markBase) {
+        frame.endMarked();
+      }
+      frame._stream = previous.$1;
+      frame._inPageContent = previous.$2;
+      frame._annotation = previous.$3;
+      frame._markBase = previous.$4;
     }
   }
 
@@ -568,12 +688,13 @@ class PdfInterpreter {
           try {
             _doXObject((stack.last as _Name).value, resources, frame, depth);
           } on Exception catch (error) {
+            if (_searchBudget != null) rethrow;
             frame.recordFailure('Do ${(stack.last as _Name).value}: $error');
           }
         }
       case 'BMC':
       case 'BDC':
-        frame.beginMarked(stack, resources);
+        frame.beginMarked(stack, resources, withProperties: op == 'BDC');
       case 'EMC':
         frame.endMarked();
       case 'sh':
@@ -587,11 +708,12 @@ class PdfInterpreter {
 
   void _doXObject(String name, PdfCosDict resources, _Frame frame, int depth) {
     final PdfCosDict? xos = store.asDict(resources['XObject']);
-    final PdfCos? raw = xos == null ? null : store.deref(xos[name]);
+    final source = xos?[name];
+    final PdfCos? raw = store.deref(source);
     if (raw is! PdfCosStream) {
       return;
     }
-    if (frame.hidden) {
+    if (frame.hidden || !_visible(raw.dict['OC'])) {
       return;
     }
     final String subtype = pdfCosName(raw.dict['Subtype']) ?? '';
@@ -639,7 +761,13 @@ class PdfInterpreter {
           frame.emitClip();
           frame.path.clear();
         }
-        _run(bytes, inner, frame, depth + 1);
+        _run(
+          bytes,
+          inner,
+          frame,
+          depth + 1,
+          stream: source is PdfCosRef ? source : null,
+        );
         frame.ops.add(const PdfRestoreGState());
         frame.restore();
         if (isGroup && groupOpacity < 0.999) {
@@ -651,6 +779,8 @@ class PdfInterpreter {
     if (subtype != 'Image') {
       return;
     }
+    frame.recordImageActualText();
+    if (_searchBudget != null) return;
     _paintImage(raw, frame);
   }
 
@@ -661,18 +791,38 @@ class PdfInterpreter {
   }) {
     final double w = pdfCosNumber(store.deref(raw.dict['Width'])) ?? 1;
     final double h = pdfCosNumber(store.deref(raw.dict['Height'])) ?? 1;
-    final (double x, double y) = frame.map(0, 0);
-    final (double x1, double y1) = frame.map(1, 1);
+    // PDF starts its image unit square at the lower left. Bitmap rows start
+    // at the upper left, and the display list also uses top-left page space.
+    final (tx, ty) = frame.map(0, 1);
+    final matrix = frame.ctm;
+    final a = matrix.a;
+    final b = -matrix.b;
+    final c = -matrix.c;
+    final d = matrix.d;
+    final width = a.abs() + c.abs();
+    final height = b.abs() + d.abs();
+    final x = tx + math.min(0.0, a) + math.min(0.0, c);
+    final y = ty + math.min(0.0, b) + math.min(0.0, d);
+    if (!x.isFinite ||
+        !y.isFinite ||
+        !width.isFinite ||
+        !height.isFinite ||
+        a * d == b * c) {
+      return;
+    }
+    final PdfImageTransform? transform = b == 0 && c == 0 && a > 0 && d > 0
+        ? null
+        : (a: a, b: b, c: c, d: d, tx: tx, ty: ty);
     final int pw = w.isFinite && w <= 65535 ? w.round() : 0;
     final int ph = h.isFinite && h <= 65535 ? h.round() : 0;
     if (pw < 1 || ph < 1 || pw * ph > maxImagePixels) {
       frame.issues.add(PdfPageRenderIssue.contentLimit);
       frame.ops.add(
         PdfDrawImage(
-          x: math.min(x, x1),
-          y: math.min(y, y1),
-          width: (x1 - x).abs().clamp(1, 100000),
-          height: (y1 - y).abs().clamp(1, 100000),
+          x: x,
+          y: y,
+          width: width,
+          height: height,
           bytes: Uint8List(0),
           placeholder: true,
           blend: frame.blend,
@@ -688,14 +838,15 @@ class PdfInterpreter {
         final image = decodeLargePdfRgb(raw.raw, pw, ph);
         frame.ops.add(
           PdfDrawImage(
-            x: math.min(x, x1),
-            y: math.min(y, y1),
-            width: (x1 - x).abs().clamp(1, 100000),
-            height: (y1 - y).abs().clamp(1, 100000),
+            x: x,
+            y: y,
+            width: width,
+            height: height,
             bytes: image.rgb,
             pixelWidth: image.width,
             pixelHeight: image.height,
             blend: frame.blend,
+            transform: transform,
           ),
         );
         return;
@@ -781,10 +932,10 @@ class PdfInterpreter {
     final Uint8List? softMaskJpeg = jpeg ? _smaskJpegBytes(raw.dict) : null;
     frame.ops.add(
       PdfDrawImage(
-        x: math.min(x, x1),
-        y: math.min(y, y1),
-        width: (x1 - x).abs().clamp(1, 100000),
-        height: (y1 - y).abs().clamp(1, 100000),
+        x: x,
+        y: y,
+        width: width,
+        height: height,
         bytes: pixels,
         jpeg: jpeg,
         placeholder: decoded.bytes == null || invalidDctMask || w < 1 || h < 1,
@@ -793,6 +944,7 @@ class PdfInterpreter {
         hasAlpha: hasAlpha || softMaskJpeg != null,
         softMaskJpeg: softMaskJpeg,
         blend: frame.blend,
+        transform: transform,
       ),
     );
   }
@@ -1157,7 +1309,7 @@ class PdfInterpreter {
     PdfToUnicode? cmap;
     final Uint8List? tu = store.streamBytes(font['ToUnicode']);
     if (tu != null) {
-      cmap = PdfToUnicode.parse(tu);
+      cmap = PdfToUnicode.parse(tu, searchBudget: _searchBudget);
     } else {
       final PdfCos? desc = store.deref(font['DescendantFonts']);
       if (desc is PdfCosArray && desc.items.isNotEmpty) {
@@ -1166,7 +1318,7 @@ class PdfInterpreter {
             ? null
             : store.streamBytes(cid['ToUnicode']);
         if (inner != null) {
-          cmap = PdfToUnicode.parse(inner);
+          cmap = PdfToUnicode.parse(inner, searchBudget: _searchBudget);
         }
       }
     }
@@ -1180,7 +1332,7 @@ class PdfInterpreter {
       final PdfCosDict? cid = store.asDict(kids.items.first);
       desc = cid == null ? null : store.asDict(cid['FontDescriptor']);
     }
-    final Uint8List? fileBytes = desc == null
+    final Uint8List? fileBytes = desc == null || _searchBudget != null
         ? null
         : store.streamBytes(desc['FontFile2']) ??
               store.streamBytes(desc['FontFile3']) ??
@@ -1223,7 +1375,7 @@ class PdfInterpreter {
     }
     final String encoding = _encodingName(font, simpleOrCid);
     final Map<int, int> widths = _readWidths(simpleOrCid, cid, family);
-    final Map<int, String> type3 = subtype == 'Type3'
+    final Map<int, String> type3 = subtype == 'Type3' && _searchBudget == null
         ? _type3Names(font)
         : const <int, String>{};
     if (family.isEmpty) {
@@ -1242,7 +1394,7 @@ class PdfInterpreter {
       dw: pdfCosInt(simpleOrCid['DW']) ?? 1000,
       cid: cid,
       type3: type3,
-      type3Procs: subtype == 'Type3' ? font : null,
+      type3Procs: subtype == 'Type3' && _searchBudget == null ? font : null,
     );
   }
 
@@ -1273,6 +1425,7 @@ class PdfInterpreter {
           }
           final PdfCos next = w.items[i];
           if (next is PdfCosArray) {
+            _searchBudget?.steps(next.items.length);
             for (int k = 0; k < next.items.length; k++) {
               out[c0 + k] = pdfCosInt(next.items[k]) ?? 0;
             }
@@ -1280,6 +1433,11 @@ class PdfInterpreter {
           } else if (i + 1 < w.items.length) {
             final int c1 = pdfCosInt(next) ?? c0;
             final int ww = pdfCosInt(w.items[i + 1]) ?? 0;
+            final budget = _searchBudget;
+            if (budget != null) {
+              if (c0 < 0 || c1 > 0xffff || c1 < c0) budget.exceeded();
+              budget.steps(c1 - c0 + 1);
+            }
             for (int c = c0; c <= c1; c++) {
               out[c] = ww;
             }
@@ -1294,11 +1452,13 @@ class PdfInterpreter {
     final int first = pdfCosInt(font['FirstChar']) ?? 0;
     final PdfCos? arr = store.deref(font['Widths']);
     if (arr is PdfCosArray) {
+      _searchBudget?.steps(arr.items.length);
       for (int i = 0; i < arr.items.length; i++) {
         out[first + i] = pdfCosInt(arr.items[i]) ?? 0;
       }
     }
     if (out.isEmpty) {
+      _searchBudget?.steps(95);
       for (int c = 32; c < 127; c++) {
         out[c] = PdfStd14.width(family, c);
       }
@@ -1362,8 +1522,14 @@ class PdfInterpreter {
     final bits = pdfCosInt(dict['BitsPerComponent']) ?? (isMask ? 1 : 8);
     final colorSpace = dict['ColorSpace'];
     if (colorSpace is PdfCosName &&
-        !const {'DeviceGray', 'G', 'DeviceRGB', 'RGB', 'DeviceCMYK', 'CMYK'}
-            .contains(colorSpace.value)) {
+        !const {
+          'DeviceGray',
+          'G',
+          'DeviceRGB',
+          'RGB',
+          'DeviceCMYK',
+          'CMYK',
+        }.contains(colorSpace.value)) {
       final resolved = store.asDict(resources['ColorSpace'])?[colorSpace.value];
       if (resolved == null) return false;
       dict['ColorSpace'] = resolved;
@@ -1385,7 +1551,7 @@ class PdfInterpreter {
     final outer = filter is PdfCosArray ? filter.items.firstOrNull : filter;
     final ({PdfFilterResult result, int consumed})? flate;
     if (const {'FlateDecode', 'Fl'}.contains(pdfCosName(outer))) {
-      if (sampleBytes == null) return false;
+      if (sampleBytes == null || _searchBudget != null) return false;
       flate = PdfFilters.decodeInlineFlatePrefix(
         lex.inlineImageBytes,
         dict,
@@ -1405,17 +1571,23 @@ class PdfInterpreter {
     );
     if (raw == null) return false;
     if (frame.hidden) return true;
+    frame.recordImageActualText();
+    if (_searchBudget != null) return true;
 
     final stream = PdfCosStream(dict, raw);
-    final decoded = flate?.result ?? store.streamResult(stream, decodeDct: true);
-    final laidOut = decoded.dctImage != null ||
+    final decoded =
+        flate?.result ?? store.streamResult(stream, decodeDct: true);
+    final laidOut =
+        decoded.dctImage != null ||
         decoded.jpxImage != null ||
         decoded.jpegEncoded;
-    final expandedBilevel = _isBilevelCodec(dict) &&
-        decoded.bytes?.length == width * height;
+    final expandedBilevel =
+        _isBilevelCodec(dict) && decoded.bytes?.length == width * height;
     if (!validDimensions ||
         decoded.bytes == null ||
-        (!laidOut && !expandedBilevel && decoded.bytes?.length != sampleBytes)) {
+        (!laidOut &&
+            !expandedBilevel &&
+            decoded.bytes?.length != sampleBytes)) {
       frame.issues.add(PdfPageRenderIssue.inlineImage);
       return true;
     }
@@ -1649,6 +1821,7 @@ class PdfInterpreter {
           hasAlpha: true,
           softMaskJpeg: op.softMaskJpeg,
           blend: op.blend,
+          transform: op.transform,
         );
       }
     }
@@ -1791,10 +1964,17 @@ class _Matrix {
 // All ordinary nested markers share this owner, so closing one cannot reset
 // consumption or shrink the selectable bounds of its enclosing replacement.
 class _ActualText {
-  _ActualText(this.text, {required this.paintLogicalLine});
+  _ActualText(
+    this.text, {
+    required this.paintLogicalLine,
+    required this.artifact,
+    required this.content,
+  });
 
   final String text;
   final bool paintLogicalLine;
+  final bool artifact;
+  final PdfMarkedContent? content;
   int? runIndex;
   var logicalLinePainted = false;
 }
@@ -1892,7 +2072,12 @@ class _Frame {
   PdfBlendMode blend = PdfBlendMode.normal;
   int textRender = 0;
   _ActualText? _actualText;
-  final List<_ActualText?> _actualStack = <_ActualText?>[];
+  PdfMarkedContent? _markedContent;
+  PdfCosRef? _stream;
+  PdfCosRef? _annotation;
+  bool _inPageContent = false;
+  bool _artifact = false;
+  int _markBase = 0;
   double fontSize = 12;
   double charSpace = 0;
   double wordSpace = 0;
@@ -1903,58 +2088,104 @@ class _Frame {
   var clipPending = false;
   var clipEvenOdd = false;
   var _hidden = 0;
-  final List<bool> _marks = <bool>[];
+  final _marks =
+      <
+        ({
+          bool hides,
+          PdfMarkedContent? content,
+          bool artifact,
+          _ActualText? actualText,
+        })
+      >[];
 
   bool get hidden => _hidden > 0;
 
-  void beginMarked(List<Object> stack, PdfCosDict resources) {
+  void beginMarked(
+    List<Object> stack,
+    PdfCosDict resources, {
+    required bool withProperties,
+  }) {
     var hide = false;
     String? marked;
     var paintLogicalLine = false;
-    if (stack.length >= 2 && stack.last is _Name) {
+    int? mcid;
+    final tagIndex = stack.length - (withProperties ? 2 : 1);
+    final Object? tag = tagIndex < 0 ? null : stack[tagIndex];
+    if (withProperties && stack.length >= 2 && stack.last is _Name) {
       final String last = (stack.last as _Name).value;
       final PdfCosDict? props = interp.store.asDict(resources['Properties']);
       final PdfCos? raw = props?[last];
-      final int? id = raw is PdfCosRef ? raw.id : null;
-      if (id != null) {
-        for (final PdfLayer layer in interp.layers) {
-          if (layer.objectId == id && !layer.visible) {
-            hide = true;
-          }
-        }
-      }
+      hide = tag is _Name && tag.value == 'OC' && !interp._visible(raw);
       final properties = interp.store.asDict(raw);
       if (properties != null) {
-        marked = pdfCosText(properties['ActualText']);
+        marked = pdfCosText(interp.store.deref(properties['ActualText']));
         paintLogicalLine = pdfCosInt(properties['QudsLogicalLine']) == 1;
+        mcid = pdfCosInt(interp.store.deref(properties['MCID']));
       }
-    } else if (stack.length >= 2 && stack.last is _Dict) {
+    } else if (withProperties && stack.length >= 2 && stack.last is _Dict) {
       final properties = stack.last as _Dict;
       marked = _asMarkedText(properties);
       paintLogicalLine = properties['QudsLogicalLine'] == 1;
+      final id = properties['MCID'];
+      if (id is num && id >= 0 && id <= 0x7fffffff && id == id.truncate()) {
+        mcid = id.toInt();
+      }
     }
-    _actualStack.add(_actualText);
+    _marks.add((
+      hides: hide,
+      content: _markedContent,
+      artifact: _artifact,
+      actualText: _actualText,
+    ));
+    _artifact = _artifact || tag is _Name && tag.value == 'Artifact';
+    if (mcid != null && mcid >= 0 && mcid <= 0x7fffffff) {
+      _markedContent = PdfMarkedContent(
+        mcid: mcid,
+        inPageContent: _inPageContent,
+        stream: _stream,
+        parent: _markedContent,
+      );
+    }
     // ActualText replaces the complete marked sequence. Its outer owner also
     // covers any nested replacement, including an explicitly empty string.
     if (_actualText == null && marked != null) {
-      _actualText = _ActualText(marked, paintLogicalLine: paintLogicalLine);
+      _actualText = _ActualText(
+        marked,
+        paintLogicalLine: paintLogicalLine,
+        artifact: _artifact,
+        content: _markedContent,
+      );
     }
-    _marks.add(hide);
     if (hide) {
       _hidden++;
     }
   }
 
   void endMarked() {
-    if (_actualStack.isNotEmpty) {
-      _actualText = _actualStack.removeLast();
-    }
-    if (_marks.isEmpty) {
-      return;
-    }
-    if (_marks.removeLast()) {
+    if (_marks.length <= _markBase) return;
+    final previous = _marks.removeLast();
+    _markedContent = previous.content;
+    _artifact = previous.artifact;
+    _actualText = previous.actualText;
+    if (previous.hides) {
       _hidden--;
     }
+  }
+
+  void recordImageActualText() {
+    if (_actualText == null || hidden) return;
+    final points = [map(0, 0), map(0, 1), map(1, 0), map(1, 1)];
+    final xs = points.map((point) => point.$1);
+    final ys = points.map((point) => point.$2);
+    final left = xs.reduce(math.min);
+    final top = ys.reduce(math.min);
+    _recordText(
+      '',
+      x: left,
+      y: top,
+      width: xs.reduce(math.max) - left,
+      height: ys.reduce(math.max) - top,
+    );
   }
 
   static String? _asMarkedText(_Dict dict) {
@@ -2208,12 +2439,52 @@ class _Frame {
   /// A rotated baseline is different: the showing is one word. Splitting it
   /// draws upright letters along a diagonal and breaks Arabic joining.
   void _emitText(String text, List<int> codes, List<String> glyphs) {
+    if (textRender == 3) {
+      // Horizontal text scaling changes the advance, not the height.
+      final matrix = ctm.copy()
+        ..multiply(
+          textMatrix.a,
+          textMatrix.b,
+          textMatrix.c,
+          textMatrix.d,
+          textMatrix.e,
+          textMatrix.f,
+        );
+      final (x, y) = matrix.map(0, rise);
+      final height =
+          fontSize.abs() * math.sqrt(matrix.c * matrix.c + matrix.d * matrix.d);
+      final advance = _textWidth(codes);
+      textMatrix.multiply(1, 0, 0, 1, advance, 0);
+      _recordText(
+        text,
+        x: x - page.cropBox.llx,
+        y: page.cropBox.ury - y - height,
+        width:
+            advance.abs() *
+            math.sqrt(matrix.a * matrix.a + matrix.b * matrix.b),
+        height: height,
+        angle: math.atan2(-matrix.b, matrix.a),
+      );
+      return;
+    }
     final ({double x, double y, double size}) start = _textDraw();
     final double totalW = _textWidth(codes);
     final double renderedW = fontSize.abs() < 1e-9
         ? totalW
         : totalW * (start.size / fontSize.abs());
     final double angle = _screenAngle();
+    if (interp._searchBudget != null) {
+      textMatrix.multiply(1, 0, 0, 1, totalW, 0);
+      _recordText(
+        text,
+        x: start.x,
+        y: start.y,
+        width: renderedW,
+        height: start.size,
+        angle: angle,
+      );
+      return;
+    }
     if (angle.abs() > 0.02) {
       final marked = _actualText;
       // Generic ActualText is extraction metadata, never a drawing command.
@@ -2325,6 +2596,11 @@ class _Frame {
     final marked = _actualText;
     final extract = marked?.text ?? text;
     if (extract.isEmpty) return;
+    // The replacement covers its entire authored sequence. An inner artifact
+    // still extends the visual bounds, but cannot take ownership of its text.
+    final content = _artifact && marked?.artifact == false
+        ? marked?.content
+        : _markedContent;
     var left = math.min(x, x + width);
     var top = y;
     var right = math.max(x, x + width);
@@ -2354,6 +2630,8 @@ class _Frame {
       top = math.min(top, previous.y);
       right = math.max(right, previous.x + previous.width);
       bottom = math.max(bottom, previous.y + previous.height);
+      final marks = previous.additionalMarkedContent;
+      final current = content;
       runs[index] = PdfTextRun(
         text: extract,
         x: left,
@@ -2361,10 +2639,31 @@ class _Frame {
         width: right - left,
         height: bottom - top,
         breakBefore: previous.breakBefore,
+        markedContent: previous.markedContent,
+        additionalMarkedContent:
+            current == null ||
+                identical(current, previous.markedContent) ||
+                marks.contains(current) ||
+                marks.length >= 64
+            ? marks
+            : [...marks, current],
+        artifact: previous.artifact,
+        annotation: previous.annotation,
       );
       return;
     }
+    interp._searchBudget?.text(extract.length + (runs.isEmpty ? 0 : 1));
     if (marked != null) marked.runIndex = runs.length;
+    var breakBefore = false;
+    if (textRender == 3 && runs.isNotEmpty && height > 0) {
+      final previous = runs.last;
+      final deltaX = (left + right) / 2 - (previous.x + previous.width / 2);
+      final deltaY = (top + bottom) / 2 - (previous.y + previous.height / 2);
+      // The projection perpendicular to the baseline distinguishes a new
+      // scanned line from a sequence of invisible glyphs on the same line.
+      final lineDistance = (deltaY * math.cos(angle) - deltaX * math.sin(angle)).abs();
+      breakBefore = lineDistance > height * 0.6;
+    }
     runs.add(
       PdfTextRun(
         text: extract,
@@ -2372,6 +2671,10 @@ class _Frame {
         y: top,
         width: right - left,
         height: bottom - top,
+        breakBefore: breakBefore,
+        markedContent: content,
+        artifact: marked?.artifact ?? _artifact,
+        annotation: _annotation,
       ),
     );
   }
@@ -2442,6 +2745,7 @@ class _Frame {
       _ => null,
     };
     if (bytes != null) {
+      final budget = interp._searchBudget;
       final PdfToUnicode? cmap = font?.cmap;
       final StringBuffer buf = StringBuffer();
       final List<int> codes = <int>[];
@@ -2453,6 +2757,9 @@ class _Frame {
           final String g = _mapCid(cmap, cid);
           glyphs.add(g);
           buf.write(g);
+          if (budget != null && buf.length > budget.textUnits) {
+            budget.exceeded();
+          }
         }
         if (bytes.length.isOdd) {
           final int cid = bytes.last;
@@ -2460,6 +2767,9 @@ class _Frame {
           final String g = _mapCid(cmap, cid);
           glyphs.add(g);
           buf.write(g);
+          if (budget != null && buf.length > budget.textUnits) {
+            budget.exceeded();
+          }
         }
       } else {
         for (final int b in bytes) {
@@ -2467,6 +2777,9 @@ class _Frame {
           final String g = _mapCid(cmap, b, encoding: font?.encoding);
           glyphs.add(g);
           buf.write(g);
+          if (budget != null && buf.length > budget.textUnits) {
+            budget.exceeded();
+          }
         }
       }
       return (text: buf.toString(), codes: codes, glyphs: glyphs);
@@ -2569,8 +2882,9 @@ class _Tok {
 }
 
 class _Lexer {
-  _Lexer(this.bytes);
+  _Lexer(this.bytes, {this.searchBudget});
   final Uint8List bytes;
+  final PdfSearchBudget? searchBudget;
   var _i = 0;
 
   PdfCosDict? readInlineDictionary() {
@@ -2682,10 +2996,19 @@ class _Lexer {
   }
 
   static bool _white(int value) =>
-      value == 0 || value == 9 || value == 10 || value == 12 ||
-      value == 13 || value == 32;
+      value == 0 ||
+      value == 9 ||
+      value == 10 ||
+      value == 12 ||
+      value == 13 ||
+      value == 32;
 
-  _Tok? next() {
+  _Tok? next([int depth = 0]) {
+    final budget = searchBudget;
+    if (budget != null) {
+      if (depth > PdfSearchBudget.maxDepth) budget.exceeded();
+      budget.steps();
+    }
     _skip();
     if (_i >= bytes.length) {
       return null;
@@ -2703,7 +3026,7 @@ class _Lexer {
           _i++;
           return _Tok.val(items);
         }
-        final _Tok? t = next();
+        final _Tok? t = next(depth + 1);
         if (t == null) {
           break;
         }
@@ -2724,7 +3047,7 @@ class _Lexer {
     if (b == 0x3C) {
       if (_i + 1 < bytes.length && bytes[_i + 1] == 0x3C) {
         _i += 2;
-        return _Tok.val(_parseDict());
+        return _Tok.val(_parseDict(depth));
       }
       _i++;
       final int start = _i;
@@ -2774,15 +3097,19 @@ class _Lexer {
         }
         break;
       }
-      return _Tok.val(
-        double.tryParse(String.fromCharCodes(bytes.sublist(start, _i))) ?? 0,
-      );
+      final value =
+          double.tryParse(String.fromCharCodes(bytes.sublist(start, _i))) ??
+          0.0;
+      if (budget != null && !value.isFinite) {
+        throw const FormatException('Invalid PDF text operand');
+      }
+      return _Tok.val(value);
     }
     _i++;
-    return next();
+    return next(depth + 1);
   }
 
-  _Dict _parseDict() {
+  _Dict _parseDict(int depth) {
     final Map<String, Object> values = <String, Object>{};
     while (true) {
       _skip();
@@ -2793,7 +3120,7 @@ class _Lexer {
       if (_i >= bytes.length) {
         return _Dict(values);
       }
-      final _Tok? key = next();
+      final _Tok? key = next(depth + 1);
       if (key == null) {
         return _Dict(values);
       }
@@ -2805,7 +3132,7 @@ class _Lexer {
         _i += 2;
         return _Dict(values);
       }
-      final _Tok? value = next();
+      final _Tok? value = next(depth + 1);
       if (value?.value != null) {
         values[(key.value as _Name).value] = value!.value!;
       }

@@ -26,20 +26,14 @@ void main() {
 
   test('editor highlight then save grows the package', () {
     final PdfDocument doc = PdfDocument();
-    final PdfCanvas canvas = PdfCanvas(300, 400)
-      ..rect(10, 10, 40, 20)
-      ..fill();
+    final PdfCanvas canvas = PdfCanvas(300, 400);
+    canvas.showLatin(x: 10, y: 20, fontSize: 12, text: 'Hi', color: '1565C0');
+    canvas.endText();
     doc.addPage(PdfPage(width: 300, height: 400, content: canvas.toStream()));
     final PdfEditorController editor = PdfEditorController.fromBytes(
       doc.save(),
     );
-    editor.setSelection(
-      PdfTextSelection.run(
-        0,
-        0,
-        const PdfTextRun(text: 'Hi', x: 10, y: 10, width: 20, height: 12),
-      ),
-    );
+    editor.selectPage(0);
     editor.highlightSelection();
     final int before = editor.file!.originalBytes.length;
     expect(editor.saveBytes().length, greaterThan(before));

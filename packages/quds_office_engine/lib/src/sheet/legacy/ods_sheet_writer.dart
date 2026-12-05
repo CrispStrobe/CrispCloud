@@ -437,13 +437,14 @@ abstract final class OdsSheetWriter {
         continue;
       }
       final style = layout.conditionalStyle(rule);
+      final anchor = rule.isBlankTest ? rule.formulaAnchor : rule.range.start;
       conditional.write(
         '<calcext:conditional-format calcext:target-range-address="'
         '${_plainSheet(sheet.name)}.${rule.range.start.a1}:'
         '${_plainSheet(sheet.name)}.${rule.range.end.a1}">'
         '<calcext:condition calcext:apply-style-name="$style" '
         'calcext:base-cell-address="${_plainSheet(sheet.name)}.'
-        '${rule.range.start.a1}" calcext:value="${_condition(rule)}"/>'
+        '${anchor.a1}" calcext:value="${_condition(rule)}"/>'
         '</calcext:conditional-format>',
       );
     }
@@ -627,8 +628,10 @@ abstract final class OdsSheetWriter {
   static String _condition(SmlConditionalRule rule) {
     String quote(String value) => '"${value.replaceAll('"', '""')}"';
     return switch (rule.kind) {
-      SmlConditionalKind.expression => _escapeAttr(
-        'formula-is(${_dropOf(_toOpenFormula(rule.formula))})',
+      SmlConditionalKind.expression ||
+      SmlConditionalKind.containsBlanks ||
+      SmlConditionalKind.notContainsBlanks => _escapeAttr(
+        'formula-is(${_dropOf(_toOpenFormula(rule.isBlankTest ? rule.blankTestFormula : rule.formula))})',
       ),
       SmlConditionalKind.greaterThan => _escapeAttr('>${rule.formula}'),
       SmlConditionalKind.greaterOrEqual => _escapeAttr('>=${rule.formula}'),

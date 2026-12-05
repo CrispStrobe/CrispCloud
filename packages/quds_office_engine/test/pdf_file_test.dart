@@ -13,6 +13,39 @@ import 'package:quds_office_engine/src/pdf/file/text/pdf_tounicode.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('image placement retains all four corners of a skewed XObject', () {
+    final doc = PdfDocument();
+    doc.pages.add(
+      PdfPage(
+        width: 100,
+        height: 100,
+        content: Uint8List.fromList(
+          ascii.encode(
+            'q 40 15 -40 20 60 17 cm /Im1 Do Q\n'
+            'q 25 0 0 18 2 3 cm /Im1 Do Q\n',
+          ),
+        ),
+        images: [
+          PdfEmbeddedImage(
+            name: 'Im1',
+            width: 1,
+            height: 1,
+            bytes: Uint8List.fromList([40, 100, 160]),
+          ),
+        ],
+      ),
+    );
+    final list = PdfFile.open(doc.save()).displayList(0);
+    final images = list.ops.whereType<PdfDrawImage>().toList();
+    expect(images, hasLength(2));
+    final skew = images.first;
+    expect((skew.x, skew.y, skew.width, skew.height), (20, 48, 80, 35));
+    expect(skew.transform, (a: 40, b: -15, c: 40, d: 20, tx: 20, ty: 63));
+    final axis = images.last;
+    expect((axis.x, axis.y, axis.width, axis.height), (2, 79, 25, 18));
+    expect(axis.transform, isNull);
+  });
+
   Uint8List writerPdf() {
     final PdfDocument doc = PdfDocument(title: 'PDF file test', author: 'Quds');
     final PdfCanvas canvas = PdfCanvas(595.28, 841.89)
@@ -32,6 +65,140 @@ void main() {
     );
     return doc.save();
   }
+
+  test(
+    'OCR layer keeps the original revision and page paint with Unicode text',
+    () {
+      final bytes = writerPdf();
+      final font = SfntFont.parse(
+        File(
+          '../quds_office_editor/fonts/LiberationSans-Regular.ttf',
+        ).readAsBytesSync(),
+      );
+      const text = 'Zürich 東京 𐐷 مرحبا 2026';
+      const withEncodingMarkers = 'Zü\uFEFFrich 東\uFFFE京 𐐷 مرحبا 20\u000026';
+      final output = PdfOcrTextLayer.write(bytes, {
+        0: [
+          (text: withEncodingMarkers, x: 34.0, y: 440.0, dx: 240.0, dy: 0.0, height: 15.0, words: null),
+          (
+            text: 'Second scanned line',
+            x: 34.0, y: 412.0, dx: 120.0, dy: 0.0, height: 12.0,
+            words: [(start: 0.05, end: 0.32), (start: 0.45, end: 0.72), (start: 0.83, end: 1.0)],
+          ),
+        ],
+      }, font: font);
+      expect(output.sublist(0, bytes.length), bytes);
+      final reopened = PdfFile.open(output);
+      expect(reopened.info.title, 'PDF file test');
+      final page = reopened.displayList(0);
+      expect(page.issues, isEmpty);
+      expect(page.plainText, contains('$text\nSecond scanned line'));
+      final line = page.runs.singleWhere((run) => run.text == text);
+      expect(line.x, closeTo(34, 0.001));
+      expect(line.width, closeTo(240, 0.001));
+      expect(line.height, closeTo(15, 0.001));
+      final word = page.runs.singleWhere((run) => run.text == 'scanned');
+      expect(word.x, closeTo(88, 0.001));
+      expect(word.width, closeTo(32.4, 0.001));
+      expect(
+        page.ops.whereType<PdfDrawText>().map((op) => op.text).join(),
+        'Hello PDF',
+      );
+      expect(
+        OfficeFind.inPdf(reopened, const OfficeFindOptions(query: '東京')),
+        hasLength(1),
+      );
+    },
+  );
+
+  test('reads nested page-label ranges with independent styles and prefixes', () {
+    final pdf = PdfFile.open(
+      _pdfParts([
+        ascii.encode(
+          '1 0 obj << /Type /Catalog /Pages 2 0 R /PageLabels 12 0 R >> endobj\n',
+        ),
+        ascii.encode(
+          '2 0 obj << /Type /Pages /Count 9 /Kids [${[for (var index = 3; index <= 11; index++) '$index 0 R'].join(' ')}] >> endobj\n',
+        ),
+        for (var index = 3; index <= 11; index++)
+          ascii.encode(
+            '$index 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] >> endobj\n',
+          ),
+        ascii.encode('12 0 obj << /Kids [13 0 R 14 0 R] >> endobj\n'),
+        ascii.encode(
+          '13 0 obj << /Limits [0 2] /Nums [0 << /S /r /St 4 >> 2 << /S /A /P (Annex-) /St 26 >>] >> endobj\n',
+        ),
+        ascii.encode(
+          '14 0 obj << /Limits [4 8] /Kids [15 0 R 12 0 R] >> endobj\n',
+        ),
+        ascii.encode(
+          '15 0 obj << /Limits [4 8] /Nums [-1 << /P (invalid) >> 4 << /P <feff7ae000200661> >> 5 << /S /D >> 6 << /S /R /St 9 >> 7 << /S /a /St 28 >> 8 << /P () >> 99 << /P (invalid) >>] >> endobj\n',
+        ),
+      ]),
+    );
+    expect(
+      [for (var p = 0; p < pdf.pageCount; p++) pdf.pageAt(p).label],
+      ['iv', 'v', 'Annex-Z', 'Annex-AA', '章 ١', '1', 'IX', 'bb', ''],
+    );
+  });
+
+  test('visual PDF/A keeps page labels through the incremental OCR layer', () {
+    final labels = [null, 'iv', 'iv', null, '', '', '章 ١ 📖', '8', 'A (b) \\'];
+    final bytes = PdfImageArchive.writePages([
+      for (final label in labels)
+        PdfImageArchive.encodePage(
+          width: 2,
+          height: 2,
+          rgba: Uint8List(16),
+          pageSize: (width: 300, height: 400),
+          label: label,
+          links: [
+            if (label == '章 ١ 📖')
+              const PdfLinkAnnot(
+                x: 0,
+                y: 0,
+                width: 12,
+                height: 12,
+                destPage: 0,
+              ),
+          ],
+        ),
+    ]);
+    final font = SfntFont.parse(
+      File('../quds_office_editor/fonts/LiberationSans-Regular.ttf')
+          .readAsBytesSync(),
+    );
+    final output = PdfOcrTextLayer.write(bytes, {
+      6: [
+        (
+          text: 'Search',
+          x: 34.0,
+          y: 40.0,
+          dx: 50.0,
+          dy: 0.0,
+          height: 12.0,
+          words: null,
+        ),
+      ],
+    }, font: font);
+    expect(output.sublist(0, bytes.length), bytes);
+    final pdf = PdfFile.open(output);
+    expect(pdf.pdfAProfile, 'PDF/A-2B');
+    expect(pdf.displayList(6).plainText, 'Search');
+    expect(pdf.annotsOn(6).single.goToPage, 0);
+    expect(
+      [for (var p = 0; p < pdf.pageCount; p++) pdf.pageAt(p).label],
+      ['1', 'iv', 'iv', '4', '', '', '章 ١ 📖', '8', 'A (b) \\'],
+    );
+    final store = pdf.store;
+    final catalog = store.asDict(PdfCosRef(pdf.catalogObjectId))!;
+    final tree = store.asDict(catalog['PageLabels'])!;
+    final entries = store.asArray(tree['Nums'])!.items;
+    expect(
+      [for (var i = 0; i < entries.length; i += 2) pdfCosInt(entries[i])],
+      [0, 1, 3, 4, 6, 7, 8],
+    );
+  });
 
   test('large ICC RGB page image renders under the general stream cap', () {
     const width = 5000;
@@ -83,6 +250,66 @@ void main() {
     expect(image.placeholder, isFalse);
     expect((image.pixelWidth, image.pixelHeight), (2560, 2304));
     expect(image.bytes.take(3), [210, 100, 20]);
+  });
+
+  test('reads PDF/A declarations by namespace in both XMP forms', () {
+    const schema = 'http://www.aiim.org/pdfa/ns/id/';
+    PdfFile withXmp(String body, {String namespace = schema}) {
+      final xmp =
+          '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+          '<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#" '
+          'xmlns:a="$namespace">'
+          '$body</r:RDF></x:xmpmeta>';
+      return PdfFile.open(
+        _pdfParts([
+          utf8.encode(
+            '1 0 obj << /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >> endobj\n',
+          ),
+          utf8.encode(
+            '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n',
+          ),
+          utf8.encode(
+            '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 120 80] >> endobj\n',
+          ),
+          utf8.encode(
+            '4 0 obj << /Type /Metadata /Subtype /XML /Length ${utf8.encode(xmp).length} >>\n'
+            'stream\n$xmp\nendstream\nendobj\n',
+          ),
+        ]),
+      );
+    }
+
+    final attributes = withXmp(
+      "<r:Description r:about='' a:part='2' a:conformance='B'/>",
+    );
+    expect(attributes.pdfAProfile, 'PDF/A-2B');
+    expect(attributes.incrementalSaveWarnsPdfA, isTrue);
+    final elements = withXmp(
+      '<r:Description><a:part>3</a:part><a:conformance>U</a:conformance></r:Description>',
+    );
+    expect(elements.pdfAProfile, 'PDF/A-3U');
+    expect(
+      withXmp(
+        "<r:Description a:part='2'/>",
+        namespace: 'urn:other',
+      ).pdfAProfile,
+      isNull,
+    );
+    expect(
+      withXmp(
+        "<r:Description r:about='urn:other-file' a:part='2'/>",
+      ).pdfAProfile,
+      isNull,
+    );
+    expect(
+      withXmp(
+        "<r:Description a:part='2'><a:part>3</a:part></r:Description>",
+      ).pdfAProfile,
+      isNull,
+    );
+    final malformed = withXmp("<r:Description a:part='2'>");
+    expect(malformed.pdfAProfile, isNull);
+    expect(malformed.info.xmp, contains(schema));
   });
 
   test('Flate output limits stop expansion bombs with a typed limit error', () {
@@ -846,6 +1073,86 @@ void main() {
     expect(file.outline!.children.first.title, 'Chapter');
     expect(file.outline!.children.first.pageIndex, 1);
   });
+
+  test('outlines and annotations retain shared destination geometry', () {
+    final file = PdfFile.open(_navigationPdf());
+    final group = file.outline!.children.single;
+    expect(group.title, 'Part one');
+    expect(group.isOpen, isFalse);
+    expect(group.destination, isNull);
+    final chapter = group.children.single;
+    expect(chapter.title, 'Chapter');
+    expect(chapter.children, isEmpty);
+    final annotation = file.annotsOn(0).single;
+    final hotspot = file.displayList(0).hotspots.single;
+    expect(chapter.pageIndex, 1);
+    expect(chapter.destY, 500);
+    expect(annotation.goToPage, 1);
+    expect(annotation.goToY, 500);
+    expect(hotspot.action.destY, 500);
+    for (final destination in [
+      chapter.destination,
+      annotation.destination,
+      hotspot.action.destination,
+      file.resolveNamedDestination('Chapter'),
+    ]) {
+      expect(destination!.pageIndex, 1);
+      expect(destination.mode, PdfDestinationMode.xyz);
+      expect(
+        (destination.left, destination.top, destination.zoom),
+        (62, 500, 1.5),
+      );
+    }
+    expect(file.resolveNamedDestination('Loop'), isNull);
+    expect(file.resolveNamedDestination('Missing'), isNull);
+    expect(file.resolveNamedDestination('Remote'), isNull);
+  });
+
+  test(
+    'reads every explicit fit mode and retains unspecified XYZ components',
+    () {
+      final file = PdfFile.open(_navigationPdf());
+      final fit = file.resolveNamedDestination('Entire')!;
+      expect(fit.mode, PdfDestinationMode.fit);
+      final fitB = file.resolveNamedDestination('Content')!;
+      expect(fitB.mode, PdfDestinationMode.fitB);
+      final fitH = file.resolveNamedDestination('Width')!;
+      expect((fitH.mode, fitH.top), (PdfDestinationMode.fitH, 481));
+      final fitBH = file.resolveNamedDestination('ContentWidth')!;
+      expect((fitBH.mode, fitBH.top), (PdfDestinationMode.fitBH, null));
+      final fitV = file.resolveNamedDestination('Height')!;
+      expect((fitV.mode, fitV.left), (PdfDestinationMode.fitV, 52));
+      final fitBV = file.resolveNamedDestination('ContentHeight')!;
+      expect((fitBV.mode, fitBV.left), (PdfDestinationMode.fitBV, 72));
+      final fitR = file.resolveNamedDestination('Region')!;
+      expect(fitR.mode, PdfDestinationMode.fitR);
+      expect(
+        (fitR.left, fitR.bottom, fitR.right, fitR.top),
+        (60, 300, 240, 450),
+      );
+      final xyz = file.resolveNamedDestination('Retain')!;
+      expect(xyz.mode, PdfDestinationMode.xyz);
+      expect((xyz.left, xyz.top, xyz.zoom), (null, null, null));
+    },
+  );
+
+  test('page-label lookup distinguishes logical and physical numbering', () {
+    final file = PdfFile.open(_navigationPdf());
+    expect(file.resolvePageLabel('ii'), 0);
+    expect(file.resolvePageLabel('II'), isNull);
+    expect(file.resolvePageLabel('2'), 2);
+    expect(file.resolvePageLabel('2', physical: true), 1);
+    expect(file.resolvePageLabel('2 ', physical: true), 1);
+    expect(file.resolvePageLabel('ii', physical: true), isNull);
+    expect(file.resolvePageLabel('3'), 2);
+    for (final input in ['', ' ', '0', '-1', '4', '0x1']) {
+      expect(
+        file.resolvePageLabel(input),
+        isNull,
+        reason: 'invalid page $input',
+      );
+    }
+  });
 }
 
 Uint8List _tmScalePdf() {
@@ -900,6 +1207,30 @@ Uint8List _pdfObjects(List<String> objs) {
   out.add(utf8.encode(xref.toString()));
   return out.takeBytes();
 }
+
+Uint8List _navigationPdf() => _pdfObjects([
+  '1 0 obj << /Type /Catalog /Pages 2 0 R /Outlines 7 0 R '
+      '/PageLabels << /Nums [0 << /P (ii) >> 2 << /P (2) >>] >> '
+      '/Names << /Dests 10 0 R >> '
+      '/Dests << /Alias (Chapter) /Loop (Loop) /Remote << /S /GoToR /F (external.pdf) >> '
+      '/Entire [4 0 R /Fit] /Content [4 0 R /FitB] /Width [4 0 R /FitH 481] '
+      '/ContentWidth [4 0 R /FitBH null] /Height [4 0 R /FitV 52] '
+      '/ContentHeight [4 0 R /FitBV 72] /Region [4 0 R /FitR 60 300 240 450] '
+      '/Retain [4 0 R /XYZ null null 0] >> >> endobj\n',
+  '2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >> endobj\n',
+  '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [6 0 R] >> endobj\n',
+  '4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] '
+      '/CropBox [20 30 500 650] /Rotate 90 >> endobj\n',
+  '5 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj\n',
+  '6 0 obj << /Type /Annot /Subtype /Link /Rect [20 30 90 60] '
+      '/A << /S /GoTo /D /Alias >> >> endobj\n',
+  '7 0 obj << /Type /Outlines /First 8 0 R /Last 8 0 R /Count 1 >> endobj\n',
+  '8 0 obj << /Title (Part one) /Parent 7 0 R /First 9 0 R /Last 9 0 R '
+      '/Count -1 /Next 8 0 R >> endobj\n',
+  '9 0 obj << /Title (Chapter) /Parent 8 0 R /Dest (Chapter) /First 8 0 R >> endobj\n',
+  '10 0 obj << /Kids [10 0 R 11 0 R] >> endobj\n',
+  '11 0 obj << /Names [(Chapter) << /D [4 0 R /XYZ 62 500 1.5] >>] >> endobj\n',
+]);
 
 Uint8List _namedOutlinePdf() {
   return _pdfObjects(<String>[

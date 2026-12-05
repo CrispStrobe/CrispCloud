@@ -92,6 +92,23 @@ abstract final class PdfFontFaces {
   /// Whether [family] is a loaded embedded PDF face (already the right weight).
   static bool isEmbedded(String family) => family.startsWith('PdfFace-');
 
+  /// Waits for the embedded face used by an output that cannot repaint later.
+  static Future<void> waitForEmbeddedFace(Uint8List bytes) async {
+    if (bytes.length < 16) {
+      throw const FormatException('Invalid embedded PDF font');
+    }
+    final state = _find(bytes)?.state;
+    if (state == _FontState.ready) return;
+    if (state != _FontState.failed) {
+      final ready = Completer<void>();
+      ensure(bytes, ready.complete);
+      await ready.future;
+    }
+    if (_find(bytes)?.state != _FontState.ready) {
+      throw const FormatException('Could not load an embedded PDF font');
+    }
+  }
+
   /// True when every embedded face in [ops] has finished [FontLoader.load].
   ///
   /// Raster tiles captured before that freeze the host fallback. Zoom rebuilt

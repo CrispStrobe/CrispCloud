@@ -1,3 +1,6 @@
+import '../cos/pdf_cos.dart';
+import 'pdf_page_info.dart';
+
 /// Markup or navigation annotation (ISO 32000-1 §12.5).
 class PdfAnnot {
   /// PdfAnnot API.
@@ -9,8 +12,11 @@ class PdfAnnot {
     this.contents = '',
     this.color = 0xFFFFE066,
     this.uri,
-    this.goToPage,
-    this.goToY,
+    this._goToPage,
+    this._goToY,
+    this.destination,
+    this.layerAction,
+    this.optionalContent,
     this.ink = const <List<PdfPoint>>[],
     this.fieldName = '',
     this.objectId,
@@ -38,10 +44,35 @@ class PdfAnnot {
   String? uri;
 
   /// goToPage API.
-  int? goToPage;
+  int? get goToPage => destination?.pageIndex ?? _goToPage;
+
+  set goToPage(int? value) {
+    _goToY = goToY;
+    _goToPage = value;
+    destination = null;
+  }
+
+  int? _goToPage;
 
   /// goToY API.
-  double? goToY;
+  double? get goToY => destination == null ? _goToY : destination!.top;
+
+  set goToY(double? value) {
+    _goToPage = goToPage;
+    _goToY = value;
+    destination = null;
+  }
+
+  double? _goToY;
+
+  /// Target page and requested view for an internal link annotation.
+  PdfDestination? destination;
+
+  /// Optional-content state changes triggered by this link.
+  final PdfLayerAction? layerAction;
+
+  /// Optional content group or membership controlling this annotation.
+  final PdfCos? optionalContent;
 
   /// ink API.
   List<List<PdfPoint>> ink;

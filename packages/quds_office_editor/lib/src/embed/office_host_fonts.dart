@@ -139,7 +139,12 @@ abstract final class OfficeHostFonts {
     if (faces == null) return;
     for (final face in faces) {
       if (!face.font.hasTable('glyf')) continue;
-      final actual = face.font.familyName;
+      // A face can belong to a typographic family while older documents use
+      // the style-specific family name from its legacy font metadata.
+      final legacy = face.font.legacyFamilyName;
+      final actual = legacy.trim().toLowerCase() == family.trim().toLowerCase()
+          ? legacy
+          : face.font.familyName;
       yield OfficeFontFace(
         font: face.font,
         family: actual.isEmpty ? family : actual,

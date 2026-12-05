@@ -130,6 +130,24 @@ void main() {
     );
   }
 
+  test(
+    'an imported layout can preserve words with visible Unicode hyphens',
+    () {
+      const text = 'abc ab\u2010cde';
+      List<String> paint({required bool keepUnicodeHyphens}) =>
+          LineBreaker.breakLines(
+            text: text,
+            maxWidth: 42,
+            widthOf: _width,
+            justify: false,
+            balanceLines: false,
+            keepUnicodeHyphens: keepUnicodeHyphens,
+          ).map(_painted).toList();
+      expect(paint(keepUnicodeHyphens: false), ['abc ab\u2010', 'cde']);
+      expect(paint(keepUnicodeHyphens: true), ['abc', 'ab\u2010cde']);
+    },
+  );
+
   test('zero width space preserves supplementary source offsets', () {
     _expectBoth('😀a\u200bcd', 12, ['😀a', 'cd']);
   });

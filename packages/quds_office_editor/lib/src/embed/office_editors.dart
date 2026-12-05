@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -25,6 +26,8 @@ import 'word_proofing_dialog.dart';
 import 'word_review_dialog.dart';
 import 'word_review_pane.dart';
 import 'word_review_status.dart';
+import 'word_table_dialog.dart';
+import 'word_tab_indent_dialog.dart';
 import 'word_thesaurus_dialog.dart';
 import '../proofing/word_proofing.dart';
 
@@ -224,9 +227,11 @@ class QudsWordEditor extends StatefulWidget {
     this.enableImageDrop = false,
     this.fileDropBuilder,
     this.onViewportChanged,
+    this.trimTrailingPageWhitespace = false,
     this.onImageDropRejected,
     this.onSelectionChanged,
     this.onCommentContextMenuRequested,
+    this.onRulerSettingsRequested,
     this.enableLiveProofing = true,
     this.showReviewStatus = true,
     this.thesaurusService,
@@ -288,6 +293,9 @@ class QudsWordEditor extends StatefulWidget {
   /// Handles pointer-driven page and zoom changes independently of edits.
   final VoidCallback? onViewportChanged;
 
+  /// Limit scrolling past the final line on a disposable compose surface.
+  final bool trimTrailingPageWhitespace;
+
   /// Called when a drop contains an image the editor cannot embed.
   final VoidCallback? onImageDropRejected;
 
@@ -298,6 +306,9 @@ class QudsWordEditor extends StatefulWidget {
   /// presses the Menu key or Shift+F10. The host owns the comment canvas and
   /// must validate its current source and restore focus after dismissal.
   final VoidCallback? onCommentContextMenuRequested;
+
+  /// Opens the host's tab stop and indent settings from the horizontal ruler.
+  final VoidCallback? onRulerSettingsRequested;
 
   /// Enables background checks on first attachment unless the session already
   /// has an explicit preference. Optional manual providers remain explicit.
@@ -407,10 +418,9 @@ class _QudsWordEditorState extends State<QudsWordEditor>
     final document = controller.document;
     final revision = controller.contentRevision;
     final render = _canvasKey.currentContext?.findRenderObject();
-    final paragraph = render is RenderWordCanvas
-        ? render.bodyParagraphAt(position)
-        : null;
-    if (paragraph == null) return;
+    if (render is! RenderWordCanvas) return;
+    final target = render.pictureDropPosition(position);
+    if (target == null) return;
     bool current() =>
         mounted &&
         identical(controller, _c) &&
@@ -431,7 +441,19 @@ class _QudsWordEditorState extends State<QudsWordEditor>
           continue;
         }
         size += bytes.length;
-        final picture = await WordImageImport.normalize(bytes);
+        final picture = await WordImageImport.normalize(
+          bytes,
+          onDecoded: (encoded, image) {
+            if (encoded.length <= WordImageImport.maxBatchBytes - embedded &&
+                current() &&
+                identical(
+                  _canvasKey.currentContext?.findRenderObject(),
+                  render,
+                )) {
+              render.primeDroppedPicture(encoded, image);
+            }
+          },
+        );
         if (!current()) return;
         if (picture == null) continue;
         final outputSize = picture.imageBytes!.length;
@@ -440,7 +462,11 @@ class _QudsWordEditorState extends State<QudsWordEditor>
         pictures.add(picture);
       }
       if (pictures.isEmpty ||
-          !controller.insertImportedPictures(pictures, after: paragraph)) {
+          !controller.insertImportedPictures(
+            pictures,
+            after: target.paragraph,
+            inlineOffset: target.offset,
+          )) {
         widget.onImageDropRejected?.call();
         return;
       }
@@ -483,6 +509,7 @@ class _QudsWordEditorState extends State<QudsWordEditor>
       }
     })..start();
     _c.addListener(_onCtrl);
+    SemanticsBinding.instance.addSemanticsEnabledListener(_onSemanticsChanged);
     _c.onSpellCheckRequested ??= _openProofing;
     _c.onThesaurusRequested ??= _openThesaurus;
     PaintingBinding.instance.systemFonts.addListener(_onSystemFonts);
@@ -654,6 +681,8 @@ class _QudsWordEditorState extends State<QudsWordEditor>
     }
   }
 
+  void _onSemanticsChanged() => setState(() {});
+
   void _onCtrl() {
     if (mounted) {
       _inlineReviewTimer?.cancel();
@@ -678,6 +707,9 @@ class _QudsWordEditorState extends State<QudsWordEditor>
       _c.input.inputAllowed = () => false;
     }
     _ticker.dispose();
+    SemanticsBinding.instance.removeSemanticsEnabledListener(
+      _onSemanticsChanged,
+    );
     _c.removeListener(_onCtrl);
     if (_c.onSpellCheckRequested == _openProofing) {
       _c.onSpellCheckRequested = null;
@@ -822,6 +854,37 @@ class _QudsWordEditorState extends State<QudsWordEditor>
     WmlRevision? preferredRevision,
   }) {
     _dismissContextMenu();
+    if (hit.kind == OfficeContextKind.horizontalRuler) {
+      if (!_c.config.allowsMutation) return;
+      _contextMenu = OfficeContextMenu.show(
+        context: context,
+        globalPosition: hit.globalPosition,
+        enableFiltering: false,
+        actions: [
+          OfficeContextAction(
+            id: 'rulerTabsAndIndents',
+            label: _c.config.strings.rulerTabStops,
+          ),
+        ],
+        onDismiss: () => _contextMenu = null,
+        onSelect: (_) {
+          _contextMenu = null;
+          final open = widget.onRulerSettingsRequested;
+          if (open != null) {
+            open();
+          } else {
+            unawaited(
+              showWordTabIndentDialog(
+                context,
+                controller: _c,
+                unit: _c.config.lengthUnit,
+              ),
+            );
+          }
+        },
+      );
+      return;
+    }
     // Capture before the menu steals focus or detaches an active IME.
     final thesaurusCapture = _c.captureThesaurusTarget();
     final issues = hit.paragraph != null && hit.proofingOffset != null
@@ -981,18 +1044,89 @@ class _QudsWordEditorState extends State<QudsWordEditor>
         _c.pasteFromClipboard();
       case 'selectAll':
         _c.selectAll();
+      case 'tableLayout' || 'tableCellLayout':
+        if (hit.table case final table?) {
+          final cell = id == 'tableCellLayout';
+          unawaited(
+            showWordTableLayoutDialog(
+              context,
+              _c,
+              table,
+              rowIndex: cell ? hit.tableRow : null,
+              columnIndex: cell ? hit.tableCol : null,
+            ),
+          );
+        }
+      case 'tableStyles':
+        if (hit.table case final table?) {
+          unawaited(showWordTableStyleGallery(context, _c, table));
+        }
+      case 'tableFormula':
+        if ((hit.table, hit.tableRow, hit.tableCol) case (
+          final table?,
+          final row?,
+          final column?,
+        )) {
+          unawaited(
+            showWordTableFormulaDialog(context, _c, table, row, column),
+          );
+        }
+      case 'recalculateTableFormulas':
+        _c.recalculateTableFormulas();
       case 'insertRowAbove':
         _c.insertTableRow(after: false, table: hit.table, row: hit.tableRow);
+      case 'convertTableToText':
+        if (hit.table case final table?) {
+          unawaited(showWordTableToTextDialog(context, _c, table));
+        }
+      case 'splitTable':
+        if ((hit.table, hit.tableRow) case (final table?, final row?)) {
+          unawaited(showWordSplitTableDialog(context, _c, table, row));
+        }
+      case 'sortTableRows':
+        if (hit.table case final table?) {
+          final row = hit.tableRow;
+          final column = hit.tableCol;
+          unawaited(
+            showWordSortTableDialog(
+              context,
+              _c,
+              table,
+              column:
+                  row != null &&
+                      row >= 0 &&
+                      row < table.rows.length &&
+                      column != null &&
+                      column >= 0 &&
+                      column < table.rows[row].cells.length
+                  ? WordTable.gridStart(table.rows[row], column)
+                  : null,
+            ),
+          );
+        }
+      case 'joinPreviousTable' || 'joinNextTable':
+        if (hit.table case final table?) {
+          _c.joinTable(table, previous: id == 'joinPreviousTable');
+        }
       case 'insertRowBelow':
         _c.insertTableRow(after: true, table: hit.table, row: hit.tableRow);
-      case 'insertColLeft':
-        _c.insertTableColumn(after: false, table: hit.table, col: hit.tableCol);
-      case 'insertColRight':
-        _c.insertTableColumn(after: true, table: hit.table, col: hit.tableCol);
+      case 'insertColLeft' || 'insertColRight':
+        _c.insertTableColumn(
+          after:
+              (id == 'insertColRight') !=
+              (hit.table?.properties.rightToLeft ?? false),
+          table: hit.table,
+          row: hit.tableRow,
+          col: hit.tableCol,
+        );
       case 'deleteRow':
         _c.deleteTableRow(table: hit.table, row: hit.tableRow);
       case 'deleteCol':
-        _c.deleteTableColumn(table: hit.table, col: hit.tableCol);
+        _c.deleteTableColumn(
+          table: hit.table,
+          row: hit.tableRow,
+          col: hit.tableCol,
+        );
       case 'deleteTable':
         _c.deleteTable(table: hit.table);
       case 'autoFitContents':
@@ -1005,6 +1139,14 @@ class _QudsWordEditorState extends State<QudsWordEditor>
         _c.mergeTableCells();
       case 'unmergeTableCells':
         _c.unmergeTableCells();
+      case 'splitTableCell':
+        if ((hit.table, hit.tableRow, hit.tableCol) case (
+          final table?,
+          final row?,
+          final column?,
+        )) {
+          unawaited(showWordSplitCellDialog(context, _c, table, row, column));
+        }
       case 'insertComment':
         _c.insertComment();
       case 'replyComment':
@@ -1078,6 +1220,16 @@ class _QudsWordEditorState extends State<QudsWordEditor>
       return KeyEventResult.handled;
     }
     if (officeHandleDocumentShortcut(_c, event)) {
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.f9 &&
+        !HardwareKeyboard.instance.isShiftPressed &&
+        !HardwareKeyboard.instance.isControlPressed &&
+        !HardwareKeyboard.instance.isMetaPressed &&
+        !HardwareKeyboard.instance.isAltPressed &&
+        _c.config.allowsMutation &&
+        _c.tableAtCaret != null) {
+      if (event is KeyDownEvent) _c.recalculateTableFormulas();
       return KeyEventResult.handled;
     }
     if (event.logicalKey == LogicalKeyboardKey.escape && _c.reviewPaneVisible) {
@@ -1176,6 +1328,15 @@ class _QudsWordEditorState extends State<QudsWordEditor>
       }
     }
     if (event.logicalKey == LogicalKeyboardKey.tab) {
+      final keyboard = HardwareKeyboard.instance;
+      if (keyboard.isAltPressed &&
+          !keyboard.isMetaPressed &&
+          !keyboard.isControlPressed &&
+          !shift &&
+          _c.isInTable) {
+        if (_c.config.allowsMutation) _c.insertText('\t');
+        return KeyEventResult.handled;
+      }
       if (_c.moveTableCell(forward: !shift)) {
         return KeyEventResult.handled;
       }
@@ -1436,6 +1597,9 @@ class _QudsWordEditorState extends State<QudsWordEditor>
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) {
+                final semantics = SemanticsBinding.instance.semanticsEnabled;
+                final semanticsLabel = semantics ? _c.semanticsLabel : '';
+                final semanticsValue = semantics ? _c.semanticsValue : '';
                 final canvas = Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
@@ -1548,8 +1712,8 @@ class _QudsWordEditorState extends State<QudsWordEditor>
                             },
                             child: Semantics(
                               container: true,
-                              label: _c.semanticsLabel,
-                              value: _c.semanticsValue,
+                              label: semanticsLabel,
+                              value: semanticsValue,
                               readOnly: !config.allowsMutation,
                               textField: config.allowsMutation,
                               child: _withImageDrop(
@@ -1569,12 +1733,14 @@ class _QudsWordEditorState extends State<QudsWordEditor>
                                       _c.zoteroFieldContext?.sourceRanges ??
                                       const <WordZoteroFieldSelectionRange>[],
                                   viewport: _c.viewport,
+                                  trimTrailingPageWhitespace:
+                                      widget.trimTrailingPageWhitespace,
                                   config: config,
                                   hasFocus:
                                       !_c.isEditingComment &&
                                       (_focus.hasFocus || _c.input.isAttached),
-                                  semanticsLabel: _c.semanticsLabel,
-                                  semanticsValue: _c.semanticsValue,
+                                  semanticsLabel: semanticsLabel,
+                                  semanticsValue: semanticsValue,
                                   selectedVisual: _c.selectedVisual,
                                   selectedFrame: _c.selectedFrame,
                                   editingFrame: _c.editingFrame,

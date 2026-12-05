@@ -28,6 +28,8 @@ class QudsPdfViewer extends StatefulWidget {
     this.onFollowLink,
     this.onLinkHandle,
     this.onDraw,
+    this.onDocumentProperties,
+    this.onRedactSelection,
   });
 
   /// controller API.
@@ -74,6 +76,12 @@ class QudsPdfViewer extends StatefulWidget {
   /// Optional host overlay after a page is painted.
   final PdfDrawCallback? onDraw;
 
+  /// Opens the host's document properties from the PDF canvas context menu.
+  final VoidCallback? onDocumentProperties;
+
+  /// Opens the host review for the current text selection.
+  final VoidCallback? onRedactSelection;
+
   @override
   State<QudsPdfViewer> createState() => _QudsPdfViewerState();
 }
@@ -84,6 +92,7 @@ class _QudsPdfViewerState extends State<QudsPdfViewer> {
   var _appliedInitialFit = false;
   var _notifiedCreated = false;
   var _notifiedLoad = false;
+  var _reportingCanvasPage = false;
 
   @override
   void initState() {
@@ -183,7 +192,12 @@ class _QudsPdfViewerState extends State<QudsPdfViewer> {
     _contextMenu = OfficeContextMenu.show(
       context: context,
       globalPosition: hit.globalPosition,
-      actions: OfficeContextMenu.pdf(controller: widget.controller, hit: hit),
+      actions: OfficeContextMenu.pdf(
+        controller: widget.controller,
+        hit: hit,
+        showDocumentProperties: widget.onDocumentProperties != null,
+        showRedaction: widget.onRedactSelection != null,
+      ),
       onSelect: (String id) {
         _contextMenu = null;
         _runContext(id, hit);
@@ -197,6 +211,10 @@ class _QudsPdfViewerState extends State<QudsPdfViewer> {
     switch (id) {
       case 'copy':
         c.copyToClipboard();
+      case 'copyReadingOrder':
+        c.copySelectionInReadingOrder();
+      case 'redactPdfSelection':
+        widget.onRedactSelection?.call();
       case 'selectAll':
         c.selectAll();
       case 'selectPage':
@@ -223,6 +241,12 @@ class _QudsPdfViewerState extends State<QudsPdfViewer> {
         c.goToPage(hit.pageIndex - 1);
       case 'nextPage':
         c.goToPage(hit.pageIndex + 1);
+      case 'previousPdfView':
+        c.goBack();
+      case 'nextPdfView':
+        c.goForward();
+      case 'documentProperties':
+        widget.onDocumentProperties?.call();
       case 'highlight':
       case 'strikethrough':
       case 'underline':
@@ -275,10 +299,26 @@ class _QudsPdfViewerState extends State<QudsPdfViewer> {
     }
   }
 
+  void _reportCanvasPage() {
+    _reportingCanvasPage = true;
+    try {
+      widget.controller.viewportChanged();
+    } finally {
+      _reportingCanvasPage = false;
+    }
+  }
+
   void _tick() {
+    final canvasHasPainted = _reportingCanvasPage;
+    _reportingCanvasPage = false;
     _maybeLoadComplete();
     _emitPageChanged();
-    if (mounted) {
+    // The canvas already painted this scroll. A page callback can initiate
+    // another controller change, which then follows the usual rebuild path.
+    if (mounted &&
+        (!canvasHasPainted ||
+            widget.toolbarBuilder != null ||
+            widget.statusBarBuilder != null)) {
       setState(() {});
     }
   }
@@ -366,10 +406,7 @@ class _QudsPdfViewerState extends State<QudsPdfViewer> {
               selection: c.selection,
               findMarks: c.findMarks,
               findIndex: c.findIndex,
-              annots: <List<PdfAnnot>>[
-                if (c.file != null)
-                  for (int i = 0; i < c.pageCount; i++) c.file!.annotsOn(i),
-              ],
+              pageAnnotations: c.file?.annotsOn,
               editing: c is PdfEditorController,
               enableSwipe: opts.enableSwipe,
               swipeHorizontal: opts.swipeHorizontal,
@@ -378,7 +415,7 @@ class _QudsPdfViewerState extends State<QudsPdfViewer> {
               showScrollIndicators: opts.showScrollIndicators,
               nightMode: opts.nightMode,
               backgroundColor: opts.backgroundColor,
-              onChanged: c.viewportChanged,
+              onChanged: _reportCanvasPage,
               onZoomBy: (double factor, Offset focal, {bool animate = true}) {
                 c.zoomBy(factor, focal: focal, animate: animate);
               },
@@ -418,6 +455,8 @@ class QudsPdfEditor extends StatelessWidget {
     this.onFollowLink,
     this.onLinkHandle,
     this.onDraw,
+    this.onDocumentProperties,
+    this.onRedactSelection,
   });
 
   /// controller API.
@@ -464,6 +503,12 @@ class QudsPdfEditor extends StatelessWidget {
   /// Optional host overlay after a page is painted.
   final PdfDrawCallback? onDraw;
 
+  /// Opens the host's document properties from the PDF canvas context menu.
+  final VoidCallback? onDocumentProperties;
+
+  /// Opens the host review for the current text selection.
+  final VoidCallback? onRedactSelection;
+
   @override
   Widget build(BuildContext context) {
     return QudsPdfViewer(
@@ -487,6 +532,8 @@ class QudsPdfEditor extends StatelessWidget {
       onFollowLink: onFollowLink,
       onLinkHandle: onLinkHandle,
       onDraw: onDraw,
+      onDocumentProperties: onDocumentProperties,
+      onRedactSelection: onRedactSelection,
     );
   }
 }

@@ -383,10 +383,6 @@ void main() {
         expect(_text(table.rows.single.cells.first), 'Still editable');
         final before = _state(doc);
         for (final mutate in <void Function()>[
-          () => WordTable.insertRow(table, 0),
-          () => WordTable.deleteRow(table, 0),
-          () => WordTable.insertColumn(table, 0),
-          () => WordTable.deleteColumn(table, 0),
           () => WordTable.autoFitContents(table),
           () => WordTable.autoFitWindow(table, 300),
           () => WordTable.autoFitFixed(table),
@@ -408,7 +404,6 @@ void main() {
             'endRow': 0,
             'endColumn': 1,
           }),
-          {'op': 'tableColumnInsert', 'table': 0, 'column': 1},
         ]) {
           expect(() => cli.applyStep(doc, step), throwsArgumentError);
           expect(_state(doc), before);
@@ -426,6 +421,43 @@ void main() {
       }
     },
   );
+
+  test('automation edits logical columns in rows with omitted edges', () {
+    final doc = WordDeserializer().read(_package(_omittedTable));
+    final table = _table(doc);
+    final row = table.rows.single;
+    cli.applyStep(doc, {'op': 'tableColumnInsert', 'table': 0, 'column': 0});
+    expect((row.gridBefore, row.gridAfter), (2, 1));
+    expect(table.grid, hasLength(5));
+    cli.applyStep(doc, {'op': 'tableColumnDelete', 'table': 0, 'column': 2});
+    expect((row.gridBefore, row.gridAfter), (2, 1));
+    expect(row.cells.map(_text), ['Second physical']);
+    expect(table.grid, hasLength(4));
+    final before = _state(doc);
+    expect(
+      () => cli.applyStep(doc, {
+        'op': 'tableColumnDelete',
+        'table': 0,
+        'column': 2,
+      }),
+      throwsArgumentError,
+    );
+    expect(_state(doc), before);
+  });
+
+  test('automation inserts and deletes real rows in an omitted grid', () {
+    final doc = WordDeserializer().read(_package(_omittedTable));
+    final table = _table(doc);
+    final original = table.rows.single;
+    cli.applyStep(doc, {'op': 'tableRowInsert', 'table': 0, 'row': 1});
+    final inserted = table.rows.last;
+    expect((inserted.gridBefore, inserted.gridAfter), (1, 1));
+    expect(inserted.cells.map(_text), ['', '']);
+    expect(table.grid, hasLength(4));
+    cli.applyStep(doc, {'op': 'tableRowDelete', 'table': 0, 'row': 1});
+    expect(table.rows.single, same(original));
+    expect(original.cells.map(_text), ['First physical', 'Second physical']);
+  });
 
   test(
     'current row omissions do not come from nested prior row properties',

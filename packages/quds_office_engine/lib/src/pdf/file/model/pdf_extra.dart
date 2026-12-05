@@ -40,13 +40,28 @@ class PdfViewerPrefs {
 /// Optional content group (ISO 32000-1 §8.11).
 class PdfLayer {
   /// PdfLayer API.
-  PdfLayer({required this.name, required this.visible, this.objectId});
+  PdfLayer({
+    required this.name,
+    required this.visible,
+    this.objectId,
+    this.locked = false,
+    this.radioGroups = const {},
+  }) : visibleByDefault = visible;
 
   /// name API.
   final String name;
 
   /// visible API.
   bool visible;
+
+  /// Initial visibility from the document's default configuration.
+  final bool visibleByDefault;
+
+  /// Whether this layer is fixed for manual viewer toggles.
+  final bool locked;
+
+  /// Radio groups to which this layer belongs in the default configuration.
+  final Set<int> radioGroups;
 
   /// objectId API.
   final int? objectId;
@@ -90,35 +105,94 @@ enum PdfSignatureStatus {
   unsupported,
 }
 
-/// Tagged-PDF node from `/StructTreeRoot` (ISO 32000-1 §14.7). Read-only.
+/// Tagged-PDF node from `/StructTreeRoot` (ISO 32000 §14.7). Read-only.
 class PdfStructNode {
   /// PdfStructNode API.
   PdfStructNode({
     required this.role,
-    this.alt = '',
-    this.actualText = '',
+    String? sourceRole,
+    String? alt,
+    String? actualText,
     List<PdfStructNode>? kids,
     this.pageIndex,
     this.mcid,
-  }) : kids = kids ?? <PdfStructNode>[];
+    this.language = '',
+    this.title = '',
+    this.expansion = '',
+    this.namespaceUri = '',
+    this.streamObjectId,
+    this.streamGeneration,
+    this.objectId,
+    this.objectGeneration,
+    this.objectText = '',
+    this.hasUnresolvedPage = false,
+    this.truncated = false,
+  }) : sourceRole = sourceRole ?? role,
+       alt = alt ?? '',
+       hasAlt = alt != null,
+       actualText = actualText ?? '',
+       hasActualText = actualText != null,
+       kids = kids == null || kids.isEmpty ? const [] : List.unmodifiable(kids);
 
-  /// Structure type (`P`, `H1`, `Document`, `MCR`, …).
+  /// Structure type after applying the document's role mappings.
   final String role;
+
+  /// Structure type as written in the document.
+  final String sourceRole;
 
   /// `/Alt` when present.
   final String alt;
 
+  /// Whether `/Alt` is present, including an explicit empty value.
+  final bool hasAlt;
+
   /// `/ActualText` when present.
   final String actualText;
 
-  /// kids API.
+  /// Whether `/ActualText` is present, including an explicit empty value.
+  final bool hasActualText;
+
+  /// Children in logical reading order.
   final List<PdfStructNode> kids;
 
-  /// Page index for an MCR / kid with `/Pg`.
+  /// Effective zero-based page index, inherited from an enclosing element.
   final int? pageIndex;
 
   /// Marked-content identifier.
   final int? mcid;
+
+  /// Effective natural language after inheritance from the document or parent.
+  final String language;
+
+  /// Human-readable title stored in `/T`.
+  final String title;
+
+  /// Expansion of an abbreviation or acronym stored in `/E`.
+  final String expansion;
+
+  /// Explicit source namespace URI from the namespace dictionary's `/NS`.
+  final String namespaceUri;
+
+  /// MCR's optional `/Stm` object number.
+  final int? streamObjectId;
+
+  /// Generation of the MCR's optional `/Stm` object.
+  final int? streamGeneration;
+
+  /// OBJR's referenced `/Obj` object number.
+  final int? objectId;
+
+  /// Generation of the OBJR's referenced object.
+  final int? objectGeneration;
+
+  /// An annotation's description or a form widget's alternate field name.
+  final String objectText;
+
+  /// The authored or inherited page reference is not in the live page tree.
+  final bool hasUnresolvedPage;
+
+  /// The root's traversal encountered one of the reader's resource limits.
+  final bool truncated;
 }
 
 /// Signature field snapshot. Creation of new signatures is out of Phase 6.
@@ -153,12 +227,70 @@ class PdfSignatureInfo {
   bool get trusted => false;
 }
 
+/// Why a PDF signature could or could not be passed to a native CMS verifier.
+enum PdfSignatureInputStatus { ready, unsupported, malformed, earlierRevision }
+
+/// Certification permissions declared by the signer in the PDF DocMDP transform.
+enum PdfCertificationPermission { noChanges, formsAndSignatures, annotations }
+
+/// Scope of a FieldMDP lock in the signed revision.
+enum PdfSignedFieldScope { all, include, exclude }
+
+/// Bounded observations about signed restrictions and the opened revision.
+/// An empty list of differences does not establish DocMDP or FieldMDP compliance.
+class PdfSignatureModifications {
+  const PdfSignatureModifications({
+    this.certification,
+    this.fieldScope,
+    this.fieldNames = const [],
+    this.changedFields = const [],
+    this.changedPages = const [],
+    this.limited = false,
+  });
+
+  final PdfCertificationPermission? certification;
+  final PdfSignedFieldScope? fieldScope;
+  final List<String> fieldNames;
+  final List<String> changedFields;
+
+  /// One-based opened-page numbers whose existing content streams differ.
+  final List<int> changedPages;
+
+  /// A policy or comparison encountered unsupported data or reached a limit.
+  final bool limited;
+}
+
+/// A signature's byte ranges, matched to its physical PDF dictionary.
+/// The host verifies [cms] using bytes from zero to [gapStart] and from
+/// [gapEnd] to [signedEnd]. Later bytes belong outside this verification.
+class PdfSignatureInput {
+  const PdfSignatureInput({
+    required this.fieldName,
+    required this.status,
+    this.cms,
+    this.gapStart = 0,
+    this.gapEnd = 0,
+    this.signedEnd = 0,
+    this.laterRevisions = 0,
+    this.modifications,
+  });
+
+  final String fieldName;
+  final PdfSignatureInputStatus status;
+  final Uint8List? cms;
+  final int gapStart;
+  final int gapEnd;
+  final int signedEnd;
+  final int laterRevisions;
+  final PdfSignatureModifications? modifications;
+}
+
 /// Visual markup vs content-removal redaction (ISO 32000-1 §12.5.6).
 enum PdfRedactMode {
   /// Annotation only; glyphs stay in the stream.
   visual,
 
-  /// Overlay + hide matching extractable text. Not a certified sanitizer.
+  /// Queue the region for raster redaction. Ordinary PDF writes reject it.
   removeContent,
 }
 

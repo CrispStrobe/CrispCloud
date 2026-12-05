@@ -17,6 +17,74 @@ import '../../xml/xml_reader.dart';
 import '../../xml/xml_writer.dart';
 import '../model/sml_workbook.dart';
 
+/// Native group anchors occupy slots among the editable top-level anchors.
+/// Save their original fragments so unsupported drawing features survive edits
+/// to neighboring objects.
+class _GroupedDrawing {
+  _GroupedDrawing(this.prefix, this.rootAttributes, this.namespaces);
+
+  final String prefix;
+  final Map<String, String> rootAttributes;
+  final Map<String, String> namespaces;
+  final List<String?> anchorSlots = [];
+  final Set<int> drawingIds = {};
+  final Set<String> partUris = {};
+
+  static _GroupedDrawing? read(String xml, RelationshipCollection relations) {
+    if (!xml.contains('grpSp')) return null;
+    final reader = XmlPullReader(xml);
+    while (reader.next() && reader.eventType != XmlEventType.startElement) {}
+    if (reader.localName != 'wsDr' ||
+        reader.namespaceUri != OfficeNamespaces.xdr) {
+      return null;
+    }
+    final result = _GroupedDrawing(reader.prefix, {
+      for (var index = 0; index < reader.attributeCount; index++)
+        reader.attributeQualifiedName(index): reader.attributeValue(index),
+    }, reader.inScopeNamespaces);
+    var hasGroups = false;
+    while (reader.next()) {
+      if (reader.eventType != XmlEventType.startElement || reader.depth != 2) {
+        continue;
+      }
+      final anchor = reader.readRawElement();
+      final fragment = XmlPullReader(
+        anchor,
+        inheritedNamespaces: result.namespaces,
+      );
+      final ids = <int>{};
+      final relativeIds = <String>{};
+      var isGrouped = false;
+      while (fragment.next()) {
+        if (fragment.eventType != XmlEventType.startElement) continue;
+        if (fragment.namespaceUri == OfficeNamespaces.xdr) {
+          if (fragment.localName == 'grpSp') isGrouped = true;
+          if (fragment.localName == 'cNvPr') {
+            final id = int.tryParse(fragment.getAttribute('id') ?? '');
+            if (id != null) ids.add(id);
+          }
+        }
+        for (var index = 0; index < fragment.attributeCount; index++) {
+          if (fragment.attributeNamespace(index) == OfficeNamespaces.r) {
+            relativeIds.add(fragment.attributeValue(index));
+          }
+        }
+      }
+      result.anchorSlots.add(isGrouped ? anchor : null);
+      if (!isGrouped) continue;
+      hasGroups = true;
+      result.drawingIds.addAll(ids);
+      for (final id in relativeIds) {
+        final rel = relations.byId(id);
+        if (rel != null && rel.targetMode == RelationshipTargetMode.internal) {
+          result.partUris.add(relations.resolve(rel));
+        }
+      }
+    }
+    return hasGroups ? result : null;
+  }
+}
+
 /// SpreadsheetML drawings (`xdr:wsDr` / `xdr:oneCellAnchor`).
 abstract final class SheetDrawingIo {
   /// pictureUri API.
@@ -31,15 +99,54 @@ abstract final class SheetDrawingIo {
     int drawingIndex, {
     SmlWorkbook? workbook,
   }) {
+    final source = sheet.sourceDrawingAttachment;
+    if (sheet.drawings.isEmpty && source?.editable != true) return;
+    final sheetRels = package.relationshipsFor(sheetUri);
+    final attached = _attachedDrawing(sheet, package, sheetRels);
+    final imported = attached?.relationship;
+    _GroupedDrawing? groups;
     if (sheet.drawings.isEmpty) {
-      return;
+      if (attached != null) {
+        groups = _GroupedDrawing.read(
+          attached.part.readText(),
+          package.relationshipsFor(attached.part.uri),
+        );
+      }
+      if (groups == null) {
+        // The drawing part and its media can still belong to another worksheet.
+        if (imported != null) sheetRels.removeById(imported.id);
+        sheet.sourceDrawingAttachment = null;
+        return;
+      }
     }
-    final RelationshipCollection sheetRels = package.relationshipsFor(sheetUri);
-    final imported = sheetRels.firstByType(RelationshipTypes.drawing);
-    final owner = sheetUri.split('/').last.replaceAll('.xml', '');
-    final String drawingUri = imported == null
-        ? '/xl/drawings/${owner}_drawing.xml'
-        : sheetRels.resolve(imported);
+    final sheetOwner = sheetUri.split('/').last.replaceAll('.xml', '');
+    var owner = sheetOwner;
+    const drawingSuffix = '_drawing.xml';
+    String drawingUri;
+    if (imported == null) {
+      bool usesOwner(String stem, String drawing) => package.parts.any(
+        (part) =>
+            part.uri == drawing ||
+            part.uri.startsWith('/xl/media/${stem}_image') ||
+            part.uri.startsWith('/xl/charts/${stem}_chart'),
+      );
+      drawingUri = '/xl/drawings/$owner$drawingSuffix';
+      for (var index = 2; usesOwner(owner, drawingUri); index++) {
+        owner = '${sheetOwner}_$index';
+        drawingUri = '/xl/drawings/$owner$drawingSuffix';
+      }
+    } else {
+      drawingUri = sheetRels.resolve(imported);
+      final drawingName = drawingUri.split('/').last;
+      // Retain the distinct media and chart namespace of a replacement drawing.
+      if (drawingName.startsWith('${sheetOwner}_') &&
+          drawingName.endsWith(drawingSuffix)) {
+        owner = drawingName.substring(
+          0,
+          drawingName.length - drawingSuffix.length,
+        );
+      }
+    }
     final String target = OpcUris.relativize(sheetUri, drawingUri);
     // A worksheet owns exactly one drawing relationship. Imported producers
     // may use an absolute package URI while our writer uses a relative target;
@@ -53,6 +160,10 @@ abstract final class SheetDrawingIo {
     final RelationshipCollection drawingRels = package.relationshipsFor(
       drawingUri,
     );
+    if (attached != null && sheet.drawings.isNotEmpty) {
+      if (_retainsPictureDrawing(sheet, package, drawingRels)) return;
+      groups = _GroupedDrawing.read(attached.part.readText(), drawingRels);
+    }
     final List<String> embedIds = <String>[];
     var mediaIndex = 1;
     var chartIndex = 1;
@@ -63,10 +174,15 @@ abstract final class SheetDrawingIo {
             drawing.sourceChartPartUri != null &&
             package.getPart(drawing.sourceChartPartUri!) != null &&
             drawing.sourceChartState == chartState(drawing, sheet);
-        final String uri = preserve
-            ? drawing.sourceChartPartUri!
-            : '/xl/charts/${owner}_chart$chartIndex.xml';
-        chartIndex++;
+        String uri;
+        if (preserve) {
+          uri = drawing.sourceChartPartUri!;
+          chartIndex++;
+        } else {
+          do {
+            uri = '/xl/charts/${owner}_chart${chartIndex++}.xml';
+          } while (groups?.partUris.contains(uri) ?? false);
+        }
         if (!preserve) {
           _writePart(
             package,
@@ -156,6 +272,28 @@ abstract final class SheetDrawingIo {
             }
           }
         }
+        if (preserve && workbook != null) {
+          final part = package.getPart(uri)!;
+          if (visual.importedLineChart case final chart?) {
+            _refreshSecondaryChartCaches(
+              workbook,
+              sheet,
+              part,
+              'lineChart',
+              chart.nativeSeriesIndices,
+              chart.series,
+            );
+          } else if (visual.importedBarChart case final chart?) {
+            _refreshSecondaryChartCaches(
+              workbook,
+              sheet,
+              part,
+              'barChart',
+              Iterable<int>.generate(chart.series.length),
+              chart.series,
+            );
+          }
+        }
         embedIds.add(
           _ensureRel(
             drawingRels,
@@ -166,9 +304,11 @@ abstract final class SheetDrawingIo {
       } else {
         final Uint8List bytes = PngBytes.fromVisual(visual);
         final String mime = WordLikeMedia.mimeOf(bytes);
-        final String uri =
-            '/xl/media/${owner}_image$mediaIndex${WordLikeMedia.extensionOf(mime)}';
-        mediaIndex++;
+        final extension = WordLikeMedia.extensionOf(mime);
+        String uri;
+        do {
+          uri = '/xl/media/${owner}_image${mediaIndex++}$extension';
+        } while (groups?.partUris.contains(uri) ?? false);
         _writePart(package, uri, mime, bytes);
         embedIds.add(
           _ensureRel(
@@ -183,8 +323,391 @@ abstract final class SheetDrawingIo {
       package,
       drawingUri,
       OfficeContentTypes.spreadsheetDrawing,
-      utf8.encode(_drawingXml(sheet, embedIds)),
+      utf8.encode(_drawingXml(sheet, embedIds, groups: groups)),
     );
+    sheet.sourceDrawingAttachment = (
+      relationship: found,
+      part: package.getPart(drawingUri)!,
+      editable: sheet.drawings.isNotEmpty,
+      pictureSource: null,
+    );
+  }
+
+  static SmlDrawingAttachment? _attachedDrawing(
+    SmlWorksheet sheet,
+    OpcPackage package,
+    RelationshipCollection sheetRels,
+  ) {
+    final source = sheet.sourceDrawingAttachment;
+    if (source == null) return null;
+    final link = source.relationship;
+    return identical(sheetRels.byId(link.id), link) &&
+            identical(package.getPart(sheetRels.resolve(link)), source.part)
+        ? source
+        : null;
+  }
+
+  static bool _retainsPictureDrawing(
+    SmlWorksheet sheet,
+    OpcPackage package,
+    RelationshipCollection relationships,
+  ) {
+    final attachment = sheet.sourceDrawingAttachment!;
+    final source = attachment.pictureSource;
+    if (source == null ||
+        sheet.drawings.length != source.drawings.length ||
+        !identical(attachment.part.bytesView, source.markup)) {
+      return false;
+    }
+
+    for (var index = 0; index < sheet.drawings.length; index++) {
+      final drawing = sheet.drawings[index];
+      final picture = source.pictures[index];
+      final link = picture.relationship;
+      if (!identical(drawing, source.drawings[index]) ||
+          !drawing.visual.isPicture ||
+          !identical(relationships.byId(link.id), link) ||
+          !identical(package.getPart(picture.media.uri), picture.media) ||
+          !identical(picture.media.bytesView, picture.mediaBytes)) {
+        return false;
+      }
+      final bytes = drawing.visual.imageBytes;
+      if (bytes == null || bytes.length != picture.mediaBytes.length) {
+        return false;
+      }
+      for (var offset = 0; offset < bytes.length; offset++) {
+        if (bytes[offset] != picture.mediaBytes[offset]) return false;
+      }
+    }
+
+    // Compare the editable anchor, name, and picture adjustments using the
+    // normal writer. Preserve the native transform and extension markup when
+    // the editable projection and embedded images have not changed.
+    return _drawingXml(sheet, const []) == source.projection;
+  }
+
+  /// Refresh secondary values and source-linked labels from local cells.
+  /// Read native formulas so worksheet renames use the saved references.
+  static void refreshNativeLineSeries(
+    SmlWorkbook workbook,
+    SmlWorksheet owner,
+    SmlDrawing drawing,
+    double? Function(SmlWorksheet sheet, SmlCellRef cell) valueAt,
+  ) {
+    final chart = drawing.visual.importedLineChart;
+    final uri = drawing.sourceChartPartUri;
+    if (chart == null || uri == null || chart.nativeSeriesIndices.isEmpty) {
+      return;
+    }
+    final part = workbook.package?.getPart(uri);
+    if (part == null) return;
+    final native = XmlDocument.parse(part.readText());
+    final sources = _chartSources(
+      workbook,
+      owner,
+      native,
+      'lineChart',
+      chart.nativeSeriesIndices,
+    );
+    final refreshed = chart.series.toList();
+    final labels = List.generate(
+      refreshed.length,
+      (_) => <int, LinkedLinePointLabel>{},
+    );
+    final styles = workbook.styles;
+    for (final source in sources) {
+      final original = refreshed[source.index];
+      final range = source.range;
+      final first = source.nativeIndex == 0;
+      final usesCurrentRange =
+          !first ||
+          (source.sheet.name == (drawing.sourceSheetName ?? owner.name) &&
+              range.start.a1 == drawing.sourceFromA1 &&
+              range.end.a1 == drawing.sourceToA1);
+      final linkLabels =
+          styles != null &&
+          chart.labelFormats.elementAtOrNull(source.index) != null &&
+          usesCurrentRange;
+      final seriesLabels = labels[source.index];
+      final format =
+          source.seriesLabels?.firstChild('numFmt') ??
+          source.sharedLabels?.firstChild('numFmt');
+      final pointLabels = {
+        if (linkLabels)
+          for (final label
+              in source.seriesLabels?.childrenNamed('dLbl') ?? <XmlElement>[])
+            int.tryParse(label.firstChild('idx')?.getAttribute('val') ?? ''):
+                label,
+      };
+      final vertical = range.minCol == range.maxCol;
+      final count = vertical
+          ? range.maxRow - range.minRow + 1
+          : range.maxCol - range.minCol + 1;
+      final points = original.points
+          .map((point) {
+            final index = point.x!.toInt();
+            if (index < 0 || index >= count) return point;
+            final row = range.minRow + (vertical ? index : 0);
+            final col = range.minCol + (vertical ? 0 : index);
+            final ref = SmlCellRef(col, row);
+            final value = valueAt(source.sheet, ref);
+            if (value == null || !value.isFinite) return point;
+            final pointLabel = pointLabels[index];
+            if (linkLabels &&
+                pointLabel?.firstChild('tx') == null &&
+                _lineLabelIsLinked(
+                  pointLabel?.firstChild('numFmt') ?? format,
+                )) {
+              final cell = source.sheet.cellOrNull(ref);
+              if (cell != null) {
+                final label = styles.format(
+                  value,
+                  cell.styleIndex,
+                  locale: workbook.formulaLocale ?? chart.locale,
+                  uses1904Dates: workbook.uses1904Dates,
+                );
+                final red = value < 0 && label.startsWith('RED:');
+                seriesLabels[index] = (
+                  text: red ? label.substring(4) : label,
+                  color: red ? 'FF0000' : null,
+                );
+              }
+            }
+            return first || value == point.value
+                ? point
+                : point.copyWith(value: value);
+          })
+          .toList(growable: false);
+      refreshed[source.index] = ChartSeries(
+        name: original.name,
+        color: original.color,
+        points: List.unmodifiable(points),
+      );
+    }
+    drawing.visual.importedLineChart = chart.withSeries(
+      refreshed,
+      linkedPointLabels: labels,
+      axisLocale: workbook.formulaLocale ?? chart.locale,
+    );
+  }
+
+  static bool _lineLabelIsLinked(XmlElement? format) {
+    final linked = format?.getAttribute('sourceLinked');
+    return format == null || linked == '1' || linked == 'true';
+  }
+
+  /// Refreshes the plotted series from their original worksheet references.
+  static void refreshNativeBarSeries(
+    SmlWorkbook workbook,
+    SmlWorksheet owner,
+    SmlDrawing drawing,
+    double? Function(SmlWorksheet sheet, SmlCellRef cell) valueAt,
+    String Function(SmlWorksheet sheet, SmlCellRef cell) labelAt,
+  ) {
+    final chart = drawing.visual.importedBarChart;
+    final uri = drawing.sourceChartPartUri;
+    if (chart == null || uri == null) return;
+    final part = workbook.package?.getPart(uri);
+    if (part == null) return;
+    final document = XmlDocument.parse(part.readText());
+    final native = document.root
+        ?.firstChild('chart')
+        ?.firstChild('plotArea')
+        ?.firstChild('barChart')
+        ?.childrenNamed('ser');
+    if (native == null || native.length != chart.series.length) return;
+    final categories = chart.categories.toList();
+    void extendCategories(int length) {
+      if (length > categories.length) {
+        categories.addAll(List.filled(length - categories.length, ''));
+      }
+    }
+
+    final series = chart.series.toList();
+    var budget = 65536;
+    for (final source in _chartSources(
+      workbook,
+      owner,
+      document,
+      'barChart',
+      Iterable<int>.generate(series.length),
+    )) {
+      final original = series[source.index];
+      final range = source.range;
+      final vertical = range.minCol == range.maxCol;
+      final count = vertical
+          ? range.maxRow - range.minRow + 1
+          : range.maxCol - range.minCol + 1;
+      final fromCells = _cachePoints(
+        source.reference.firstChild('numCache'),
+      ).isEmpty;
+      budget -= fromCells ? count : original.points.length;
+      if (count > _maxChartCategories || budget < 0) return;
+      final points = <ChartPoint>[];
+      ChartPoint? read(int index, ChartPoint? previous) {
+        if (index >= count) return previous;
+        final value = valueAt(
+          source.sheet,
+          SmlCellRef(
+            range.minCol + (vertical ? 0 : index),
+            range.minRow + (vertical ? index : 0),
+          ),
+        );
+        if (value == null || !value.isFinite) return previous;
+        return previous?.copyWith(value: value) ??
+            ChartPoint(
+              label: '',
+              value: value,
+              x: index.toDouble(),
+              color: original.color ?? VisualPalette.fills.first,
+            );
+      }
+
+      if (fromCells) {
+        extendCategories(count);
+        for (var index = 0; index < count; index++) {
+          if (read(index, null) case final point?) points.add(point);
+        }
+      } else {
+        for (final point in original.points) {
+          points.add(read(point.x!.toInt(), point)!);
+        }
+      }
+      series[source.index] = ChartSeries(
+        name: original.name,
+        color: original.color,
+        points: List.unmodifiable(points),
+      );
+    }
+    final category = native.first.firstChild('cat');
+    final source = _seriesRange(
+      category?.childElements.firstOrNull?.firstChild('f')?.text,
+    );
+    if (source != null) {
+      final sheet = source.sheet == null
+          ? owner
+          : workbook.sheetByName(source.sheet!);
+      final range = source.range;
+      final vertical = range.minCol == range.maxCol;
+      final count = vertical
+          ? range.maxRow - range.minRow + 1
+          : range.maxCol - range.minCol + 1;
+      if (sheet != null &&
+          count <= _maxChartCategories &&
+          (vertical || range.minRow == range.maxRow)) {
+        extendCategories(count);
+        for (var index = 0; index < count; index++) {
+          final cell = SmlCellRef(
+            range.minCol + (vertical ? 0 : index),
+            range.minRow + (vertical ? index : 0),
+          );
+          if (sheet.cellOrNull(cell) != null) {
+            categories[index] = labelAt(sheet, cell);
+          }
+        }
+      }
+    }
+    drawing.visual.importedBarChart = chart.withSeries(
+      series,
+      categories: categories,
+    );
+  }
+
+  static void _refreshSecondaryChartCaches(
+    SmlWorkbook workbook,
+    SmlWorksheet owner,
+    PackagePart part,
+    String chartElement,
+    Iterable<int> indices,
+    List<ChartSeries> series,
+  ) {
+    if (!indices.any((index) => index > 0)) return;
+    final native = XmlDocument.parse(part.readText());
+    var changed = false;
+    for (final source in _chartSources(
+      workbook,
+      owner,
+      native,
+      chartElement,
+      indices,
+    )) {
+      if (source.nativeIndex == 0) continue;
+      final cache = source.reference.firstChild('numCache');
+      if (cache == null) continue;
+      final values = {
+        for (final point in series[source.index].points)
+          point.x!.toInt(): point.value,
+      };
+      // Keep native cache shape, formatting, and the original XML spelling
+      // of values that compare equal.
+      for (final point in cache.childrenNamed('pt')) {
+        final index = int.tryParse(point.getAttribute('idx') ?? '');
+        final value = values[index];
+        final field = point.firstChild('v');
+        if (value == null ||
+            field == null ||
+            double.tryParse(field.text) == value) {
+          continue;
+        }
+        field.text = value.toString();
+        changed = true;
+      }
+    }
+    if (changed) part.writeText(native.toXmlString());
+  }
+
+  static Iterable<
+    ({
+      int index,
+      int nativeIndex,
+      SmlWorksheet sheet,
+      SmlRange range,
+      XmlElement reference,
+      XmlElement? seriesLabels,
+      XmlElement? sharedLabels,
+    })
+  >
+  _chartSources(
+    SmlWorkbook workbook,
+    SmlWorksheet owner,
+    XmlDocument document,
+    String chartElement,
+    Iterable<int> indices,
+  ) sync* {
+    final chart = document.root
+        ?.firstChild('chart')
+        ?.firstChild('plotArea')
+        ?.firstChild(chartElement);
+    if (chart == null) return;
+    final native = chart.childrenNamed('ser');
+    final sharedLabels = chart.firstChild('dLbls');
+    for (final (index, nativeIndex) in indices.indexed) {
+      if (nativeIndex < 0 || nativeIndex >= native.length) continue;
+      final reference = native[nativeIndex]
+          .firstChild('val')
+          ?.firstChild('numRef');
+      if (reference == null) continue;
+      final source = _seriesRange(reference.firstChild('f')?.text);
+      if (source == null) continue;
+      final range = source.range;
+      if (range.minCol != range.maxCol && range.minRow != range.maxRow) {
+        continue;
+      }
+      final sheet = source.sheet == null
+          ? owner
+          : workbook.sheetByName(source.sheet!);
+      if (sheet != null) {
+        yield (
+          index: index,
+          nativeIndex: nativeIndex,
+          sheet: sheet,
+          range: range,
+          reference: reference,
+          seriesLabels: native[nativeIndex].firstChild('dLbls'),
+          sharedLabels: sharedLabels,
+        );
+      }
+    }
   }
 
   /// Native charts are reusable while their editable projection is unchanged.
@@ -225,46 +748,80 @@ abstract final class SheetDrawingIo {
   }
 
   /// drawingRelationshipId API.
-  static String? drawingRelationshipId(OpcPackage package, String sheetUri) {
-    return package
-        .relationshipsFor(sheetUri)
-        .firstByType(RelationshipTypes.drawing)
-        ?.id;
-  }
+  static String? drawingRelationshipId(
+    SmlWorksheet sheet,
+    OpcPackage package,
+    String sheetUri,
+  ) => _attachedDrawing(
+    sheet,
+    package,
+    package.relationshipsFor(sheetUri),
+  )?.relationship.id;
 
   /// readSheet API.
   static void readSheet(
     SmlWorksheet sheet,
     OpcPackage package,
     String sheetUri, {
+    required String? relationshipId,
     List<String> themeColors = const [],
+    String? themeTextFamily,
   }) {
-    final PackageRelationship? rel = package
-        .relationshipsFor(sheetUri)
-        .firstByType(RelationshipTypes.drawing);
-    if (rel == null) {
+    sheet.sourceDrawingAttachment = null;
+    if (relationshipId == null) return;
+    final sheetRels = package.relationshipsFor(sheetUri);
+    final rel = sheetRels.byId(relationshipId);
+    if (rel == null ||
+        rel.type != RelationshipTypes.drawing ||
+        rel.targetMode != RelationshipTargetMode.internal) {
       return;
     }
-    final String drawingUri = package.relationshipsFor(sheetUri).resolve(rel);
+    final String drawingUri = sheetRels.resolve(rel);
     final PackagePart? part = package.getPart(drawingUri);
     if (part == null) {
       return;
     }
+    final (:drawings, :pictures) = _parse(
+      part.readText(),
+      package,
+      drawingUri,
+      sheet,
+      themeColors,
+      themeTextFamily,
+    );
     sheet.drawings
       ..clear()
-      ..addAll(
-        _parse(part.readText(), package, drawingUri, sheet, themeColors),
-      );
+      ..addAll(drawings);
+    // Every editable drawing must be backed by a known embedded picture.
+    // Opaque anchors remain in the native part alongside that projection.
+    final pictureSource =
+        pictures.isNotEmpty && pictures.length == drawings.length
+        ? (
+            markup: part.bytesView,
+            projection: _drawingXml(sheet, const []),
+            drawings: drawings,
+            pictures: pictures,
+          )
+        : null;
+    sheet.sourceDrawingAttachment = (
+      relationship: rel,
+      part: part,
+      editable: drawings.isNotEmpty,
+      pictureSource: pictureSource,
+    );
   }
 
-  static List<SmlDrawing> _parse(
+  static ({List<SmlDrawing> drawings, List<SmlSourcePicture> pictures}) _parse(
     String xml,
     OpcPackage package,
     String drawingUri,
     SmlWorksheet sheet,
     List<String> themeColors,
+    String? themeTextFamily,
   ) {
-    final List<SmlDrawing> out = <SmlDrawing>[];
+    final drawings = <SmlDrawing>[];
+    final pictures = <SmlSourcePicture>[];
+    final drawingRels = package.relationshipsFor(drawingUri);
     final XmlPullReader reader = XmlPullReader(xml);
     String? embed;
     String? chartId;
@@ -281,6 +838,8 @@ abstract final class SheetDrawingIo {
     String? marker;
     String? editAs;
     var twoCell = false;
+    var oneCell = false;
+    (int, int)? oneCellExtent;
     final PictureAdjust adj = PictureAdjust();
     String name = 'Picture';
     void flush() {
@@ -322,10 +881,9 @@ abstract final class SheetDrawingIo {
       final String? chartRel = chartId;
       final String? embedRel = embed;
       if (chartRel != null) {
-        final rels = package.relationshipsFor(drawingUri);
-        final rel = rels.byId(chartRel);
+        final rel = drawingRels.byId(chartRel);
         if (rel != null && rel.targetMode != RelationshipTargetMode.external) {
-          sourceChartUri = rels.resolve(rel);
+          sourceChartUri = drawingRels.resolve(rel);
         }
         final String? chartXml = _readChartPart(package, drawingUri, chartRel);
         if (chartXml != null) {
@@ -339,6 +897,8 @@ abstract final class SheetDrawingIo {
             _projectLineChart(chartXml, visual, name);
           } else if (visual.kind == OfficeVisualKind.chartPie) {
             _projectPieChart(chartXml, visual, themeColors);
+          } else if (visual.kind == OfficeVisualKind.chartBar) {
+            _projectBarChart(chartXml, visual, themeColors, themeTextFamily);
           }
           final ({String? categories, String? values}) refs =
               DrawingmlVisualIo.chartSeriesRefs(chartXml);
@@ -349,18 +909,37 @@ abstract final class SheetDrawingIo {
           }
         }
       } else if (embedRel != null) {
-        visual = _loadPicture(
-          package,
-          drawingUri,
-          embedRel,
-          name,
-          cx,
-          cy,
-          adj.copy(),
-        );
+        final link = drawingRels.byId(embedRel);
+        final media = link == null
+            ? null
+            : package.getPart(drawingRels.resolve(link));
+        if (media != null) {
+          final (pictureWidth, pictureHeight) = oneCellExtent ?? (cx, cy);
+          visual = OfficeVisual(
+            kind: OfficeVisualKind.picture,
+            title: name,
+            imageBytes: media.readBytes(),
+            width: pictureWidth > 0
+                ? DrawingmlVisualIo.emuToPoints(pictureWidth)
+                : 240,
+            height: pictureHeight > 0
+                ? DrawingmlVisualIo.emuToPoints(pictureHeight)
+                : 140,
+            picture: adj.copy(),
+          );
+          if (media.length > 0 &&
+              link!.type == RelationshipTypes.image &&
+              link.targetMode == RelationshipTargetMode.internal) {
+            pictures.add((
+              relationship: link,
+              media: media,
+              mediaBytes: media.bytesView,
+            ));
+          }
+        }
       }
       if (visual != null) {
-        out.add(
+        drawings.add(
           SmlDrawing(
             visual: visual,
             col: col,
@@ -375,6 +954,7 @@ abstract final class SheetDrawingIo {
             sourceChartPartUri: sourceChartUri,
             importedEndMarker: twoCellEnd,
             twoCellEditAs: editAs,
+            importedOneCellPicture: visual.isPicture && oneCellExtent != null,
           ),
         );
       }
@@ -389,7 +969,8 @@ abstract final class SheetDrawingIo {
       endCol = endRow = null;
       endColOff = endRowOff = 0;
       marker = editAs = null;
-      twoCell = false;
+      twoCell = oneCell = false;
+      oneCellExtent = null;
       adj.reset();
       name = 'Picture';
     }
@@ -408,7 +989,17 @@ abstract final class SheetDrawingIo {
       if (reader.eventType != XmlEventType.startElement) {
         continue;
       }
+      if (reader.localName == 'grpSp' &&
+          reader.namespaceUri == OfficeNamespaces.xdr) {
+        // A group has its own child coordinate space and can contain several
+        // related pictures. Its children aren't standalone editable drawings.
+        if (!reader.isEmptyElement) reader.skip();
+        continue;
+      }
       switch (reader.localName) {
+        case 'oneCellAnchor':
+          oneCell =
+              reader.namespaceUri == OfficeNamespaces.xdr && reader.depth == 2;
         case 'twoCellAnchor':
           twoCell = true;
           editAs = reader.getAttribute('editAs');
@@ -429,8 +1020,20 @@ abstract final class SheetDrawingIo {
           if (marker == 'to') endRowOff = int.tryParse(_text(reader)) ?? 0;
         case 'ext':
         case 'extent':
-          cx = int.tryParse(reader.getAttribute('cx') ?? '') ?? cx;
-          cy = int.tryParse(reader.getAttribute('cy') ?? '') ?? cy;
+          final extentX = int.tryParse(reader.getAttribute('cx') ?? '');
+          final extentY = int.tryParse(reader.getAttribute('cy') ?? '');
+          cx = extentX ?? cx;
+          cy = extentY ?? cy;
+          if (oneCell &&
+              reader.localName == 'ext' &&
+              reader.depth == 3 &&
+              reader.namespaceUri == OfficeNamespaces.xdr &&
+              extentX != null &&
+              extentY != null &&
+              extentX > 0 &&
+              extentY > 0) {
+            oneCellExtent = (extentX, extentY);
+          }
         case 'cNvPr':
         case 'docPr':
           name =
@@ -476,10 +1079,18 @@ abstract final class SheetDrawingIo {
           adj.lockAspect = lock != '0' && lock?.toLowerCase() != 'false';
       }
     }
-    return out;
+    return (drawings: drawings, pictures: pictures);
+  }
+
+  static bool? _titleOverlay(XmlElement? title) {
+    if (title == null) return false;
+    final overlay = title.firstChild('overlay');
+    final value = overlay?.getAttribute('val');
+    return overlay == null ? null : value != '0' && value != 'false';
   }
 
   static void _applyTitleStyle(XmlElement? node, ChartDisplay display) {
+    display.titleOverlay = _titleOverlay(node);
     final rich = node?.firstChild('tx')?.firstChild('rich');
     final paragraph = rich?.firstChild('p');
     final run = paragraph?.firstChild('r')?.firstChild('rPr');
@@ -524,6 +1135,41 @@ abstract final class SheetDrawingIo {
     if (series == null) return;
     _applyTitleStyle(chart?.firstChild('title'), visual.chart);
     _applyLegendStyle(chart, visual.chart);
+    final labels = series.firstChild('dLbls') ?? pie?.firstChild('dLbls');
+    final labelStyle = labels
+        ?.firstChild('txPr')
+        ?.firstChild('p')
+        ?.firstChild('pPr')
+        ?.firstChild('defRPr');
+    final labelSize = int.tryParse(labelStyle?.getAttribute('sz') ?? '');
+    if (labelSize != null && labelSize >= 600 && labelSize <= 3600) {
+      visual.chart.dataLabelSize = labelSize / 100;
+    }
+    visual.chart.dataLabelFamily = labelStyle
+        ?.firstChild('latin')
+        ?.getAttribute('typeface');
+    final labelColor = labelStyle
+        ?.firstChild('solidFill')
+        ?.firstChild('srgbClr')
+        ?.getAttribute('val');
+    if (labelColor != null &&
+        RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(labelColor)) {
+      visual.chart.dataLabelColor = labelColor.toUpperCase();
+    }
+    final labelBold = labelStyle?.getAttribute('b');
+    visual.chart.dataLabelBold = labelBold == '1' || labelBold == 'true';
+    final legend = chart?.firstChild('legend');
+    final overlay = legend?.firstChild('overlay')?.getAttribute('val');
+    visual.chart.spreadsheetPieLayout =
+        labels?.firstChild('dLblPos')?.getAttribute('val') == 'bestFit' &&
+        overlay != '1' &&
+        overlay != 'true' &&
+        legend?.firstChild('layout')?.firstChild('manualLayout') == null &&
+        chart
+                ?.firstChild('plotArea')
+                ?.firstChild('layout')
+                ?.firstChild('manualLayout') ==
+            null;
     final explicit = <int, String>{};
     for (final point in series.childrenNamed('dPt')) {
       final index = int.tryParse(
@@ -554,6 +1200,210 @@ abstract final class SheetDrawingIo {
     }
   }
 
+  static const _maxChartCategories = 16384;
+
+  static Map<int, String> _cachePoints(XmlElement? cache) {
+    final result = <int, String>{};
+    if (cache == null) return result;
+    for (final point in cache.childrenNamed('pt')) {
+      final index = int.tryParse(point.getAttribute('idx') ?? '');
+      final value = point.firstChild('v')?.text;
+      if (index != null &&
+          index >= 0 &&
+          index < _maxChartCategories &&
+          value != null) {
+        result[index] = value;
+      }
+    }
+    return result;
+  }
+
+  static XmlElement? _seriesCache(XmlElement? region) {
+    final source = region?.childElements.firstOrNull;
+    return switch (source?.localName) {
+      'strRef' => source?.firstChild('strCache'),
+      'numRef' => source?.firstChild('numCache'),
+      'strLit' || 'numLit' => source,
+      _ => null,
+    };
+  }
+
+  static void _projectBarChart(
+    String xml,
+    OfficeVisual visual,
+    List<String> themeColors,
+    String? themeTextFamily,
+  ) {
+    final root = XmlDocument.parse(xml).root;
+    final chart = root?.firstChild('chart');
+    final plot = chart?.firstChild('plotArea');
+    final bar = plot?.firstChild('barChart');
+    final native = bar?.childrenNamed('ser');
+    if (native == null ||
+        native.length < 2 ||
+        native.length > 255 ||
+        bar?.firstChild('grouping')?.getAttribute('val') != 'clustered') {
+      return;
+    }
+    final categoryAxis = plot?.firstChild('catAx');
+    final valueAxis = plot?.firstChild('valAx');
+    final scaling = valueAxis?.firstChild('scaling');
+    if (scaling?.firstChild('logBase') != null ||
+        scaling?.firstChild('orientation')?.getAttribute('val') == 'maxMin') {
+      return;
+    }
+    final labels = <int, String>{};
+    final series = <ChartSeries>[];
+    final palette = themeColors.length >= 10
+        ? themeColors.sublist(4, 10)
+        : VisualPalette.fills;
+    var count = 0;
+    var budget = 65536;
+    for (final (index, item) in native.indexed) {
+      final cat = _seriesCache(item.firstChild('cat'));
+      final val = _seriesCache(item.firstChild('val'));
+      final values = _cachePoints(val);
+      final categories = _cachePoints(cat);
+      budget -= values.length + categories.length;
+      if (budget < 0) return;
+      for (final entry in categories.entries) {
+        labels.putIfAbsent(entry.key, () => entry.value);
+      }
+      for (final node in [cat, val]) {
+        final declared =
+            int.tryParse(
+              node?.firstChild('ptCount')?.getAttribute('val') ?? '',
+            ) ??
+            0;
+        if (declared > _maxChartCategories) return;
+        if (declared > count) count = declared;
+      }
+      for (final i in [...categories.keys, ...values.keys]) {
+        if (i >= count) count = i + 1;
+      }
+      final tx = item.firstChild('tx');
+      final fill = item.firstChild('spPr')?.firstChild('solidFill');
+      final rgb = fill?.firstChild('srgbClr')?.getAttribute('val');
+      final scheme = fill?.firstChild('schemeClr')?.getAttribute('val');
+      final accent = scheme != null && scheme.startsWith('accent')
+          ? int.tryParse(scheme.substring(6))
+          : null;
+      final color = rgb != null && RegExp(r'^[0-9A-Fa-f]{6}$').hasMatch(rgb)
+          ? rgb.toUpperCase()
+          : accent != null && accent >= 1 && accent <= 6
+          ? palette[(accent - 1) % palette.length]
+          : palette[index % palette.length];
+      series.add(
+        ChartSeries(
+          name:
+              tx?.firstChild('v')?.text ??
+              _cachePoints(_seriesCache(tx))[0] ??
+              'Series ${index + 1}',
+          color: color,
+          points: List.unmodifiable([
+            for (final entry in values.entries)
+              if (double.tryParse(entry.value) case final value?)
+                if (value.isFinite)
+                  ChartPoint(
+                    label: categories[entry.key] ?? '',
+                    value: value,
+                    x: entry.key.toDouble(),
+                    color: color,
+                  ),
+          ]),
+        ),
+      );
+    }
+    final hasValues = series.any((item) => item.points.isNotEmpty);
+    final hasReferences = native.any(
+      (item) =>
+          _seriesRange(
+            item.firstChild('val')?.firstChild('numRef')?.firstChild('f')?.text,
+          ) !=
+          null,
+    );
+    if (!hasValues && !hasReferences) return;
+    double? finite(XmlElement? element) {
+      final value = double.tryParse(element?.getAttribute('val') ?? '');
+      return value != null && value.isFinite ? value : null;
+    }
+
+    ChartGridStroke? gridStroke(XmlElement? axis) {
+      final line = axis
+          ?.firstChild('majorGridlines')
+          ?.firstChild('spPr')
+          ?.firstChild('ln');
+      if (line == null) return null;
+      final fill = line.firstChild('solidFill');
+      final rgb = fill?.firstChild('srgbClr')?.getAttribute('val');
+      final color = rgb != null && RegExp(r'^[0-9A-Fa-f]{6}$').hasMatch(rgb)
+          ? rgb.toUpperCase()
+          : 'D9D9D9';
+      final width = int.tryParse(line.getAttribute('w') ?? '');
+      return (
+        color: color,
+        width: width != null ? (width / 12700).clamp(.05, 20.0) : .75,
+        dashed: line.firstChild('prstDash')?.getAttribute('val') == 'dash',
+      );
+    }
+
+    ({double size, String? family}) labelsFor(XmlElement? axis) {
+      final style = axis
+          ?.firstChild('txPr')
+          ?.firstChild('p')
+          ?.firstChild('pPr')
+          ?.firstChild('defRPr');
+      final size = int.tryParse(style?.getAttribute('sz') ?? '');
+      return (
+        size: size != null && size >= 600 && size <= 3600 ? size / 100 : 10,
+        family: style?.firstChild('latin')?.getAttribute('typeface'),
+      );
+    }
+
+    final categoryLabels = labelsFor(categoryAxis);
+    final valueLabels = labelsFor(valueAxis);
+    final gap = finite(bar?.firstChild('gapWidth')) ?? 150;
+    visual.chart.titleBold = false;
+    _applyTitleStyle(chart?.firstChild('title'), visual.chart);
+    _applyLegendStyle(chart, visual.chart);
+    visual.importedBarChart = OfficeBarChart(
+      categories: List.unmodifiable([
+        for (var i = 0; i < count; i++) labels[i] ?? '',
+      ]),
+      series: List.unmodifiable(series),
+      gapWidth: gap.clamp(0, 500) / 100,
+      reverseCategories:
+          categoryAxis
+              ?.firstChild('scaling')
+              ?.firstChild('orientation')
+              ?.getAttribute('val') !=
+          'maxMin',
+      categoryGridlines: categoryAxis?.firstChild('majorGridlines') != null,
+      categoryStroke: gridStroke(categoryAxis),
+      valueStroke: gridStroke(valueAxis),
+      labelFamily: themeTextFamily ?? 'Calibri',
+      categoryLabelSize: categoryLabels.size,
+      categoryLabelFamily: categoryLabels.family,
+      valueLabelSize: valueLabels.size,
+      valueLabelFamily: valueLabels.family,
+      valueGridlines: valueAxis?.firstChild('majorGridlines') != null,
+      axisFormat:
+          (valueAxis?.firstChild('numFmt')?.getAttribute('sourceLinked') != '0'
+              ? _seriesCache(
+                  native.first.firstChild('val'),
+                )?.firstChild('formatCode')?.text
+              : null) ??
+          valueAxis?.firstChild('numFmt')?.getAttribute('formatCode') ??
+          '#,##0.###',
+      locale:
+          root?.firstChild('lang')?.getAttribute('val')?.replaceAll('-', '_') ??
+          'en_US',
+      minimum: finite(scaling?.firstChild('min')),
+      maximum: finite(scaling?.firstChild('max')),
+      majorUnit: finite(valueAxis?.firstChild('majorUnit')),
+    );
+  }
+
   static void _projectLineChart(String xml, OfficeVisual visual, String name) {
     final chart = XmlDocument.parse(xml).root?.firstChild('chart');
     final plot = chart?.firstChild('plotArea');
@@ -571,44 +1421,30 @@ abstract final class SheetDrawingIo {
           .trim();
     }
 
-    const maxCategories = 16384;
-    Map<int, String> points(XmlElement? cache) {
-      final result = <int, String>{};
-      if (cache == null) return result;
-      for (final point in cache.childrenNamed('pt')) {
-        final index = int.tryParse(point.getAttribute('idx') ?? '');
-        final value = point.firstChild('v')?.text;
-        if (index != null &&
-            index >= 0 &&
-            index < maxCategories &&
-            value != null) {
-          result[index] = value;
-        }
-      }
-      return result;
-    }
-
-    XmlElement? cacheFor(XmlElement? region) {
-      final source = region?.childElements.firstOrNull;
-      return switch (source?.localName) {
-        'strRef' => source?.firstChild('strCache'),
-        'numRef' => source?.firstChild('numCache'),
-        'strLit' || 'numLit' => source,
-        _ => null,
-      };
-    }
-
     final labels = <int, String>{};
     final series = <ChartSeries>[];
+    final nativeSeriesIndices = <int>[];
+    final smoothSeries = <bool>[];
     final labelFormats = <String?>[];
+    final labelStyles = <LinePointLabelStyle>[];
+    final labelPositions = <LineLabelPosition>[];
+    XmlElement? labelProperties(XmlElement? node) => node
+        ?.firstChild('txPr')
+        ?.firstChild('p')
+        ?.firstChild('pPr')
+        ?.firstChild('defRPr');
+    final sharedSettings = line.firstChild('dLbls');
+    final sharedProperties = labelProperties(sharedSettings);
+    final lineWidths = <double?>[];
+    final markerSizes = <double?>[];
     var categoryCount = 0;
     var sampleBudget = 65536;
     final blanks = chart.firstChild('dispBlanksAs')?.getAttribute('val');
-    for (final item in line.childrenNamed('ser')) {
-      final categoryCache = cacheFor(item.firstChild('cat'));
-      final valueCache = cacheFor(item.firstChild('val'));
-      final categories = points(categoryCache);
-      final values = points(valueCache);
+    for (final (nativeIndex, item) in line.childrenNamed('ser').indexed) {
+      final categoryCache = _seriesCache(item.firstChild('cat'));
+      final valueCache = _seriesCache(item.firstChild('val'));
+      final categories = _cachePoints(categoryCache);
+      final values = _cachePoints(valueCache);
       for (final entry in categories.entries) {
         labels.putIfAbsent(entry.key, () => entry.value);
       }
@@ -617,7 +1453,7 @@ abstract final class SheetDrawingIo {
             valueCache?.firstChild('ptCount')?.getAttribute('val') ?? '',
           ) ??
           0;
-      var size = declared.clamp(0, maxCategories);
+      var size = declared.clamp(0, _maxChartCategories);
       for (final index in [...categories.keys, ...values.keys]) {
         if (index >= size) size = index + 1;
       }
@@ -626,10 +1462,11 @@ abstract final class SheetDrawingIo {
       if (size > categoryCount) categoryCount = size;
       final title = item.firstChild('tx');
       final seriesName =
-          title?.firstChild('v')?.text ?? points(cacheFor(title))[0] ?? '';
-      final rgb = item
-          .firstChild('spPr')
-          ?.firstChild('ln')
+          title?.firstChild('v')?.text ??
+          _cachePoints(_seriesCache(title))[0] ??
+          '';
+      final stroke = item.firstChild('spPr')?.firstChild('ln');
+      final rgb = stroke
           ?.firstChild('solidFill')
           ?.firstChild('srgbClr')
           ?.getAttribute('val');
@@ -656,8 +1493,70 @@ abstract final class SheetDrawingIo {
         }
       }
       if (samples.isEmpty) continue;
+      nativeSeriesIndices.add(nativeIndex);
+      // Excel smooths a series with no setting of its own, even when the
+      // chart-level flag is off.
+      final smooth = item.firstChild('smooth')?.getAttribute('val');
+      smoothSeries.add(smooth == null || smooth == '1' || smooth == 'true');
+      final strokeWidth = int.tryParse(stroke?.getAttribute('w') ?? '');
+      lineWidths.add(
+        strokeWidth != null && strokeWidth >= 0 && strokeWidth <= 254000
+            ? strokeWidth / 12700
+            : null,
+      );
+      final marker = item.firstChild('marker');
+      final markerSize = int.tryParse(
+        marker?.firstChild('size')?.getAttribute('val') ?? '',
+      );
+      final markerSymbol = marker?.firstChild('symbol')?.getAttribute('val');
+      markerSizes.add(
+        markerSymbol == 'none'
+            ? 0
+            : markerSymbol == 'circle' &&
+                  markerSize != null &&
+                  markerSize >= 2 &&
+                  markerSize <= 72
+            ? markerSize.toDouble()
+            : null,
+      );
       final labelSettings = item.firstChild('dLbls');
-      final sharedSettings = line.firstChild('dLbls');
+      final position =
+          labelSettings?.firstChild('dLblPos')?.getAttribute('val') ??
+          sharedSettings?.firstChild('dLblPos')?.getAttribute('val');
+      labelPositions.add(switch (position) {
+        't' => LineLabelPosition.above,
+        'b' => LineLabelPosition.below,
+        'l' => LineLabelPosition.left,
+        'ctr' => LineLabelPosition.center,
+        _ => LineLabelPosition.right,
+      });
+      final properties = labelProperties(labelSettings);
+      final labelSize = int.tryParse(
+        properties?.getAttribute('sz') ??
+            sharedProperties?.getAttribute('sz') ??
+            '',
+      );
+      final bold =
+          properties?.getAttribute('b') ?? sharedProperties?.getAttribute('b');
+      String? textColor(XmlElement? style) => style
+          ?.firstChild('solidFill')
+          ?.firstChild('srgbClr')
+          ?.getAttribute('val');
+      final colorValue = textColor(properties) ?? textColor(sharedProperties);
+      labelStyles.add((
+        size: labelSize != null && labelSize >= 100 && labelSize <= 7200
+            ? labelSize / 100
+            : 7,
+        family:
+            properties?.firstChild('latin')?.getAttribute('typeface') ??
+            sharedProperties?.firstChild('latin')?.getAttribute('typeface'),
+        color:
+            colorValue != null &&
+                RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(colorValue)
+            ? colorValue.toUpperCase()
+            : '222222',
+        bold: bold == '1' || bold == 'true',
+      ));
       final show =
           labelSettings?.firstChild('showVal')?.getAttribute('val') ??
           sharedSettings?.firstChild('showVal')?.getAttribute('val');
@@ -684,12 +1583,28 @@ abstract final class SheetDrawingIo {
     _applyLegendStyle(chart, visual.chart);
     final axis = plot.firstChild('valAx');
     final categoryAxis = plot.firstChild('catAx');
+    final scaling = axis?.firstChild('scaling');
+    final axisLabels = axis
+        ?.firstChild('txPr')
+        ?.firstChild('p')
+        ?.firstChild('pPr')
+        ?.firstChild('defRPr');
+    final axisSize = int.tryParse(axisLabels?.getAttribute('sz') ?? '');
+    double? axisNumber(XmlElement? node, String child) {
+      final value = double.tryParse(
+        node?.firstChild(child)?.getAttribute('val') ?? '',
+      );
+      return value != null && value.isFinite ? value : null;
+    }
+
     final title = titleText(chart.firstChild('title'));
     visual.title = title.isEmpty ? name : title;
     visual.chart
       ..showTitle = chart.firstChild('title') != null
-      ..categoryTitle = titleText(plot.firstChild('catAx')?.firstChild('title'))
-      ..valueTitle = titleText(plot.firstChild('valAx')?.firstChild('title'));
+      ..categoryTitle = titleText(categoryAxis?.firstChild('title'))
+      ..categoryTitleOverlay = _titleOverlay(categoryAxis?.firstChild('title'))
+      ..valueTitle = titleText(axis?.firstChild('title'))
+      ..valueTitleOverlay = _titleOverlay(axis?.firstChild('title'));
     if (series.isNotEmpty) {
       visual.importedLineChart = OfficeLineChart(
         categories: [
@@ -697,6 +1612,23 @@ abstract final class SheetDrawingIo {
         ],
         series: series,
         labelFormats: labelFormats,
+        labelStyles: labelStyles,
+        labelPositions: labelPositions,
+        lineWidths: lineWidths,
+        markerSizes: markerSizes,
+        nativeSeriesIndices: nativeSeriesIndices,
+        smoothSeries: smoothSeries,
+        spreadsheetAxis: axis != null,
+        minimum: axisNumber(scaling, 'min'),
+        maximum: axisNumber(scaling, 'max'),
+        majorUnit: axisNumber(axis, 'majorUnit'),
+        axisFormat: axis?.firstChild('numFmt')?.getAttribute('formatCode'),
+        axisLabelSize: axisSize != null && axisSize >= 600 && axisSize <= 3600
+            ? axisSize / 100
+            : null,
+        axisLabelFamily: axisLabels
+            ?.firstChild('latin')
+            ?.getAttribute('typeface'),
         locale:
             chart.parent?.firstChild('lang')?.getAttribute('val') ?? 'en_US',
         connectGaps: blanks == 'span',
@@ -710,18 +1642,56 @@ abstract final class SheetDrawingIo {
     }
   }
 
-  static String _drawingXml(SmlWorksheet sheet, List<String> embedIds) {
+  static const _drawingNamespaces = {
+    'xdr': OfficeNamespaces.xdr,
+    'a': OfficeNamespaces.a,
+    'r': OfficeNamespaces.r,
+    'c': OfficeNamespaces.c,
+  };
+
+  static String _drawingXml(
+    SmlWorksheet sheet,
+    List<String> embedIds, {
+    _GroupedDrawing? groups,
+  }) {
     final XmlWriter w = XmlWriter();
     w.writeStartDocument();
-    w.writeStartElement('wsDr', prefix: 'xdr');
-    w.writeNamespace('xdr', OfficeNamespaces.xdr);
-    w.writeNamespace('a', OfficeNamespaces.a);
-    w.writeNamespace('r', OfficeNamespaces.r);
-    w.writeNamespace('c', OfficeNamespaces.c);
-    for (int i = 0; i < sheet.drawings.length; i++) {
+    final additionalNamespaces = <String, String>{};
+    if (groups == null) {
+      w.writeStartElement('wsDr', prefix: 'xdr');
+      _drawingNamespaces.forEach(w.writeNamespace);
+    } else {
+      w.writeStartElement('wsDr', prefix: groups.prefix);
+      groups.rootAttributes.forEach(w.writeAttribute);
+      for (final entry in _drawingNamespaces.entries) {
+        if (groups.namespaces[entry.key] != entry.value) {
+          additionalNamespaces[entry.key] = entry.value;
+        }
+      }
+    }
+
+    var i = 0;
+    var nextId = 2;
+    void writeNext() {
+      if (i >= sheet.drawings.length) return;
       final SmlDrawing drawing = sheet.drawings[i];
       final String rId = i < embedIds.length ? embedIds[i] : 'rId${i + 1}';
-      _writeAnchor(w, drawing, rId, i + 2);
+      while (groups?.drawingIds.contains(nextId) ?? false) {
+        nextId++;
+      }
+      _writeAnchor(w, drawing, rId, nextId++, additionalNamespaces);
+      i++;
+    }
+
+    for (final anchor in groups?.anchorSlots ?? const <String?>[]) {
+      if (anchor == null) {
+        writeNext();
+      } else {
+        w.writeRaw(anchor);
+      }
+    }
+    while (i < sheet.drawings.length) {
+      writeNext();
     }
     w.writeEndElement();
     return w.toXml();
@@ -732,6 +1702,7 @@ abstract final class SheetDrawingIo {
     SmlDrawing drawing,
     String relationshipId,
     int nvId,
+    Map<String, String> namespaces,
   ) {
     final OfficeVisual visual = drawing.visual;
     final int cx = DrawingmlVisualIo.pointsToEmu(visual.width);
@@ -741,6 +1712,7 @@ abstract final class SheetDrawingIo {
       end == null ? 'oneCellAnchor' : 'twoCellAnchor',
       prefix: 'xdr',
     );
+    namespaces.forEach(w.writeNamespace);
     if (end != null && drawing.twoCellEditAs != null) {
       w.writeAttribute('editAs', drawing.twoCellEditAs!);
     }
@@ -953,37 +1925,6 @@ abstract final class SheetDrawingIo {
         display: visual.chart,
       ),
     };
-  }
-
-  static OfficeVisual? _loadPicture(
-    OpcPackage package,
-    String drawingUri,
-    String relationshipId,
-    String name,
-    int cx,
-    int cy,
-    PictureAdjust adj,
-  ) {
-    final PackageRelationship? rel = package
-        .relationshipsFor(drawingUri)
-        .byId(relationshipId);
-    if (rel == null) {
-      return null;
-    }
-    final PackagePart? part = package.getPart(
-      package.relationshipsFor(drawingUri).resolve(rel),
-    );
-    if (part == null) {
-      return null;
-    }
-    return OfficeVisual(
-      kind: OfficeVisualKind.picture,
-      title: name,
-      imageBytes: part.readBytes(),
-      width: cx > 0 ? DrawingmlVisualIo.emuToPoints(cx) : 240,
-      height: cy > 0 ? DrawingmlVisualIo.emuToPoints(cy) : 140,
-      picture: adj,
-    );
   }
 
   static String? _readChartPart(

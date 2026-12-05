@@ -726,6 +726,237 @@ void main() {
     });
   });
 
+  test('disjoint XLSX rule keeps a single priority and relative anchor', () {
+    final book = _native(
+      '<cfRule type="expression" priority="7" stopIfTrue="1">'
+      '<formula>B2&gt;10</formula></cfRule>',
+      sqref: 'A2:A3&#x9;C5:C6 A0 XFE1 BAD',
+    );
+    final sheet = book.sheets[1]
+      ..cellA1('B2').value = 20
+      ..cellA1('B3').value = 0
+      ..cellA1('D5').value = 0
+      ..cellA1('D6').value = 20;
+    final rule = sheet.conditionalFormats.single..fillRgb = 'FFFFCC';
+    void expectStyle(SmlWorkbook workbook, String fill) {
+      final rules = workbook.sheets[1];
+      final resolver = SmlConditionalResolver(sheet: rules, workbook: workbook);
+      expect(
+        [
+          for (final address in ['A2', 'A3', 'B2', 'C5', 'C6'])
+            resolver.resolve(SmlCellRef.parse(address)).fillRgb,
+        ],
+        [fill, null, null, null, fill],
+      );
+    }
+
+    expectStyle(book, 'FFFFCC');
+    rule.fillRgb = 'AAFF33';
+    final package = SheetSerializer().write(book, recalculate: false);
+    final xml = XmlDocument.parse(package.getPart(_worksheetUri)!.readText());
+    final native = xml.root!.childrenNamed('conditionalFormatting').single;
+    expect(native.getAttribute('sqref'), 'A2:A3 C5:C6');
+    final savedRule = native.childrenNamed('cfRule').single;
+    expect(savedRule.getAttribute('priority'), '7');
+    expect(savedRule.getAttribute('stopIfTrue'), '1');
+    expectStyle(SheetDeserializer().read(package), 'AAFF33');
+  });
+
+  test('blank XLSX rules use the origin of the combined target area', () {
+    final book = _native(
+      '<cfRule type="containsBlanks" priority="7" stopIfTrue="1">'
+      '<formula>LEN(TRIM(B2))=0</formula></cfRule>',
+      sqref: 'C2:C5 A3:A5',
+    );
+    final sheet = book.sheets[1]
+      ..cellA1('A3').value = 'target text'
+      ..cellA1('B3').value = '  '
+      ..cellA1('D3').value = 'neighbor text'
+      ..cellA1('B4').value = '\u00a0'
+      ..cellA1('B5').formula = '=""';
+    final rule = sheet.conditionalFormats.single..fillRgb = 'FFFFCC';
+    expect(rule.kind, SmlConditionalKind.containsBlanks);
+    expect(rule.formulaAnchor.a1, 'A2');
+
+    void expectStyle(SmlWorkbook workbook, String fill) {
+      final rules = workbook.sheets[1];
+      final resolver = SmlConditionalResolver(sheet: rules, workbook: workbook);
+      expect(
+        [
+          for (final address in ['A2', 'A3', 'A4', 'A5', 'C2', 'C3'])
+            resolver.resolve(SmlCellRef.parse(address)).fillRgb,
+        ],
+        [null, fill, null, fill, fill, null],
+      );
+      expect(rules.cellOrNull(SmlCellRef.parse('C2')), isNull);
+    }
+
+    expectStyle(book, 'FFFFCC');
+    rule.fillRgb = 'FFCCFF';
+    final package = SheetSerializer().write(book, recalculate: false);
+    final xml = XmlDocument.parse(package.getPart(_worksheetUri)!.readText());
+    final native = xml.root!.childrenNamed('conditionalFormatting').single;
+    expect(native.getAttribute('sqref'), 'C2:C5 A3:A5');
+    final savedRule = native.childrenNamed('cfRule').single;
+    expect(savedRule.getAttribute('type'), 'containsBlanks');
+    expect(savedRule.getAttribute('priority'), '7');
+    expect(savedRule.getAttribute('stopIfTrue'), '1');
+    expect(savedRule.firstChild('formula')!.text, 'LEN(TRIM(B2))=0');
+    expectStyle(SheetDeserializer().read(package), 'FFCCFF');
+  });
+
+  test('nonblank XLSX rules preserve meaningful whitespace and zero', () {
+    final sheet = SmlWorksheet(name: 'Rules', sheetId: 1)
+      ..cellA1('A2').value = ' '
+      ..cellA1('A3').value = '\u00a0'
+      ..cellA1('A4').value = '\t'
+      ..cellA1('A5').value = '\n'
+      ..cellA1('A6').value = 0
+      ..cellA1('A7').formula = '=""';
+    sheet.cellA1('A8')
+      ..value = '#DIV/0!'
+      ..type = SmlCellType.error;
+    sheet.conditionalFormats.add(
+      SmlConditionalRule(
+        range: SmlRange.parse('A1:A8'),
+        kind: SmlConditionalKind.notContainsBlanks,
+        fillRgb: 'FFCCFF',
+      ),
+    );
+    final package = SheetSerializer().write(SmlWorkbook(sheets: [sheet]));
+    final workbook = SheetDeserializer().read(package);
+    final reopened = workbook.firstSheet;
+    expect(
+      reopened.conditionalFormats.single.kind,
+      SmlConditionalKind.notContainsBlanks,
+    );
+    expect(reopened.conditionalFormats.single.formula, 'LEN(TRIM(A1))>0');
+    final resolver = SmlConditionalResolver(
+      sheet: reopened,
+      workbook: workbook,
+    );
+    expect(
+      List.generate(8, (row) => resolver.resolve(SmlCellRef(0, row)).fillRgb),
+      [null, null, 'FFCCFF', 'FFCCFF', 'FFCCFF', 'FFCCFF', null, 'FFCCFF'],
+    );
+  });
+
+  test(
+    'nonblank XLSX rules distinguish native errors from unsupported formulas',
+    () {
+      final sheet = SmlWorksheet(name: 'Rules', sheetId: 1);
+      final rule = SmlConditionalRule(
+        range: SmlRange.parse('A1'),
+        kind: SmlConditionalKind.notContainsBlanks,
+        fillRgb: 'FFCCFF',
+        formula: '1/0',
+      );
+      sheet.conditionalFormats.add(rule);
+      final ref = SmlCellRef.parse('A1');
+      expect(
+        SmlConditionalResolver(sheet: sheet).resolve(ref).fillRgb,
+        'FFCCFF',
+      );
+      rule.formula = 'INDIRECT("B2")';
+      expect(SmlConditionalResolver(sheet: sheet).resolve(ref).fillRgb, isNull);
+    },
+  );
+
+  test(
+    'renders extended rules with cross-sheet formulas and preserves the extension',
+    () {
+      final native = _native(
+        '<cfRule type="expression" priority="7">'
+        '<formula>TRUE()</formula></cfRule>',
+        sqref: 'F4:F8',
+      ).package!;
+      final part = native.getPart(_worksheetUri)!;
+      final document = XmlDocument.parse(part.readText());
+      document.root!.addChild(
+        XmlDocument.parse('''
+<extLst xmlns="$_sheetNamespace">
+  <ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" xmlns:x14="${OfficeNamespaces.x14}" xmlns:xm="${OfficeNamespaces.xm}">
+    <x14:conditionalFormattings>
+      <x14:conditionalFormatting>
+        <x14:cfRule type="containsBlanks" priority="2" stopIfTrue="1">
+          <xm:f>LEN(TRIM('Data'!E4))=0</xm:f>
+          <x14:dxf><fill><patternFill><bgColor rgb="FFFFCCFF"/></patternFill></fill></x14:dxf>
+        </x14:cfRule>
+        <xm:sqref>F7:F8 F4</xm:sqref>
+      </x14:conditionalFormatting>
+      <x14:conditionalFormatting>
+        <x14:cfRule type="beginsWith" priority="3">
+          <xm:f>LEFT(Data!B4,1)="X"</xm:f>
+          <x14:dxf><fill><patternFill><bgColor rgb="FFFFFF00"/></patternFill></fill></x14:dxf>
+        </x14:cfRule>
+        <xm:sqref>J4:J5</xm:sqref>
+      </x14:conditionalFormatting>
+    </x14:conditionalFormattings>
+  </ext>
+</extLst>''').root!,
+      );
+      part.writeText(document.toXmlString());
+      String extensionXml(XmlDocument doc) => XmlDocument(
+        root: doc.root!.firstChild('extLst')!.copy(),
+      ).toXmlString(declaration: false);
+      final originalExtension = extensionXml(document);
+      final workbook = SheetDeserializer().read(native);
+      workbook.sheets[0]
+        ..cellA1('E7').value = 'neighbor'
+        ..cellA1('B4').value = 'X example'
+        ..cellA1('B5').value = 'Y';
+      final sheet = workbook.sheets[1]..cellA1('F4').value = 'visible text';
+      final legacyRule = sheet.conditionalFormats.single..fillRgb = 'FFFFFF';
+      expect(sheet.importedExtendedConditionalFormats, hasLength(2));
+
+      void expectStyle(SmlWorkbook book, String legacyFill) {
+        final rules = book.sheets[1];
+        final resolver = SmlConditionalResolver(sheet: rules, workbook: book);
+        expect(
+          [
+            for (final address in ['F4', 'F5', 'F7', 'F8', 'J4', 'J5'])
+              resolver.resolve(SmlCellRef.parse(address)).fillRgb,
+          ],
+          ['FFCCFF', legacyFill, legacyFill, 'FFCCFF', 'FFFF00', null],
+        );
+        expect(rules.cellOrNull(SmlCellRef.parse('F8')), isNull);
+      }
+
+      expectStyle(workbook, 'FFFFFF');
+      legacyRule
+        ..fillRgb = 'AAFF33'
+        ..priority = 2;
+      final saved = SheetSerializer().write(workbook, recalculate: false);
+      final xml = XmlDocument.parse(saved.getPart(_worksheetUri)!.readText());
+      expect(extensionXml(xml), originalExtension);
+      expect(xml.root!.childrenNamed('conditionalFormatting'), hasLength(1));
+      expect(_nativeRule(saved).getAttribute('priority'), '4');
+      expectStyle(SheetDeserializer().read(saved), 'AAFF33');
+    },
+  );
+
+  test('disjoint rule aggregates only covered cells once', () {
+    final book = _native(
+      '<cfRule type="top10" rank="2" priority="7"/>',
+      sqref: 'A1:A2 A2:A3 C1:C1048576',
+    );
+    final sheet = book.sheets[1]
+      ..cellA1('A2').value = 8
+      ..cellA1('A3').value = 1
+      ..cellA1('B1').value = 100
+      ..cellA1('C1').value = 7;
+    sheet.conditionalFormats.single.fillRgb = 'FFFFCC';
+    final resolver = SmlConditionalResolver(sheet: sheet, workbook: book);
+    expect(resolver.resolve(SmlCellRef.parse('A2')).fillRgb, 'FFFFCC');
+    expect(resolver.resolve(SmlCellRef.parse('A3')).fillRgb, isNull);
+    expect(resolver.resolve(SmlCellRef.parse('B1')).fillRgb, isNull);
+    expect(resolver.resolve(SmlCellRef.parse('C1')).fillRgb, 'FFFFCC');
+    final originalCount = sheet.allCells.length;
+    SmlAnalysis.applyConditional(sheet);
+    expect(sheet.allCells.length, originalCount);
+    expect(sheet.cellA1('C1').fillRgb, 'FFFFCC');
+  });
+
   test('no-edit saves preserve native rule attributes and disjoint ranges', () {
     var book = _native(
       '<cfRule type="cellIs" operator="between" priority="7" '

@@ -1,13 +1,28 @@
-import 'package:quds_office_engine/quds_office_engine.dart';
+import '../model/wml_document.dart';
+import '../properties/wml_properties.dart';
 
-import 'word_html_clipboard.dart' show wordClipboardLimit;
+part 'word_rtf_tables.dart';
 
-/// Reads the character and paragraph formatting of a clipboard RTF fragment.
-List<WmlBlock> readWordClipboardRtf(String source) {
-  if (!source.startsWith(r'{\rtf') || source.length > wordClipboardLimit) {
+const wordRtfInputLimit = 2 * 1024 * 1024;
+
+final _rtfHeader = RegExp(r'^\{\\rtf1(?=[\\{}\s])');
+
+/// Reads bounded RTF text and formatting into the Word document model.
+///
+/// [preserveTables] imports supported table rows as Word table blocks.
+/// Other table layouts fall back to text and cell separators.
+List<WmlBlock> readWordRtf(String source, {bool preserveTables = false}) {
+  if (source.length > wordRtfInputLimit || !_rtfHeader.hasMatch(source)) {
     return [];
   }
-  return _RtfClipboard(source).read();
+  if (preserveTables) {
+    try {
+      return _WordRtf(source, preserveTables: true).read();
+    } on _UnsupportedRtfTable {
+      // Retry with the original text-only table handling.
+    }
+  }
+  return _WordRtf(source).read();
 }
 
 class _RtfState {
@@ -15,6 +30,7 @@ class _RtfState {
     WmlRunProps? run,
     WmlParagraphProps? paragraph,
     this.skip = false,
+    this.inTable = false,
     this.unicodeFallback = 1,
   }) : run = run ?? WmlRunProps(),
        paragraph = paragraph ?? WmlParagraphProps();
@@ -22,18 +38,20 @@ class _RtfState {
   WmlRunProps run;
   WmlParagraphProps paragraph;
   bool skip;
+  bool inTable;
   int unicodeFallback;
 
   _RtfState copy() => _RtfState(
     run: run.copy(),
     paragraph: paragraph.copy(),
     skip: skip,
+    inTable: inTable,
     unicodeFallback: unicodeFallback,
   );
 }
 
-class _RtfClipboard {
-  _RtfClipboard(this.source) {
+class _WordRtf {
+  _WordRtf(this.source, {this.preserveTables = false}) {
     final fonts = _destination('fonttbl');
     final colors = _destination('colortbl');
     for (final font in _fontEntry.allMatches(fonts ?? '')) {
@@ -127,6 +145,11 @@ class _RtfClipboard {
   ];
 
   final String source;
+  final bool preserveTables;
+  _RtfTableRow? _tableRow;
+  _RtfTableDefinition? _previousRowDefinition;
+  WmlTable? _table;
+  final _tableEdges = <int>{0};
   final _fonts = <int, String>{};
   final _colors = <String?>[];
   final _blocks = <WmlBlock>[];
@@ -138,7 +161,7 @@ class _RtfClipboard {
   var _fallback = 0;
   var _index = 0;
   var _groups = 0;
-  var _runs = 0;
+  var _nodes = 0;
 
   String? _destination(String name) {
     final begin = source.indexOf('{\\$name');
@@ -168,11 +191,15 @@ class _RtfClipboard {
     );
   }
 
+  void _reserveNode() {
+    if (++_nodes > 20000) {
+      throw const FormatException('RTF exceeds structural limits');
+    }
+  }
+
   void _flushText() {
     if (_text.isEmpty) return;
-    if (++_runs > 20000) {
-      throw const FormatException('Clipboard RTF exceeds structural limits');
-    }
+    _reserveNode();
     _paragraph.inlines.add(
       WmlRun(text: _text.toString(), properties: _state.run.copy()),
     );
@@ -181,8 +208,15 @@ class _RtfClipboard {
 
   void _finishParagraph() {
     _flushText();
+    _reserveNode();
     _paragraph.properties = _state.paragraph.copy();
-    _blocks.add(_paragraph);
+    final row = _tableRow;
+    if (row == null) {
+      _detachTable();
+      _blocks.add(_paragraph);
+    } else {
+      row.paragraphs.add(_paragraph);
+    }
     _paragraph = WmlParagraph();
   }
 
@@ -192,6 +226,7 @@ class _RtfClipboard {
       _fallback--;
       return;
     }
+    _openInheritedTableRow();
     _text.writeCharCode(
       !unicode && code >= 0x80 && code <= 0x9f
           ? _windows1252[code - 0x80]
@@ -215,6 +250,11 @@ class _RtfClipboard {
             _finishParagraph();
           }
           _state = _stack.removeLast();
+          if (_stack.isEmpty) {
+            if (_tableRow != null) throw const _UnsupportedRtfTable();
+            _detachTable();
+            return source.substring(_index).trim().isEmpty ? _blocks : [];
+          }
         case 92:
           _readControl();
         case 0:
@@ -225,7 +265,7 @@ class _RtfClipboard {
           _character(code);
       }
     }
-    return _stack.isEmpty ? _blocks : [];
+    return [];
   }
 
   void _readControl() {
@@ -267,6 +307,7 @@ class _RtfClipboard {
     }
     if (_ignored.contains(word)) _state.skip = true;
     if (_state.skip) return;
+    if (preserveTables && _readTableControl(word, value)) return;
     switch (word) {
       case 'u':
         if (value != null) _character(value & 0xffff, unicode: true);
@@ -276,6 +317,8 @@ class _RtfClipboard {
         _state.unicodeFallback = (value ?? 1).clamp(0, 16);
         return;
       case 'tab':
+      case 'cell':
+      case 'nestcell':
         _character(9);
         return;
       case 'emdash':
@@ -300,10 +343,17 @@ class _RtfClipboard {
         _character(0x201d);
         return;
       case 'par':
+        _openInheritedTableRow();
+        _finishParagraph();
+        return;
+      case 'row':
+      case 'nestrow':
         _finishParagraph();
         return;
       case 'line':
+        _openInheritedTableRow();
         _flushText();
+        _reserveNode();
         _paragraph.inlines.add(WmlBreak(WmlBreakType.textWrapping));
         return;
     }
@@ -347,12 +397,19 @@ class _RtfClipboard {
         run.asciiFont = run.csFont = _fonts[value]!;
       case 'cf':
         _flushText();
-        run.color = _color(value) ?? '000000';
+        final color = _color(value);
+        run.color = color ?? '000000';
+        if (color == null) {
+          run.explicitProperties.remove('color');
+        } else {
+          run.explicitProperties.add('color');
+        }
       case 'highlight':
       case 'chcbpat':
         _flushText();
         run.highlight = _color(value);
       case 'pard':
+        _state.inTable = false;
         _state.paragraph = WmlParagraphProps();
       case 'rtlpar':
         _state.paragraph.rightToLeft = true;

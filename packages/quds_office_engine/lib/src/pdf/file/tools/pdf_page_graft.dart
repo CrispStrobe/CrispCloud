@@ -6,9 +6,13 @@ import '../../../fonts/sfnt_parser.dart';
 import '../cos/pdf_cos.dart';
 import '../cos/pdf_cos_write.dart';
 import '../cos/pdf_store.dart';
+import '../io/pdf_navigation_save.dart';
 import '../model/pdf_file.dart';
 import '../model/pdf_page_info.dart';
 import 'pdf_page_view.dart';
+
+part 'pdf_page_graft_forms.dart';
+part 'pdf_page_graft_layers.dart';
 
 /// Places an existing page on paper without reflowing its content.
 class PdfPaperPlacement {
@@ -49,19 +53,21 @@ class PdfGraftSlot {
        blank = false;
 
   /// Blank sheet. Does not change orientation of neighbouring pages.
-  const PdfGraftSlot.blank({this.width = 595.28, this.height = 841.89})
-    : file = null,
-      index = 0,
-      extraRotate = 0,
-      overlay = null,
-      overlayOpacity = 1,
-      cropLeft = 0,
-      cropBottom = 0,
-      cropRight = 0,
-      cropTop = 0,
-      embeddedFont = null,
-      placement = null,
-      blank = true;
+  const PdfGraftSlot.blank({
+    this.width = 595.28,
+    this.height = 841.89,
+    this.extraRotate = 0,
+  }) : file = null,
+       index = 0,
+       overlay = null,
+       overlayOpacity = 1,
+       cropLeft = 0,
+       cropBottom = 0,
+       cropRight = 0,
+       cropTop = 0,
+       embeddedFont = null,
+       placement = null,
+       blank = true;
 
   /// file API.
   final PdfFile? file;
@@ -108,37 +114,116 @@ class PdfGraftSlot {
 
 /// Writes a new PDF whose pages carry their fonts, images, and other resources.
 abstract final class PdfPageGraft {
-  /// Assembles [slots] into a standalone PDF 1.7 file.
-  static Uint8List write(List<PdfGraftSlot> slots) {
+  static const int maxOrganizedOutputBytes = 256 * 1024 * 1024;
+
+  static void checkFormSource(PdfFile source) => _SourceForm.read(source);
+
+  static void checkOptionalContent(PdfFile source) =>
+      _OrganizedLayers.checkSource(source);
+
+  /// Assembles [slots] into a standalone PDF.
+  static Uint8List write(
+    List<PdfGraftSlot> slots, {
+    bool organize = false,
+    bool forPrinting = false,
+  }) {
     if (slots.isEmpty) {
       throw ArgumentError('at least one page is required');
     }
-    final _Assembler asm = _Assembler();
-    final List<int> kids = <int>[];
-    for (final PdfGraftSlot slot in slots) {
-      kids.add(
-        slot.blank ? asm.blank(slot.width, slot.height) : asm.page(slot),
+    if (slots.any((slot) => slot.file?.redactions.isNotEmpty == true)) {
+      throw UnsupportedError(
+        'Pending content removal requires a redacted copy',
       );
     }
-    return asm.finish(kids);
+    if (slots.any(
+      (slot) =>
+          slot.file?.encrypted == true &&
+          (!forPrinting ||
+              !organize ||
+              slot.file?.permissions?.canPrintHighQuality != true),
+    )) {
+      throw UnsupportedError(
+        'Copying encrypted PDF page content is unsupported',
+      );
+    }
+    final _Assembler asm = _Assembler(organize: organize);
+    final reserved = organize ? asm.reservePages(slots) : null;
+    final List<int> kids = <int>[];
+    for (var index = 0; index < slots.length; index++) {
+      final slot = slots[index];
+      kids.add(
+        slot.blank
+            ? asm.blank(slot, reserved?[index])
+            : asm.page(slot, reserved?[index]),
+      );
+    }
+    final sources = {
+      if (organize)
+        for (final slot in slots) ?slot.file,
+    };
+    final version = sources.any(_requiresPdf2) ? '2.0' : '1.7';
+    return asm.finish(kids, version, sources);
+  }
+
+  static bool _requiresPdf2(PdfFile source) {
+    if (source.version == '2.0') return true;
+    final store = source.store;
+    final catalog = store.asDict(store.xref.trailer['Root']);
+    return pdfCosName(store.deref(catalog?['Version'])) == '2.0';
   }
 }
 
 class _Assembler {
+  _Assembler({required this.organize});
+
+  final bool organize;
   static const int _catalogId = 1;
   static const int _pagesId = 2;
 
   int _next = 3;
-  final Map<String, int> _ids = <String, int>{};
+  final _ids = <(PdfCosStore, PdfCosRef), int>{};
   final Map<int, PdfCos> _bodies = <int, PdfCos>{};
+  final _firstPages = <(PdfFile, int), int>{};
+  final _sourcePageRefs = <(PdfCosStore, int), int>{};
+  late final _GraftForms _forms = _GraftForms(this);
 
-  int page(PdfGraftSlot slot) {
+  List<int> reservePages(List<PdfGraftSlot> slots) {
+    return [for (final slot in slots) _reservePage(slot)];
+  }
+
+  int _reservePage(PdfGraftSlot slot) {
+    final id = _next++;
+    final file = slot.file;
+    if (file != null) {
+      _firstPages.putIfAbsent((file, slot.index), () => id);
+      final sourceId = file.pageRec(slot.index).objectId;
+      if (sourceId != null) {
+        _sourcePageRefs.putIfAbsent((file.store, sourceId), () => id);
+      }
+    }
+    return id;
+  }
+
+  int page(PdfGraftSlot slot, int? reserved) {
     final PdfFile file = slot.file!;
     final PdfPageRec rec = file.pageRec(slot.index);
     final PdfCosDict cloned = _rewriteDict(
       file.store,
       rec.dict,
-      skip: const <String>{'Parent'},
+      skip: organize
+          ? const {
+              'Parent',
+              'Annots',
+              'AA',
+              'StructParents',
+              'B',
+              'PresSteps',
+              'AF',
+              'Metadata',
+              'PieceInfo',
+              'Thumb',
+            }
+          : const {'Parent'},
     );
     cloned['Type'] = const PdfCosName('Page');
     cloned['Parent'] = const PdfCosRef(_pagesId);
@@ -156,7 +241,20 @@ class _Assembler {
       final PdfCos? inherited = _inheritedResources(file.store, rec.dict);
       if (inherited != null) {
         cloned['Resources'] = _rewrite(file.store, inherited);
+      } else if (organize) {
+        cloned['Resources'] = PdfCosDict();
       }
+    }
+    if (reserved != null) {
+      for (final (name, box) in [
+        ('BleedBox', rec.info.bleedBox),
+        ('TrimBox', rec.info.trimBox),
+        ('ArtBox', rec.info.artBox),
+      ]) {
+        if (box != null) cloned[name] = _box(box);
+      }
+      final annots = _organizeAnnots(file, rec, reserved);
+      if (annots.items.isNotEmpty) cloned['Annots'] = annots;
     }
     _applyCrop(cloned, rec.info, slot);
     if (rec.pendingContent != null) {
@@ -173,9 +271,95 @@ class _Assembler {
     }
     final placement = slot.placement;
     if (placement != null) _placeOnPaper(cloned, rec.info, placement);
-    final int id = _next++;
+    final int id = reserved ?? _next++;
     _bodies[id] = cloned;
     return id;
+  }
+
+  PdfCosArray _organizeAnnots(PdfFile file, PdfPageRec page, int pageId) {
+    final store = file.store;
+    final items = store.asArray(page.dict['Annots'])?.items ?? const [];
+    final annots = [
+      for (final item in items)
+        if (store.asDict(item) case final annot?)
+          (source: item, annot: annot, target: PdfCosRef(_next++)),
+    ];
+    final annotationRefs = {
+      for (final annot in annots) annot.source: annot.target,
+    };
+    for (final row in annots) {
+      final source = row.annot;
+      if (pdfCosName(store.deref(source['Subtype'])) == 'Widget') {
+        _forms.widget(file, row.source, source, row.target, pageId);
+        continue;
+      }
+      final copy = _rewriteDict(
+        store,
+        source,
+        skip: const {
+          'P',
+          'Parent',
+          'Popup',
+          'IRT',
+          'Dest',
+          'A',
+          'AA',
+          'PA',
+          'StructParent',
+          'AF',
+        },
+      );
+      copy['P'] = PdfCosRef(pageId);
+      for (final key in ['Popup', 'Parent', 'IRT']) {
+        if (annotationRefs[source[key]] case final target?) {
+          copy[key] = target;
+        }
+      }
+      final action = store.asDict(source['A']);
+      if (pdfCosName(store.deref(action?['S'])) == 'URI') {
+        if (store.deref(action?['URI']) case final PdfCosString uri) {
+          copy['A'] = PdfCosDict({
+            'S': const PdfCosName('URI'),
+            'URI': _uriForPage(file, uri),
+            if (store.deref(action?['IsMap']) case final PdfCosBool isMap)
+              'IsMap': isMap,
+          });
+        }
+      } else if (action != null &&
+          pdfCosName(store.deref(action['S'])) == 'SetOCGState') {
+        copy['A'] = _OrganizedLayers.copyAction(this, file, action);
+      } else {
+        final destination = file.resolveLocalDestination(
+          source['A'] ?? source['Dest'],
+        );
+        if (destination != null) {
+          final target = destination.pageIndex == page.info.index
+              ? pageId
+              : _firstPages[(file, destination.pageIndex)];
+          if (target != null) {
+            copy['Dest'] = PdfNavigationSave.explicitTarget(
+              PdfCosRef(target),
+              destination,
+            );
+          }
+        }
+      }
+      _bodies[row.target.id] = copy;
+    }
+    return PdfCosArray([for (final row in annots) row.target]);
+  }
+
+  PdfCosString _uriForPage(PdfFile file, PdfCosString uri) {
+    final link = Uri.tryParse(utf8.decode(uri.bytes, allowMalformed: true));
+    if (link == null || link.hasScheme) return uri;
+    final store = file.store;
+    final catalog = store.asDict(store.xref.trailer['Root']);
+    final settings = store.asDict(catalog?['URI']);
+    final base = Uri.tryParse(pdfCosText(store.deref(settings?['Base'])) ?? '');
+    if (base == null || !base.hasScheme) return uri;
+    return PdfCosString(
+      Uint8List.fromList(utf8.encode('${base.resolveUri(link)}')),
+    );
   }
 
   void _placeOnPaper(
@@ -321,37 +505,42 @@ class _Assembler {
     return copy;
   }
 
-  int blank(double width, double height) {
+  int blank(PdfGraftSlot slot, int? reserved) {
     final int contentId = _next++;
     _bodies[contentId] = PdfCosStream(
       PdfCosDict(<String, PdfCos>{}),
       Uint8List(0),
     );
-    final int id = _next++;
+    final int id = reserved ?? _next++;
+    final angle = PdfPageView.normalizeQuarter(slot.extraRotate);
     _bodies[id] = PdfCosDict(<String, PdfCos>{
       'Type': const PdfCosName('Page'),
       'Parent': const PdfCosRef(_pagesId),
       'MediaBox': PdfCosArray(<PdfCos>[
         const PdfCosReal(0),
         const PdfCosReal(0),
-        PdfCosReal(width),
-        PdfCosReal(height),
+        PdfCosReal(slot.width),
+        PdfCosReal(slot.height),
       ]),
       'Resources': PdfCosDict(),
       'Contents': PdfCosRef(contentId),
+      if (angle != 0) 'Rotate': PdfCosInt(angle),
     });
     return id;
   }
 
-  Uint8List finish(List<int> kids) {
-    final BytesBuilder out = BytesBuilder();
-    out.add(utf8.encode('%PDF-1.7\n%\xE2\xE3\xCF\xD3\n'));
+  Uint8List finish(List<int> kids, String version, Set<PdfFile> sources) {
+    final form = organize ? _forms.finish() : null;
+    final layers = organize ? _OrganizedLayers.build(this, sources) : null;
+    final BytesBuilder out = BytesBuilder(copy: false);
+    out.add(utf8.encode('%PDF-$version\n%\xE2\xE3\xCF\xD3\n'));
     final Map<int, int> xref = <int, int>{};
     void obj(int id, PdfCos body) {
       xref[id] = out.length;
       out.add(utf8.encode('$id 0 obj\n'));
       out.add(PdfCosWrite.encode(body));
       out.add(utf8.encode('\nendobj\n'));
+      _checkOutputSize(out.length);
     }
 
     obj(
@@ -367,6 +556,8 @@ class _Assembler {
       PdfCosDict(<String, PdfCos>{
         'Type': const PdfCosName('Catalog'),
         'Pages': const PdfCosRef(_pagesId),
+        'AcroForm': ?form,
+        'OCProperties': ?layers,
       }),
     );
     final List<int> ids = _bodies.keys.toList()..sort();
@@ -385,12 +576,19 @@ class _Assembler {
       'trailer\n<</Size $size/Root 1 0 R>>\nstartxref\n$xrefAt\n%%EOF\n',
     );
     out.add(utf8.encode(table.toString()));
+    _checkOutputSize(out.length);
     return out.takeBytes();
+  }
+
+  void _checkOutputSize(int length) {
+    if (organize && length > PdfPageGraft.maxOrganizedOutputBytes) {
+      throw StateError('The organized PDF exceeds the 256 MiB file limit');
+    }
   }
 
   PdfCos _rewrite(PdfCosStore store, PdfCos value) {
     if (value is PdfCosRef) {
-      return PdfCosRef(_take(store, value.id));
+      return _take(store, value);
     }
     if (value is PdfCosDict) {
       return _rewriteDict(store, value);
@@ -413,7 +611,10 @@ class _Assembler {
   }) {
     final PdfCosDict out = PdfCosDict();
     dict.values.forEach((String key, PdfCos item) {
-      if (skip.contains(key)) {
+      if (skip.contains(key) &&
+          !(organize &&
+              key == 'P' &&
+              _OrganizedLayers.isMembershipDictionary(store, dict))) {
         return;
       }
       out[key] = _rewrite(store, item);
@@ -421,20 +622,27 @@ class _Assembler {
     return out;
   }
 
-  int _take(PdfCosStore store, int id) {
-    if (_ids.length > 8000) {
-      throw StateError('page graft exceeded 8000 objects');
-    }
-    final String key = '${identityHashCode(store)}:$id';
+  PdfCos _take(PdfCosStore store, PdfCosRef ref) {
+    final key = (store, ref);
     final int? hit = _ids[key];
     if (hit != null) {
-      return hit;
+      return PdfCosRef(hit);
+    }
+    if (_ids.length >= 8000) {
+      throw StateError('page graft exceeded 8000 objects');
+    }
+    final obj = store.get(ref);
+    if (organize && obj is PdfCosDict) {
+      final type = pdfCosName(store.deref(obj['Type']));
+      if (type == 'Page' || type == 'Pages' || type == 'Catalog') {
+        final target = _sourcePageRefs[(store, ref.id)];
+        return target == null ? const PdfCosNull() : PdfCosRef(target);
+      }
     }
     final int neu = _next++;
     _ids[key] = neu;
-    final PdfCos? obj = store.get(PdfCosRef(id));
     _bodies[neu] = obj == null ? const PdfCosNull() : _rewrite(store, obj);
-    return neu;
+    return PdfCosRef(neu);
   }
 
   PdfCos? _inheritedResources(PdfCosStore store, PdfCosDict page) {

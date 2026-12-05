@@ -262,9 +262,11 @@ class OpcPackage {
 
   /// kind API.
   OpcPackageKind get kind {
-    final PackageRelationship? office = _packageRelationships.firstByType(
-      RelationshipTypes.officeDocument,
-    );
+    final office =
+        _packageRelationships.firstByType(RelationshipTypes.officeDocument) ??
+        _packageRelationships.firstByType(
+          '${OfficeNamespaces.strictBase}/officeDocument/relationships/officeDocument',
+        );
     if (office == null) {
       return OpcPackageKind.unknown;
     }

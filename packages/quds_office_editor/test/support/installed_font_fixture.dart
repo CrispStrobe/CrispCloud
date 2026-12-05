@@ -6,6 +6,8 @@ import 'package:quds_office_engine/quds_office_engine.dart';
 Future<Uint8List> installedFontFixture(
   String family, {
   String file = 'LiberationMono-Regular.ttf',
+  String? typographicFamily,
+  int? weight,
 }) async {
   final asset = await rootBundle.load(
     'packages/quds_office_editor/fonts/$file',
@@ -24,10 +26,16 @@ Future<Uint8List> installedFontFixture(
   for (var i = 0; i < nameData.getUint16(2); i++) {
     final at = 6 + i * 12;
     final name = nameData.getUint16(at + 6);
-    if (name != 1 && name != 16) continue;
+    // Repurpose the optional license URL record to exercise name ID 16 in
+    // Liberation faces, which have a legacy family record only.
+    final useTypographicName =
+        typographicFamily != null && (name == 14 || name == 16);
+    if (name != 1 && name != 16 && !useTypographicName) continue;
+    if (useTypographicName) nameData.setUint16(at + 6, 16);
+    final chosenFamily = useTypographicName ? typographicFamily : family;
     final platform = nameData.getUint16(at);
     final encoded = <int>[
-      for (final unit in family.codeUnits)
+      for (final unit in chosenFamily.codeUnits)
         if (platform == 0 || platform == 3) ...[
           unit >> 8,
           unit & 255,
@@ -62,8 +70,9 @@ Future<Uint8List> installedFontFixture(
     final platform = data.getUint16(at);
     final name = data.getUint16(at + 6);
     if (name != 1 && name != 16) continue;
+    final chosenFamily = name == 16 ? typographicFamily ?? family : family;
     final encoded = <int>[
-      for (final unit in family.codeUnits)
+      for (final unit in chosenFamily.codeUnits)
         if (platform == 0 || platform == 3) ...[
           unit >> 8,
           unit & 255,
@@ -78,6 +87,8 @@ Future<Uint8List> installedFontFixture(
     bytes.setRange(offset, offset + encoded.length, encoded);
     data.setUint16(at + 8, encoded.length);
   }
+
+  if (weight != null) data.setUint16(font.tables['OS/2']!.offset + 4, weight);
 
   // Keep both table checksums and the complete SFNT adjustment valid.
   final head = font.tables['head']!;

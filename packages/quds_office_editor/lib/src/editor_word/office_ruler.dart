@@ -1601,9 +1601,10 @@ abstract final class WordRuler {
   static String measurementLabel(
     double points, {
     OfficeLengthUnit unit = OfficeLengthUnit.inches,
+    int fractionDigits = 2,
   }) {
-    if (unit == OfficeLengthUnit.inches) return inchLabel(points);
-    return '${unit.fromPoints(points).toStringAsFixed(2)} ${unit.suffix}';
+    final value = unit.fromPoints(points).toStringAsFixed(fractionDigits);
+    return unit == OfficeLengthUnit.inches ? '$value"' : '$value ${unit.suffix}';
   }
 
   /// Inches label for a page-X drag.

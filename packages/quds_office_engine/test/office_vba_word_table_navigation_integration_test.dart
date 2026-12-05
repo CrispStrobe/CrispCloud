@@ -5,6 +5,8 @@ import 'package:quds_office_engine/quds_office_automation.dart';
 import 'package:quds_office_engine/quds_office_engine.dart';
 import 'package:test/test.dart';
 
+import '../tool/macros/word_part_fidelity.dart';
+
 const _w = OfficeNamespaces.w;
 const _project = <int>[0, 1, 7, 255, 78, 65, 86];
 
@@ -171,9 +173,10 @@ Object _untouched(Uint8List bytes, Set<int> editedCells) {
     'parts': {
       for (final part in package.parts)
         if (part.uri != '/word/document.xml')
-          part.uri: part.uri == '/docProps/core.xml'
-              ? _metadata(package.getPart(part.uri)!.readText())
-              : base64Encode(package.getPart(part.uri)!.readBytes()),
+          part.uri: wordPartFidelitySnapshot(
+            package.getPart(part.uri)!,
+            coreMetadata: _metadata,
+          ),
     },
   };
 }

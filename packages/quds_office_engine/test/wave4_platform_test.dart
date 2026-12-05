@@ -89,6 +89,237 @@ void main() {
     expect(ascii, contains('Intro'));
   });
 
+  test('image archive embeds a genuine ICC profile and respects page limits', () {
+    final document = PdfFile.open(PdfImageArchive.write(
+      width: 2,
+      height: 1,
+      rgba: Uint8List.fromList([20, 40, 60, 255, 0, 0, 0, 0]),
+      title: 'Rötlich & Weiß',
+    ));
+    expect(document.pdfAProfile, 'PDF/A-2B');
+    expect(document.info.title, 'Rötlich & Weiß');
+    expect(document.pageAt(0).width, 6);
+    expect(document.pageAt(0).height, 3);
+    final image = document.displayList(0).ops.whereType<PdfDrawImage>().single;
+    expect(image.bytes, [20, 40, 60, 255, 255, 255]);
+    final store = document.store;
+    final root = store.asDict(store.xref.trailer['Root'])!;
+    expect(root['MarkInfo'], isNull);
+    final intents = store.asArray(root['OutputIntents'])!;
+    final intent = store.asDict(intents.items.single)!;
+    final profile = store.streamBytes(intent['DestOutputProfile'])!;
+    expect(ascii.decode(profile.sublist(36, 40)), 'acsp');
+    expect(ascii.decode(profile.sublist(16, 20)), 'RGB ');
+    expect(ByteData.sublistView(profile).getUint32(0), profile.length);
+    expect(
+      () => PdfImageArchive.write(width: 2, height: 1, rgba: Uint8List(3)),
+      throwsFormatException,
+    );
+    expect(
+      () => PdfImageArchive.write(width: 4801, height: 1, rgba: Uint8List(4801 * 4)),
+      throwsFormatException,
+    );
+  });
+
+  test('assembles encoded archival pages in order with independent dimensions', () {
+    final landscape = PdfImageArchive.encodePage(
+      width: 10,
+      height: 2,
+      rgba: Uint8List(80),
+    );
+    final portrait = PdfImageArchive.encodePage(
+      width: 2,
+      height: 10,
+      rgba: Uint8List.fromList(List.generate(80, (i) => i % 4 == 3 ? 255 : 0)),
+    );
+    final pdf = PdfFile.open(PdfImageArchive.writePages([portrait, landscape]));
+    expect(pdf.pdfAProfile, 'PDF/A-2B');
+    expect(pdf.pageCount, 2);
+    expect((pdf.pageAt(0).width, pdf.pageAt(0).height), (3.0, 15.0));
+    expect((pdf.pageAt(1).width, pdf.pageAt(1).height), (15.0, 3.0));
+    expect(pdf.displayList(0).ops.whereType<PdfDrawImage>().single.bytes,
+        everyElement(0));
+    expect(pdf.displayList(1).ops.whereType<PdfDrawImage>().single.bytes,
+        everyElement(255));
+    expect(() => PdfImageArchive.writePages([]), throwsFormatException);
+  });
+
+  test('archive keeps clipped web and internal links with archival flags', () {
+    final first = PdfImageArchive.encodePage(
+      width: 2,
+      height: 2,
+      rgba: Uint8List(16),
+      pageSize: (width: 400.0, height: 300.0),
+      links: [
+        const PdfLinkAnnot(
+          x: -10,
+          y: 25,
+          width: 70,
+          height: 20,
+          uri: 'https://example.test/scan?a=1',
+        ),
+        const PdfLinkAnnot(
+          x: 70,
+          y: 25,
+          width: 30,
+          height: 20,
+          destPage: 1,
+          destX: 35,
+          destY: 40,
+        ),
+        const PdfLinkAnnot(
+          x: 70,
+          y: 25,
+          width: 30,
+          height: 20,
+          uri: 'javascript:alert(1)',
+        ),
+        const PdfLinkAnnot(
+          x: 70,
+          y: 25,
+          width: 30,
+          height: 20,
+          file: 'document.pdf',
+        ),
+        const PdfLinkAnnot(x: 70, y: 25, width: 30, height: 20, destPage: 99),
+        const PdfLinkAnnot(
+          x: 450,
+          y: 25,
+          width: 30,
+          height: 20,
+          uri: 'http://example.test',
+        ),
+        PdfLinkAnnot(
+          x: 70,
+          y: 25,
+          width: 30,
+          height: 20,
+          uri: 'https://example.test/${'x' * 32768}',
+        ),
+      ],
+    );
+    final second = PdfImageArchive.encodePage(
+      width: 2,
+      height: 2,
+      rgba: Uint8List(16),
+      pageSize: (width: 520.0, height: 800.0),
+    );
+    final pdf = PdfFile.open(PdfImageArchive.writePages([first, second]));
+    final links = pdf.annotsOn(0);
+    expect(links, hasLength(2));
+    expect(links.first.uri, 'https://example.test/scan?a=1');
+    expect((links.first.rect.x, links.first.rect.width), (0.0, 60.0));
+    expect(links.last.goToPage, 1);
+    final store = pdf.store;
+    final refs = store.asArray(pdf.pageRecs.first.dict['Annots'])!.items;
+    for (final ref in refs) {
+      expect(pdfCosInt(store.asDict(ref)!['F']), 4);
+    }
+    final action = store.asDict(store.asDict(refs.last)!['A'])!;
+    final destination = store.asArray(action['D'])!;
+    expect(destination.items.skip(2).map(pdfCosNumber), [35, 760, 0]);
+  });
+
+  test('archival bookmarks keep nested destinations and branch state', () {
+    final first = PdfImageArchive.encodePage(
+      width: 2,
+      height: 2,
+      rgba: Uint8List(16),
+      pageSize: (width: 300.0, height: 400.0),
+    );
+    final second = PdfImageArchive.encodePage(
+      width: 2,
+      height: 2,
+      rgba: Uint8List(16),
+      pageSize: (width: 520.0, height: 800.0),
+    );
+    final pdf = PdfFile.open(
+      PdfImageArchive.writePages(
+        [first, second],
+        outlines: const [
+          PdfOutlineItem.group(
+            title: 'Abschnitt (ä)',
+            isOpen: false,
+            children: [
+              PdfOutlineItem(
+                title: 'العربية 📖',
+                pageIndex: 1,
+                destX: 35,
+                destY: 40,
+                children: [PdfOutlineItem(title: 'Detail', pageIndex: 0)],
+              ),
+              PdfOutlineItem(
+                title: 'Clipped',
+                pageIndex: 0,
+                destX: 900,
+                destY: -10,
+              ),
+              PdfOutlineItem(title: 'Missing page', pageIndex: 99),
+            ],
+          ),
+          PdfOutlineItem.group(title: 'Without destination', children: []),
+          PdfOutlineItem(title: 'Appendix', pageIndex: 1, destY: double.nan),
+        ],
+      ),
+    );
+    final entries = pdf.outline!.children;
+    expect(entries.map((item) => item.title), ['Abschnitt (ä)', 'Appendix']);
+    final group = entries.first;
+    expect(group.pageIndex, isNull);
+    expect(group.children.map((item) => item.title), ['العربية 📖', 'Clipped']);
+    expect(group.children.first.pageIndex, 1);
+    expect(group.children.first.children.single.pageIndex, 0);
+
+    final store = pdf.store;
+    final catalog = store.asDict(PdfCosRef(pdf.catalogObjectId))!;
+    final root = store.asDict(catalog['Outlines'])!;
+    final groupDict = store.asDict(root['First'])!;
+    final chapter = store.asDict(groupDict['First'])!;
+    final clipped = store.asDict(groupDict['Last'])!;
+    final appendix = store.asDict(root['Last'])!;
+    expect(pdfCosInt(root['Count']), 2);
+    expect(pdfCosInt(groupDict['Count']), -3);
+    expect(pdfCosInt(chapter['Count']), 1);
+    expect(groupDict['Dest'], isNull);
+    expect(groupDict['Parent'], catalog['Outlines']);
+    expect(groupDict['Next'], root['Last']);
+    expect(appendix['Prev'], root['First']);
+    expect(chapter['Parent'], root['First']);
+    expect(chapter['Next'], groupDict['Last']);
+    expect(clipped['Prev'], groupDict['First']);
+    final dest = store.asArray(chapter['Dest'])!.items;
+    expect(dest.first, PdfCosRef(pdf.pageRecs[1].objectId!));
+    expect(dest.skip(2).map(pdfCosNumber), [35, 760, 0]);
+    expect(store.asArray(clipped['Dest'])!.items.skip(2).map(pdfCosNumber), [
+      300,
+      400,
+      0,
+    ]);
+  });
+
+  test('archival bookmark titles stay within PDF/A string limits', () {
+    final page = PdfImageArchive.encodePage(
+      width: 2,
+      height: 2,
+      rgba: Uint8List(16),
+    );
+    final pdf = PdfFile.open(
+      PdfImageArchive.writePages(
+        [page],
+        outlines: [
+          PdfOutlineItem(title: '\u0000${'📖' * 17000}', pageIndex: 0),
+        ],
+      ),
+    );
+    final title = pdf.outline!.children.single.title;
+    expect(title, ' ${'📖' * 8190}');
+    final store = pdf.store;
+    final catalog = store.asDict(PdfCosRef(pdf.catalogObjectId))!;
+    final root = store.asDict(catalog['Outlines'])!;
+    final item = store.asDict(root['First'])!;
+    expect((item['Title'] as PdfCosString).bytes.length, lessThan(32768));
+  });
+
   test('optional PptxMediaIo syncs media parts', () {
     final PmlPresentation deck = PmlPresentation(
       slides: <PmlSlide>[

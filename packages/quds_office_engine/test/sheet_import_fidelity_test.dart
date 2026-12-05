@@ -121,6 +121,125 @@ void main() {
     expect(resized.visual.width, closeTo(expectedWidth + 30, .001));
   });
 
+  for (final uncached in [false, true]) {
+    test(
+      'clustered horizontal chart source values (empty cache: $uncached)',
+      () {
+        const categories =
+            '<c:ptCount val="3"/><c:pt idx="0"><c:v>January</c:v></c:pt>'
+            '<c:pt idx="1"><c:v>February</c:v></c:pt>'
+            '<c:pt idx="2"><c:v>March</c:v></c:pt>';
+        const sparse =
+            '<c:ptCount val="3"/><c:pt idx="0"><c:v>9</c:v></c:pt>'
+            '<c:pt idx="2"><c:v>6</c:v></c:pt>';
+        final labels = uncached
+            ? '<c:strRef><c:f>${r"Sheet1!$A$1:$C$1"}</c:f>'
+                  '<c:strCache><c:ptCount val="0"/></c:strCache></c:strRef>'
+            : '<c:strLit>$categories</c:strLit>';
+        final firstValues = uncached
+            ? '<c:numRef><c:f>${r"Sheet1!$A$3:$C$3"}</c:f>'
+                  '<c:numCache><c:ptCount val="0"/></c:numCache></c:numRef>'
+            : '<c:numLit><c:ptCount val="3"/><c:pt idx="0"><c:v>-8</c:v></c:pt>'
+                  '<c:pt idx="1"><c:v>10</c:v></c:pt></c:numLit>';
+        final book = _openChart(
+          '<row r="1"><c r="A1" t="inlineStr"><is><t>January</t></is></c>'
+          '<c r="B1" t="inlineStr"><is><t>February</t></is></c>'
+          '<c r="C1" t="inlineStr"><is><t>March</t></is></c></row>'
+          '<row r="2"><c r="A2"><v>11</v></c><c r="C2"><v>6</v></c></row>'
+          '<row r="3"><c r="A3"><v>-8</v></c><c r="B3"><v>10</v></c></row>',
+          cat: '',
+          chartXml:
+              '''
+<c:chartSpace xmlns:c="${OfficeNamespaces.c}" xmlns:a="${OfficeNamespaces.a}">
+<c:lang val="de-DE"/>
+<c:chart><c:plotArea><c:barChart><c:barDir val="bar"/><c:grouping val="clustered"/>
+<c:ser><c:idx val="0"/><c:order val="0"/><c:tx><c:v>Plan</c:v></c:tx>
+<c:spPr><a:solidFill><a:srgbClr val="123456"/></a:solidFill></c:spPr>
+<c:cat>$labels</c:cat>
+<c:val>$firstValues</c:val></c:ser>
+<c:ser><c:idx val="1"/><c:order val="1"/><c:tx><c:v>Actual</c:v></c:tx>
+<c:spPr><a:solidFill><a:srgbClr val="ABCDEF"/></a:solidFill></c:spPr>
+<c:val><c:numRef><c:f>${r'Sheet1!$A$2:$C$2'}</c:f>
+<c:numCache>${uncached ? '<c:ptCount val="0"/>' : sparse}</c:numCache></c:numRef></c:val></c:ser>
+<c:gapWidth val="150"/></c:barChart>
+<c:catAx><c:scaling><c:orientation val="minMax"/></c:scaling></c:catAx>
+<c:valAx><c:scaling><c:min val="-10"/><c:max val="20"/></c:scaling>
+<c:majorGridlines><c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="AABBCC"/>
+</a:solidFill><a:prstDash val="dash"/></a:ln></c:spPr></c:majorGridlines>
+<c:numFmt formatCode="0.0" sourceLinked="0"/>
+<c:txPr><a:p><a:pPr><a:defRPr sz="1100"><a:latin typeface="Arial"/>
+</a:defRPr></a:pPr></a:p></c:txPr>
+<c:majorUnit val="10"/></c:valAx></c:plotArea>
+<c:legend><c:legendPos val="b"/></c:legend></c:chart></c:chartSpace>''',
+        );
+        final visual = book.firstSheet.drawings.single.visual;
+        final chart = visual.importedBarChart!;
+        expect(chart.categories, ['January', 'February', 'March']);
+        expect(chart.series.map((series) => series.name), ['Plan', 'Actual']);
+        expect(chart.series.last.points.map((point) => point.x), [0, 2]);
+        expect(chart.series.last.points.map((point) => point.value), [11, 6]);
+        final layout = OfficeBarLayout(visual, 390, 220);
+        expect(
+          layout.labels.map((label) => label.text),
+          containsAll(['Plan', 'Actual', 'February', '20,0']),
+        );
+        expect(layout.gridlines, hasLength(3));
+        expect(
+          layout.gridlines.map((line) => line.stroke),
+          everyElement((color: 'AABBCC', width: .75, dashed: true)),
+        );
+        final number = layout.labels.singleWhere(
+          (label) => label.text == '20,0',
+        );
+        expect((number.family, number.size), ('Arial', 11));
+        expect(
+          layout.labels.singleWhere((label) => label.text == 'February').family,
+          'Calibri',
+        );
+        final bars = layout.bars.take(4).toList();
+        expect(bars.map((bar) => bar.color), [
+          '123456',
+          '123456',
+          'ABCDEF',
+          'ABCDEF',
+        ]);
+        expect(bars[0].x + bars[0].width, closeTo(bars[2].x, .001));
+        expect(bars[0].y, closeTo(bars[2].y + bars[2].height, .001));
+        expect(bars[3].y, lessThan(bars[1].y));
+        _cell(book, 'A2').value = 18;
+        final saved = SheetSerializer().writeBytes(book);
+        final part = OpcPackage.openBytes(
+          saved,
+        ).getPart('/xl/charts/chart1.xml')!;
+        if (uncached) {
+          expect(
+            part.readText(),
+            contains('<c:numCache><c:ptCount val="0"/></c:numCache>'),
+          );
+        } else {
+          expect(
+            part.readText(),
+            contains('<c:pt idx="0"><c:v>18.0</c:v></c:pt>'),
+          );
+        }
+        final reopened = SheetDeserializer().readBytes(saved);
+        expect(
+          reopened
+              .firstSheet
+              .drawings
+              .single
+              .visual
+              .importedBarChart!
+              .series
+              .last
+              .points
+              .map((point) => point.value),
+          [18, 6],
+        );
+      },
+    );
+  }
+
   test(
     'native XLSX line chart previews multiple series and retains sparse values',
     () {
@@ -134,14 +253,22 @@ void main() {
 <c:chart><c:title><c:tx><c:rich><a:p><a:r><a:rPr sz="1800" b="1"><a:latin typeface="Calibri"/></a:rPr><a:t>Trading results</a:t></a:r></a:p></c:rich></c:tx></c:title>
 <c:plotArea><c:lineChart><c:grouping val="standard"/>
 <c:ser><c:idx val="0"/><c:order val="0"/><c:tx><c:v>Retail</c:v></c:tx>
-<c:spPr><a:ln><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></c:spPr>
+<c:spPr><a:ln w="25400"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></c:spPr>
+<c:marker><c:symbol val="circle"/><c:size val="7"/></c:marker>
 <c:cat><c:strLit><c:ptCount val="3"/><c:pt idx="0"><c:v>April</c:v></c:pt><c:pt idx="1"><c:v>May</c:v></c:pt><c:pt idx="2"><c:v>June</c:v></c:pt></c:strLit></c:cat>
-<c:val><c:numLit><c:ptCount val="3"/><c:pt idx="2"><c:v>20</c:v></c:pt><c:pt idx="0"><c:v>-10</c:v></c:pt></c:numLit></c:val></c:ser>
-<c:ser><c:idx val="1"/><c:order val="1"/><c:tx><c:v>Services</c:v></c:tx><c:dLbls><c:showVal val="1"/></c:dLbls>
+<c:val><c:numLit><c:ptCount val="3"/><c:pt idx="2"><c:v>20</c:v></c:pt><c:pt idx="0"><c:v>-10</c:v></c:pt></c:numLit></c:val><c:smooth val="0"/></c:ser>
+<c:ser><c:idx val="1"/><c:order val="1"/><c:tx><c:v>Services</c:v></c:tx><c:dLbls><c:txPr><a:p><a:pPr><a:defRPr sz="900" b="1">
+<a:solidFill><a:srgbClr val="112233"/></a:solidFill>
+</a:defRPr></a:pPr></a:p></c:txPr><c:showVal val="1"/></c:dLbls>
 <c:spPr><a:ln><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:ln></c:spPr>
 <c:val><c:numLit><c:ptCount val="3"/><c:pt idx="0"><c:v>3</c:v></c:pt><c:pt idx="1"><c:v>12</c:v></c:pt><c:pt idx="2"><c:v>7</c:v></c:pt></c:numLit></c:val></c:ser>
-</c:lineChart><c:catAx><c:title><c:tx><c:rich><a:p><a:r><a:t>Month</a:t></a:r></a:p></c:rich></c:tx></c:title></c:catAx>
-<c:valAx><c:majorGridlines/><c:crossBetween val="between"/></c:valAx></c:plotArea><c:legend/><c:dispBlanksAs val="gap"/></c:chart>
+<c:dLbls><c:txPr><a:p><a:pPr><a:defRPr sz="800">
+<a:latin typeface="Arial"/></a:defRPr></a:pPr></a:p></c:txPr></c:dLbls>
+<c:smooth val="0"/></c:lineChart><c:catAx><c:title><c:tx><c:rich><a:p><a:r><a:t>Month</a:t></a:r></a:p></c:rich></c:tx></c:title></c:catAx>
+<c:valAx><c:scaling><c:max val="24"/><c:min val="-12"/></c:scaling>
+<c:majorGridlines/><c:numFmt formatCode="0.0" sourceLinked="0"/>
+<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1000"><a:latin typeface="Calibri"/></a:defRPr></a:pPr></a:p></c:txPr>
+<c:crossBetween val="between"/><c:majorUnit val="6"/></c:valAx></c:plotArea><c:legend/><c:dispBlanksAs val="gap"/></c:chart>
 </c:chartSpace>''',
       );
       final reopened = SheetDeserializer().readBytes(
@@ -158,8 +285,42 @@ void main() {
         expect(line.categoryFraction(2), closeTo(5 / 6, 1e-9));
         expect(line.pointLabel(0, 1234), isEmpty);
         expect(line.pointLabel(1, 1234), '1.234');
-        expect(line.axisTicks.first, lessThanOrEqualTo(-10));
-        expect(line.axisTicks.last, greaterThanOrEqualTo(20));
+        expect(line.pointLabelStyle(1), (
+          size: 9.0,
+          family: 'Arial',
+          color: '112233',
+          bold: true,
+        ));
+        expect(line.axisTicks, [-12, -6, 0, 6, 12, 18, 24]);
+        expect(line.axisLabel(6), '6,0');
+        expect(line.axisLabelFamily, 'Calibri');
+        expect(line.axisLabelSize, 10);
+        expect(line.lineWidth(0, 1.5), 2);
+        expect(line.markerSize(0), 7);
+        final legend = OfficeLineLegendLayout(
+          line,
+          visual.chart.copy()..legendSize = 10,
+          width: 420,
+          height: 230,
+          measure: (_, _, _, _) => 20,
+        );
+        expect(legend.grid.entries, hasLength(2));
+        expect(
+          legend.grid.entries.last.x - legend.grid.entries.first.x,
+          closeTo(66.93, .01),
+        );
+        final narrowLegend = OfficeLineLegendLayout(
+          line,
+          visual.chart.copy()..legendSize = 10,
+          width: 200,
+          height: 230,
+          measure: (_, _, _, _) => 20,
+        );
+        expect(
+          narrowLegend.grid.entries.last.x - narrowLegend.grid.entries.first.x,
+          closeTo(57.6, .01),
+        );
+        expect(legend.keyEnd - legend.keyStart, closeTo(19.2, .01));
         expect(visual.chart.categoryTitle, 'Month');
         expect(line.categories, ['April', 'May', 'June']);
         expect(line.series.map((series) => series.name), [
@@ -169,8 +330,9 @@ void main() {
         expect(line.series.map((series) => series.color), ['FF0000', '0000FF']);
         expect(line.series.first.points.map((point) => point.x), [0, 2]);
         expect(line.series.first.points.map((point) => point.value), [-10, 20]);
-        expect(line.limits, (min: -10.0, max: 20.0));
+        expect(line.limits, (min: -12.0, max: 24.0));
         expect(line.connectGaps, isFalse);
+        expect(line.smoothSeries, [false, true]);
       }
       final pdf = PdfFile.open(OfficePrint.workbook(reopened));
       final outs = [
@@ -183,6 +345,8 @@ void main() {
       expect(outs, contains('0 0 1 RG'));
       expect(outs, contains('Retail'));
       expect(outs, contains('Services'));
+      expect(RegExp(r'/Im1 Do').allMatches(outs), hasLength(2));
+      expect(outs, isNot(contains('/Im2 Do')));
 
       final sheet = reopened.firstSheet;
       final drawing = sheet.drawings.single
@@ -194,6 +358,15 @@ void main() {
       sheet.cellA1('B3').value = 50;
       SheetChartData.refreshDrawing(reopened, sheet, drawing);
       final updated = drawing.visual.importedLineChart!;
+      expect(updated.axisTicks, [-12, -6, 0, 6, 12, 18, 24]);
+      expect(updated.markerSize(0), 7);
+      expect(updated.pointLabelStyle(1), (
+        size: 9.0,
+        family: 'Arial',
+        color: '112233',
+        bold: true,
+      ));
+      expect(updated.lineWidth(0, 1.5), 2);
       expect(updated.series.first.points.map((point) => point.x), [0, 2]);
       expect(updated.series.first.points.map((point) => point.value), [
         -25,
@@ -207,7 +380,158 @@ void main() {
     },
   );
 
-  test('XLSX pie charts keep indexed fills, percentages and bottom legend', () {
+  test('native line labels refresh linked cell formats by category', () {
+    String series(int index, String column, String format) =>
+        '<c:ser><c:idx val="$index"/><c:order val="$index"/>'
+        '<c:dLbls>$format<c:showVal val="1"/></c:dLbls>'
+        '<c:cat><c:strLit><c:ptCount val="2"/>'
+        '<c:pt idx="0"><c:v>One</c:v></c:pt>'
+        '<c:pt idx="1"><c:v>Two</c:v></c:pt></c:strLit></c:cat>'
+        '<c:val><c:numRef><c:f>Sheet1!$column'
+        '1:$column'
+        '2</c:f>'
+        '<c:numCache><c:formatCode>0</c:formatCode><c:ptCount val="2"/>'
+        '<c:pt idx="0"><c:v>1234.5</c:v></c:pt>'
+        '<c:pt idx="1"><c:v>0.25</c:v></c:pt>'
+        '</c:numCache></c:numRef></c:val></c:ser>';
+    final book = _openChart(
+      '<row r="1"><c r="B1"><v>1234.5</v></c>'
+      '<c r="C1"><v>1234.5</v></c></row>'
+      '<row r="2"><c r="B2"><v>0.25</v></c>'
+      '<c r="C2"><v>0.25</v></c></row>',
+      cat: '',
+      chartXml:
+          '<c:chartSpace xmlns:c="${OfficeNamespaces.c}"><c:lang val="en-US"/>'
+          '<c:chart><c:plotArea><c:lineChart><c:grouping val="standard"/>'
+          '${series(0, 'B', '')}'
+          '${series(1, 'C', '<c:numFmt formatCode="0.0" sourceLinked="0"/>')}'
+          '</c:lineChart><c:valAx><c:scaling><c:min val="0"/><c:max val="2000"/>'
+          '</c:scaling><c:numFmt formatCode="#,##0.0" sourceLinked="0"/>'
+          '<c:majorUnit val="1000"/></c:valAx></c:plotArea></c:chart>'
+          '</c:chartSpace>',
+    );
+    book.formulaLocale = 'de_DE';
+    final pdf = PdfFile.open(OfficePrint.workbook(book));
+    final content = [
+      for (var i = 0; i < pdf.pageCount; i++)
+        String.fromCharCodes(
+          pdf.store.streamBytes(pdf.pageDict(i)['Contents'])!,
+        ),
+    ].join();
+    expect(content, contains('1.000,0'));
+    book.styles = SmlStyleSheet.parse(
+      '<styleSheet xmlns="$_x">'
+      '<numFmts count="1"><numFmt numFmtId="164" '
+      'formatCode="#,##0.00;[Red](#,##0.00)"/></numFmts>'
+      '<cellXfs count="4">'
+      '<xf numFmtId="0"/><xf numFmtId="4"/><xf numFmtId="9"/><xf numFmtId="164"/>'
+      '</cellXfs></styleSheet>',
+    );
+    final sheet = book.firstSheet;
+    sheet.cellA1('B1').styleIndex = 1;
+    sheet.cellA1('B2').styleIndex = 2;
+    sheet.cellA1('C1').styleIndex = 1;
+    SheetChartData.refreshWorkbook(book);
+    OfficeLineChart chart() => sheet.drawings.single.visual.importedLineChart!;
+    expect(chart().pointLabel(0, 1234.5, categoryIndex: 0), '1.234,50');
+    expect(chart().pointLabel(0, .25, categoryIndex: 1), '25%');
+    expect(chart().pointLabel(1, 1234.5, categoryIndex: 0), '1234.5');
+    expect(chart().axisLabel(1234.5), '1.234,5');
+
+    sheet.cellA1('B1')
+      ..styleIndex = 2
+      ..value = .375;
+    SheetChartData.refreshWorkbook(book);
+    expect(chart().series.first.points.first.value, .375);
+    expect(chart().pointLabel(0, .375, categoryIndex: 0), '38%');
+
+    sheet.cellA1('B2')
+      ..styleIndex = 3
+      ..value = -4234.5;
+    SheetChartData.refreshWorkbook(book);
+    expect(chart().pointLabel(0, -4234.5, categoryIndex: 1), '(4.234,50)');
+    expect(chart().pointLabelStyle(0, categoryIndex: 0).color, '222222');
+    expect(chart().pointLabelStyle(0, categoryIndex: 1).color, 'FF0000');
+    expect(chart().pointLabelStyle(1, categoryIndex: 1).color, '222222');
+
+    book.formulaLocale = null;
+    SheetChartData.refreshWorkbook(book);
+    expect(chart().axisLabel(1234.5), '1,234.5');
+  });
+
+  test('line smoothing joins points with Excel tangents and respects gaps', () {
+    final points = [
+      for (final (category, value) in [(0, 3.0), (1, 0.0), (2, 9.0), (4, 5.0)])
+        ChartPoint(label: '', value: value, x: category.toDouble()),
+    ];
+    List<List<double>> trace({
+      required bool smooth,
+      required bool connectGaps,
+    }) {
+      final chart = OfficeLineChart(
+        categories: const ['A', 'B', 'C', 'D', 'E'],
+        series: [ChartSeries(name: 'Test', points: points)],
+        smoothSeries: [smooth],
+        connectGaps: connectGaps,
+      );
+      final path = <List<double>>[];
+      chart.traceSeries(
+        0,
+        category: (index) => index * 3.0,
+        ordinate: (value) => value,
+        moveTo: (x, y) => path.add([x, y]),
+        lineTo: (x, y) => path.add([x, y]),
+        curveTo: (x1, y1, x2, y2, x, y) => path.add([x1, y1, x2, y2, x, y]),
+      );
+      return path;
+    }
+
+    expect(trace(smooth: true, connectGaps: false), [
+      [0, 3],
+      [1, 2, 2, -1, 3, 0],
+      [4, 1, 5, 6, 6, 9],
+      [12, 5],
+    ]);
+    expect(trace(smooth: true, connectGaps: true).last, [
+      8,
+      91 / 9,
+      10,
+      19 / 3,
+      12,
+      5,
+    ]);
+    expect(trace(smooth: false, connectGaps: true), [
+      [0, 3],
+      [3, 0],
+      [6, 9],
+      [12, 5],
+    ]);
+  });
+
+  test('spreadsheet line charts scale large positive and signed ranges', () {
+    OfficeLineChart line(double first) => OfficeLineChart(
+      categories: const ['A', 'B'],
+      series: [
+        ChartSeries(
+          name: 'Value',
+          points: [
+            ChartPoint(label: 'A', value: first, x: 0),
+            ChartPoint(label: 'B', value: 1654558, x: 1),
+          ],
+        ),
+      ],
+      connectGaps: false,
+      spreadsheetAxis: true,
+    );
+    expect(line(98000).axisTicks, [
+      for (int value = 0; value <= 1800000; value += 200000) value,
+    ]);
+    expect(line(-152084).axisTicks, [
+      for (int value = -400000; value <= 1800000; value += 200000) value,
+    ]);
+  });
+
+  test('XLSX pie charts keep native point and label styles', () {
     final book = _openChart(
       '',
       cat: '',
@@ -216,7 +540,9 @@ void main() {
 <c:chartSpace xmlns:c="${OfficeNamespaces.c}" xmlns:a="${OfficeNamespaces.a}">
 <c:chart><c:plotArea><c:pieChart><c:ser>
 <c:dPt><c:idx val="1"/><c:spPr><a:solidFill><a:srgbClr val="112233"/></a:solidFill></c:spPr></c:dPt>
-<c:dLbls><c:showPercent val="1"/></c:dLbls>
+<c:dLbls><c:txPr><a:bodyPr/><a:lstStyle/><a:p>
+<a:pPr><a:defRPr sz="1000" b="1"><a:solidFill><a:srgbClr val="1246ae"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr>
+</a:p></c:txPr><c:dLblPos val="bestFit"/><c:showPercent val="1"/></c:dLbls>
 <c:cat><c:strLit><c:pt idx="0"><c:v>Retail</c:v></c:pt><c:pt idx="1"><c:v>Parts</c:v></c:pt></c:strLit></c:cat>
 <c:val><c:numLit><c:pt idx="0"><c:v>25</c:v></c:pt><c:pt idx="1"><c:v>75</c:v></c:pt></c:numLit></c:val>
 </c:ser><c:firstSliceAng val="90"/></c:pieChart></c:plotArea>
@@ -226,6 +552,11 @@ void main() {
       SheetSerializer().writeBytes(book),
     );
     final visual = reopened.firstSheet.drawings.single.visual;
+    expect(visual.chart.dataLabelSize, 10);
+    expect(visual.chart.dataLabelFamily, 'Calibri');
+    expect(visual.chart.dataLabelColor, '1246AE');
+    expect(visual.chart.dataLabelBold, isTrue);
+    expect(visual.chart.spreadsheetPieLayout, isTrue);
     final layout = OfficePieLayout(visual, 300, 200);
     expect(layout.slices.map((slice) => slice.label), ['25%', '75%']);
     expect(layout.slices.first.start, 0);
@@ -233,6 +564,11 @@ void main() {
     expect(layout.slices.last.point.color, '112233');
     expect(layout.legend, hasLength(2));
     expect(layout.legend.first.y, greaterThan(layout.cy + layout.radius));
+    final firstEntry = layout.legend.first;
+    expect(
+      layout.legend.last.x - firstEntry.x - firstEntry.width,
+      closeTo(layout.legendSize, .001),
+    );
 
     final pdf = PdfFile.open(OfficePrint.workbook(reopened));
     final content = [
@@ -243,6 +579,328 @@ void main() {
     ].join();
     expect(content, contains('25%'));
     expect(content, contains('75%'));
+    final labelText = [
+      for (var i = 0; i < pdf.pageCount; i++)
+        ...pdf
+            .displayList(i)
+            .ops
+            .whereType<PdfDrawText>()
+            .where((op) => op.color == 0xff1246ae),
+    ].map((op) => op.text).join();
+    expect(labelText, contains('25%'));
+    expect(labelText, contains('75%'));
+
+    // Editing the chart regenerates its DrawingML rather than copying the
+    // original chart part.
+    visual.title = 'Revised chart';
+    final rebuilt = SheetDeserializer().readBytes(
+      SheetSerializer().writeBytes(reopened),
+    );
+    final rebuiltVisual = rebuilt.firstSheet.drawings.single.visual;
+    expect(rebuiltVisual.title, 'Revised chart');
+    expect(rebuiltVisual.chart.dataLabelSize, 10);
+    expect(rebuiltVisual.chart.dataLabelFamily, 'Calibri');
+    expect(rebuiltVisual.chart.dataLabelColor, '1246AE');
+    expect(rebuiltVisual.chart.dataLabelBold, isTrue);
+  });
+
+  test(
+    'native line chart refreshes secondary source cells and sparse caches',
+    () {
+      final book = _openChart(
+        '''
+<row r="1"><c r="A1"><v>10</v></c><c r="B1"><v>20</v></c><c r="C1"><v>30</v></c></row>
+<row r="2"><c r="A2"><v>40</v></c><c r="C2"><f>A2*2</f><v>80</v></c></row>
+''',
+        cat: '',
+        chartXml:
+            '''
+<c:chartSpace xmlns:c="${OfficeNamespaces.c}">
+<c:chart><c:plotArea><c:lineChart><c:grouping val="standard"/>
+<c:ser><c:idx val="0"/><c:val><c:numRef><c:f>${r'Sheet1!$A$1:$C$1'}</c:f>
+<c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="3"/>
+<c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>20</c:v></c:pt>
+<c:pt idx="2"><c:v>30</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser>
+<c:ser><c:idx val="1"/><c:val><c:numRef><c:f>${r'Sheet1!$A$2:$C$2'}</c:f>
+<c:numCache><c:formatCode>0.00</c:formatCode><c:ptCount val="3"/>
+<c:pt idx="0"><c:v>41</c:v></c:pt><c:pt idx="2"><c:v>82</c:v></c:pt>
+</c:numCache></c:numRef></c:val></c:ser>
+<c:ser><c:idx val="2"/><c:val><c:numRef><c:f>${r"'[outside.xlsx]Sheet1'!$A$2:$C$2"}</c:f>
+<c:numCache><c:ptCount val="3"/><c:pt idx="0"><c:v>500</c:v></c:pt></c:numCache>
+</c:numRef></c:val></c:ser>
+</c:lineChart></c:plotArea><c:dispBlanksAs val="gap"/></c:chart></c:chartSpace>''',
+      );
+      final sheet = book.firstSheet;
+      final drawing = sheet.drawings.single;
+      List<double> series(int index) => drawing
+          .visual
+          .importedLineChart!
+          .series[index]
+          .points
+          .map((point) => point.value)
+          .toList();
+      expect(series(0), [10, 20, 30]);
+      expect(series(1), [40, 80]);
+      expect(series(2), [500]);
+      expect(sheet.cellOrNull(SmlCellRef.parse('B2')), isNull);
+
+      SheetRename.rename(book, sheet, 'Updated');
+      _cell(book, 'A2').value = 60;
+      final saved = SheetSerializer().writeBytes(book);
+      expect(series(1), [60, 120]);
+      final package = OpcPackage.openBytes(saved);
+      final raw = package.getPart('/xl/charts/chart1.xml')!.readText();
+      expect(raw, contains(r"'Updated'!$A$2:$C$2"));
+      expect(raw, contains('<c:formatCode>0.00</c:formatCode>'));
+      expect(raw, contains('<c:pt idx="2"><c:v>120.0</c:v></c:pt>'));
+      expect(raw, contains('<c:pt idx="0"><c:v>500</c:v></c:pt>'));
+      final reopened = SheetDeserializer().readBytes(saved);
+      final points = reopened
+          .firstSheet
+          .drawings
+          .single
+          .visual
+          .importedLineChart!
+          .series[1]
+          .points;
+      expect(points.map((point) => point.x), [0, 2]);
+    },
+  );
+
+  test('native XLSX line point labels retain series and chart placement', () {
+    final positions = <String?>[null, 't', 'b', 'l', 'r', 'ctr'];
+    String chartXml(String? sharedPosition) {
+      final series = StringBuffer();
+      for (final (index, position) in positions.indexed) {
+        series.write(
+          '<c:ser><c:idx val="$index"/><c:dLbls>'
+          '${position == null ? '' : '<c:dLblPos val="$position"/>'}'
+          '<c:showVal val="1"/></c:dLbls>'
+          '<c:val><c:numLit><c:ptCount val="1"/>'
+          '<c:pt idx="0"><c:v>${index + 10}</c:v></c:pt></c:numLit></c:val></c:ser>',
+        );
+      }
+      return '''
+<c:chartSpace xmlns:c="${OfficeNamespaces.c}"><c:chart><c:plotArea>
+<c:lineChart><c:grouping val="standard"/>$series
+${sharedPosition == null ? '' : '<c:dLbls><c:dLblPos val="$sharedPosition"/></c:dLbls>'}
+</c:lineChart></c:plotArea></c:chart></c:chartSpace>''';
+    }
+
+    for (final inherited in [null, 'l']) {
+      final workbook = _openChart('', cat: '', chartXml: chartXml(inherited));
+      final saved = SheetDeserializer().readBytes(
+        SheetSerializer().writeBytes(workbook),
+      );
+      final chart = saved.firstSheet.drawings.single.visual.importedLineChart!;
+      expect(chart.labelPositions, [
+        inherited == null ? LineLabelPosition.right : LineLabelPosition.left,
+        LineLabelPosition.above,
+        LineLabelPosition.below,
+        LineLabelPosition.left,
+        LineLabelPosition.right,
+        LineLabelPosition.center,
+      ]);
+      expect(chart.pointLabelLeft(3, 24, worksheet: true), -31);
+      expect(chart.pointLabelLeft(4, 24, worksheet: true), 7);
+      expect(chart.pointLabelLeft(5, 24, worksheet: true), -12);
+    }
+  });
+
+  test('XLSX line plots honor chart and axis title overlays', () {
+    String title(String text, String overlay) =>
+        '<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p>'
+        '<a:r><a:rPr sz="1800"/><a:t>$text</a:t></a:r>'
+        '</a:p></c:rich></c:tx>$overlay</c:title>';
+    const off = '<c:overlay val="0"/>';
+    const on = '<c:overlay val="1"/>';
+    final workbook = _openChart(
+      '',
+      cat: '',
+      chartXml:
+          '''
+<c:chartSpace xmlns:c="${OfficeNamespaces.c}" xmlns:a="${OfficeNamespaces.a}">
+<c:chart>${title('Chart title', '')}
+<c:plotArea><c:lineChart><c:grouping val="standard"/><c:ser>
+<c:cat><c:strLit><c:pt idx="0"><c:v>North</c:v></c:pt><c:pt idx="1"><c:v>South</c:v></c:pt></c:strLit></c:cat>
+<c:val><c:numLit><c:pt idx="0"><c:v>25</c:v></c:pt><c:pt idx="1"><c:v>75</c:v></c:pt></c:numLit></c:val>
+</c:ser></c:lineChart>
+<c:catAx>${title('Region', on)}<c:tickLblPos val="nextTo"/></c:catAx>
+<c:valAx>${title('Amount', off)}
+<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1000"/></a:pPr></a:p></c:txPr>
+<c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx>
+</c:plotArea><c:legend><c:legendPos val="b"/></c:legend></c:chart></c:chartSpace>''',
+    );
+    final visual = workbook.firstSheet.drawings.single.visual;
+    final line = visual.importedLineChart!;
+    final display = visual.chart;
+    expect(display.titleOverlay, isNull);
+    expect(display.categoryTitleOverlay, isTrue);
+    expect(display.valueTitleOverlay, isFalse);
+    final insets = line.worksheetInsets(
+      display,
+      titleHeight: 18,
+      legendHeight: 18,
+      widestAxisLabel: 40,
+      signed: false,
+    )!;
+    expect(insets.top, closeTo(11.1026, .001));
+    expect(insets.left, closeTo(77, .001));
+    expect(insets.bottom, closeTo(54.134, .001));
+    final signedInsets = line.worksheetInsets(
+      display,
+      titleHeight: 18,
+      legendHeight: 18,
+      widestAxisLabel: 40,
+      signed: true,
+    )!;
+    expect(signedInsets.bottom, closeTo(40.185, .001));
+
+    OfficeLineLegendLayout legend(ChartDisplay display) =>
+        OfficeLineLegendLayout(
+          line,
+          display,
+          width: 420,
+          height: 230,
+          measure: (_, _, _, _) => 30,
+        );
+    final overlayLegend = legend(display.copy()..legendSize = 10);
+    final firstLegendBaseline =
+        -overlayLegend.grid.height -
+        overlayLegend.bottomInset +
+        overlayLegend.grid.fontSize +
+        1;
+    expect(
+      firstLegendBaseline - overlayLegend.categoryTitleBaselineFromBottom!,
+      closeTo(27, .01),
+    );
+    expect(
+      legend(
+        display.copy()..categoryTitleOverlay = false,
+      ).categoryTitleBaselineFromBottom,
+      isNull,
+    );
+    expect(
+      legend(
+        display.copy()..showLegend = false,
+      ).categoryTitleBaselineFromBottom,
+      isNull,
+    );
+
+    visual.title = 'Updated line chart';
+    final reopened = SheetDeserializer().readBytes(
+      SheetSerializer().writeBytes(workbook),
+    );
+    final updated = reopened.firstSheet.drawings.single.visual;
+    expect(updated.title, 'Updated line chart');
+    expect(updated.chart.titleOverlay, isNull);
+    expect(updated.chart.categoryTitleOverlay, isTrue);
+    expect(updated.chart.valueTitleOverlay, isFalse);
+  });
+
+  test('XLSX pie titles preserve the overlay and automatic plot layout', () {
+    for (final (overlay, titleSetting) in [
+      (null, ''),
+      (true, '<c:overlay val="1"/>'),
+      (false, '<c:overlay val="0"/>'),
+    ]) {
+      final workbook = _openChart(
+        '',
+        cat: '',
+        chartXml:
+            '''
+<c:chartSpace xmlns:c="${OfficeNamespaces.c}" xmlns:a="${OfficeNamespaces.a}">
+<c:chart>
+<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p>
+<a:r><a:rPr sz="1800"/><a:t>Distribution</a:t></a:r>
+</a:p></c:rich></c:tx>$titleSetting</c:title>
+<c:plotArea><c:pieChart><c:ser>
+<c:dLbls><c:txPr><a:bodyPr/><a:lstStyle/><a:p>
+<a:pPr><a:defRPr sz="1000"/></a:pPr></a:p></c:txPr>
+<c:dLblPos val="bestFit"/><c:showPercent val="1"/></c:dLbls>
+<c:cat><c:strLit><c:pt idx="0"><c:v>North</c:v></c:pt><c:pt idx="1"><c:v>South</c:v></c:pt></c:strLit></c:cat>
+<c:val><c:numLit><c:pt idx="0"><c:v>25</c:v></c:pt><c:pt idx="1"><c:v>75</c:v></c:pt></c:numLit></c:val>
+</c:ser></c:pieChart></c:plotArea>
+<c:legend><c:legendPos val="b"/><c:txPr><a:bodyPr/><a:lstStyle/>
+<a:p><a:pPr><a:defRPr sz="1000"/></a:pPr></a:p></c:txPr>
+<c:overlay val="0"/></c:legend></c:chart></c:chartSpace>''',
+      );
+      final visual = workbook.firstSheet.drawings.single.visual;
+      expect(visual.chart.titleOverlay, overlay);
+      final layout = OfficePieLayout(visual, 546, 308);
+      expect(layout.cy, closeTo(overlay == false ? 157.446 : 141.959, .01));
+      expect(layout.radius, closeTo(overlay == false ? 99.662 : 113.214, .01));
+
+      final inside = overlay == false
+          ? layout.radius * .83
+          : layout.radius - 13.5;
+      for (final label in layout.dataLabels) {
+        final x = label.x - layout.cx;
+        final y = label.y - layout.cy;
+        expect(x * x + y * y, closeTo(inside * inside, .01));
+      }
+
+      visual.title = 'Updated distribution';
+      final reopened = SheetDeserializer().readBytes(
+        SheetSerializer().writeBytes(workbook),
+      );
+      final updated = reopened.firstSheet.drawings.single.visual;
+      expect(updated.title, 'Updated distribution');
+      expect(updated.chart.titleOverlay, overlay);
+      expect(updated.chart.spreadsheetPieLayout, isTrue);
+    }
+  });
+
+  test('automatic XLSX bottom legends reserve the fitted number of rows', () {
+    final visual = OfficeVisual(
+      kind: OfficeVisualKind.chartPie,
+      title: 'Annual expenses',
+      chart: ChartDisplay(
+        spreadsheetPieLayout: true,
+        titleSize: 18,
+        legendSize: 10,
+        showPercent: true,
+      ),
+      points: [
+        for (final name in ['A', 'B', 'C', 'D', 'E', 'F'])
+          ChartPoint(label: name, value: 1),
+      ],
+    );
+    const advances = [61.5, 48.4, 63.1, 43.9, 109.1, 91.0];
+    double measure(String text, double size, bool bold, String? family) =>
+        text.length == 1 ? advances[text.codeUnitAt(0) - 65] : 120;
+
+    for (final (width, height, rows, radius) in [
+      (235.0, 259.0, 6, 39.325),
+      (390.0, 185.0, 3, 30.683),
+      (390.0, 315.0, 3, 87.558),
+      (451.0, 259.0, 2, 70.970),
+      (510.0, 259.0, 2, 70.970),
+      (570.0, 259.0, 1, 78.225),
+    ]) {
+      final layout = OfficePieLayout(visual, width, height, measure: measure);
+      expect(layout.legend.map((entry) => entry.y).toSet(), hasLength(rows));
+      expect(layout.legend.map((entry) => entry.point.label), [
+        'A',
+        'B',
+        'C',
+        'D',
+        'E',
+        'F',
+      ]);
+      expect(layout.radius, closeTo(radius, .03));
+      if (rows == 1) {
+        final first = layout.legend.first;
+        expect(
+          layout.legend[1].x - first.x - first.width,
+          closeTo(16 / 7, .001),
+        );
+      }
+      if (rows == 2) {
+        final x = layout.legend.take(3).map((entry) => entry.x).toList();
+        expect(x[1] - x[0], closeTo(x[2] - x[1], .001));
+      }
+    }
   });
 
   test(
@@ -293,6 +951,15 @@ void main() {
         value.length * size * .44;
     final title = chart.chartTitleLines(308, 18, measure: measure);
     expect(title, [chart.title]);
+    expect(chart.chartTitleLineTop(1, 18), 21);
+    chart.chart
+      ..spreadsheetPieLayout = true
+      ..titleOverlay = null;
+    expect(chart.chartTitleLineTop(0, 18), 6);
+    expect(chart.chartTitleLineTop(1, 18), 28);
+    chart.chart.titleOverlay = false;
+    expect(chart.chartTitleLineTop(1, 18), 21);
+    chart.chart.spreadsheetPieLayout = false;
     final compact = OfficePieLayout(chart, 218, 170, measure: measure);
     expect(
       compact.legend.map((entry) => entry.point.label),
@@ -304,6 +971,134 @@ void main() {
     );
   });
 
+  test('automatic pie labels separate nearby small slices and retain zero', () {
+    final visual = OfficeVisual(
+      kind: OfficeVisualKind.chartPie,
+      title: 'Categories',
+      chart: ChartDisplay(
+        spreadsheetPieLayout: true,
+        showPercent: true,
+        titleSize: 18,
+        legendSize: 10,
+        dataLabelSize: 10,
+      ),
+      points: [
+        for (final (index, number) in [75.0, 11.9, 2.4, .2, 3.5, 7.0].indexed)
+          ChartPoint(label: 'Category ${index + 1}', value: number),
+      ],
+    );
+    final layout = OfficePieLayout(
+      visual,
+      390,
+      264,
+      measure: (value, size, _, _) => value.length * size * .5,
+    );
+    expect(
+      layout.dataLabels.map((label) => label.text),
+      layout.slices.map((slice) => slice.label),
+    );
+    expect(layout.dataLabels.map((label) => label.text), contains('0%'));
+    final small = layout.dataLabels.sublist(2, 5);
+    for (final (i, a) in small.indexed) {
+      for (final b in small.skip(i + 1)) {
+        expect(
+          (a.x - b.x).abs() >= (a.width + b.width) / 2 ||
+              (a.y - b.y).abs() >= 10,
+          isTrue,
+        );
+      }
+    }
+  });
+
+  test(
+    'worksheet pie stacks a narrow top label above a nearby inside label',
+    () {
+      final visual = OfficeVisual(
+        kind: OfficeVisualKind.chartPie,
+        title: 'Distribution',
+        chart: ChartDisplay(
+          spreadsheetPieLayout: true,
+          showPercent: true,
+          titleOverlay: true,
+          legendSize: 10,
+          dataLabelSize: 10,
+        ),
+        points: [
+          for (final (index, value) in [73.5, 12.0, 1.9, 3.8, 1.3, 7.5].indexed)
+            ChartPoint(label: 'Category ${index + 1}', value: value),
+        ],
+      );
+      final labels = OfficePieLayout(visual, 750, 320).dataLabels;
+      final above = labels.singleWhere((label) => label.text == '1%');
+      final inside = labels.singleWhere((label) => label.text == '4%');
+      expect(above.x, closeTo(inside.x, .001));
+      expect(inside.y - above.y, greaterThan(20));
+    },
+  );
+
+  test('wide side labels clear the horizontal diameter of an overlaid pie', () {
+    final visual = OfficeVisual(
+      kind: OfficeVisualKind.chartPie,
+      title: 'Distribution',
+      chart: ChartDisplay(
+        spreadsheetPieLayout: true,
+        showPercent: true,
+        titleOverlay: true,
+        dataLabelSize: 10,
+      ),
+      points: [
+        ChartPoint(label: 'First', value: 45),
+        ChartPoint(label: 'Second', value: 55),
+      ],
+    );
+    final layout = OfficePieLayout(visual, 600, 320);
+    final first = layout.dataLabels.first;
+    final last = layout.dataLabels.last;
+    expect(first.text, '45%');
+    expect(last.text, '55%');
+    expect(first.x, greaterThan(layout.cx));
+    expect(last.x, lessThan(layout.cx));
+    expect(first.y, lessThan(layout.cy - 20));
+    expect(last.y, greaterThan(layout.cy + 20));
+    expect(first.x + last.x, closeTo(2 * layout.cx, .001));
+    expect(first.y + last.y, closeTo(2 * layout.cy, .001));
+  });
+
+  test('automatic pie labels use measured advance to fit inside a slice', () {
+    final visual = OfficeVisual(
+      kind: OfficeVisualKind.chartPie,
+      title: 'Distribution',
+      chart: ChartDisplay(
+        spreadsheetPieLayout: true,
+        showPercent: true,
+        dataLabelSize: 10,
+      ),
+      points: [
+        ChartPoint(label: 'Large', value: 95),
+        ChartPoint(label: 'Small', value: 5),
+      ],
+    );
+    OfficePieLayout layout(double labelWidth) => OfficePieLayout(
+      visual,
+      390,
+      240,
+      measure: (text, size, _, _) =>
+          text == '5%' ? labelWidth : text.length * size * .5,
+    );
+    double squaredDistance(OfficePieLayout layout) {
+      final label = layout.dataLabels.last;
+      expect(label.text, '5%');
+      final dx = label.x - layout.cx;
+      final dy = label.y - layout.cy;
+      return dx * dx + dy * dy;
+    }
+
+    final narrow = layout(10);
+    final wide = layout(26);
+    expect(squaredDistance(narrow), lessThan(narrow.radius * narrow.radius));
+    expect(squaredDistance(wide), greaterThan(wide.radius * wide.radius));
+  });
+
   group('headers and footers', () {
     test('font codes stay inside their section', () {
       final SmlWorkbook book = SheetDeserializer().read(
@@ -312,7 +1107,8 @@ void main() {
           drawing:
               '<headerFooter><oddHeader>&amp;L&amp;"Arial,Bold"&amp;14Q3 '
               '&amp;&amp; Q4&amp;C&amp;"Times New Roman,Regular"&amp;12&amp;A'
-              '</oddHeader><oddFooter>&amp;RPage &amp;P of &amp;N'
+              '</oddHeader><oddFooter xml:space="preserve">'
+              '&amp;RPage &amp;P of &amp;N\n'
               '</oddFooter></headerFooter>',
         ),
       );
@@ -320,10 +1116,15 @@ void main() {
       expect(hf.headerLeft, '&"Arial,Bold"&14Q3 && Q4');
       expect(hf.headerCenter, '&"Times New Roman,Regular"&12&A');
       expect(hf.headerRight, isEmpty);
-      expect(hf.footerRight, 'Page &P of &N');
+      expect(hf.footerRight, 'Page &P of &N\n');
 
+      final saved = SheetSerializer().write(book);
+      expect(
+        saved.getPart('/xl/worksheets/sheet1.xml')!.readText(),
+        contains('<oddFooter xml:space="preserve">'),
+      );
       final SmlHeaderFooter again = SheetDeserializer()
-          .read(SheetSerializer().write(book))
+          .read(saved)
           .sheets
           .first
           .headerFooter!;

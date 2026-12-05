@@ -37,6 +37,44 @@ void main() {
     expect(evaluateFormula('=VLOOKUP("y",D1:E2,2)', ctx), 9);
   });
 
+  test('Excel corrects near-zero final addition and subtraction', () {
+    final book = SmlWorkbook();
+    final sheet = book.firstSheet;
+    final ctx = FormulaContext(
+      workbook: book,
+      sheet: sheet,
+      origin: SmlCellRef.parse('B1'),
+    );
+    Object? eval(String source) => evaluateFormula(source, ctx);
+    expect(eval('0.1+0.2-0.3'), 0);
+    expect(eval('0.1+0.2+(-0.3)'), 0);
+    expect(eval('1+7*2^-52-1'), 0);
+    expect(eval('1+8*2^-52-1'), 1.7763568394002505e-15);
+    expect(eval('1-(1+7*2^-52)'), 0);
+    expect(eval('(1-4*2^-52)-1'), -8.881784197001252e-16);
+    expect(eval('(1-3*2^-52)-1'), 0);
+    expect(eval('2^40+2^-10-2^40'), 0);
+    expect(eval('2^40+2^-9-2^40'), 0.001953125);
+    expect(eval('1E-90-0'), 1e-90);
+    expect(eval('0+1E-90'), 1e-90);
+
+    const remainder = 5.551115123125783e-17;
+    expect(eval('(0.1+0.2-0.3)'), remainder);
+    expect(eval('IF(TRUE,0.1+0.2-0.3,1)'), remainder);
+    expect(eval('(0.1+0.2-0.3)+0'), remainder);
+    expect(eval('(0.1+0.2)-0.3'), 0);
+
+    sheet.cellA1('A1').value = 0.1 + 0.2;
+    sheet.cellA1('A2').value = 0.3;
+    sheet.cellA1('B1').formula = 'A1-A2';
+    sheet.cellA1('B2').formula = '(A1-A2)';
+    sheet.cellA1('B3').formula = 'SIGN(B1)';
+    FormulaDepGraph(book).recalculate();
+    expect(sheet.cellA1('B1').value, 0);
+    expect(sheet.cellA1('B2').value, remainder);
+    expect(sheet.cellA1('B3').value, 0);
+  });
+
   test('unsupported aliases return #NAME? instead of a wrong function', () {
     final SmlWorkbook book = SmlWorkbook();
     final SmlWorksheet sheet = book.firstSheet;
@@ -48,13 +86,7 @@ void main() {
       origin: SmlCellRef.parse('B1'),
     );
     expect(
-      FormulaErrorValue.unwrap(evaluateFormula('=SUBTOTAL(9,A1:A2)', ctx)),
-      '#NAME?',
-    );
-    expect(
-      FormulaErrorValue.unwrap(
-        evaluateFormula('=MAXIFS(A1:A2,A1:A2,">0")', ctx),
-      ),
+      FormulaErrorValue.unwrap(evaluateFormula('=SUMX2MY2(A1:A2,A1:A2)', ctx)),
       '#NAME?',
     );
   });
@@ -125,6 +157,18 @@ void main() {
     final SmlStyleSheet styles = SmlStyleSheet.parse(xml);
     expect(styles.fillAt(1), '000000');
     expect(SmlStyleSheet.applyTint('4F81BD', -0.25), isNot(equals('4F81BD')));
+  });
+
+  test('theme tints match Excel integer HLS colours', () {
+    const lighter80 = 0.79998168889431442;
+    const lighter60 = 0.59999389629810485;
+    expect(SmlStyleSheet.applyTint('196B24', lighter80), 'C1F0C8');
+    expect(SmlStyleSheet.applyTint('A02B93', lighter80), 'F2CEEF');
+    expect(SmlStyleSheet.applyTint('196B24', lighter60), '83E28E');
+    expect(SmlStyleSheet.applyTint('A02B93', lighter60), 'E49EDD');
+    expect(SmlStyleSheet.applyTint('808080', -0.25), '606060');
+    expect(SmlStyleSheet.applyTint('196B24', -1), '000000');
+    expect(SmlStyleSheet.applyTint('196B24', 1), 'FFFFFF');
   });
 
   test('round-trips merged cells and center alignment', () {
@@ -464,9 +508,22 @@ void main() {
       sheet: s,
       origin: SmlCellRef.parse('C1'),
     );
-    expect(evaluateFormula('=FILTER(A1:A3,B1:B3)', ctx), '10,10');
-    expect(evaluateFormula('=UNIQUE(A1:A3)', ctx), '10,20');
-    expect(evaluateFormula('=SORT(A3:A1)', ctx), '10,10,20');
+    expect(
+      (evaluateFormula('=FILTER(A1:A3,B1:B3)', ctx) as FormulaSpill).rows,
+      [
+        [10],
+        [10],
+      ],
+    );
+    expect((evaluateFormula('=UNIQUE(A1:A3)', ctx) as FormulaSpill).rows, [
+      [10],
+      [20],
+    ]);
+    expect((evaluateFormula('=SORT(A3:A1)', ctx) as FormulaSpill).rows, [
+      [10],
+      [10],
+      [20],
+    ]);
     expect(evaluateFormula('=LET(x,A1,x+5)', ctx), 15);
   });
 

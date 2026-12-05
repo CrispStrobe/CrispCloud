@@ -165,6 +165,111 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('clicking the continuation after a page break edits its run', (
+    tester,
+  ) async {
+    final original = WmlDocument.empty(text: 'Before');
+    original.paragraphs.single.inlines.addAll([
+      WmlBreak(WmlBreakType.page),
+      WmlRun(text: 'After', properties: WmlRunProps(bold: true)),
+    ]);
+    final word = WordEditorController(
+      document: WordDeserializer().readBytes(
+        WordSerializer().writeBytes(original),
+      ),
+    );
+    addTearDown(word.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: QudsWordEditor(controller: word, enableLiveProofing: false),
+      ),
+    );
+    await tester.pump();
+    expect(word.documentLaidOut.pages, hasLength(2));
+    final canvas = tester.renderObject<RenderWordCanvas>(
+      find.byType(WordCanvas),
+    );
+    final line = word.documentLaidOut.pages[1].lines.single;
+    final pagePoint = Offset(line.x + 1, line.y + line.height / 2);
+    canvas.viewport.pan(
+      Offset(0, canvas.windowForPagePoint(1, pagePoint).dy - 80),
+    );
+    await tester.pump();
+    await tester.tapAt(
+      canvas.localToGlobal(canvas.windowForPagePoint(1, pagePoint)),
+    );
+    expect(word.caret.paragraphIndex, 0);
+    expect(word.caret.logicalIndex, 'Before'.length);
+    expect(
+      canvas.contextHitForCaret()?.paragraph,
+      same(word.document.paragraphs.single),
+    );
+    word.insertText('New ');
+    await tester.pump();
+    expect(word.documentLaidOut.pages.map((page) => page.lines.single.text), [
+      'Before',
+      'New After',
+    ]);
+    final reopened = WordDeserializer().readBytes(word.saveBytes());
+    final inlines = reopened.paragraphs.single.inlines;
+    expect(inlines.whereType<WmlBreak>().single.type, WmlBreakType.page);
+    expect((inlines.last as WmlRun).text, 'New After');
+    expect((inlines.last as WmlRun).properties.bold, isTrue);
+    word.undo();
+    expect(word.documentLaidOut.pages[1].lines.single.text, 'After');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('the moved paragraph mark owns the end caret and typing', (
+    tester,
+  ) async {
+    final document = WmlDocument.empty(text: 'Before')
+      ..sourceSplitPageBreakAndParagraphMark = true;
+    document.paragraphs.single.inlines.add(WmlBreak(WmlBreakType.page));
+    final word = WordEditorController(document: document);
+    addTearDown(word.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: QudsWordEditor(controller: word, enableLiveProofing: false),
+      ),
+    );
+    await tester.pump();
+    expect(word.documentLaidOut.pages, hasLength(2));
+    final canvas = tester.renderObject<RenderWordCanvas>(
+      find.byType(WordCanvas),
+    );
+    final mark = word.documentLaidOut.pages[1].lines.single;
+    final point = Offset(mark.x, mark.y + mark.height / 2);
+    word.caret.logicalIndex = 'Before'.length;
+    // With only page 1 visible, the anchor belongs to the offscreen mark
+    // and clamps to the bottom of the viewport.
+    final initial = canvas.contextHitForCaret()!;
+    expect(
+      canvas.globalToLocal(initial.globalPosition).dy,
+      canvas.size.height - 1,
+    );
+    canvas.viewport.pan(Offset(0, canvas.windowForPagePoint(1, point).dy - 80));
+    await tester.pump();
+    await tester.tapAt(
+      canvas.localToGlobal(canvas.windowForPagePoint(1, point)),
+    );
+    expect(word.caret.logicalIndex, 'Before'.length);
+    expect(word.caret.paragraphIndex, 0);
+    expect(word.caret.isOnLine(mark, lastOfParagraph: true), isTrue);
+    word.insertText('After');
+    await tester.pump();
+    expect(word.documentLaidOut.pages.map((page) => page.lines.single.text), [
+      'Before',
+      'After',
+    ]);
+    word.undo();
+    expect(
+      word.documentLaidOut.pages[1].lines.single.emptyCaretOffset,
+      'Before'.length,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('formatting marks paint empty paragraphs without editing', (
     tester,
   ) async {

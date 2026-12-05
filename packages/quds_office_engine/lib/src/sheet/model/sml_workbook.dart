@@ -1,7 +1,10 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import '../../office/office_document_properties.dart';
 import '../../opc/opc_archive.dart';
+import '../../opc/package_part.dart';
+import '../../opc/relationships.dart';
 import '../../visual/office_visual.dart';
 import '../shared_strings.dart';
 import '../styles/sml_styles.dart';
@@ -102,6 +105,9 @@ class SmlRange {
   /// maxRow API.
   int get maxRow => start.row > end.row ? start.row : end.row;
 
+  /// Number of cells in this rectangular range, including missing cells.
+  int get cellCount => (maxRow - minRow + 1) * (maxCol - minCol + 1);
+
   /// True when the range is a single cell.
   bool get isSingleCell => start.col == end.col && start.row == end.row;
 
@@ -190,7 +196,7 @@ class SmlCell {
   SmlCell({
     required this.ref,
     this.type = SmlCellType.number,
-    this.value,
+    Object? value,
     this.formula,
     this.styleIndex = 0,
     this.hasExplicitStyleIndex = false,
@@ -207,7 +213,9 @@ class SmlCell {
     this.borderWidth = 0,
     this.locked = true,
     this.hyperlink,
-  });
+    // The value setter clears ownership only for subsequent writes.
+    // ignore: prefer_initializing_formals
+  }) : _value = value;
 
   /// ref API.
   SmlCellRef ref;
@@ -216,7 +224,39 @@ class SmlCell {
   SmlCellType type;
 
   /// value API.
-  Object? value;
+  Object? _value;
+
+  Object? get value => _value;
+  set value(Object? value) {
+    _value = value;
+    spillAnchor = null;
+  }
+
+  /// Formula cell owning this generated spill value, when present.
+  SmlCellRef? spillAnchor;
+
+  SmlRange? _spillRange;
+  ({int columns, int rows})? _blockedSpillSize;
+  String? _spillFormula;
+
+  /// Extent of the previous spill, retained until recalculation cleans it up.
+  SmlRange? get spillRange => _spillRange;
+  set spillRange(SmlRange? range) {
+    _spillRange = range;
+    _spillFormula = formula;
+  }
+
+  /// Extent valid for the currently authored formula.
+  SmlRange? get currentSpillRange =>
+      _spillFormula == formula ? _spillRange : null;
+
+  /// Requested dimensions of the current formula's blocked spill.
+  ({int columns, int rows})? get blockedSpillSize =>
+      _spillFormula == formula ? _blockedSpillSize : null;
+  set blockedSpillSize(({int columns, int rows})? size) {
+    _blockedSpillSize = size;
+    _spillFormula = formula;
+  }
 
   /// Imported run formatting for the original cell value.
   SmlRichString? sourceRichString;
@@ -229,6 +269,20 @@ class SmlCell {
 
   /// formula API.
   String? formula;
+
+  /// Excel evaluation mode for an IFNA formula, valid while its text matches.
+  ({String formula, bool scalar})? excelIfNaMode;
+
+  /// Metadata retained for an imported array formula occupying one cell.
+  ({
+    String formula,
+    String address,
+    String range,
+    int? metadataIndex,
+    bool? alwaysCalculateArray,
+    bool? calculate,
+  })?
+  importedSingleCellArray;
 
   /// External URL or internal `Sheet!A1` location.
   String? hyperlink;
@@ -424,12 +478,15 @@ enum SmlPageOrientation { portrait, landscape }
 
 /// Worksheet print page setup retained across ODS and XLSX round-trips.
 class SmlPageSetup {
+  static const _a4WidthIn = 210 / 25.4;
+  static const _a4HeightIn = 297 / 25.4;
+
   /// SmlPageSetup API.
   SmlPageSetup({
     this.orientation = SmlPageOrientation.portrait,
     this.paperSize = 9,
-    this.paperWidthIn = 8.2677,
-    this.paperHeightIn = 11.6929,
+    this.paperWidthIn = _a4WidthIn,
+    this.paperHeightIn = _a4HeightIn,
     this.marginLeftIn = 0.7874,
     this.marginRightIn = 0.7874,
     this.marginTopIn = 0.7874,
@@ -523,6 +580,9 @@ class SmlPageSetup {
   /// The imported worksheet had margins or print options but no page setup.
   bool importedWithoutPageSetup = false;
 
+  /// The imported page setup delegates the paper size to the print context.
+  bool importedWithoutPaperSize = false;
+
   /// Explicit scale and fit attributes in an imported XLSX page setup.
   /// Null denotes a page setup created by the app.
   Set<String>? importedPrintScalingAttributes;
@@ -541,13 +601,14 @@ class SmlPageSetup {
   /// Applies a known Excel paper code while retaining unfamiliar codes.
   void setExcelPaperSize(int code) {
     importedWithoutPageSetup = false;
+    importedWithoutPaperSize = false;
     paperSize = code;
     final dimensions = switch (code) {
       1 => (8.5, 11.0),
       3 => (11.0, 17.0),
       5 => (8.5, 14.0),
       8 => (11.69, 16.54),
-      9 => (8.2677, 11.6929),
+      9 => (_a4WidthIn, _a4HeightIn),
       11 => (5.83, 8.27),
       12 => (9.84, 13.9),
       13 => (6.93, 9.84),
@@ -593,6 +654,29 @@ class SmlSharedFormulaGroup {
   final SmlRange range;
   final Map<(int, int), String> members = {};
 }
+
+/// Original image part and relationship retained with an imported picture.
+typedef SmlSourcePicture = ({
+  PackageRelationship relationship,
+  PackagePart media,
+  Uint8List mediaBytes,
+});
+
+/// Editable projection compared before rewriting native picture markup.
+typedef SmlSourcePictureDrawing = ({
+  Uint8List markup,
+  String projection,
+  List<SmlDrawing> drawings,
+  List<SmlSourcePicture> pictures,
+});
+
+/// The worksheet's native drawing attachment, including opaque-only parts.
+typedef SmlDrawingAttachment = ({
+  PackageRelationship relationship,
+  PackagePart part,
+  bool editable,
+  SmlSourcePictureDrawing? pictureSource,
+});
 
 /// Class SmlWorksheet.
 class SmlWorksheet {
@@ -645,6 +729,9 @@ class SmlWorksheet {
   /// Original owning part, retained when worksheets are reordered.
   String? sourcePartUri;
 
+  /// Drawing save state carried with the worksheet across worker isolates.
+  SmlDrawingAttachment? sourceDrawingAttachment;
+
   /// Whether the worksheet tab is hidden in the workbook.
   bool hidden;
 
@@ -682,8 +769,9 @@ class SmlWorksheet {
       jsonEncode([
         for (final rule in conditionalFormats)
           [
-            rule.range.start.a1,
-            rule.range.end.a1,
+            [
+              for (final area in rule.ranges) [area.start.a1, area.end.a1],
+            ],
             rule.kind.name,
             rewrite?.call(rule.formula) ?? rule.formula,
             rewrite?.call(rule.formula2) ?? rule.formula2,
@@ -740,6 +828,9 @@ class SmlWorksheet {
 
   /// Excel `sheetView/@rightToLeft`: column A sits on the right.
   bool rightToLeft;
+
+  /// The imported worksheet has a primary view, including a default-only view.
+  bool hasImportedWorksheetView = false;
 
   /// Native zoom and position saved in the primary Excel worksheet view.
   int? viewZoomPercent;
@@ -980,14 +1071,43 @@ class SmlWorksheet {
   /// Stored row heights in CSS pixels, keyed by 0-based row index.
   final Map<int, double> rowHeights;
   final Map<int, double> _importedAutomaticRowHeights = {};
+  final Map<int, ({double pixels, String attribute})> _authoredRowHeights = {};
 
   /// Retains a native height cache separately from manually sized rows.
-  void importRowHeight(int row, double pixels, {required bool automatic}) {
-    rowHeights[row] = pixels;
-    if (automatic) {
-      _importedAutomaticRowHeights[row] = pixels;
-    } else {
-      _importedAutomaticRowHeights.remove(row);
+  void importRowHeight(
+    int row,
+    double pixels, {
+    required bool automatic,
+    String? authoredAttribute,
+  }) {
+    restoreRowHeight(row, (pixels: pixels, automatic: automatic));
+    _authoredRowHeights.remove(row);
+    _rememberAuthoredRowHeight(row, authoredAttribute);
+  }
+
+  /// The original XLSX height in points while its pixel projection remains in use.
+  String? authoredRowHeightAttribute(int row) {
+    final authored = _authoredRowHeights[row];
+    return authored != null && authored.pixels == rowHeights[row]
+        ? authored.attribute
+        : null;
+  }
+
+  /// Captures authored dimensions for structural history, including original
+  /// values that a later resize undo could restore.
+  Map<int, String> captureAuthoredRowHeights() => {
+    for (final entry in _authoredRowHeights.entries)
+      entry.key: entry.value.attribute,
+  };
+
+  void _rememberAuthoredRowHeight(int row, String? attribute) {
+    if (attribute == null) return;
+    final points = double.tryParse(attribute);
+    if (points != null && points.isFinite && points >= 0) {
+      _authoredRowHeights[row] = (
+        pixels: rowHeightFromExcel(points),
+        attribute: attribute,
+      );
     }
   }
 
@@ -1004,19 +1124,34 @@ class SmlWorksheet {
   /// Restores a row height after undo or a canceled resize.
   void restoreRowHeight(int row, SmlRowHeightSnapshot snapshot) {
     final pixels = snapshot.pixels;
-    if (pixels != null) {
-      importRowHeight(row, pixels, automatic: snapshot.automatic);
-    } else {
+    if (pixels == null) {
       rowHeights.remove(row);
+    } else {
+      rowHeights[row] = pixels;
+    }
+    if (pixels != null && snapshot.automatic) {
+      _importedAutomaticRowHeights[row] = pixels;
+    } else {
       _importedAutomaticRowHeights.remove(row);
     }
   }
 
   /// Replaces the stored heights after a structural sheet edit is undone.
-  void restoreRowHeights(Map<int, SmlRowHeightSnapshot> snapshots) {
+  void restoreRowHeights(
+    Map<int, SmlRowHeightSnapshot> snapshots, {
+    Map<int, String>? authoredAttributes,
+  }) {
     rowHeights.clear();
     _importedAutomaticRowHeights.clear();
     snapshots.forEach(restoreRowHeight);
+    if (authoredAttributes != null) {
+      _authoredRowHeights.clear();
+      authoredAttributes.forEach(_rememberAuthoredRowHeight);
+    } else {
+      _authoredRowHeights.removeWhere(
+        (row, authored) => authored.pixels != rowHeights[row],
+      );
+    }
   }
 
   /// Merged cell rectangles (`mergeCells`).
@@ -1028,8 +1163,35 @@ class SmlWorksheet {
   /// conditionalFormats API.
   final List<SmlConditionalRule> conditionalFormats;
 
+  /// Renderable rules backed by the preserved XLSX extension XML.
+  final List<SmlConditionalRule> importedExtendedConditionalFormats = [];
+
+  /// Rules used together in worksheet painting and print.
+  Iterable<SmlConditionalRule> get paintedConditionalFormats sync* {
+    yield* importedExtendedConditionalFormats;
+    yield* conditionalFormats;
+  }
+
   /// autoFilter API.
   SmlAutoFilter? autoFilter;
+
+  bool _importedFilterMode = false;
+  SmlAutoFilter? _filterWithImportedMode;
+
+  /// Remembers the XLSX worksheet's saved filter state alongside its filter.
+  void rememberImportedFilterMode() {
+    _importedFilterMode = true;
+    _filterWithImportedMode = autoFilter;
+  }
+
+  /// The worksheet is still using its saved Excel filtering state.
+  bool get retainsImportedFilterMode =>
+      _importedFilterMode &&
+      identical(_filterWithImportedMode, autoFilter) &&
+      (autoFilter?.retainsNativeSettings ?? true);
+
+  /// Saved filter visibility from native XLSX table parts.
+  final List<SmlAutoFilter> importedTableFilters = <SmlAutoFilter>[];
 
   /// printArea API.
   SmlRange? printArea;
@@ -1364,6 +1526,8 @@ class SmlWorksheet {
       return;
     }
     _importedAutomaticRowHeights.remove(row);
+    // Keep the original attribute available for resize undo. The exporter
+    // uses it only when the stored height matches the original projection.
     final double v = px.clamp(minRowHeightPx, maxRowHeightPx);
     if ((v - effectiveDefaultRowHeightPx).abs() < 0.5) {
       rowHeights.remove(row);
@@ -1674,6 +1838,7 @@ class SmlWorksheet {
       ..addAll(next);
     _shiftKeyedMap(rowHeights, index, count, remove: false);
     _shiftKeyedMap(_importedAutomaticRowHeights, index, count, remove: false);
+    _shiftKeyedMap(_authoredRowHeights, index, count, remove: false);
     _shiftMerges(row: true, index: index, count: count, remove: false);
   }
 
@@ -1713,6 +1878,7 @@ class SmlWorksheet {
       ..addAll(next);
     _shiftKeyedMap(rowHeights, index, count, remove: true);
     _shiftKeyedMap(_importedAutomaticRowHeights, index, count, remove: true);
+    _shiftKeyedMap(_authoredRowHeights, index, count, remove: true);
     _shiftMerges(row: true, index: index, count: count, remove: true);
   }
 

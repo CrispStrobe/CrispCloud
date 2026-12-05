@@ -63,8 +63,28 @@ void main() {
         ]);
         expect(table.glyphId(0xf041), 7);
         expect(table.glyphId(0x41), 0);
+        expect(table.glyphId(0x41, allowSymbolByte: true), 7);
+        expect(table.glyphId(0x42, allowSymbolByte: true), 0);
       },
     );
+
+    test('a requested symbol byte keeps its glyph in the PDF subset', () {
+      const byte = 0xfc;
+      const privateUse = 0xf0fc;
+      final font = SfntFont.parse(
+        _font(
+          _format4([(privateUse, privateUse, 2 - privateUse)]),
+          encoding: 0,
+        ),
+      );
+      final normal = FontSubsetter(font).subset([byte]);
+      expect(normal.unicodeToNewGlyph, isEmpty);
+      final symbols = FontSubsetter(
+        font,
+      ).subset([byte, privateUse], allowSymbolByte: true);
+      expect(symbols.unicodeToNewGlyph[byte], symbols.oldToNewGlyph[2]);
+      expect(symbols.unicodeToNewGlyph[privateUse], symbols.oldToNewGlyph[2]);
+    });
 
     test('legacy Big5 byte pairs are not mistaken for Unicode surrogates', () {
       final table = _parse([
@@ -495,7 +515,7 @@ Uint8List _format12(List<(int, int, int)> groups) {
   return out.takeBytes();
 }
 
-Uint8List _font(Uint8List subtable, {int numGlyphs = 4}) {
+Uint8List _font(Uint8List subtable, {int numGlyphs = 4, int? encoding}) {
   final head = Uint8List(54);
   ByteData.sublistView(head).setUint16(18, 1000);
   final hhea = Uint8List(36);
@@ -508,7 +528,11 @@ Uint8List _font(Uint8List subtable, {int numGlyphs = 4}) {
     'maxp': maxp,
     'hmtx': Uint8List(4 * numGlyphs),
     'cmap': _cmap([
-      (platform: 3, encoding: subtable[1] == 12 ? 10 : 1, bytes: subtable),
+      (
+        platform: 3,
+        encoding: encoding ?? (subtable[1] == 12 ? 10 : 1),
+        bytes: subtable,
+      ),
     ]),
   };
   final out = ByteSink()

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import '../pdf/file/cos/pdf_open_error.dart';
 import 'office_open_decode.dart';
 import 'office_open_types.dart';
 
@@ -66,9 +67,12 @@ Future<Object?> officeTrySpawnOpen({
     }
     if (type == 'error') {
       if (!done.isCompleted) {
-        final String text = message.length > 1
-            ? '${message[1]}'
-            : 'Open failed';
+        final error = message.length > 1 ? message[1] : 'Open failed';
+        if (error is PdfOpenException) {
+          done.completeError(error);
+          return;
+        }
+        final text = '$error';
         if (text.contains('isolate message') || text.contains('unsendable')) {
           done.completeError(ArgumentError(text));
         } else {
@@ -113,7 +117,7 @@ void _openIsolateWorker(List<Object?> args) async {
       formulaLocale: args[4] as String?,
     );
     try {
-      if (kind == 'word-document') {
+      if (kind == 'word-document' || kind == 'pdf') {
         // The receiver can take ownership of the parsed document graph when
         // this one-shot worker exits, avoiding a second full model copy.
         Isolate.exit(port, <Object>['done', result]);
@@ -127,6 +131,8 @@ void _openIsolateWorker(List<Object?> args) async {
         port.send(<Object>['error', error.toString()]);
       }
     }
+  } on PdfOpenException catch (error) {
+    port.send(<Object>['error', error]);
   } catch (error) {
     port.send(<Object>['error', error.toString()]);
   }

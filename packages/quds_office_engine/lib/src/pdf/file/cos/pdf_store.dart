@@ -5,6 +5,7 @@ import '../decode/pdf_filters.dart';
 import 'pdf_cos.dart';
 import 'pdf_cos_reader.dart';
 import 'pdf_open_error.dart';
+import 'pdf_search_budget.dart';
 import 'pdf_xref.dart';
 
 /// Resolved COS graph for one [PdfFile].
@@ -31,6 +32,8 @@ class PdfCosStore {
 
   final Map<PdfCosRef, PdfCos> _cache = <PdfCosRef, PdfCos>{};
   final Map<int, List<PdfCos>> _objStm = <int, List<PdfCos>>{};
+  final Set<int> _openingObjectStreams = <int>{};
+  final Set<PdfCosRef> _unlocking = <PdfCosRef>{};
 
   /// deref API.
   PdfCos? deref(PdfCos? value) {
@@ -45,6 +48,7 @@ class PdfCosStore {
 
   /// get API.
   PdfCos? get(PdfCosRef ref) {
+    reader.searchBudget?.steps();
     final PdfCos? hit = _cache[ref];
     if (hit != null) {
       return hit;
@@ -66,10 +70,24 @@ class PdfCosStore {
     if (entry.offset <= 0 || entry.offset >= bytes.length) {
       return null;
     }
-    final PdfCos raw = reader.parseObjectAt(entry.offset);
-    final PdfCos unlocked = _unlock(raw, ref);
-    _cache[ref] = unlocked;
-    return unlocked;
+    final raw = reader.parseObjectAt(entry.offset);
+    if (security == null || ref == xref.trailer['Encrypt']) {
+      _cache[ref] = raw;
+      return raw;
+    }
+    if (!_unlocking.add(ref)) {
+      throw const PdfOpenException(
+        PdfOpenError.badXref,
+        'Cyclic encrypted object',
+      );
+    }
+    try {
+      final unlocked = _unlock(raw, ref);
+      _cache[ref] = unlocked;
+      return unlocked;
+    } finally {
+      _unlocking.remove(ref);
+    }
   }
 
   PdfCos _unlock(PdfCos raw, PdfCosRef ref) {
@@ -78,11 +96,16 @@ class PdfCosStore {
       return raw;
     }
     if (raw is PdfCosStream) {
-      final Uint8List clear = sec.decrypt(raw.raw, ref.id, ref.gen);
-      return PdfCosStream(raw.dict, clear);
+      if (pdfCosName(deref(raw.dict['Type'])) == 'XRef') return raw;
+      final clear = sec.decryptStream(raw, ref.id, ref.gen, resolve: deref);
+      final dict = sec.revision == 6 ? _unlockDict(raw.dict, ref) : raw.dict;
+      return PdfCosStream(dict, clear);
     }
     if (raw is PdfCosString) {
-      return PdfCosString(sec.decrypt(raw.bytes, ref.id, ref.gen), hex: raw.hex);
+      return PdfCosString(
+        sec.decrypt(raw.bytes, ref.id, ref.gen),
+        hex: raw.hex,
+      );
     }
     if (raw is PdfCosDict) {
       return _unlockDict(raw, ref);
@@ -97,10 +120,20 @@ class PdfCosStore {
 
   PdfCosDict _unlockDict(PdfCosDict dict, PdfCosRef ref) {
     final PdfCosDict out = PdfCosDict();
+    final modern = security?.revision == 6;
+    final signature = modern && dict['ByteRange'] != null;
     dict.values.forEach((String key, PdfCos value) {
-      out[key] = value is PdfCosString || value is PdfCosArray
-          ? _unlock(value, ref)
-          : value;
+      if (signature && key == 'Contents') {
+        // Signature bytes belong to the signed revision as stored.
+        out[key] = value;
+      } else {
+        out[key] =
+            value is PdfCosString ||
+                value is PdfCosArray ||
+                (modern && value is PdfCosDict)
+            ? _unlock(value, ref)
+            : value;
+      }
     });
     return out;
   }
@@ -114,7 +147,9 @@ class PdfCosStore {
     if (obj.raw.length > 64 * 1024 * 1024) {
       throw const PdfOpenException(PdfOpenError.limit, 'Stream too large');
     }
-    final PdfFilterResult decoded = PdfFilters.decodeResult(obj.raw, obj.dict, resolve: deref);
+    final PdfFilterResult decoded =
+        reader.searchBudget?.decode(obj, resolve: deref) ??
+        PdfFilters.decodeResult(obj.raw, obj.dict, resolve: deref);
     return decoded.bytes;
   }
 
@@ -133,6 +168,10 @@ class PdfCosStore {
         'StreamTooLarge',
         limitExceeded: true,
       );
+    }
+    final budget = reader.searchBudget;
+    if (budget != null) {
+      return budget.decode(obj, resolve: deref, maxOutputBytes: maxOutputBytes);
     }
     return PdfFilters.decodeResult(
       obj.raw,
@@ -164,14 +203,46 @@ class PdfCosStore {
     if (cached != null) {
       return cached;
     }
+    if (!_openingObjectStreams.add(id)) {
+      throw const PdfOpenException(
+        PdfOpenError.badXref,
+        'Cyclic object stream',
+      );
+    }
+    try {
+      return _loadObjectStream(id);
+    } finally {
+      _openingObjectStreams.remove(id);
+    }
+  }
+
+  List<PdfCos> _loadObjectStream(int id) {
+    final budget = reader.searchBudget;
+    if (budget != null &&
+        _openingObjectStreams.length > PdfSearchBudget.maxDepth) {
+      budget.exceeded();
+    }
     final PdfCos? raw = get(PdfCosRef(id));
     if (raw is! PdfCosStream) {
       return const <PdfCos>[];
     }
     final int n = pdfCosInt(raw.dict['N']) ?? 0;
     final int first = pdfCosInt(raw.dict['First']) ?? 0;
-    final Uint8List data = PdfFilters.decode(raw.raw, raw.dict);
-    final PdfCosReader inner = PdfCosReader(data);
+    if (budget != null &&
+        (n < 0 || n > PdfSearchBudget.maxXrefEntries || first < 0)) {
+      budget.exceeded();
+    }
+    final Uint8List? data = budget == null
+        ? PdfFilters.decode(raw.raw, raw.dict)
+        : budget.decode(raw).bytes;
+    if (data == null) {
+      throw const PdfOpenException(
+        PdfOpenError.badXref,
+        'Unsupported object stream',
+      );
+    }
+    budget?.steps(n);
+    final PdfCosReader inner = PdfCosReader(data, searchBudget: budget);
     final List<int> offsets = <int>[];
     for (int i = 0; i < n; i++) {
       inner.skipWsAndComments();
@@ -181,6 +252,12 @@ class PdfCosStore {
     }
     final List<PdfCos> objects = <PdfCos>[];
     for (final int off in offsets) {
+      if (budget != null && (off < first || off >= data.length)) {
+        throw const PdfOpenException(
+          PdfOpenError.badXref,
+          'Invalid object stream offset',
+        );
+      }
       inner.offset = off;
       objects.add(inner.parseValue());
     }

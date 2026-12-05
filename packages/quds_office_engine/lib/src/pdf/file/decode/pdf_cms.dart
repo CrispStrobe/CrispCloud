@@ -9,6 +9,37 @@ import '../model/pdf_extra.dart';
 /// Compares `messageDigest` (OID 1.2.840.113549.1.9.4) to SHA-1/256/384/512
 /// of the signed bytes. Does not verify RSA/ECDSA or a system trust list.
 abstract final class PdfCms {
+  /// Extracts the outer definite-length DER object from a PDF's zero-padded
+  /// Contents. A native verifier still needs to validate the entire structure.
+  static Uint8List? unpad(Uint8List bytes) {
+    if (bytes.length < 2 || bytes.length > 1024 * 1024 || bytes[0] != 0x30) {
+      return null;
+    }
+    final size = bytes[1];
+    var cursor = 2;
+    var length = size;
+    if (size >= 128) {
+      final count = size & 127;
+      if (count < 1 ||
+          count > 4 ||
+          cursor + count > bytes.length ||
+          bytes[cursor] == 0) {
+        return null;
+      }
+      length = 0;
+      for (var index = 0; index < count; index++) {
+        length = (length << 8) | bytes[cursor++];
+      }
+      if (length < 128) return null;
+    }
+    final end = cursor + length;
+    if (length == 0 || end > bytes.length) return null;
+    for (var index = end; index < bytes.length; index++) {
+      if (bytes[index] != 0) return null;
+    }
+    return Uint8List.sublistView(bytes, 0, end);
+  }
+
   /// Returns [PdfSignatureStatus.valid] when the encapsulated digest matches.
   static PdfSignatureStatus verify({
     required Uint8List contents,

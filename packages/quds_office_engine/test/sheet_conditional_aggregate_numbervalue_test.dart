@@ -2,7 +2,40 @@ import 'package:intl/intl.dart';
 import 'package:quds_office_engine/quds_office_engine.dart';
 import 'package:test/test.dart';
 
+class _CountedSheet extends SmlWorksheet {
+  _CountedSheet() : super(name: 'Data', sheetId: 1);
+
+  int wholeSheetWalks = 0;
+
+  @override
+  Iterable<SmlCell> get allCells {
+    wholeSheetWalks++;
+    return super.allCells;
+  }
+}
+
 void main() {
+  test('narrow conditional aggregates avoid walking the surrounding sheet', () {
+    final sheet = _CountedSheet();
+    for (var row = 0; row < 200; row++) {
+      sheet.cell(SmlCellRef(0, row)).value = 1000;
+      sheet.cell(SmlCellRef(8, row)).value = row;
+      sheet.cell(SmlCellRef(12, row)).value = -1000;
+    }
+    sheet.conditionalFormats.add(
+      SmlConditionalRule(
+        range: const SmlRange(SmlCellRef(8, 20), SmlCellRef(8, 24)),
+        kind: SmlConditionalKind.dataBar,
+      ),
+    );
+    final resolver = SmlConditionalResolver(sheet: sheet);
+    expect(resolver.resolve(const SmlCellRef(8, 20)).dataBarFraction, 0);
+    expect(resolver.resolve(const SmlCellRef(8, 22)).dataBarFraction, 0.5);
+    expect(resolver.resolve(const SmlCellRef(8, 24)).dataBarFraction, 1);
+    expect(resolver.resolve(const SmlCellRef(0, 22)).dataBarFraction, isNull);
+    expect(sheet.wholeSheetWalks, 0);
+  });
+
   late SmlWorkbook workbook;
   late SmlWorksheet sheet;
   late FormulaContext context;

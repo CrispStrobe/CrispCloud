@@ -345,7 +345,7 @@ void main() {
         );
         expect(
           properties.getAttribute('border-right', namespaceUri: _foNs),
-          '0.5pt solid #000000',
+          '0.500pt solid #000000',
         );
       }
       expect(cells.map((cell) => cell.fillColor), colors);
@@ -367,7 +367,10 @@ void main() {
         _cell('Cell $i', fill: colors[i], border: true),
     ];
     final content = _export([
-      WmlTable(rows: [WmlTableRow(cells: cells)]),
+      WmlTable(
+        properties: WmlTableProps(borders: false),
+        rows: [WmlTableRow(cells: cells)],
+      ),
     ]);
     final emitted = _rows(
       content,
@@ -389,7 +392,7 @@ void main() {
       );
       expect(
         properties.getAttribute('border-right', namespaceUri: _foNs),
-        '0.5pt solid #000000',
+        '0.500pt solid #000000',
       );
       expect(emitted[i].text, 'Cell $i');
     }

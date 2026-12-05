@@ -293,13 +293,18 @@ End Sub''');
           _source(File(_example).readAsStringSync()),
         );
         expect(compiled['isError'], isFalse);
-        final result = await adapter.callTool(
-          'office_macro_run',
-          <String, Object?>{'macro': _structured(compiled)['macro']},
+        await expectLater(
+          adapter.callTool('office_macro_run', <String, Object?>{
+            'macro': _structured(compiled)['macro'],
+          }),
+          throwsA(
+            isA<OfficeMacroMcpProtocolException>().having(
+              (error) => error.code,
+              'code',
+              -32602,
+            ),
+          ),
         );
-        expect(result['isError'], isTrue);
-        final error = _structured(result)['error']! as Map<String, Object?>;
-        expect(error['code'], 'permission_denied');
         expect(session.bytes, original);
         expect(session.revision, 0);
       },

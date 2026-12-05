@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import '../cos/pdf_search_budget.dart';
+
 /// Parses a ToUnicode CMap stream (ISO 32000-1 §9.10.3).
 class PdfToUnicode {
   /// PdfToUnicode API.
@@ -8,8 +10,29 @@ class PdfToUnicode {
   final Map<int, String> _map;
 
   /// parse API.
-  factory PdfToUnicode.parse(Uint8List bytes) {
+  factory PdfToUnicode.parse(Uint8List bytes, {PdfSearchBudget? searchBudget}) {
+    if (searchBudget != null && bytes.length > 64 * 1024) {
+      searchBudget.exceeded();
+    }
     final String text = String.fromCharCodes(bytes);
+    if (searchBudget != null) {
+      // Reject malformed blocks before running a search for a closing marker.
+      String? ending;
+      for (final marker in _blockMarkers.allMatches(text)) {
+        searchBudget.steps();
+        final word = marker.group(0)!;
+        if (ending == null && word.startsWith('begin')) {
+          ending = 'end${word.substring(5)}';
+        } else if (word == ending) {
+          ending = null;
+        } else {
+          throw const FormatException('Invalid PDF text mapping');
+        }
+      }
+      if (ending != null) {
+        throw const FormatException('Incomplete PDF text mapping');
+      }
+    }
     final Map<int, String> map = <int, String>{};
     final RegExp hex = RegExp(r'<([0-9A-Fa-f]+)>');
     final Iterable<RegExpMatch> bfchar = RegExp(
@@ -17,8 +40,15 @@ class PdfToUnicode {
     ).allMatches(text);
     for (final RegExpMatch block in bfchar) {
       final List<RegExpMatch> pairs = hex.allMatches(block.group(1)!).toList();
+      searchBudget?.steps(pairs.length ~/ 2);
       for (int i = 0; i + 1 < pairs.length; i += 2) {
-        map[_cid(pairs[i].group(1)!)] = _ucs(pairs[i + 1].group(1)!);
+        final source = pairs[i].group(1)!;
+        final target = pairs[i + 1].group(1)!;
+        if (searchBudget != null &&
+            (source.length > 4 || target.length > 128)) {
+          searchBudget.exceeded();
+        }
+        map[_cid(source)] = _ucs(target);
       }
     }
     final Iterable<RegExpMatch> bfrange = RegExp(
@@ -30,9 +60,22 @@ class PdfToUnicode {
       for (final String line in lines) {
         final List<RegExpMatch> xs = hex.allMatches(line).toList();
         if (xs.length >= 3) {
+          if (searchBudget != null &&
+              xs.take(3).any((item) => item.group(1)!.length > 8)) {
+            searchBudget.exceeded();
+          }
           final int from = _cid(xs[0].group(1)!);
           final int to = _cid(xs[1].group(1)!);
           final int dest = _cid(xs[2].group(1)!);
+          if (searchBudget != null) {
+            if (from < 0 ||
+                to > 0xffff ||
+                to < from ||
+                dest > 0x10ffff - (to - from)) {
+              searchBudget.exceeded();
+            }
+            searchBudget.steps(to - from + 1);
+          }
           for (int c = from; c <= to; c++) {
             map[c] = String.fromCharCode(dest + (c - from));
           }
@@ -41,6 +84,8 @@ class PdfToUnicode {
     }
     return PdfToUnicode(map);
   }
+
+  static final _blockMarkers = RegExp(r'\b(?:begin|end)bf(?:char|range)\b');
 
   /// mapCid API.
   String mapCid(int cid) => _map[cid] ?? '';

@@ -1,6 +1,7 @@
 import '../builders/office_markup.dart';
 import '../sheet/formula/formula_eval.dart';
 import '../sheet/model/sml_workbook.dart';
+import '../sheet/serial/sheet_drawing_io.dart';
 import 'office_visual.dart';
 
 /// Builds chart points from a worksheet range, evaluating formulas.
@@ -101,6 +102,19 @@ abstract final class SheetChartData {
     SmlWorksheet sheet,
     SmlDrawing drawing,
   ) {
+    double? valueAt(SmlWorksheet source, SmlCellRef ref) =>
+        source.cellOrNull(ref) == null ? null : _number(book, source, ref);
+    if (drawing.visual.importedBarChart != null) {
+      SheetDrawingIo.refreshNativeBarSeries(
+        book,
+        sheet,
+        drawing,
+        valueAt,
+        (source, ref) => _labelText(book, source, ref),
+      );
+    } else {
+      SheetDrawingIo.refreshNativeLineSeries(book, sheet, drawing, valueAt);
+    }
     final String? fromA1 = drawing.sourceFromA1;
     final String? toA1 = drawing.sourceToA1;
     if (fromA1 == null || toA1 == null || !drawing.visual.isChart) {
@@ -144,31 +158,24 @@ abstract final class SheetChartData {
     final imported = drawing.visual.importedLineChart;
     if (imported == null ||
         imported.series.isEmpty ||
+        (imported.nativeSeriesIndices.firstOrNull ?? 0) != 0 ||
         merged.length != imported.categories.length) {
       return;
     }
     final first = imported.series.first;
-    drawing.visual.importedLineChart = OfficeLineChart(
-      categories: imported.categories,
-      connectGaps: imported.connectGaps,
-      labelFormats: imported.labelFormats,
-      locale: imported.locale,
-      betweenCategories: imported.betweenCategories,
-      labelsAtZero: imported.labelsAtZero,
-      series: [
-        ChartSeries(
-          name: first.name,
-          color: first.color,
-          points: List.unmodifiable(
-            first.points.map((point) {
-              final value = merged[point.x!.toInt()].value;
-              return value.isFinite ? point.copyWith(value: value) : point;
-            }),
-          ),
+    drawing.visual.importedLineChart = imported.withSeries([
+      ChartSeries(
+        name: first.name,
+        color: first.color,
+        points: List.unmodifiable(
+          first.points.map((point) {
+            final value = merged[point.x!.toInt()].value;
+            return value.isFinite ? point.copyWith(value: value) : point;
+          }),
         ),
-        ...imported.series.skip(1),
-      ],
-    );
+      ),
+      ...imported.series.skip(1),
+    ]);
   }
 
   /// refreshSheet API.

@@ -20,6 +20,8 @@ class OfficeDocumentProperties {
     this.revision = '1',
     this.createdIso = '',
     this.modifiedIso = '',
+    this.lastPrintedIso = '',
+    this.totalEditingMinutes,
   });
 
   /// title API.
@@ -55,6 +57,12 @@ class OfficeDocumentProperties {
   /// modifiedIso API.
   String modifiedIso;
 
+  /// Authored timestamp of the last print job, when recorded in the source.
+  String lastPrintedIso;
+
+  /// Editing time recorded in the document's extended properties.
+  int? totalEditingMinutes;
+
   /// copy API.
   OfficeDocumentProperties copy() => OfficeDocumentProperties(
     title: title,
@@ -68,6 +76,8 @@ class OfficeDocumentProperties {
     revision: revision,
     createdIso: createdIso,
     modifiedIso: modifiedIso,
+    lastPrintedIso: lastPrintedIso,
+    totalEditingMinutes: totalEditingMinutes,
   );
 
   /// Reads existing core/app parts when present.
@@ -158,6 +168,8 @@ class OfficeDocumentProperties {
             props.createdIso = text;
           case 'modified':
             props.modifiedIso = text;
+          case 'lastPrinted':
+            props.lastPrintedIso = text;
           case 'category':
             props.category = text;
         }
@@ -173,9 +185,14 @@ class OfficeDocumentProperties {
     while (reader.next()) {
       if (reader.eventType == XmlEventType.startElement) {
         current = reader.localName;
-      } else if (reader.eventType == XmlEventType.characters &&
-          current == 'Company') {
-        props.company = reader.text.trim();
+      } else if (reader.eventType == XmlEventType.characters) {
+        final text = reader.text.trim();
+        switch (current) {
+          case 'Company':
+            props.company = text;
+          case 'TotalTime':
+            props.totalEditingMinutes = int.tryParse(text);
+        }
       } else if (reader.eventType == XmlEventType.endElement) {
         current = '';
       }
@@ -183,6 +200,9 @@ class OfficeDocumentProperties {
   }
 
   String _coreXml() {
+    final lastPrinted = lastPrintedIso.isEmpty
+        ? ''
+        : '<cp:lastPrinted>${_esc(lastPrintedIso)}</cp:lastPrinted>';
     return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
         'xmlns:dc="http://purl.org/dc/elements/1.1/" '
@@ -197,15 +217,20 @@ class OfficeDocumentProperties {
         '<cp:lastModifiedBy>${_esc(lastModifiedBy)}</cp:lastModifiedBy>'
         '<cp:revision>${_esc(revision)}</cp:revision>'
         '<cp:category>${_esc(category)}</cp:category>'
+        '$lastPrinted'
         '<dcterms:created xsi:type="dcterms:W3CDTF">${_esc(createdIso)}</dcterms:created>'
         '<dcterms:modified xsi:type="dcterms:W3CDTF">${_esc(modifiedIso)}</dcterms:modified>'
         '</cp:coreProperties>';
   }
 
   String _appXml() {
+    final totalTime = totalEditingMinutes == null
+        ? ''
+        : '<TotalTime>$totalEditingMinutes</TotalTime>';
     return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" '
         'xmlns:vt="${OfficeNamespaces.docPropsVt}">'
+        '$totalTime'
         '<Application>CrispOffice</Application>'
         '<Company>${_esc(company)}</Company>'
         '</Properties>';

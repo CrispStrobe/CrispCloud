@@ -4,11 +4,13 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:quds_office_engine/quds_office_engine.dart';
 
 import '../core/virtual_viewport.dart';
+import '../core/viewport_scroll_motion.dart';
 import '../embed/office_context_menu.dart';
 import '../embed/office_theme.dart';
 import '../proofing/word_proofing_findings.dart';
@@ -89,6 +91,7 @@ class WordCanvas extends LeafRenderObjectWidget {
     this.onPreviewRulerEdit,
     this.onCommitRulerEdit,
     this.compact = false,
+    this.trimTrailingPageWhitespace = false,
     this.findHits = const <OfficeFindHit>[],
     this.zoteroFieldRanges = const <WordZoteroFieldSelectionRange>[],
     this.proofingFindings = const <WmlParagraph, List<OfficeProofingFinding>>{},
@@ -298,6 +301,7 @@ class WordCanvas extends LeafRenderObjectWidget {
 
   /// compact API.
   final bool compact;
+  final bool trimTrailingPageWhitespace;
 
   /// findHits API.
   final List<OfficeFindHit> findHits;
@@ -379,6 +383,7 @@ class WordCanvas extends LeafRenderObjectWidget {
       onPreviewRulerEdit: onPreviewRulerEdit,
       onCommitRulerEdit: onCommitRulerEdit,
       compact: compact,
+      trimTrailingPageWhitespace: trimTrailingPageWhitespace,
       findHits: findHits,
       zoteroFieldRanges: zoteroFieldRanges,
       proofingFindings: proofingFindings,
@@ -392,7 +397,10 @@ class WordCanvas extends LeafRenderObjectWidget {
   void updateRenderObject(BuildContext context, RenderWordCanvas renderObject) {
     final layoutChanged = !identical(renderObject.laidOut, laidOut);
     final documentChanged = !identical(renderObject.document, document);
-    var needsLayout = layoutChanged || renderObject.compact != compact;
+    var needsLayout =
+        layoutChanged ||
+        renderObject.compact != compact ||
+        renderObject.trimTrailingPageWhitespace != trimTrailingPageWhitespace;
     if (layoutChanged || documentChanged) {
       renderObject._selectionPaths.clear();
     }
@@ -464,12 +472,14 @@ class WordCanvas extends LeafRenderObjectWidget {
       ..onPreviewRulerEdit = onPreviewRulerEdit
       ..onCommitRulerEdit = onCommitRulerEdit
       ..compact = compact
+      ..trimTrailingPageWhitespace = trimTrailingPageWhitespace
       ..findHits = findHits
       ..zoteroFieldRanges = zoteroFieldRanges
       ..proofingFindings = proofingFindings
       ..proofingLookup = proofingLookup
       ..activeFindIndex = activeFindIndex;
     if (viewport != null && !identical(renderObject.viewport, viewport)) {
+      renderObject._scrollMotion.stop();
       renderObject.viewport = viewport!;
       // A replacement viewport has no extent until layout initializes it.
       // Painting with a zero extent culls every page after the first one.
@@ -507,6 +517,7 @@ typedef _PageTextInkState = ({
     WmlTable? selectedTable,
     ({WmlTable table, bool column, int from, int to})? selectedTableBand,
     ({int from, int to})? spanningSelection,
+    WordTableCellRange? rectangularSelection,
     Color selectionFill,
     bool editingHeader,
     bool editingFooter,
@@ -597,6 +608,7 @@ class RenderWordCanvas extends RenderBox
     this.onPreviewRulerEdit,
     this.onCommitRulerEdit,
     this.compact = false,
+    this.trimTrailingPageWhitespace = false,
     this.findHits = const <OfficeFindHit>[],
     this.zoteroFieldRanges = const <WordZoteroFieldSelectionRange>[],
     this.proofingFindings = const <WmlParagraph, List<OfficeProofingFinding>>{},
@@ -804,6 +816,8 @@ class RenderWordCanvas extends RenderBox
 
   /// compact API.
   bool compact;
+  bool trimTrailingPageWhitespace;
+  double? _lastPageContentBottom;
 
   /// findHits API.
   List<OfficeFindHit> findHits;
@@ -888,6 +902,8 @@ class RenderWordCanvas extends RenderBox
   // the selection is off-page or painted entirely as whole table cells.
   final _selectionPaths =
       <(LaidOutPage, int, int, int, int, WmlTable?), Path?>{};
+  (int, int, int, int)? _cellSelectionKey;
+  ({WordTableCellRange range, Set<WmlTableCell> owners})? _cachedCellSelection;
   final _textPictures = <LaidOutPage, _CachedPageText>{};
   static const int _maxTextPicturePages = 8;
   static const int _maxTextPictureBytes = 24 * 1024 * 1024;
@@ -906,6 +922,9 @@ class RenderWordCanvas extends RenderBox
 
   WmlDocument? _paragraphIndicesFor;
   Map<WmlParagraph, int>? _paragraphIndicesCache;
+  List<WmlParagraph>? _bodyParagraphsSnapshot;
+  Map<int, List<WmlRevision>>? _bodyRevisionPaintIndex;
+  Map<WmlParagraph, List<WordZoteroFieldSelectionRange>>? _zoteroPaintIndex;
   final Map<LaidOutPage, Map<int, WmlFrame>> _frameOwnersCache =
       <LaidOutPage, Map<int, WmlFrame>>{};
   final _pageCellIndices = <LaidOutPage, WordPageCellIndex>{};
@@ -915,23 +934,42 @@ class RenderWordCanvas extends RenderBox
   final _tableGeometry = <LaidOutPage, List<_TableGeom>>{};
 
   final _pageProofingPictures = <LaidOutPage, ui.Picture>{};
+  final _pageDecorationPictures = <LaidOutPage, ui.Picture>{};
   final _pageBackdrops = <(Size, Color, Color), ui.Picture>{};
   final _rulerTicks = WordRulerTickCache();
+  late final _scrollMotion = ViewportScrollMotion(
+    _panViewport,
+    () => viewport.origin,
+  );
   final _formattingMarkPainters = <(String, Color, String?), TextPainter>{};
   TextPainter? _scrollTipPainter;
   String? _scrollTipLabel;
+  (int, int)? _findHitParagraphRange;
+  Map<int, List<(int, OfficeFindHit)>>? _findHitsByParagraph;
 
   /// Caret visibility changes do not invalidate page content.
   void repaintCaret() => super.markNeedsPaint();
 
   @override
   void markNeedsPaint() {
+    _bodyParagraphsSnapshot = null;
+    _bodyRevisionPaintIndex = null;
+    _zoteroPaintIndex = null;
+    _findHitsByParagraph = null;
     // A model or proofing update may mutate findings behind the lookup.
     for (final picture in _pageProofingPictures.values) {
       picture.dispose();
     }
     _pageProofingPictures.clear();
+    _clearPageDecorations();
     super.markNeedsPaint();
+  }
+
+  void _clearPageDecorations() {
+    for (final picture in _pageDecorationPictures.values) {
+      picture.dispose();
+    }
+    _pageDecorationPictures.clear();
   }
 
   @override
@@ -939,6 +977,8 @@ class RenderWordCanvas extends RenderBox
 
   @override
   void dispose() {
+    _scrollMotion.dispose();
+    _selectionScrollTicker?.dispose();
     _rulerTicks.clear();
     _images.dispose();
     for (final picture in _pageProofingPictures.values) {
@@ -947,6 +987,7 @@ class RenderWordCanvas extends RenderBox
     for (final picture in _pageBackdrops.values) {
       picture.dispose();
     }
+    _clearPageDecorations();
     _scrollTipPainter?.dispose();
     _clearTextPainters();
     _proofingPaths.clear();
@@ -983,6 +1024,11 @@ class RenderWordCanvas extends RenderBox
   }
 
   void _clearTextPictures() {
+    _bodyParagraphsSnapshot = null;
+    _cellSelectionKey = null;
+    _cachedCellSelection = null;
+    _bodyRevisionPaintIndex = null;
+    _zoteroPaintIndex = null;
     for (final cached in _textPictures.values) {
       cached.dispose();
     }
@@ -1008,12 +1054,16 @@ class RenderWordCanvas extends RenderBox
   ({WmlTable table, bool column, int index, double start})? _tableResize;
   ({WmlTable table, bool column, int anchor, int current})? _tableBand;
   Offset? _hoverLocal;
+  Ticker? _selectionScrollTicker;
+  Offset? _selectionDragPointer;
+  Duration _selectionScrollElapsed = Duration.zero;
   var _scrollDrag = false;
   int? _scrollPageTip;
   var _panZoomScale = 1.0;
   RulerHit? _rulerHover;
   RulerHit? _rulerDrag;
   Offset? _rulerDown;
+  ({double pointerX, double pageX})? _indentDragPosition;
   WmlIndent? _rulerIndent;
   List<WmlTabStop>? _rulerTabs;
   WmlPageMargins? _rulerMargins;
@@ -1227,11 +1277,20 @@ class RenderWordCanvas extends RenderBox
       }
       for (int i = 1; i <= table.colCount; i++) {
         final double x = table.colBoundary(i);
-        if ((local.dx - x).abs() <= slop) {
+        final distance = (local.dx - x).abs();
+        if (distance <= slop) {
+          // Fitted text can reach the resize margin in a normally padded cell.
+          // Keep the border itself draggable and let clicks on the text edit it.
+          if (distance > 2 && _fittedTextAt(page, local)) continue;
           final int col = i - 1;
-          final double width = col < table.table.grid.length
+          final double width =
+              col < table.table.grid.length &&
+                  table.table.properties.preferredWidthPercent == null
               ? table.table.grid[col]
-              : (table.colBoundary(i) - table.colBoundary(col)).clamp(24, 900);
+              : (table.colBoundary(i) - table.colBoundary(col)).abs().clamp(
+                  24,
+                  900,
+                );
           return (table: table.table, column: true, index: col, start: width);
         }
       }
@@ -1248,6 +1307,16 @@ class RenderWordCanvas extends RenderBox
       }
     }
     return null;
+  }
+
+  bool _fittedTextAt(LaidOutPage page, Offset local) {
+    final line = _lineAt(page, local);
+    return line != null &&
+        line.horizontalScale != 1 &&
+        local.dy >= line.y &&
+        local.dy <= line.y + line.height &&
+        local.dx >= line.x &&
+        local.dx <= line.x + line.width;
   }
 
   bool _tryTableResize(Offset window) {
@@ -1298,6 +1367,21 @@ class RenderWordCanvas extends RenderBox
   @override
   /// performLayout API.
   void performLayout() {
+    _lastPageContentBottom = null;
+    if (trimTrailingPageWhitespace && laidOut.pages.isNotEmpty) {
+      final lastPage = laidOut.pages.last;
+      if (lastPage.header.isEmpty &&
+          lastPage.footer.isEmpty &&
+          lastPage.notes.isEmpty &&
+          lastPage.frames.isEmpty) {
+        _lastPageContentBottom =
+            lastPage.lines.fold<double>(
+              24,
+              (bottom, line) => math.max(bottom, line.y + line.height),
+            ) +
+            18;
+      }
+    }
     final double scale = compact ? 1 : _viewScale;
     final Size content;
     if (compact) {
@@ -1340,10 +1424,18 @@ class RenderWordCanvas extends RenderBox
 
   Size get _contentSize {
     final double scale = _viewScale;
-    final stackH = laidOut.pageStackTop(
+    final fullHeight = laidOut.pageStackTop(
       math.max(1, laidOut.pages.length),
       scale,
     );
+    final lastPageBottom = _lastPageContentBottom;
+    final stackH = lastPageBottom == null
+        ? fullHeight
+        : math.min(
+            fullHeight,
+            laidOut.pageStackTop(laidOut.pages.length - 1, scale) +
+                lastPageBottom * scale,
+          );
     return Size(
       _maxPageWidthPt * scale + _pageSideGutter * 2 + _scrollBar,
       stackH,
@@ -1417,7 +1509,7 @@ class RenderWordCanvas extends RenderBox
   }
 
   void _paintScrollBar(Canvas canvas) {
-    if (compact) {
+    if (compact || trimTrailingPageWhitespace && _maxScrollY == 0) {
       return;
     }
     canvas.drawRect(_vTrack, Paint()..color = const Color(0xFFE8E8E8));
@@ -1467,6 +1559,8 @@ class RenderWordCanvas extends RenderBox
   @override
   /// detach API.
   void detach() {
+    _scrollMotion.stop();
+    _stopSelectionScroll();
     _tap?.dispose();
     _pan?.dispose();
     _tap = null;
@@ -1502,7 +1596,7 @@ class RenderWordCanvas extends RenderBox
           return;
         }
         if (_tableBand != null) {
-          _extendTableBand(details.localPosition);
+          _extendDraggedSelection(details.localPosition);
           return;
         }
         if (_rulerDrag != null) {
@@ -1512,9 +1606,14 @@ class RenderWordCanvas extends RenderBox
         if (_selectEquationAt(details.localPosition)) {
           return;
         }
-        _placeCaret(details.localPosition, extend: true);
+        _extendDraggedSelection(details.localPosition);
+      }
+      ..onCancel = () {
+        _stopSelectionScroll();
+        _tableBand = null;
       }
       ..onEnd = (DragEndDetails details) {
+        _stopSelectionScroll();
         if (_scrollDrag) {
           _scrollDrag = false;
           _scrollPageTip = null;
@@ -1543,6 +1642,76 @@ class RenderWordCanvas extends RenderBox
       };
   }
 
+  void _extendDraggedSelection(Offset pointer) {
+    _updateDragSelection(pointer);
+    if (compact ||
+        _editingHeaderFooter ||
+        _selectionScrollSpeed(pointer) == 0) {
+      _stopSelectionScroll();
+      return;
+    }
+    _selectionDragPointer = pointer;
+    final ticker = _selectionScrollTicker ??= Ticker(_scrollDraggedSelection);
+    if (!ticker.isActive) {
+      _selectionScrollElapsed = Duration.zero;
+      ticker.start();
+    }
+  }
+
+  double _selectionScrollSpeed(Offset pointer) {
+    final top = config.showRulers ? WordRuler.size : 0.0;
+    final edge = math.min(28.0, math.max(0.0, (size.height - top) / 4));
+    if (pointer.dy < top + edge) {
+      return -((top + edge - pointer.dy) * 13).clamp(0, 900).toDouble();
+    }
+    if (pointer.dy > size.height - edge) {
+      return ((pointer.dy - (size.height - edge)) * 13)
+          .clamp(0, 900)
+          .toDouble();
+    }
+    return 0;
+  }
+
+  void _scrollDraggedSelection(Duration elapsed) {
+    final pointer = _selectionDragPointer;
+    if (pointer == null || !attached || !config.allowsSelection) {
+      _stopSelectionScroll();
+      return;
+    }
+    final micros = (elapsed - _selectionScrollElapsed).inMicroseconds.clamp(
+      0,
+      32000,
+    );
+    _selectionScrollElapsed = elapsed;
+    if (micros == 0) return;
+    final moved = _panViewport(
+      Offset(0, _selectionScrollSpeed(pointer) * micros / 1000000),
+    );
+    if (moved.dy == 0) {
+      _stopSelectionScroll();
+      return;
+    }
+    _updateDragSelection(pointer);
+  }
+
+  void _updateDragSelection(Offset pointer) {
+    final top = config.showRulers && !compact ? WordRuler.size : 0.0;
+    final hit = Offset(
+      pointer.dx,
+      pointer.dy.clamp(top, math.max(top, size.height - 1)),
+    );
+    if (_tableBand != null) {
+      _extendTableBand(hit);
+    } else {
+      _placeCaret(hit, extend: true, drag: true);
+    }
+  }
+
+  void _stopSelectionScroll() {
+    _selectionDragPointer = null;
+    _selectionScrollTicker?.stop();
+  }
+
   bool get _zoomKeys =>
       HardwareKeyboard.instance.isControlPressed ||
       HardwareKeyboard.instance.isMetaPressed;
@@ -1569,7 +1738,11 @@ class RenderWordCanvas extends RenderBox
   void _finishPointerScroll(Offset origin, double scale) {
     _clampViewport();
     if (origin == viewport.origin && scale == viewport.scale) return;
-    _scrollPageTip = _pageAtViewport();
+    final pointer = _hoverLocal;
+    _scrollPageTip =
+        _scrollDrag || (pointer != null && _vTrack.contains(pointer))
+        ? _pageAtViewport()
+        : null;
     super.markNeedsPaint();
     _notifyViewportChanged();
   }
@@ -1597,40 +1770,59 @@ class RenderWordCanvas extends RenderBox
   }
 
   void _applyWheelScroll(PointerScrollEvent event) {
-    final origin = viewport.origin;
-    final scale = viewport.scale;
     if (_zoomKeys) {
+      _scrollMotion.stop();
+      final origin = viewport.origin;
+      final scale = viewport.scale;
       _zoomViewport(
         event.scrollDelta.dy > 0 ? 0.9 : 1.1,
         focal: event.localPosition,
       );
+      _finishPointerScroll(origin, scale);
     } else {
       Offset delta = event.scrollDelta;
       if (HardwareKeyboard.instance.isShiftPressed &&
           delta.dx.abs() < delta.dy.abs()) {
         delta = Offset(delta.dy, 0);
       }
-      viewport.pan(delta);
+      _scrollMotion.scroll(
+        delta,
+        precise: event.kind == ui.PointerDeviceKind.trackpad,
+      );
     }
+  }
+
+  Offset _panViewport(Offset delta) {
+    final origin = viewport.origin;
+    final scale = viewport.scale;
+    viewport.pan(delta);
     _finishPointerScroll(origin, scale);
+    return viewport.origin - origin;
   }
 
   void _applyPanZoom(PointerPanZoomUpdateEvent event) {
-    final origin = viewport.origin;
-    final scale = viewport.scale;
     if (_zoomKeys || (event.scale - _panZoomScale).abs() > 0.02) {
+      _scrollMotion.stop();
+      final origin = viewport.origin;
+      final scale = viewport.scale;
       final double current = _panZoomScale == 0 ? 1 : _panZoomScale;
       _zoomViewport(event.scale / current, focal: event.localPosition);
       _panZoomScale = event.scale == 0 ? current : event.scale;
+      _finishPointerScroll(origin, scale);
     } else {
-      viewport.pan(-event.localPanDelta);
+      _scrollMotion.panTrackpad(-event.localPanDelta, event.timeStamp);
     }
-    _finishPointerScroll(origin, scale);
   }
 
   @override
   /// handleEvent API.
   void handleEvent(PointerEvent event, covariant BoxHitTestEntry entry) {
+    if (event is PointerUpEvent || event is PointerCancelEvent) {
+      _stopSelectionScroll();
+    }
+    if (event is PointerDownEvent || event is PointerScrollInertiaCancelEvent) {
+      _scrollMotion.stop();
+    }
     if (compact &&
         (event is PointerScrollEvent ||
             event is PointerPanZoomStartEvent ||
@@ -1639,6 +1831,12 @@ class RenderWordCanvas extends RenderBox
       return;
     }
     if (event is PointerScrollEvent) {
+      if (trimTrailingPageWhitespace &&
+          !_zoomKeys &&
+          _maxScrollY == 0 &&
+          _contentSize.width <= size.width) {
+        return;
+      }
       GestureBinding.instance.pointerSignalResolver.register(event, (
         PointerSignalEvent signal,
       ) {
@@ -1649,6 +1847,7 @@ class RenderWordCanvas extends RenderBox
       return;
     }
     if (event is PointerPanZoomStartEvent) {
+      _scrollMotion.beginTrackpad(event.timeStamp);
       _panZoomScale = 1;
       return;
     }
@@ -1657,6 +1856,7 @@ class RenderWordCanvas extends RenderBox
       return;
     }
     if (event is PointerPanZoomEndEvent) {
+      _scrollMotion.endTrackpad(event.timeStamp);
       _panZoomScale = 1;
       _scrollPageTip = null;
       super.markNeedsPaint();
@@ -1749,8 +1949,7 @@ class RenderWordCanvas extends RenderBox
   _RulerView _rulerView() {
     final useBodySource =
         bodyLayoutIsCurrent && !_editingHeaderFooter && storyParagraphs == null;
-    late final story =
-        storyParagraphs ?? document.paragraphs.toList(growable: false);
+    late final story = storyParagraphs ?? _bodyParagraphsForPaint;
     WmlParagraph? paragraphAt(int index) =>
         story.isEmpty ? null : story[index.clamp(0, story.length - 1)];
 
@@ -1782,14 +1981,15 @@ class RenderWordCanvas extends RenderBox
                   ? focus.sourceParagraph
                   : null) ??
               paragraphAt(focus.paragraphIndex);
+    // A fallback line supplies geometry for an empty or hidden caret
+    // paragraph. The ruler still shows the settings the dialog edits.
+    final properties = (caretParagraph ?? para)?.properties;
     final WmlIndent indent =
-        _rulerIndent ?? para?.properties.indent ?? const WmlIndent();
-    final List<WmlTabStop> tabs =
-        _rulerTabs ?? para?.properties.tabs ?? const <WmlTabStop>[];
+        _rulerIndent ?? properties?.indent ?? const WmlIndent();
+    final List<WmlTabStop> tabs = _rulerTabs ?? properties?.tabs ?? const [];
     final WmlPageMargins margins = _rulerMargins ?? section.margins;
     final bool rtl =
-        para?.properties.rightToLeft == true ||
-        para?.properties.bidiBaseLevel == 1;
+        properties?.rightToLeft == true || properties?.bidiBaseLevel == 1;
     final ({double left, double right}) box = _rulerContentBox(
       section,
       para,
@@ -1839,6 +2039,24 @@ class RenderWordCanvas extends RenderBox
           : line?.x ?? section.margins.left;
       columnIndex = _columnIndexForX(section, probe);
     }
+    final table = cell?.table;
+    final rowIndex = cell?.tableRow;
+    var cellInsets = table?.properties.cellInsets;
+    if (table != null &&
+        cellInsets != null &&
+        rowIndex != null &&
+        rowIndex >= 0 &&
+        rowIndex < table.rows.length) {
+      final row = table.rows[rowIndex];
+      cellInsets = WordTableRowInsets(table, defaults: cellInsets).at(rowIndex);
+      final column = cell?.tableCol;
+      if (column != null && column >= 0 && column < row.cells.length) {
+        cellInsets = row.cells[column].resolveInsets(
+          cellInsets,
+          rightToLeft: table.properties.rightToLeft,
+        );
+      }
+    }
     return WordRuler.paragraphContentBox(
       margins: section.margins,
       pageWidth: section.pageSize.width,
@@ -1846,7 +2064,7 @@ class RenderWordCanvas extends RenderBox
       lineBoxWidth: hasLineBox ? line.boxWidth : null,
       cellX: cell?.x,
       cellWidth: cell?.width,
-      cellInsets: cell?.table?.properties.cellInsets,
+      cellInsets: cellInsets,
       frameX: frame?.pageX(section),
       frameWidth: frame?.width,
       frameInsetLeft: frame?.insetLeft ?? LaidOutLine.framePad,
@@ -2008,6 +2226,30 @@ class RenderWordCanvas extends RenderBox
     } else {
       _rulerCreatedTab = false;
       _rulerDrag = hit;
+      if (hit.isLeftFamily || hit.kind == RulerHitKind.rightIndent) {
+        final (x, _) = WordRuler.guideLocal(
+          active: hit,
+          pageLeft: view.pageLeft,
+          pageTop: view.pageTop,
+          scale: view.scale,
+          pageWidth: view.pageWidth,
+          pageHeight: view.pageHeight,
+          margins: view.margins,
+          indent: view.indent,
+          tabs: view.tabs,
+          rtl: view.rtl,
+          contentLeft: view.contentLeft,
+          contentRight: view.contentRight,
+        );
+        _indentDragPosition = (
+          pointerX: local.dx,
+          pageX: WordRuler.pageX(
+            x ?? local.dx,
+            pageLeft: view.pageLeft,
+            scale: view.scale,
+          ),
+        );
+      }
     }
     markNeedsPaint();
     return true;
@@ -2105,10 +2347,18 @@ class RenderWordCanvas extends RenderBox
       markNeedsPaint();
       return;
     }
-    final double px = _snapRuler(
-      WordRuler.pageX(local.dx, pageLeft: view.pageLeft, scale: view.scale),
-      disable: snapOff,
-    );
+    final previous = _indentDragPosition;
+    if (previous == null) return;
+    // Option bypasses snapping. With Shift also held, each pointer movement
+    // moves the marker a quarter as far, without changing its position when
+    // either modifier is pressed or released.
+    final fine = snapOff && HardwareKeyboard.instance.isShiftPressed;
+    final position =
+        previous.pageX +
+        (local.dx - previous.pointerX) / view.scale * (fine ? 0.25 : 1);
+    _indentDragPosition = (pointerX: local.dx, pageX: position);
+    final origin = view.rtl ? view.contentRight : view.contentLeft;
+    final double px = origin + _snapRuler(position - origin, disable: snapOff);
     _rulerIndent = WordRuler.applyIndentDrag(
       indent: _rulerIndent ?? view.indent,
       kind: drag.kind,
@@ -2119,8 +2369,10 @@ class RenderWordCanvas extends RenderBox
       contentLeft: view.contentLeft,
       contentRight: view.contentRight,
     );
-    _rulerReadout = _rulerLabel(
+    _rulerReadout = WordRuler.measurementLabel(
       view.rtl ? view.contentRight - px : px - view.contentLeft,
+      unit: config.lengthUnit,
+      fractionDigits: snapOff ? 3 : 2,
     );
     onPreviewRulerEdit?.call(WordRulerEdit(indent: _rulerIndent));
     markNeedsPaint();
@@ -2154,6 +2406,7 @@ class RenderWordCanvas extends RenderBox
     onCommitRulerEdit?.call();
     _rulerDrag = null;
     _rulerDown = null;
+    _indentDragPosition = null;
     _rulerIndent = null;
     _rulerTabs = null;
     _rulerMargins = null;
@@ -2234,23 +2487,24 @@ class RenderWordCanvas extends RenderBox
       return null;
     }
 
+    final bodyStory = story == null && !_editingHeaderFooter;
     LaidOutPage? caretPage;
     LaidOutLine? caretLine;
     Offset? anchor;
     var nearestDistance = double.infinity;
     for (final (:pageIndex, :line) in _contextLines(
       paragraphIndex,
-      useBodyLineIndex:
-          useBodyLineIndex && story == null && !_editingHeaderFooter,
+      useBodyLineIndex: useBodyLineIndex && bodyStory,
     )) {
       if (line.pageIndex != pageIndex ||
           line.paragraphIndex != paragraphIndex ||
           !identical(line.sourceParagraph, paragraph) ||
           !_caretIsOnLine(
             line,
-            lastOfParagraph:
-                line.glyphs.isEmpty ||
-                CaretEngine.logicalSpan(line).max == textLength,
+            lastOfParagraph: bodyStory
+                ? _isLastParagraphLine(laidOut.pages[pageIndex], line)
+                : line.glyphs.isEmpty ||
+                      CaretEngine.logicalSpan(line).max == textLength,
           )) {
         continue;
       }
@@ -2373,19 +2627,13 @@ class RenderWordCanvas extends RenderBox
   }
 
   (int, Offset) _hitPage(Offset window) {
-    if (compact) {
-      return (0, window);
-    }
-    final double scale = _viewScale;
-    final double x = (window.dx + viewport.origin.dx - _pageLeftPx()) / scale;
-    final contentY = window.dy + viewport.origin.dy;
-    final first = laidOut.pageIndexAtContentY(contentY - 8 * scale, scale);
-    for (int i = first; i < laidOut.pages.length; i++) {
-      final y = (contentY - laidOut.pageStackTop(i, scale)) / scale;
-      if (y < -8) break;
-      if (y <= laidOut.pages[i].height + 8) return (i, Offset(x, y));
-    }
-    return (0, Offset(x, (contentY - 24) / scale));
+    if (compact) return (0, window);
+    final scale = _viewScale;
+    final x = (window.dx + viewport.origin.dx - _pageLeftPx()) / scale;
+    final y = window.dy + viewport.origin.dy;
+    // The nearest sheet owns its half of the inter-page gap.
+    final page = laidOut.pageIndexAtContentY(y, scale);
+    return (page, Offset(x, (y - laidOut.pageStackTop(page, scale)) / scale));
   }
 
   void _handleClick(Offset window) {
@@ -2603,7 +2851,12 @@ class RenderWordCanvas extends RenderBox
   }
 
   /// notify API.
-  void _placeCaret(Offset window, {required bool extend, bool notify = true}) {
+  void _placeCaret(
+    Offset window, {
+    required bool extend,
+    bool notify = true,
+    bool drag = false,
+  }) {
     final (int page, Offset local) = _hitPage(window);
     _fitPageAt(page);
     if (page < 0 || page >= laidOut.pages.length) {
@@ -2611,9 +2864,10 @@ class RenderWordCanvas extends RenderBox
     }
     final LaidOutPage laidPage = laidOut.pages[page];
     if (extend) {
-      final OfficeVisual? visual = _visualAt(laidPage, local)?.visual;
-      if (visual != null) {
-        onExtendThroughVisual?.call(visual);
+      final box = _visualAt(laidPage, local);
+      if (box != null && box.visual != null) {
+        if (drag && box.isRepeatedTableHeader) return;
+        onExtendThroughVisual?.call(box.visual!);
         if (notify) {
           markNeedsPaint();
           onChanged?.call();
@@ -2634,6 +2888,12 @@ class RenderWordCanvas extends RenderBox
     }
     final LaidOutBox? cell = _cellAt(laidPage, local);
     final LaidOutLine? line = _lineAt(laidPage, local);
+    if (drag &&
+        (cell?.isRepeatedTableHeader == true ||
+            line?.isRepeatedTableHeader == true)) {
+      return;
+    }
+    final previous = (caret.paragraphIndex, caret.logicalIndex);
     if (line != null && line.paragraphIndex < 0) {
       return;
     }
@@ -2646,6 +2906,7 @@ class RenderWordCanvas extends RenderBox
     } else {
       caret.logicalIndex = 0;
     }
+    if (drag && previous == (caret.paragraphIndex, caret.logicalIndex)) return;
     if (!extend) {
       caret.collapseSelection();
     }
@@ -2656,8 +2917,18 @@ class RenderWordCanvas extends RenderBox
     }
   }
 
-  /// Body paragraph at a drop position. Pictures are inserted after it.
-  WmlParagraph? bodyParagraphAt(Offset globalPosition) {
+  /// Preload the canvas cache from the pixels already decoded by image import.
+  void primeDroppedPicture(Uint8List bytes, ui.Image image) =>
+      _images.prime(bytes, image);
+
+  /// Body paragraph at the supplied window position.
+  WmlParagraph? bodyParagraphAt(Offset globalPosition) =>
+      pictureDropPosition(globalPosition)?.paragraph;
+
+  /// Character position under a file drop, scoped to the editable body.
+  ({WmlParagraph paragraph, int offset})? pictureDropPosition(
+    Offset globalPosition,
+  ) {
     final (pageIndex, local) = _hitPage(globalToLocal(globalPosition));
     if (pageIndex < 0 || pageIndex >= laidOut.pages.length) return null;
     final page = laidOut.pages[pageIndex];
@@ -2669,12 +2940,18 @@ class RenderWordCanvas extends RenderBox
         page.footerBand.contains(local.dx, local.dy)) {
       return null;
     }
-    final paragraph = _lineAt(page, local)?.sourceParagraph;
-    if (paragraph != null) return paragraph;
-    // Blank paragraphs occupy vertical space but have no painted line.
-    return document.sections[page.sectionIndex].blocks
+    _fitPageAt(pageIndex);
+    final line = _lineAt(page, local);
+    if (line?.sourceParagraph case final paragraph?) {
+      if (line!.paragraphIndex < 0) return null;
+      return (paragraph: paragraph, offset: _hitOffsetOnLine(line, local));
+    }
+    final paragraph = document.sections[page.sectionIndex].blocks
         .whereType<WmlParagraph>()
         .firstOrNull;
+    return paragraph == null
+        ? null
+        : (paragraph: paragraph, offset: paragraph.text.length);
   }
 
   LaidOutLine? _lineAt(LaidOutPage page, Offset local) {
@@ -2713,7 +2990,8 @@ class RenderWordCanvas extends RenderBox
     if (cell != null) {
       return null;
     }
-    return page.lines.isEmpty ? null : page.lines.last;
+    if (page.lines.isEmpty) return null;
+    return local.dy < page.lines.first.y ? page.lines.first : page.lines.last;
   }
 
   void _dragVisual(Offset delta) {
@@ -3106,6 +3384,18 @@ class RenderWordCanvas extends RenderBox
   }
 
   void _handleContext(PointerDownEvent event) {
+    if (config.showRulers &&
+        !compact &&
+        event.localPosition.dy <= WordRuler.size &&
+        event.localPosition.dx >= WordRuler.size) {
+      onContextMenu?.call(
+        OfficeContextHit(
+          kind: OfficeContextKind.horizontalRuler,
+          globalPosition: event.position,
+        ),
+      );
+      return;
+    }
     final (int pageHint, Offset localHint) = _hitPage(event.localPosition);
     final _TableGeom? handle = pageHint >= 0 && pageHint < laidOut.pages.length
         ? _tableHandleAt(laidOut.pages[pageHint], localHint)
@@ -3264,7 +3554,18 @@ class RenderWordCanvas extends RenderBox
     if (page < 0 || page >= laidOut.pages.length) {
       return;
     }
-    for (final _TableGeom table in _tablesOn(laidOut.pages[page])) {
+    final sheet = laidOut.pages[page];
+    if (!drag.column &&
+        sheet.frames.any(
+          (box) =>
+              box.isRepeatedTableHeader &&
+              identical(box.table, drag.table) &&
+              local.dy >= box.y &&
+              local.dy < box.y + box.height,
+        )) {
+      return;
+    }
+    for (final _TableGeom table in _tablesOn(sheet)) {
       if (!identical(table.table, drag.table)) {
         continue;
       }
@@ -3673,7 +3974,7 @@ class RenderWordCanvas extends RenderBox
     if (line.glyphs.isEmpty) {
       final String text = line.overlayText ?? '';
       if (text.isEmpty || line.width <= 0) {
-        return 0;
+        return line.emptyCaretOffset ?? 0;
       }
       final painter = _overlayPainter(line);
       final page = line.pageIndex >= 0 && line.pageIndex < laidOut.pages.length
@@ -3719,6 +4020,11 @@ class RenderWordCanvas extends RenderBox
     _fitPage(laidOut.pages[pageIndex]);
   }
 
+  static const _reuseLayoutTextPainters = bool.fromEnvironment(
+    'QUDS_WORD_REUSE_LAYOUT_PAINTERS',
+    defaultValue: true,
+  );
+
   void _fitPage(LaidOutPage page) {
     if (laidOut.isPreview) return;
     _resetPaintFit();
@@ -3732,6 +4038,17 @@ class RenderWordCanvas extends RenderBox
             line.sourceParagraph?.text ??
             _paragraphTextAt(line.paragraphIndex, line: line),
         themeFamily: _theme.fontFamily,
+        reusePainter: !_reuseLayoutTextPainters
+            ? null
+            : (text, first) => _runPainterFor(
+                text: text,
+                first: first,
+                ink: _documentInk(
+                  line,
+                  _colorFromHex(first.color),
+                  glyph: first,
+                ),
+              ),
       );
     }
 
@@ -3766,7 +4083,7 @@ class RenderWordCanvas extends RenderBox
   /// paint API.
   void paint(PaintingContext context, Offset offset) {
     _resetPaintFit();
-    final zoteroRanges = _zoteroRangesForDocument();
+    final zoteroRanges = _zoteroPaintIndex ??= _zoteroRangesForDocument();
     late final findHitsByParagraph = _findHitsInSelection();
     final Canvas canvas = context.canvas;
     canvas.save();
@@ -3841,9 +4158,6 @@ class RenderWordCanvas extends RenderBox
     canvas.clipRect(Offset.zero & size);
     canvas.translate(-viewport.origin.dx, -viewport.origin.dy);
 
-    late final revisionsByParagraph = WordRevisions.bodyRevisionsByParagraph(
-      document,
-    );
     final viewBottom = viewport.origin.dy + size.height;
     final firstPage = laidOut.pageIndexAtContentY(viewport.origin.dy, scale);
     final centeredPage = laidOut.pageIndexAtContentY(
@@ -3870,7 +4184,6 @@ class RenderWordCanvas extends RenderBox
       canvas.translate(pageLeft, top);
       canvas.scale(scale);
       canvas.clipRect(Rect.fromLTWH(0, 0, page.width, page.height));
-      _paintWatermark(canvas, page);
       // Use page-local coordinates and allow for antialiasing at the viewport
       // edge. Cached page text still records the whole page for later scrolls.
       final viewportInk = Rect.fromLTWH(
@@ -3886,7 +4199,7 @@ class RenderWordCanvas extends RenderBox
               viewportInk.bottom >= page.height
           ? null
           : viewportInk;
-      _paintFrames(canvas, page, paintHandles: false, visibleInk: visibleInk);
+      _paintPageDecorations(canvas, page, visibleInk);
       _paintSelectedTables(canvas, page);
       _paintTableBandChrome(canvas, page);
       if (_pageUsesHeaderFooterStory(page)) {
@@ -3921,10 +4234,16 @@ class RenderWordCanvas extends RenderBox
         final searchOnPage = _searchMayPaintOn(page);
         final hasProofing =
             proofingLookup != null || proofingFindings.isNotEmpty;
+        // A tall table can span many screens on one page. Process its visible
+        // rows instead of recording proofing for the full page on a cold paint.
+        final preferVisibleRows =
+            visibleInk != null &&
+            page.frames.isNotEmpty &&
+            page.height > visibleInk.height * 3;
         if (hasProofing &&
             zoteroRanges.isEmpty &&
             !searchOnPage &&
-            page.frames.isEmpty) {
+            !preferVisibleRows) {
           _paintPageProofing(canvas, page);
         } else if (zoteroRanges.isNotEmpty || searchOnPage || hasProofing) {
           final lines = page.lines;
@@ -3967,11 +4286,7 @@ class RenderWordCanvas extends RenderBox
           }
         }
       }
-      final pictures = _textPicturesForPage(
-        page,
-        centered: i == centeredPage,
-        revisionsForBody: () => revisionsByParagraph,
-      );
+      final pictures = _textPicturesForPage(page, centered: i == centeredPage);
       canvas.drawPicture(pictures.body);
       if (!_editingHeaderFooter &&
           config.showsCaret &&
@@ -4061,6 +4376,42 @@ class RenderWordCanvas extends RenderBox
     _images.endFrame();
   }
 
+  ({WordTableCellRange range, Set<WmlTableCell> owners})? get _cellSelection {
+    if (compact ||
+        !config.allowsSelection ||
+        _editingHeaderFooter ||
+        selectedTable != null ||
+        selectedTableBand != null ||
+        caret.selectionAnchorParagraph == caret.paragraphIndex) {
+      return null;
+    }
+    final key = (
+      caret.selectionAnchorParagraph,
+      caret.selectionAnchor,
+      caret.paragraphIndex,
+      caret.logicalIndex,
+    );
+    if (key == _cellSelectionKey) return _cachedCellSelection;
+
+    final range = caret.tableCellRange(
+      document,
+      _bodyParagraphsForPaint,
+      spanningOnly: true,
+    );
+    _cellSelectionKey = key;
+    if (range == null) return _cachedCellSelection = null;
+    final owners = WordTable.cellsInGridRect(
+      range.table,
+      range.r0,
+      range.g0,
+      range.r1,
+      range.g1,
+    ).toSet();
+    return _cachedCellSelection = owners.isEmpty
+        ? null
+        : (range: range, owners: owners);
+  }
+
   bool _cellSelected(LaidOutBox box) {
     // A selection in page chrome must not select body cells that happen to
     // have matching paragraph indices.
@@ -4074,6 +4425,18 @@ class RenderWordCanvas extends RenderBox
         selectedTableBand;
     if (band != null && box.table != null && identical(band.table, box.table)) {
       return _boxInTableBand(box, band);
+    }
+    if (_cellSelection case final selection?) {
+      if (!identical(box.table, selection.range.table) ||
+          box.isRepeatedTableHeader) {
+        return false;
+      }
+      final rowIndex = box.tableRow;
+      final columnIndex = box.tableCol;
+      if (rowIndex == null || columnIndex == null) return false;
+      final row = selection.range.table.rows.elementAtOrNull(rowIndex);
+      final owner = row?.cells.elementAtOrNull(columnIndex);
+      return owner != null && selection.owners.contains(owner);
     }
     return _selectionLeavesCell(box);
   }
@@ -4122,7 +4485,7 @@ class RenderWordCanvas extends RenderBox
       return 1;
     }
     final int start = box.tableGridCol ?? box.tableCol ?? 0;
-    var grid = 0;
+    var grid = table.rows[rowIndex].gridBefore;
     for (final WmlTableCell cell in table.rows[rowIndex].cells) {
       final int span = WordTable.spanOf(cell);
       if (grid == start) {
@@ -4192,28 +4555,46 @@ class RenderWordCanvas extends RenderBox
   }
 
   void _paintPageProofing(Canvas canvas, LaidOutPage page) {
-    if (_pageProofingPictures[page] case final picture?) {
+    _paintRecordedPageLayer(canvas, page, _pageProofingPictures, (recording) {
+      late final owners = _frameOwners(page);
+      for (final line in page.lines) {
+        final findings = _proofingFor(line.sourceParagraph);
+        if (findings == null || findings.isEmpty) continue;
+        final clip = page.frames.isEmpty
+            ? null
+            : _overlayCellClip(page, line, owners);
+        if (clip != null) {
+          recording.save();
+          recording.clipRect(clip);
+        }
+        _paintLineProofing(recording, page, line, findings);
+        if (clip != null) recording.restore();
+      }
+    });
+  }
+
+  void _paintRecordedPageLayer(
+    Canvas canvas,
+    LaidOutPage page,
+    Map<LaidOutPage, ui.Picture> cache,
+    void Function(Canvas recording) paint,
+  ) {
+    if (cache[page] case final picture?) {
       canvas.drawPicture(picture);
       return;
     }
     final recorder = ui.PictureRecorder();
-    final recording = Canvas(recorder);
-    for (final line in page.lines) {
-      final findings = _proofingFor(line.sourceParagraph);
-      if (findings != null && findings.isNotEmpty) {
-        _paintLineProofing(recording, page, line, findings);
-      }
-    }
+    paint(Canvas(recorder));
     final picture = recorder.endRecording();
     canvas.drawPicture(picture);
     if (picture.approximateBytesUsed > 1024 * 1024) {
       picture.dispose();
       return;
     }
-    if (_pageProofingPictures.length >= _maxTextPicturePages) {
-      _pageProofingPictures.remove(_pageProofingPictures.keys.first)!.dispose();
+    if (cache.length >= _maxTextPicturePages) {
+      cache.remove(cache.keys.first)!.dispose();
     }
-    _pageProofingPictures[page] = picture;
+    cache[page] = picture;
   }
 
   void _paintLineProofing(
@@ -4488,6 +4869,9 @@ class RenderWordCanvas extends RenderBox
 
   Map<int, List<(int, OfficeFindHit)>> _findHitsInSelection() {
     final selection = caret.normalizedRange;
+    final range = (selection.startPara, selection.endPara);
+    final cached = _findHitsByParagraph;
+    if (cached != null && _findHitParagraphRange == range) return cached;
     final hits = <int, List<(int, OfficeFindHit)>>{};
     for (var index = 0; index < findHits.length; index++) {
       final hit = findHits[index];
@@ -4498,7 +4882,8 @@ class RenderWordCanvas extends RenderBox
         hits.putIfAbsent(paragraph, () => []).add((index, hit));
       }
     }
-    return hits;
+    _findHitParagraphRange = range;
+    return _findHitsByParagraph = hits;
   }
 
   void _paintFindHits(
@@ -4645,7 +5030,9 @@ class RenderWordCanvas extends RenderBox
   /// runs past a paragraph end. Drawing one path instead of a rect per line
   /// keeps the translucent fill from darkening where neighbours touch.
   void _paintSelectionBand(Canvas canvas, LaidOutPage page) {
-    if (!config.allowsSelection || caret.isCollapsed) {
+    if (!config.allowsSelection ||
+        caret.isCollapsed ||
+        _cellSelection != null) {
       return;
     }
     final key = (
@@ -4659,7 +5046,7 @@ class RenderWordCanvas extends RenderBox
     );
     var band = _selectionPaths[key];
     if (band == null && !_selectionPaths.containsKey(key)) {
-      late final bodyParagraphs = document.paragraphs.toList(growable: false);
+      late final bodyParagraphs = _bodyParagraphsForPaint;
       for (final LaidOutLine line in page.lines) {
         if (!_paintsLineSelection(line, page)) {
           continue;
@@ -4913,6 +5300,46 @@ class RenderWordCanvas extends RenderBox
     }
   }
 
+  void _paintPageDecorations(
+    Canvas canvas,
+    LaidOutPage page,
+    Rect? visibleInk,
+  ) {
+    if (_pageDecorationPictures[page] case final picture?
+        when caret.isCollapsed &&
+            selectedTable == null &&
+            selectedTableBand == null &&
+            selectedFrame == null &&
+            !_editingHeaderFooter) {
+      canvas.drawPicture(picture);
+      return;
+    }
+    if (page.frames.isEmpty && document.watermark.isEmpty) return;
+    final staticDecorations =
+        caret.isCollapsed &&
+        selectedTable == null &&
+        selectedTableBand == null &&
+        selectedFrame == null &&
+        !_editingHeaderFooter &&
+        page.frames.length <= 512 &&
+        !page.frames.any(
+          (box) =>
+              (box.visual != null && box.kind != LaidOutBoxKind.tableCell) ||
+              box.kind == LaidOutBoxKind.equation,
+        );
+    if (staticDecorations) {
+      _paintRecordedPageLayer(canvas, page, _pageDecorationPictures, (
+        recording,
+      ) {
+        _paintWatermark(recording, page);
+        _paintFrames(recording, page, paintHandles: false);
+      });
+    } else {
+      _paintWatermark(canvas, page);
+      _paintFrames(canvas, page, paintHandles: false, visibleInk: visibleInk);
+    }
+  }
+
   void _paintWatermark(Canvas canvas, LaidOutPage page) {
     final String text = document.watermark.trim();
     if (text.isEmpty) {
@@ -5072,21 +5499,26 @@ class RenderWordCanvas extends RenderBox
       }
       final OfficeVisual? visual = box.visual;
       if (visual != null && box.kind != LaidOutBoxKind.tableCell) {
+        final bool selected =
+            selectedVisual != null && identical(visual, selectedVisual!.visual);
+        if (!selected &&
+            visibleInk != null &&
+            PaintOfficeVisual.pictureOutsideViewport(
+              visual,
+              rect,
+              visibleInk,
+            )) {
+          continue;
+        }
         PaintOfficeVisual.paint(
           canvas,
           rect,
           visual,
           fontFamily: _theme.fontFamily ?? PaintRunText.fontFallbacks.first,
           images: _images,
-          onImageReady: markNeedsPaint,
-          cropPreview:
-              pictureCropMode &&
-              visual.isPicture &&
-              selectedVisual != null &&
-              identical(visual, selectedVisual!.visual),
+          onImageReady: super.markNeedsPaint,
+          cropPreview: pictureCropMode && visual.isPicture && selected,
         );
-        final bool selected =
-            selectedVisual != null && identical(visual, selectedVisual!.visual);
         if (!selected &&
             config.allowsSelection &&
             (isVisualInSelection?.call(visual) ?? false)) {
@@ -5125,13 +5557,32 @@ class RenderWordCanvas extends RenderBox
       if (config.allowsSelection && _cellSelected(box)) {
         canvas.drawRect(rect, Paint()..color = _textSelectionFill);
       }
-      canvas.drawRect(
-        rect,
-        Paint()
-          ..color = _colorFromHex(box.strokeColor)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = cellBorderWidth,
-      );
+      final border = Paint()..style = PaintingStyle.stroke;
+      if (box.cellBorders.isEmpty &&
+          box.strokePattern == 'single' &&
+          box.strokeTop &&
+          box.strokeRight &&
+          box.strokeBottom &&
+          box.strokeLeft) {
+        canvas.drawRect(
+          rect,
+          border
+            ..color = _colorFromHex(box.strokeColor)
+            ..strokeWidth = box.strokeWidth == 0.5
+                ? cellBorderWidth
+                : box.strokeWidth,
+        );
+        continue;
+      }
+      for (final segment in box.tableBorderSegments()) {
+        canvas.drawLine(
+          Offset(segment.x1, segment.y1),
+          Offset(segment.x2, segment.y2),
+          border
+            ..color = _colorFromHex(segment.color)
+            ..strokeWidth = segment.weight,
+        );
+      }
     }
   }
 
@@ -5357,7 +5808,7 @@ class RenderWordCanvas extends RenderBox
         _paragraphIndicesCache != null) {
       return _paragraphIndicesCache!;
     }
-    final paragraphs = document.paragraphs.toList(growable: false);
+    final paragraphs = _bodyParagraphsForPaint;
     _paragraphIndicesFor = document;
     return _paragraphIndicesCache = <WmlParagraph, int>{
       for (var index = 0; index < paragraphs.length; index++)
@@ -5388,6 +5839,7 @@ class RenderWordCanvas extends RenderBox
     }
     final selectsCells = config.allowsSelection && !_editingHeaderFooter;
     final band = selectsCells ? selectedTableBand : null;
+    final rectangle = _cellSelection?.range;
     final anchor = caret.selectionAnchorParagraph;
     final current = caret.paragraphIndex;
     return (
@@ -5404,8 +5856,12 @@ class RenderWordCanvas extends RenderBox
               ),
         // Only a cross-paragraph selection can select a whole cell. Offsets,
         // ordinary caret movement, and blinking leave recorded ink unchanged.
+        rectangularSelection: rectangle,
         spanningSelection:
-            selectsCells && !caret.isCollapsed && anchor != current
+            rectangle == null &&
+                selectsCells &&
+                !caret.isCollapsed &&
+                anchor != current
             ? (from: math.min(anchor, current), to: math.max(anchor, current))
             : null,
         selectionFill: _textSelectionFill,
@@ -5419,7 +5875,6 @@ class RenderWordCanvas extends RenderBox
   _CachedPageText _textPicturesForPage(
     LaidOutPage page, {
     required bool centered,
-    required Map<int, List<WmlRevision>> Function() revisionsForBody,
   }) {
     final inkState = _pageTextInkState(page);
     final cached = _textPictures.remove(page);
@@ -5434,7 +5889,8 @@ class RenderWordCanvas extends RenderBox
     }
     final frameOwners = _frameOwners(page);
     final hasRevisions = document.revisions.isNotEmpty;
-    late final revisions = revisionsForBody();
+    late final revisions = _bodyRevisionPaintIndex ??=
+        WordRevisions.bodyRevisionsByParagraph(document);
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
     canvas.clipRect(Rect.fromLTWH(0, 0, page.width, page.height));
@@ -5724,6 +6180,7 @@ class RenderWordCanvas extends RenderBox
       painter,
       text,
       paragraph,
+      horizontalScale: line.horizontalScale,
     );
     // Layout already positions the baseline, including mixed-size runs,
     // inline pictures and superscripts. TextPainter's top is not that
@@ -5732,11 +6189,18 @@ class RenderWordCanvas extends RenderBox
     final top =
         first.y -
         painter.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+    final scaled = line.horizontalScale != 1;
+    if (scaled) {
+      canvas.save();
+      canvas.translate(paintX, top);
+      canvas.scale(line.horizontalScale, 1);
+    }
+    final offset = scaled ? Offset.zero : Offset(paintX, top);
     if (first.underline == WmlUnderline.single ||
         first.underline == WmlUnderline.thick) {
       PaintRunText.paintUnderlined(
         canvas,
-        Offset(paintX, top),
+        offset,
         decorated: painter,
         text: text,
         first: first,
@@ -5744,8 +6208,9 @@ class RenderWordCanvas extends RenderBox
         color: ink,
       );
     } else {
-      painter.paint(canvas, Offset(paintX, top));
+      painter.paint(canvas, offset);
     }
+    if (scaled) canvas.restore();
   }
 
   TextPainter _runPainterFor({
@@ -5950,8 +6415,11 @@ class RenderWordCanvas extends RenderBox
         return line.isFooter ? section.footer : section.header;
       }
     }
-    return bodyParagraphs?.call() ?? document.paragraphs.toList();
+    return bodyParagraphs?.call() ?? _bodyParagraphsForPaint;
   }
+
+  List<WmlParagraph> get _bodyParagraphsForPaint =>
+      _bodyParagraphsSnapshot ??= document.paragraphs.toList(growable: false);
 
   WmlSection? _pageSectionForLine(LaidOutLine line) {
     if (line.pageIndex < 0 || line.pageIndex >= laidOut.pages.length) {
@@ -6239,6 +6707,8 @@ class _TableGeom {
   final Map<int, double> _colRight = <int, double>{};
   int _rowsOnPage = 0;
   int _columnsOnPage = 0;
+  late final bool _hasOmittedCells = WordTable.hasRowOmissions(table);
+  List<double>? _omittedGridEdges;
   late final List<_TableInsertHit> insertHits = _buildInsertHits();
 
   /// handleRect API.
@@ -6247,11 +6717,56 @@ class _TableGeom {
 
   /// add API.
   void add(LaidOutBox box) {
-    final Rect rect = Rect.fromLTWH(box.x, box.y, box.width, box.height);
-    bounds = bounds == Rect.zero ? rect : bounds.expandToInclude(rect);
     final geometry = box.tableRowGeometry;
+    final Rect rect = Rect.fromLTRB(
+      box.tableGridLeft,
+      math.min(box.y, geometry?.y ?? box.y),
+      box.tableGridRight,
+      math.max(
+        box.y + box.height,
+        geometry == null ? box.y + box.height : geometry.y + geometry.height,
+      ),
+    );
+    bounds = bounds == Rect.zero ? rect : bounds.expandToInclude(rect);
     final int row = geometry?.row ?? box.tableRow ?? 0;
     final int col = box.tableGridCol ?? box.tableCol ?? 0;
+    if (_hasOmittedCells && _omittedGridEdges == null) {
+      final owner = table.rows.elementAtOrNull(box.tableRow ?? row);
+      final cell = owner?.cells.elementAtOrNull(box.tableCol ?? -1);
+      final columnEnd = col + (cell == null ? 1 : WordTable.spanOf(cell));
+      final grid = table.grid;
+      if (cell != null &&
+          col >= 0 &&
+          columnEnd <= grid.length &&
+          grid.length <= 64 &&
+          grid.every((width) => width.isFinite && width > 0)) {
+        final weights = <double>[0];
+        for (final width in grid) {
+          weights.add(weights.last + width);
+        }
+        final scale = rect.width / (weights[columnEnd] - weights[col]);
+        if (scale.isFinite && scale > 0) {
+          final rtl = table.properties.rightToLeft;
+          final leading = rtl
+              ? rect.right + weights[col] * scale
+              : rect.left - weights[col] * scale;
+          _omittedGridEdges = [
+            for (final weight in weights)
+              rtl ? leading - weight * scale : leading + weight * scale,
+          ];
+        }
+      }
+    }
+    if (_omittedGridEdges case final edges?) {
+      bounds = bounds.expandToInclude(
+        Rect.fromLTRB(
+          math.min(edges.first, edges.last),
+          rect.top,
+          math.max(edges.first, edges.last),
+          rect.bottom,
+        ),
+      );
+    }
     final rowTop = geometry?.y ?? rect.top;
     final rowHeight = geometry?.height ?? rect.height;
     if (rowHeight > 0) {
@@ -6269,7 +6784,7 @@ class _TableGeom {
   // Table topology belongs to the published layout. The underlying legacy
   // grid may be incomplete, so preserve the model's span-aware column count.
   late final int colCount = math.max(
-    WordTable.columnCount(table),
+    WordTable.columnCount(table, includeOmitted: true),
     _columnsOnPage,
   );
 
@@ -6291,21 +6806,23 @@ class _TableGeom {
         ),
       );
     }
-    for (int i = 0; i <= colCount; i++) {
-      final double x = colBoundary(i);
-      hits.add(
-        _TableInsertHit(
-          table: table,
-          column: true,
-          index: i,
-          button: Rect.fromCircle(
-            center: Offset(x, bounds.top - 12),
-            radius: 7,
+    if (WordTable.canInsertColumn(table)) {
+      for (int i = 0; i <= colCount; i++) {
+        final double x = colBoundary(i);
+        hits.add(
+          _TableInsertHit(
+            table: table,
+            column: true,
+            index: i,
+            button: Rect.fromCircle(
+              center: Offset(x, bounds.top - 12),
+              radius: 7,
+            ),
+            lineStart: Offset(x, bounds.top - 12),
+            lineEnd: Offset(x, bounds.bottom),
           ),
-          lineStart: Offset(x, bounds.top - 12),
-          lineEnd: Offset(x, bounds.bottom),
-        ),
-      );
+        );
+      }
     }
     return hits;
   }
@@ -6339,6 +6856,9 @@ class _TableGeom {
 
   /// colBoundary API.
   double colBoundary(int index) {
+    if (_omittedGridEdges case final edges? when edges.length == colCount + 1) {
+      return edges[index.clamp(0, colCount)];
+    }
     if (index <= 0) {
       return bounds.left;
     }
@@ -6368,20 +6888,15 @@ class _TableGeom {
 
   /// colIndexAt API.
   int colIndexAt(double x, {bool clamp = false}) {
-    if (colCount <= 0) {
-      return -1;
-    }
-    if (x < colBoundary(0)) {
-      return clamp ? 0 : -1;
-    }
+    if (colCount <= 0) return -1;
+    final rtl = colBoundary(0) > colBoundary(colCount);
+    double edge(int index) => rtl ? -colBoundary(index) : colBoundary(index);
+    final coordinate = rtl ? -x : x;
+    if (coordinate < edge(0)) return clamp ? 0 : -1;
     for (int i = 0; i < colCount; i++) {
-      if (x < colBoundary(i + 1)) {
-        return i;
-      }
+      if (coordinate < edge(i + 1)) return i;
     }
-    return clamp
-        ? colCount - 1
-        : (x <= colBoundary(colCount) ? colCount - 1 : -1);
+    return clamp || coordinate <= edge(colCount) ? colCount - 1 : -1;
   }
 
   /// rowBand API.
@@ -6400,10 +6915,12 @@ class _TableGeom {
   Rect colBand(int from, int to) {
     final int a = from < to ? from : to;
     final int b = from > to ? from : to;
+    final first = colBoundary(a);
+    final last = colBoundary(b + 1);
     return Rect.fromLTRB(
-      colBoundary(a),
+      math.min(first, last),
       bounds.top,
-      colBoundary(b + 1),
+      math.max(first, last),
       bounds.bottom,
     );
   }

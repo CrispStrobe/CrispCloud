@@ -7,10 +7,10 @@ class PdfSaveOptions {
   });
 
   /// When true, emits PDF/A-2b-oriented catalog extras:
-  /// XMP metadata, sRGB OutputIntent, and `/MarkInfo`.
+  /// XMP metadata and an embedded sRGB OutputIntent.
   ///
   /// Requires embedded fonts for non-Latin text (use a glyf [SfntFont] /
-  /// [OfficeFontSet]). Does not claim full validator-certified PDF/A.
+  /// [OfficeFontSet]). Conformance depends on the page content.
   final bool pdfA;
 
   /// When true, emits `/StructTreeRoot` + `/MarkInfo` from document outlines

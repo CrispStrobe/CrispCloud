@@ -252,13 +252,18 @@ void main() {
           },
         );
         expect(result['isError'], isFalse, reason: '$result');
-        final execution = await adapter.callTool(
-          'office_macro_run',
-          <String, Object?>{'macro': _structured(result)['macro']},
+        await expectLater(
+          adapter.callTool('office_macro_run', <String, Object?>{
+            'macro': _structured(result)['macro'],
+          }),
+          throwsA(
+            isA<OfficeMacroMcpProtocolException>().having(
+              (error) => error.code,
+              'code',
+              -32602,
+            ),
+          ),
         );
-        expect(execution['isError'], isTrue);
-        final error = _structured(execution)['error']! as Map<String, Object?>;
-        expect(error['code'], 'permission_denied');
         expect(session.bytes, original);
         expect(session.revision, 0);
       },

@@ -720,29 +720,47 @@ void storyTests() {
       expect(_starts(body), ['1', '2', '3']);
     });
 
-    test('covered cell lists cannot consume visible body numbers', () {
-      final body = _body([
-        _item('Body first', label: '1.'),
-        WmlTable(
-          rows: [
-            WmlTableRow(cells: [WmlTableCell(vMerge: WmlVMerge.restart)]),
-            WmlTableRow(
-              cells: [
-                WmlTableCell(
-                  vMerge: WmlVMerge.cont,
-                  blocks: [_item('Hidden', label: '99.')],
-                ),
-              ],
-            ),
-          ],
-        ),
-        _item('Body last', label: '1.'),
-      ]);
+    test('covered cell lists cannot consume visible body numbers', () async {
+      final document = WmlDocument(
+        sections: [
+          WmlSection(
+            blocks: [
+              _item('Body first', label: '1.'),
+              WmlTable(
+                rows: [
+                  WmlTableRow(cells: [WmlTableCell(vMerge: WmlVMerge.restart)]),
+                  WmlTableRow(
+                    cells: [
+                      WmlTableCell(
+                        vMerge: WmlVMerge.cont,
+                        blocks: [_item('Hidden', label: '99.')],
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              _item('Body last', label: '1.'),
+            ],
+          ),
+        ],
+      );
+      final bytes = OdtDocumentWriter.writeBytes(document);
+      final body = _xml(OpcPackage.openBytes(bytes));
       expect(_starts(body), ['1', '99', '2']);
       expect(
         _elements(body, 'covered-table-cell').single.firstChild('list'),
         isNotNull,
       );
+      final reopened = await OdtDocumentReader.readBytes(bytes);
+      final reexported = OdtDocumentWriter.writeBytes(reopened);
+      expect(_starts(_xml(OpcPackage.openBytes(reexported))), ['1', '99', '2']);
+      final again = await OdtDocumentReader.readBytes(reexported);
+      final table = again.sections.single.blocks.whereType<WmlTable>().single;
+      final stored = table.rows.last.cells.single.blocks.single as WmlParagraph;
+      expect(stored.text, 'Hidden');
+      expect(stored.properties.listLabel?.trimRight(), '99.');
+      expect(stored.properties.indent.left, 18);
+      expect(stored.properties.indent.hanging, 18);
     });
 
     test('orphan continuation cells remain in visible numbering order', () {

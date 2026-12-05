@@ -2,6 +2,7 @@ import '../model/sml_workbook.dart';
 import 'dep_graph.dart';
 import 'formula_ast.dart';
 import 'formula_functions.dart';
+import 'formula_spill_placement.dart';
 
 /// Tokenizes an Excel formula (leading `=` optional).
 class FormulaLexer {
@@ -58,7 +59,12 @@ class FormulaLexer {
         final int start = _raw;
         _i++;
         tokens.add(
-          FormulaToken(FormulaTokenKind.comma, ',', start: start, end: _raw),
+          FormulaToken(
+            FormulaTokenKind.comma,
+            String.fromCharCode(ch),
+            start: start,
+            end: _raw,
+          ),
         );
       } else {
         tokens.add(_operator());
@@ -221,7 +227,27 @@ class FormulaLexer {
         _i++;
       }
     }
-    return _classifyRef(_src.substring(start, _i), start: rawStart, end: _raw);
+    final lexeme = _src.substring(start, _i);
+    final token = _classifyRef(lexeme, start: rawStart, end: _raw);
+    if (token.kind != FormulaTokenKind.cell ||
+        lexeme.contains('!') ||
+        lexeme.contains(r'$')) {
+      return token;
+    }
+    // A name such as LOG10 or DAYS360 is only a cell address when it is
+    // followed by a reference/operator rather than a function call.
+    var next = _i;
+    while (next < _src.length && _src.codeUnitAt(next) == 0x20) {
+      next++;
+    }
+    return next < _src.length && _src[next] == '('
+        ? FormulaToken(
+            FormulaTokenKind.name,
+            lexeme,
+            start: rawStart,
+            end: _raw,
+          )
+        : token;
   }
 
   static final _externalPrefix = RegExp(r'\[[1-9][0-9]*\]');
@@ -335,12 +361,24 @@ class FormulaParser {
 
   final List<FormulaToken> _tokens;
   int _i = 0;
+  FormulaNode? _terminalGroup;
 
   /// parse API.
-  FormulaNode parse() {
+  FormulaNode parse({bool cellResult = false}) {
     final node = _expr(0);
     if (_cur.kind != FormulaTokenKind.eof) {
       throw FormatException('Unparsed formula token ${_cur.lexeme}');
+    }
+    if (cellResult &&
+        node is BinaryNode &&
+        (node.op == '+' || node.op == '-') &&
+        !identical(node, _terminalGroup)) {
+      return BinaryNode(
+        node.op,
+        node.left,
+        node.right,
+        correctCancellation: true,
+      );
     }
     return node;
   }
@@ -353,8 +391,20 @@ class FormulaParser {
     FormulaNode left = _prefix();
     while (true) {
       final FormulaToken tok = _cur;
+      if (tok.kind == FormulaTokenKind.lparen &&
+          (left is CallNode ||
+              left is LambdaInvocationNode ||
+              left is NamedRangeNode)) {
+        left = LambdaInvocationNode(left, _arguments());
+        continue;
+      }
       if (tok.kind != FormulaTokenKind.op) {
         break;
+      }
+      if (tok.lexeme == '#' && left is CellNode) {
+        _eat();
+        left = CallNode('_XLFN.ANCHORARRAY', [left]);
+        continue;
       }
       if (tok.lexeme == '%') {
         if (60 < minBp) {
@@ -377,6 +427,137 @@ class FormulaParser {
       }
     }
     return left;
+  }
+
+  List<FormulaNode> _arguments({String? function}) {
+    _eat(); // (
+    final args = <FormulaNode>[];
+    final allowOmitted =
+        function == null ||
+        const {
+          'ACCRINTM',
+          'AGGREGATE',
+          'AMORLINC',
+          'ARRAYTOTEXT',
+          'BASE',
+          'BETA.DIST',
+          'BETA.INV',
+          'BIN2HEX',
+          'BIN2OCT',
+          'BINOM.DIST.RANGE',
+          'CEILING.MATH',
+          'CEILING.PRECISE',
+          'COMPLEX',
+          'COUPDAYBS',
+          'COUPDAYS',
+          'COUPDAYSNC',
+          'COUPNCD',
+          'COUPNUM',
+          'COUPPCD',
+          'DAYS360',
+          'DB',
+          'DCOUNT',
+          'DCOUNTA',
+          'DDB',
+          'DEC2BIN',
+          'DEC2HEX',
+          'DEC2OCT',
+          'DELTA',
+          'DISC',
+          'DROP',
+          'DURATION',
+          'ERF',
+          'EXPAND',
+          'FILTER',
+          'FLOOR.MATH',
+          'FLOOR.PRECISE',
+          'GESTEP',
+          'GROWTH',
+          'HEX2BIN',
+          'HEX2OCT',
+          'HLOOKUP',
+          'INDEX',
+          'INTRATE',
+          'IPMT',
+          'LINEST',
+          'LOGEST',
+          'LOOKUP',
+          'MATCH',
+          'MDURATION',
+          'NETWORKDAYS.INTL',
+          'NPER',
+          'NUMBERVALUE',
+          'OCT2BIN',
+          'OCT2HEX',
+          'PERCENTRANK',
+          'PERCENTRANK.EXC',
+          'PERCENTRANK.INC',
+          'PPMT',
+          'PRICE',
+          'PRICEDISC',
+          'PRICEMAT',
+          'RANK',
+          'RANK.AVG',
+          'RANK.EQ',
+          'RANDARRAY',
+          'RATE',
+          'RECEIVED',
+          'REDUCE',
+          'ROMAN',
+          'SCAN',
+          'SORT',
+          'SORTBY',
+          'TAKE',
+          'TEXTAFTER',
+          'TEXTBEFORE',
+          'TEXTSPLIT',
+          'TOCOL',
+          'TOROW',
+          'TREND',
+          'TRIMRANGE',
+          'UNIQUE',
+          'VALUETOTEXT',
+          'VDB',
+          'VLOOKUP',
+          'WEEKNUM',
+          'WORKDAY',
+          'WORKDAY.INTL',
+          'XIRR',
+          'WRAPCOLS',
+          'WRAPROWS',
+          'XLOOKUP',
+          'XMATCH',
+          'YEARFRAC',
+          'YIELD',
+          'YIELDDISC',
+          'ZTEST',
+          'Z.TEST',
+        }.contains(function);
+    if (_cur.kind != FormulaTokenKind.rparen) {
+      while (true) {
+        if (function == 'SUBTOTAL' &&
+            args.isNotEmpty &&
+            _isThreeDimensionalRef(_cur)) {
+          _eat();
+          args.add(LiteralNode(const FormulaErrorValue('#VALUE!')));
+        } else {
+          args.add(
+            allowOmitted &&
+                    (_cur.kind == FormulaTokenKind.comma ||
+                        _cur.kind == FormulaTokenKind.rparen)
+                ? LiteralNode(null)
+                : _expr(0),
+          );
+        }
+        if (_cur.kind != FormulaTokenKind.comma) break;
+        _eat();
+      }
+    }
+    if (_cur.kind != FormulaTokenKind.rparen) {
+      throw const FormatException('Missing closing function parenthesis');
+    }
+    _eat();
+    return args;
   }
 
   FormulaNode _prefix() {
@@ -419,31 +600,9 @@ class FormulaParser {
           return LiteralNode(const FormulaErrorValue('#REF!'));
         }
         if (_cur.kind == FormulaTokenKind.lparen) {
-          _eat();
-          final List<FormulaNode> args = <FormulaNode>[];
-          if (_cur.kind != FormulaTokenKind.rparen) {
-            final allowOmitted =
-                FormulaFunctions.stripFutureFunctionPrefix(
-                  tok.lexeme.toUpperCase(),
-                ) ==
-                'NUMBERVALUE';
-            while (true) {
-              args.add(
-                allowOmitted &&
-                        (_cur.kind == FormulaTokenKind.comma ||
-                            _cur.kind == FormulaTokenKind.rparen)
-                    ? LiteralNode(null)
-                    : _expr(0),
-              );
-              if (_cur.kind != FormulaTokenKind.comma) break;
-              _eat();
-            }
-          }
-          if (_cur.kind != FormulaTokenKind.rparen) {
-            throw const FormatException('Missing closing function parenthesis');
-          }
-          _eat();
-          return CallNode(tok.lexeme.toUpperCase(), args);
+          final name = tok.lexeme.toUpperCase();
+          final function = FormulaFunctions.stripFutureFunctionPrefix(name);
+          return CallNode(name, _arguments(function: function));
         }
         // Worksheet-local names have a scope owner independently of their
         // referenced sheet. Unmodeled external and 3-D references cannot
@@ -463,13 +622,23 @@ class FormulaParser {
         }
         return NamedRangeNode(tok.lexeme);
       case FormulaTokenKind.lparen:
-        final FormulaNode inner = _expr(0);
+        final members = <FormulaNode>[_expr(0)];
+        while (_cur.kind == FormulaTokenKind.comma) {
+          _eat();
+          members.add(_expr(0));
+        }
         if (_cur.kind != FormulaTokenKind.rparen) {
           throw const FormatException('Missing closing formula parenthesis');
         }
         _eat();
-        return inner;
+        if (members.length == 1) {
+          final grouped = members.single;
+          if (_cur.kind == FormulaTokenKind.eof) _terminalGroup = grouped;
+          return grouped;
+        }
+        return CallNode('AREAS.REFERENCE.UNION', members);
       case FormulaTokenKind.op:
+        if (tok.lexeme == '{') return _arrayConstant();
         if (tok.lexeme == '-' || tok.lexeme == '+') {
           return UnaryNode(tok.lexeme, _expr(70));
         }
@@ -477,6 +646,41 @@ class FormulaParser {
       default:
         throw FormatException('Unexpected token ${tok.lexeme}');
     }
+  }
+
+  LiteralNode _arrayConstant() {
+    final rows = <List<Object?>>[[]];
+    while (true) {
+      final token = _eat();
+      final value = switch (token) {
+        FormulaToken(kind: FormulaTokenKind.number, :final number) => number,
+        FormulaToken(kind: FormulaTokenKind.string, :final lexeme) => lexeme,
+        FormulaToken(kind: FormulaTokenKind.error, :final lexeme) =>
+          FormulaErrorValue(lexeme),
+        FormulaToken(kind: FormulaTokenKind.boolTrue) => true,
+        FormulaToken(kind: FormulaTokenKind.boolFalse) => false,
+        FormulaToken(kind: FormulaTokenKind.op, lexeme: '+' || '-') =>
+          _signedArrayNumber(token.lexeme),
+        _ => throw const FormatException('Expected an array constant value'),
+      };
+      rows.last.add(value);
+      if (_cur.kind != FormulaTokenKind.comma) break;
+      if (_eat().lexeme == ';') rows.add([]);
+    }
+    if (_cur.lexeme != '}' ||
+        rows.any((row) => row.length != rows.first.length)) {
+      throw const FormatException('Expected a rectangular array constant');
+    }
+    _eat();
+    return LiteralNode(FormulaSpill(rows));
+  }
+
+  double _signedArrayNumber(String sign) {
+    final token = _eat();
+    if (token.kind != FormulaTokenKind.number) {
+      throw const FormatException('Expected a signed array constant number');
+    }
+    return sign == '-' ? -token.number! : token.number!;
   }
 
   static FormulaNode _cell(String lex) {
@@ -556,6 +760,18 @@ class FormulaParser {
 
   static final _externalSheet = RegExp(r'^\[([1-9][0-9]*)\]([^\[\]:]+)$');
 
+  static bool _isThreeDimensionalRef(FormulaToken token) {
+    if (token.kind != FormulaTokenKind.cell &&
+        token.kind != FormulaTokenKind.range &&
+        token.kind != FormulaTokenKind.wholeAxisRange) {
+      return false;
+    }
+    final bang = token.lexeme.lastIndexOf('!');
+    if (bang < 0) return false;
+    final qualifier = token.lexeme.substring(0, bang);
+    return qualifier.contains(':') && !qualifier.contains('[');
+  }
+
   static String _unquoteSheet(String raw) =>
       raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")
       ? raw.substring(1, raw.length - 1).replaceAll("''", "'")
@@ -590,8 +806,10 @@ class FormulaParser {
 }
 
 /// parseFormula helper.
-FormulaNode parseFormula(String source) =>
-    FormulaParser(FormulaLexer(source, strict: true).tokenize()).parse();
+FormulaNode parseFormula(String source, {bool cellResult = false}) =>
+    FormulaParser(
+      FormulaLexer(source, strict: true).tokenize(),
+    ).parse(cellResult: cellResult);
 
 /// evaluateFormula helper. Error codes remain plain strings at this public
 /// boundary; cache writers use [evaluateFormulaForCache] for scalar type.
@@ -601,10 +819,15 @@ Object? evaluateFormula(String source, FormulaContext ctx) =>
 /// Evaluates with explicit error provenance for a persisted scalar cache.
 Object? evaluateFormulaForCache(String source, FormulaContext ctx) =>
     ctx.withErrorTypes(() {
+      final origin = ctx.sheet.cellOrNull(ctx.origin);
+      ctx.legacyScalarIfNa =
+          origin?.excelIfNaMode == (formula: source, scalar: true);
+      ctx.evaluatedArrayIfNa = false;
       try {
-        final formula = parseFormula(source);
+        final formula = parseFormula(source, cellResult: true);
         final result = formula.eval(ctx);
-        return result ?? (formula is CellNode ? 0.0 : null);
+        return FormulaFunctions.lambdaCellResult(result) ??
+            (formula is CellNode ? 0.0 : null);
       } on Object catch (error) {
         return FormulaErrorValue('#ERROR! $error', isUnsupported: true);
       }
@@ -664,17 +887,20 @@ class FormulaEvaluator {
   ) {
     final String trimmed = text.trim();
     if (trimmed.startsWith('=')) {
-      final Object? result = evaluateFormulaForCache(
-        trimmed,
-        FormulaContext(workbook: book, sheet: sheet, origin: cell.ref),
+      cell.excelIfNaMode = null;
+      final context = FormulaContext(
+        workbook: book,
+        sheet: sheet,
+        origin: cell.ref,
       );
+      final Object? result = evaluateFormulaForCache(trimmed, context);
       cell.formula = trimmed;
-      final scalar = result is FormulaSpill
-          ? (result.rows.isEmpty || result.rows.first.isEmpty
-                ? 0
-                : result.rows.first.first)
-          : result;
-      if (result is FormulaSpill) _writeSpill(sheet, cell.ref, result);
+      if (context.evaluatedArrayIfNa) {
+        cell.excelIfNaMode = (formula: trimmed, scalar: false);
+      }
+      final placement = FormulaSpillPlacement(sheet);
+      final scalar = placement.stage(cell.ref, result);
+      placement.writeChildren(cell);
       cell.value = FormulaErrorValue.unwrap(scalar);
       cell.type = scalar is FormulaErrorValue
           ? SmlCellType.error
@@ -682,6 +908,11 @@ class FormulaEvaluator {
           ? SmlCellType.string
           : SmlCellType.formula;
       return;
+    }
+    if (cell.spillRange != null || cell.blockedSpillSize != null) {
+      final placement = FormulaSpillPlacement(sheet);
+      placement.stage(cell.ref, null);
+      placement.writeChildren(cell);
     }
     if (text.contains('\n')) {
       cell.formula = null;
@@ -717,33 +948,4 @@ class FormulaEvaluator {
   /// recalculate API.
   static List<String> recalculate(SmlWorkbook book, {FormulaBudget? budget}) =>
       FormulaDepGraph(book).recalculate(budget: budget);
-
-  static void _writeSpill(
-    SmlWorksheet sheet,
-    SmlCellRef origin,
-    FormulaSpill spill,
-  ) {
-    for (int r = 0; r < spill.rows.length; r++) {
-      for (int c = 0; c < spill.rows[r].length; c++) {
-        if (r == 0 && c == 0) {
-          continue;
-        }
-        final SmlCell target = sheet.cell(
-          SmlCellRef(origin.col + c, origin.row + r),
-        );
-        target.formula = null;
-        final Object? value = spill.rows[r][c];
-        if (value is FormulaErrorValue) {
-          target.type = SmlCellType.error;
-          target.value = value.code;
-        } else if (value is num) {
-          target.type = SmlCellType.number;
-          target.value = value;
-        } else {
-          target.type = SmlCellType.string;
-          target.value = value?.toString() ?? '';
-        }
-      }
-    }
-  }
 }

@@ -6,7 +6,10 @@ import '../../../fonts/sfnt_parser.dart';
 import '../model/pdf_file.dart';
 import '../model/pdf_page_info.dart';
 import 'pdf_page_graft.dart';
+import 'pdf_page_organizer.dart';
 import 'pdf_page_view.dart';
+
+export 'pdf_page_organizer.dart' show PdfOrganizedPage;
 
 /// How [PdfToolbox.extract] writes several ranges.
 enum PdfExtractMode {
@@ -90,6 +93,26 @@ class PdfPageSource {
 ///
 /// Outputs are new files. Resources travel with each page.
 abstract final class PdfToolbox {
+  /// Maximum page count for a new copy made in the page organizer.
+  static const maxOrganizedPages = PdfPageOrganizer.maxPages;
+
+  /// Verifies that [source] can contribute pages to an organized copy.
+  static void checkOrganizable(PdfFile source) =>
+      PdfPageOrganizer.checkSource(source);
+
+  /// Writes [pages] in the supplied order as a new, standalone PDF.
+  ///
+  /// Duplicate pages can rotate independently. Links and bookmarks to a
+  /// duplicated destination use its first occurrence, except link targets
+  /// within a duplicate page itself. Targets to omitted pages are removed.
+  /// Original catalog-level tagging, attachments, and conformance metadata
+  /// do not transfer. Standard properties come from [propertiesFrom], or
+  /// from the first contributing source when omitted.
+  static Uint8List organize(
+    List<PdfOrganizedPage> pages, {
+    PdfFile? propertiesFrom,
+  }) => PdfPageOrganizer.write(pages, propertiesFrom: propertiesFrom);
+
   /// Concatenates [sources] in order into one PDF.
   static Uint8List merge(List<PdfPageSource> sources) {
     return _one(_slots(sources));

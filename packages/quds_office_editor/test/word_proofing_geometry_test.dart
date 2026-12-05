@@ -284,6 +284,7 @@ void main() {
     await repaint();
     expect(seen[paragraphs.first], 1);
     expect(seen.containsKey(paragraphs.last), isFalse);
+    expect(seen.length, lessThan(paragraphs.length ~/ 2));
 
     final lastLine = page.lines.last;
     final lastY = canvas
@@ -293,6 +294,7 @@ void main() {
     await repaint();
     expect(seen[paragraphs.last], 1);
     expect(seen.containsKey(paragraphs.first), isFalse);
+    expect(seen.length, lessThan(paragraphs.length ~/ 2));
     expect(tester.takeException(), isNull);
   });
 

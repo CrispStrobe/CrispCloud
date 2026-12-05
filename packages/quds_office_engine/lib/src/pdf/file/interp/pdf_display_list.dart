@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import '../cos/pdf_cos.dart';
 import '../model/pdf_annot.dart';
 import '../model/pdf_page_info.dart';
 
@@ -153,6 +154,16 @@ final class PdfStrokePath extends PdfPaintOp {
   final PdfBlendMode blend;
 }
 
+/// Maps an image's unit square (origin at its top left) onto page space.
+typedef PdfImageTransform = ({
+  double a,
+  double b,
+  double c,
+  double d,
+  double tx,
+  double ty,
+});
+
 /// Class PdfDrawImage.
 final class PdfDrawImage extends PdfPaintOp {
   /// PdfDrawImage API.
@@ -169,6 +180,7 @@ final class PdfDrawImage extends PdfPaintOp {
     this.hasAlpha = false,
     this.blend = PdfBlendMode.normal,
     this.softMaskJpeg,
+    this.transform,
   });
 
   /// x API.
@@ -182,6 +194,10 @@ final class PdfDrawImage extends PdfPaintOp {
 
   /// height API.
   final double height;
+
+  /// Optional placement for rotated, reflected or skewed images.
+  /// [x], [y], [width] and [height] describe the enclosing page rectangle.
+  final PdfImageTransform? transform;
 
   /// bytes API.
   final Uint8List bytes;
@@ -324,6 +340,24 @@ class PdfPathVerb {
 /// Class PdfPathKind.
 enum PdfPathKind { move, line, cubic, close, rect }
 
+/// One begin-marked-content sequence containing selectable text.
+///
+/// The same MCID can be used independently in a page and a form, or on
+/// different pages. A sequence keeps its source stream when one is known.
+final class PdfMarkedContent {
+  const PdfMarkedContent({
+    required this.mcid,
+    required this.inPageContent,
+    this.stream,
+    this.parent,
+  });
+
+  final int mcid;
+  final bool inPageContent;
+  final PdfCosRef? stream;
+  final PdfMarkedContent? parent;
+}
+
 /// Selectable text run with a box in top-left page space.
 class PdfTextRun {
   /// PdfTextRun API.
@@ -334,6 +368,10 @@ class PdfTextRun {
     required this.width,
     required this.height,
     this.breakBefore = false,
+    this.markedContent,
+    this.additionalMarkedContent = const [],
+    this.artifact = false,
+    this.annotation,
   });
 
   /// text API.
@@ -353,6 +391,18 @@ class PdfTextRun {
 
   /// breakBefore API.
   final bool breakBefore;
+
+  /// Innermost marked-content sequence, retaining the enclosing MCIDs.
+  final PdfMarkedContent? markedContent;
+
+  /// Other nested sequences spanned by one marked-content ActualText run.
+  final List<PdfMarkedContent> additionalMarkedContent;
+
+  /// Author-identified decoration. Visual copy can still select this text.
+  final bool artifact;
+
+  /// Annotation object owning this appearance, when relevant to an OBJR.
+  final PdfCosRef? annotation;
 
   /// contains API.
   bool contains(double px, double py) =>

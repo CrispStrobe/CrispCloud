@@ -26,6 +26,96 @@ void _assertDrawingSchema(OpcPackage package) {
 }
 
 void main() {
+  test('saved table names use plain headers and retain referenced columns', () {
+    const uri = '/xl/worksheets/sheet1.xml';
+    const tableUri = '/xl/tables/table1.xml';
+    const x = OfficeNamespaces.x;
+    const r = OfficeNamespaces.r;
+    final sheet = SmlWorksheet(name: 'Table data', sheetId: 1);
+    sheet.cellA1('A1').value = 'New status';
+    sheet.cellA1('B1').value = 'New cost';
+    sheet.cellA1('D1')
+      ..type = SmlCellType.number
+      ..formula = 'SUM(Example[Old cost])'
+      ..value = 1;
+    final package = SheetSerializer().write(
+      SmlWorkbook(sheets: [sheet]),
+      recalculate: false,
+    );
+    final relationship = package
+        .relationshipsFor(uri)
+        .add(type: '$r/table', target: '../tables/table1.xml');
+    final part = package.getPart(uri)!;
+    part.writeText(
+      part.readText().replaceFirst('</worksheet>', '''
+<tableParts count="1"><tablePart xmlns:r="$r" r:id="${relationship.id}"/></tableParts>
+</worksheet>'''),
+    );
+    package
+        .createPart(
+          tableUri,
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml',
+          [],
+        )
+        .writeText('''
+<table xmlns="$x" id="1" name="Example" displayName="Example" ref="A1:B2">
+  <tableColumns count="2">
+    <tableColumn id="1" name="Old status"/>
+    <tableColumn id="2" name="Old cost"/>
+  </tableColumns>
+</table>''');
+
+    final book = SheetDeserializer().read(package);
+    final saved = SheetSerializer().write(book, recalculate: false);
+    final table = XmlDocument.parse(saved.getPart(tableUri)!.readText()).root!;
+    expect(
+      table
+          .firstChild('tableColumns')!
+          .childrenNamed('tableColumn')
+          .map((column) => column.getAttribute('name')),
+      ['New status', 'Old cost'],
+    );
+    final reopened = SheetDeserializer().read(saved).firstSheet;
+    expect(reopened.cellA1('A1').value, 'New status');
+    expect(reopened.cellA1('B1').value, 'New cost');
+    expect(reopened.cellA1('D1').formula, 'SUM(Example[Old cost])');
+  });
+
+  test('overlapping imported merges keep their first range and cell data', () {
+    const uri = '/xl/worksheets/sheet1.xml';
+    final sheet = SmlWorksheet(name: 'Merges', sheetId: 1);
+    sheet.cellA1('D4').value = 'Keep this value';
+    final source = SheetSerializer().write(SmlWorkbook(sheets: [sheet]));
+    final part = source.getPart(uri)!;
+    part.writeText(
+      part.readText().replaceFirst('</worksheet>', '''
+<mergeCells count="4">
+  <mergeCell ref="A2:D2"/>
+  <mergeCell ref="C2:D4"/>
+  <mergeCell ref="A2:D2"/>
+  <mergeCell ref="A3:B4"/>
+</mergeCells></worksheet>'''),
+    );
+
+    final book = SheetDeserializer().read(source);
+    expect(book.firstSheet.merges.map((merge) => merge.a1), ['A2:D2', 'A3:B4']);
+
+    final saved = SheetSerializer().write(book);
+    final xml = XmlDocument.parse(saved.getPart(uri)!.readText());
+    final merges = xml.root!.firstChild('mergeCells')!;
+    expect(merges.getAttribute('count'), '2');
+    expect(
+      merges
+          .childrenNamed('mergeCell')
+          .map((element) => element.getAttribute('ref')),
+      ['A2:D2', 'A3:B4'],
+    );
+    expect(
+      SheetDeserializer().read(saved).firstSheet.cellA1('D4').value,
+      'Keep this value',
+    );
+  });
+
   test(
     'saves validation prompt and operator edits with native alert settings',
     () {
@@ -515,6 +605,114 @@ Text</t></r><r><t>_x000D_End</t></r>
 
     part.writeText(explicitA4.replaceFirst(RegExp(r'<pageSetup [^>]+/>'), ''));
     expect(SheetDeserializer().read(source).firstSheet.pageSetup!.paperSize, 9);
+  });
+
+  test('keeps an unconfigured worksheet paper size implicit', () {
+    const sheetUri = '/xl/worksheets/sheet1.xml';
+    final sheet = SmlWorksheet(name: 'Print', sheetId: 1)
+      ..pageSetup = SmlPageSetup();
+    final source = SheetSerializer().write(SmlWorkbook(sheets: [sheet]));
+    final part = source.getPart(sheetUri)!;
+    part.writeText(
+      part.readText().replaceFirst(
+        'paperSize="9"',
+        'usePrinterDefaults="false"',
+      ),
+    );
+
+    final book = SheetDeserializer().read(source);
+    final setup = book.firstSheet.pageSetup!;
+    expect(setup.paperSize, 9);
+    expect(setup.paperWidthIn * 25.4, closeTo(210, .01));
+
+    XmlElement savedPageSetup() => XmlDocument.parse(
+      SheetSerializer().write(book).getPart(sheetUri)!.readText(),
+    ).root!.firstChild('pageSetup')!;
+    expect(savedPageSetup().getAttribute('usePrinterDefaults'), 'false');
+    expect(savedPageSetup().getAttribute('paperSize'), isNull);
+
+    setup.setExcelPaperSize(9);
+    expect(savedPageSetup().getAttribute('paperSize'), '9');
+  });
+
+  test('resolves the implicit Normal font from the first base style', () {
+    const xml =
+        """
+<styleSheet xmlns="${OfficeNamespaces.x}">
+  <fonts count="2">
+    <font><name val="Arial"/><sz val="10"/><scheme val="minor"/></font>
+    <font><name val="Arial"/><sz val="10"/></font>
+  </fonts>
+  <cellStyleXfs count="1"><xf fontId="0"/></cellStyleXfs>
+  <cellXfs count="1"><xf fontId="1" xfId="0" applyFont="1"/></cellXfs>
+</styleSheet>""";
+    final styles = SmlStyleSheet.parse(xml);
+    expect(styles.normalFont?.family, 'Aptos Narrow');
+    expect(styles.normalFont?.sizePoints, 10);
+    expect(styles.familyAt(0), 'Arial');
+    expect(
+      SmlStyleSheet.parse(
+        xml,
+        themeFontFamilies: {'minor': 'Calibri'},
+      ).normalFont?.family,
+      'Calibri',
+    );
+  });
+
+  test('late automatic columns keep the width before the terminal default', () {
+    const sheetUri = '/xl/worksheets/sheet1.xml';
+    const normal = SmlNormalFont(
+      family: 'Aptos Narrow',
+      sizePoints: 10,
+      bold: false,
+      italic: false,
+    );
+    SmlWorkbook read(String columns, {double? defaultWidth}) {
+      final sheet = SmlWorksheet(name: 'Print', sheetId: 1)
+        ..importDefaultColumnWidth(excelWidth: defaultWidth);
+      sheet.cellA1('A1').value = 'First';
+      final source = SheetSerializer().write(
+        SmlWorkbook(
+          sheets: [sheet],
+          styles: SmlStyleSheet(normalFont: normal),
+        ),
+      );
+      final part = source.getPart(sheetUri)!;
+      part.writeText(
+        part.readText().replaceFirst(
+          '<sheetData',
+          '<cols>$columns</cols><sheetData',
+        ),
+      );
+      return SheetDeserializer().read(source);
+    }
+
+    const first = '<col min="1" max="1" width="12.7109375" style="0"/>';
+    const tail = '<col min="4" max="16384" width="12.7109375" style="0"/>';
+    const different = '<col min="2" max="2" width="18" style="0"/>';
+    const custom =
+        '<col min="3" max="3" width="12.7109375" style="0" customWidth="1"/>';
+
+    final imported = read('$tail$first$different$custom');
+    final sheet = imported.firstSheet;
+    expect(sheet.unchangedNativeColumnWidth(0), 9);
+    expect(sheet.unchangedNativeColumnWidth(1), 18);
+    expect(sheet.unchangedNativeColumnWidth(2), 12.7109375);
+    expect(sheet.unchangedNativeColumnWidth(3), 12.7109375);
+    expect(sheet.columnProperties[0], {'style': '0', 'customWidth': '1'});
+    final saved = SheetDeserializer().read(SheetSerializer().write(imported));
+    expect(saved.firstSheet.unchangedNativeColumnWidth(0), 9);
+    expect(
+      read('$first$tail').firstSheet.unchangedNativeColumnWidth(0),
+      12.7109375,
+    );
+    expect(
+      read(
+        '$tail$first',
+        defaultWidth: 17,
+      ).firstSheet.unchangedNativeColumnWidth(0),
+      17,
+    );
   });
 
   test('keeps print preferences when header and footer text is empty', () {

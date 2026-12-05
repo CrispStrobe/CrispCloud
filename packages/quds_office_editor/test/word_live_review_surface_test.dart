@@ -478,7 +478,11 @@ void main() {
     final position = tester.getCenter(canvas);
     Future<void> scroll(double dy) async {
       await tester.sendEventToBinding(
-        PointerScrollEvent(position: position, scrollDelta: Offset(0, dy)),
+        PointerScrollEvent(
+          position: position,
+          scrollDelta: Offset(0, dy),
+          kind: PointerDeviceKind.trackpad,
+        ),
       );
       await tester.pump();
     }

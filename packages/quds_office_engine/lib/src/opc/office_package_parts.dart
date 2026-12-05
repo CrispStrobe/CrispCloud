@@ -22,7 +22,8 @@ class OfficePartRelationship {
   /// Matches either standard OOXML spelling of [kind].
   bool isType(String kind) =>
       type == '${OfficeNamespaces.r}/$kind' ||
-      type == 'http://purl.oclc.org/ooxml/officeDocument/relationships/$kind';
+      type ==
+          '${OfficeNamespaces.strictBase}/officeDocument/relationships/$kind';
 }
 
 /// Navigates Office parts through a caller-owned, bounded text reader.

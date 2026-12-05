@@ -5,6 +5,11 @@ import 'package:image/image.dart' as img;
 import '../opc/zip/deflate_codec.dart';
 import '../visual/office_emf_bitmap.dart';
 
+import 'pdf_print_color_profile_stub.dart'
+    if (dart.library.io) 'pdf_print_color_profile_io.dart';
+import 'pdf_print_thumbnail_stub.dart'
+    if (dart.library.io) 'pdf_print_thumbnail_io.dart';
+
 /// Decoded raster ready for a PDF image XObject.
 class PdfRaster {
   /// PdfRaster API.
@@ -56,42 +61,162 @@ abstract final class PdfImageCodec {
 
   /// decodeJpeg API.
   static PdfRaster? decodeJpeg(Uint8List bytes) {
+    final frame = jpegFrame(bytes);
+    if (frame == null ||
+        frame.width <= 0 ||
+        frame.height <= 0 ||
+        frame.width * frame.height > maxPixels) {
+      return null;
+    }
+    return PdfRaster(
+      width: frame.width,
+      height: frame.height,
+      rgb: Uint8List(0),
+      jpegBytes: bytes,
+    );
+  }
+
+  /// Samples a dense worksheet print image in sRGB using the Mac print path.
+  ///
+  /// The original embedded JPEG remains available on other platforms and
+  /// when native thumbnail creation fails.
+  static PdfRaster? worksheetPrintThumbnail(
+    PdfRaster raster, {
+    required double widthPoints,
+    required double heightPoints,
+  }) {
+    final jpeg = raster.jpegBytes;
+    const maxPrintDpi = 400;
+    const pointsPerInch = 72;
+    if (jpeg == null ||
+        widthPoints <= 0 ||
+        heightPoints <= 0 ||
+        raster.width * pointsPerInch <= widthPoints * maxPrintDpi ||
+        raster.height * pointsPerInch <= heightPoints * maxPrintDpi ||
+        jpegFrame(jpeg)?.components != 3) {
+      return null;
+    }
+    final width = (raster.width + 1) ~/ 2;
+    final height = (raster.height + 1) ~/ 2;
+    final rgb = macPrintThumbnail(jpeg, width, height);
+    return rgb == null
+        ? null
+        : PdfRaster(width: width, height: height, rgb: rgb);
+  }
+
+  /// Reads the component count and Adobe polarity without decoding JPEG pixels.
+  static ({int width, int height, int components, bool adobe})? jpegFrame(
+    Uint8List bytes,
+  ) {
     if (bytes.length < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8) {
       return null;
     }
     var i = 2;
-    var width = 0;
-    var height = 0;
-    while (i + 9 < bytes.length) {
-      if (bytes[i] != 0xFF) {
+    var adobe = false;
+    while (i + 3 < bytes.length && bytes[i] == 0xFF) {
+      final marker = bytes[i + 1];
+      if (marker == 0xFF) {
         i++;
         continue;
       }
-      final int marker = bytes[i + 1];
+      if (marker == 0xDA || marker == 0xD9) return null;
+      final length = (bytes[i + 2] << 8) | bytes[i + 3];
+      final next = i + 2 + length;
+      if (length < 2 || next > bytes.length) return null;
+      if (marker == 0xEE &&
+          length >= 14 &&
+          bytes[i + 4] == 0x41 &&
+          bytes[i + 5] == 0x64 &&
+          bytes[i + 6] == 0x6F &&
+          bytes[i + 7] == 0x62 &&
+          bytes[i + 8] == 0x65) {
+        adobe = true;
+      }
       if (marker == 0xC0 || marker == 0xC1 || marker == 0xC2) {
-        height = (bytes[i + 5] << 8) | bytes[i + 6];
-        width = (bytes[i + 7] << 8) | bytes[i + 8];
-        break;
+        if (length < 8 || bytes[i + 4] != 8) return null;
+        final components = bytes[i + 9];
+        if ((components != 1 && components != 3 && components != 4) ||
+            length < 8 + components * 3) {
+          return null;
+        }
+        return (
+          width: (bytes[i + 7] << 8) | bytes[i + 8],
+          height: (bytes[i + 5] << 8) | bytes[i + 6],
+          components: components,
+          adobe: adobe,
+        );
       }
-      if (i + 3 >= bytes.length) {
-        break;
-      }
-      final int len = (bytes[i + 2] << 8) | bytes[i + 3];
-      i += 2 + len;
+      i = next;
     }
-    if (width <= 0 ||
-        height <= 0 ||
-        width > 65535 ||
-        height > 65535 ||
-        width * height > maxPixels) {
+    return null;
+  }
+
+  static final _platformCmykPrintProfile = loadPlatformCmykPrintProfile()
+      ?.asUnmodifiableView();
+
+  /// Selects the authored JPEG profile. For untagged CMYK print images,
+  /// macOS supplies its installed generic ColorSync profile.
+  static Uint8List? jpegPrintColorProfile(Uint8List jpeg) {
+    final components = jpegFrame(jpeg)?.components;
+    if (components == null) return null;
+    final embedded = _embeddedJpegProfile(jpeg);
+    if (embedded != null && iccComponents(embedded) == components) {
+      return embedded;
+    }
+    return components == 4 ? _platformCmykPrintProfile : null;
+  }
+
+  /// Number of source color channels declared in a bounded ICC profile.
+  static int? iccComponents(Uint8List bytes) {
+    if (bytes.length < 132 || bytes.length > 4 * 1024 * 1024) return null;
+    final header = ByteData.sublistView(bytes);
+    if (header.getUint32(0) != bytes.length ||
+        header.getUint32(36) != 0x61637370) {
       return null;
     }
-    return PdfRaster(
-      width: width,
-      height: height,
-      rgb: Uint8List(0),
-      jpegBytes: bytes,
-    );
+    return switch (header.getUint32(16)) {
+      0x47524159 => 1, // GRAY
+      0x52474220 => 3, // RGB
+      0x434d594b => 4, // CMYK
+      _ => null,
+    };
+  }
+
+  static Uint8List? _embeddedJpegProfile(Uint8List jpeg) {
+    const signature = 'ICC_PROFILE\u0000';
+    var at = 2;
+    List<Uint8List?>? pieces;
+    var byteCount = 0;
+    while (at + 3 < jpeg.length && jpeg[at] == 0xff) {
+      final marker = jpeg[at + 1];
+      if (marker == 0xff) {
+        at++;
+        continue;
+      }
+      if (marker == 0xda || marker == 0xd9) break;
+      final length = jpeg[at + 2] * 256 + jpeg[at + 3];
+      final next = at + 2 + length;
+      if (length < 2 || next > jpeg.length) return null;
+      if (marker == 0xe2 &&
+          length > 16 &&
+          String.fromCharCodes(jpeg, at + 4, at + 16) == signature) {
+        final index = jpeg[at + 16];
+        final count = jpeg[at + 17];
+        if (index < 1 || index > count) return null;
+        final parts = pieces ??= List<Uint8List?>.filled(count, null);
+        if (count != parts.length || parts[index - 1] != null) return null;
+        byteCount += next - (at + 18);
+        if (byteCount > 4 * 1024 * 1024) return null;
+        parts[index - 1] = Uint8List.sublistView(jpeg, at + 18, next);
+      }
+      at = next;
+    }
+    if (pieces == null || pieces.any((piece) => piece == null)) return null;
+    final result = BytesBuilder(copy: false);
+    for (final piece in pieces) {
+      result.add(piece!);
+    }
+    return result.takeBytes();
   }
 
   /// decodePng API.

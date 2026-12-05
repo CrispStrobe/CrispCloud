@@ -51,7 +51,7 @@ class SmlNamedRange extends SmlDefinedName {
 }
 
 /// Retains native scalar or unmodeled definitions without pretending they are
-/// ordinary cell ranges. Evaluation deliberately supports only scalar literals.
+/// ordinary cell ranges. Scalars and workbook lambdas can be evaluated.
 class SmlFormulaName extends SmlDefinedName {
   SmlFormulaName({
     required super.name,
@@ -255,6 +255,8 @@ enum SmlConditionalKind {
   contains,
   beginsWith,
   endsWith,
+  containsBlanks,
+  notContainsBlanks,
   top,
   bottom,
   topPercent,
@@ -343,6 +345,7 @@ class SmlConditionalRule {
   /// SmlConditionalRule API.
   SmlConditionalRule({
     required this.range,
+    List<SmlRange> additionalRanges = const [],
     required this.kind,
     this.formula = '',
     this.formula2 = '',
@@ -354,11 +357,54 @@ class SmlConditionalRule {
     this.iconSetType = '3TrafficLights1',
     this.priority,
     this.stopIfTrue = false,
+    this.useCombinedFormulaAnchor = false,
     this.dxfId,
-  }) : colorScaleStops = colorScaleStops ?? <SmlColorScaleStop>[];
+  }) : additionalRanges = List.unmodifiable(additionalRanges),
+       colorScaleStops = colorScaleStops ?? <SmlColorScaleStop>[];
 
-  /// range API.
+  /// First target in workbook order.
   SmlRange range;
+
+  /// Remaining targets in workbook order.
+  final List<SmlRange> additionalRanges;
+
+  /// All target areas in workbook order.
+  Iterable<SmlRange> get ranges sync* {
+    yield range;
+    yield* additionalRanges;
+  }
+
+  /// Whether this rule's formula starts at the bounds of all target areas.
+  final bool useCombinedFormulaAnchor;
+
+  /// Formula origin for legacy and extended Excel rules.
+  SmlCellRef get formulaAnchor {
+    var col = range.minCol;
+    var row = range.minRow;
+    if (!isBlankTest && !useCombinedFormulaAnchor) return SmlCellRef(col, row);
+    for (final area in additionalRanges) {
+      if (area.minCol < col) col = area.minCol;
+      if (area.minRow < row) row = area.minRow;
+    }
+    return SmlCellRef(col, row);
+  }
+
+  /// Whether the rule uses Excel's blank or nonblank condition.
+  bool get isBlankTest =>
+      kind == SmlConditionalKind.containsBlanks ||
+      kind == SmlConditionalKind.notContainsBlanks;
+
+  /// Supplies Excel's predicate for newly created blank-cell rules.
+  String get blankTestFormula {
+    if (formula.isNotEmpty) return formula;
+    final comparison = kind == SmlConditionalKind.containsBlanks ? '=0' : '>0';
+    return 'LEN(TRIM(${formulaAnchor.a1}))$comparison';
+  }
+
+  /// Whether this rule applies at [ref].
+  bool appliesTo(SmlCellRef ref) =>
+      range.containsRef(ref) ||
+      additionalRanges.any((area) => area.containsRef(ref));
 
   /// kind API.
   SmlConditionalKind kind;
@@ -422,6 +468,29 @@ class SmlAutoFilter {
       _importedRange = range;
 
   final SmlRange? _importedRange;
+  final Set<int> _importedFilteredRows = <int>{};
+  bool _hasOpaqueImportedCriteria = false;
+
+  /// Records visibility in an XLSX file. Excel saves a single hidden bit for a
+  /// row, so the criteria are needed to distinguish filtering from manual hiding.
+  void recordImportedVisibility(Set<int> filteredRows, {required bool opaque}) {
+    _importedFilteredRows.addAll(filteredRows);
+    _hasOpaqueImportedCriteria = opaque;
+  }
+
+  /// Whether a row is filtered. Null means native criteria and manual hiding
+  /// cannot be distinguished from the saved worksheet state.
+  bool? isRowExcludedFromSubtotal(SmlWorksheet sheet, int row) {
+    if (!retainsNativeSettings) return isRowHidden(sheet, row);
+    if (_importedFilteredRows.contains(row)) return true;
+    if (_hasOpaqueImportedCriteria &&
+        row > range.minRow &&
+        row <= range.maxRow &&
+        sheet.isRowHidden(row)) {
+      return null;
+    }
+    return false;
+  }
 
   /// Use the native filter until the range or criteria are edited.
   bool get retainsNativeSettings =>
@@ -555,9 +624,14 @@ abstract final class SmlAnalysis {
         _applyColorScale(sheet, rule);
         continue;
       }
-      for (final SmlCellRef ref in rule.range.cells) {
-        final SmlCell cell = sheet.cell(ref);
-        if (rule.matches(cell, sheet)) {
+      // Disjoint targets can cover entire columns. The display resolver
+      // evaluates implicit cells lazily without storing them in the grid.
+      final cells = rule.additionalRanges.isEmpty
+          ? rule.range.cells.map(sheet.cell)
+          : sheet.allCells.where((cell) => rule.appliesTo(cell.ref));
+      final resolver = SmlConditionalResolver(sheet: sheet);
+      for (final cell in cells) {
+        if (resolver.matches(rule, cell)) {
           if (rule.fillRgb.isNotEmpty) {
             cell.fillRgb = rule.fillRgb;
           }
@@ -572,18 +646,16 @@ abstract final class SmlAnalysis {
   static void _applyColorScale(SmlWorksheet sheet, SmlConditionalRule rule) {
     final stops = rule.colorScaleStops;
     if (stops.length < 2) return;
-    final values = <double>[
-      for (final ref in rule.range.cells) ?sheet.cellOrNull(ref)?.asNumber,
-    ];
+    final cells = sheet.allCells.where((cell) => rule.appliesTo(cell.ref));
+    final values = <double>[for (final cell in cells) ?cell.asNumber];
     if (values.isEmpty) return;
     final sorted = [...values]..sort();
     final resolved = [for (final stop in stops) stop.resolveThreshold(sorted)];
     if (resolved.any((value) => value == null)) return;
     final thresholds = [for (final value in resolved) value!];
-    for (final ref in rule.range.cells) {
-      final cell = sheet.cellOrNull(ref);
-      final value = cell?.asNumber;
-      if (cell == null || value == null) continue;
+    for (final cell in cells) {
+      final value = cell.asNumber;
+      if (value == null) continue;
       var index = 0;
       while (index + 1 < thresholds.length && value > thresholds[index + 1]) {
         index++;

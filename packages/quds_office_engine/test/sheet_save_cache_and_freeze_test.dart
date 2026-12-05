@@ -37,6 +37,106 @@ void main() {
     expect(recalculatedCell.value, 8880);
   });
 
+  test('unchanged single-cell array formulas keep native attributes', () async {
+    const uri = '/xl/worksheets/sheet1.xml';
+    const metadata = '/xl/metadata.xml';
+    final book = SmlWorkbook();
+    book.firstSheet.cellA1('A1')
+      ..formula = 'SQRT(4)'
+      ..value = 2;
+    book.firstSheet.cellA1('B1')
+      ..formula = 'SUM(A1)'
+      ..value = 2;
+    final package = SheetSerializer().write(book, recalculate: false);
+    final worksheet = package.getPart(uri)!;
+    worksheet.writeText(
+      worksheet.readText().replaceFirst(
+        '<c r="A1"><f>',
+        '<c r="A1" cm="1"><f t="array" ref="A1" aca="1" ca="0">',
+      ),
+    );
+    const metadataXml =
+        '''
+<metadata xmlns="${OfficeNamespaces.x}" xmlns:xda="http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray">
+  <metadataTypes count="1"><metadataType name="XLDAPR" minSupportedVersion="120000" cellMeta="1"/></metadataTypes>
+  <futureMetadata name="XLDAPR" count="1"><bk><extLst>
+    <ext uri="{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}"><xda:dynamicArrayProperties fDynamic="1"/></ext>
+  </extLst></bk></futureMetadata>
+  <cellMetadata count="1"><bk><rc t="1" v="0"/></bk></cellMetadata>
+</metadata>''';
+    package
+        .createPart(
+          metadata,
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml',
+          [],
+        )
+        .writeText(metadataXml);
+    package
+        .relationshipsFor('/xl/workbook.xml')
+        .add(
+          type: '${OfficeNamespaces.r}/sheetMetadata',
+          target: 'metadata.xml',
+        );
+
+    final imported = SheetDeserializer().read(package);
+    imported.firstSheet.cellA1('B1').value = 10;
+    Future<OpcPackage> save() async => OpcPackage.openBytes(
+      await OfficeIsolateSave.workbook(imported, recalculate: false),
+    );
+
+    final saved = await save();
+    expect(
+      saved.getPart(uri)!.readText(),
+      contains(
+        '<c r="A1" cm="1"><f t="array" ref="A1" aca="1" ca="0">SQRT(4)</f>',
+      ),
+    );
+    expect(saved.getPart(metadata)!.readText(), metadataXml);
+    final reopened = SheetDeserializer().read(saved).firstSheet;
+    expect(reopened.cellA1('A1').value, 2);
+    expect(reopened.cellA1('B1').value, 10);
+
+    imported.firstSheet.cellA1('A1').formula = 'SQRT(9)';
+    final edited = await save();
+    expect(
+      edited.getPart(uri)!.readText(),
+      contains('<c r="A1"><f>SQRT(9)</f>'),
+    );
+    expect(edited.getPart(uri)!.readText(), isNot(contains('cm="1"')));
+  });
+
+  test('saving retains opaque formula text and its cache', () {
+    final book = SmlWorkbook();
+    const formula = 'TEXTBEFORE(1E+,",")';
+    book.firstSheet.cellA1('A1')
+      ..formula = formula
+      ..value = 37;
+    final saved = SheetSerializer().writeBytes(book, recalculate: false);
+    final reopened = SheetDeserializer()
+        .readBytes(saved)
+        .firstSheet
+        .cellA1('A1');
+    expect(reopened.formula, formula);
+    expect(reopened.value, 37);
+  });
+
+  test('cached formula strings round-trip spreadsheet escapes', () {
+    const text = 'left\r\nright\u0001_x000D_😀';
+    final book = SmlWorkbook();
+    book.firstSheet.cellA1('A1')
+      ..formula = 'UNSUPPORTED()'
+      ..value = text;
+    final saved = SheetSerializer().writeBytes(book, recalculate: false);
+    final xml = OpcPackage.openBytes(
+      saved,
+    ).getPart('/xl/worksheets/sheet1.xml')!.readText();
+    expect(xml, contains('left_x000D_\nright_x0001__x005F_x000D_😀'));
+    expect(
+      SheetDeserializer().readBytes(saved).firstSheet.cellA1('A1').value,
+      text,
+    );
+  });
+
   test('frozenSplit panes retain the legacy anchor fallback', () async {
     final book = SmlWorkbook(
       sheets: [SmlWorksheet(name: 'Sheet1', sheetId: 1)],
@@ -125,6 +225,63 @@ void main() {
       }
       expect(book.firstSheet.rowHeightAt(60), closeTo(height, 1e-9));
       expect(book.firstSheet.hasImportedAutomaticRowHeight(60), isTrue);
+    },
+  );
+
+  test(
+    'retains authored row-height spelling through saves and edits',
+    () async {
+      const uri = '/xl/worksheets/sheet1.xml';
+      final initial = SmlWorkbook();
+      initial.firstSheet.cellA1('A2').value = 'Manual';
+      initial.firstSheet.cellA1('A4').value = 'Automatic';
+      final source = SheetSerializer().write(initial);
+      final part = source.getPart(uri)!;
+      part.writeText(
+        part
+            .readText()
+            .replaceFirst(
+              '<row r="2">',
+              '<row r="2" ht="24.9" customHeight="1">',
+            )
+            .replaceFirst('<row r="4">', '<row r="4" ht="24.900">'),
+      );
+      final book = await OfficeIsolateOpen.workbook(source.save());
+      final sheet = book.firstSheet;
+
+      Future<List<(String?, String?, String?)>> savedHeights() async {
+        final saved = OpcPackage.openBytes(
+          await OfficeIsolateSave.workbook(book),
+        );
+        final rows = XmlDocument.parse(
+          saved.getPart(uri)!.readText(),
+        ).root!.firstChild('sheetData')!.childrenNamed('row');
+        return [
+          for (final row in rows)
+            (
+              row.getAttribute('r'),
+              row.getAttribute('ht'),
+              row.getAttribute('customHeight'),
+            ),
+        ];
+      }
+
+      expect(await savedHeights(), [('2', '24.9', '1'), ('4', '24.900', null)]);
+      final original = sheet.captureRowHeight(3);
+      sheet.setRowHeight(3, 48);
+      expect(await savedHeights(), [('2', '24.9', '1'), ('4', '36.0', '1')]);
+
+      final resized = {
+        for (final row in sheet.rowHeights.keys)
+          row: sheet.captureRowHeight(row),
+      };
+      final authored = sheet.captureAuthoredRowHeights();
+      sheet.insertRows(0);
+      expect(await savedHeights(), [('3', '24.9', '1'), ('5', '36.0', '1')]);
+      sheet.deleteRows(0);
+      sheet.restoreRowHeights(resized, authoredAttributes: authored);
+      sheet.restoreRowHeight(3, original);
+      expect(await savedHeights(), [('2', '24.9', '1'), ('4', '24.900', null)]);
     },
   );
 

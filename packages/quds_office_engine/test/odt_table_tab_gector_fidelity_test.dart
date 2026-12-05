@@ -394,7 +394,7 @@ void main() {
               ),
           ],
         ),
-      ]);
+      ], properties: WmlTableProps(separateCellBorders: true));
       expect(output.cells.map(_tableStyle).toSet(), hasLength(16));
       const sides = ['top', 'bottom', 'left', 'right'];
       for (var flags = 0; flags < 16; flags++) {
@@ -402,7 +402,7 @@ void main() {
         for (var side = 0; side < sides.length; side++) {
           expect(
             props.getAttribute('border-${sides[side]}', namespaceUri: _foNs),
-            flags & (1 << side) != 0 ? '0.5pt solid #000000' : null,
+            flags & (1 << side) != 0 ? '0.500pt solid #000000' : 'none',
           );
         }
       }
@@ -451,7 +451,7 @@ void main() {
                 ),
               ],
             ),
-          ]);
+          ], properties: WmlTableProps(borders: false, cellMargin: 0));
           final props = output.properties(output.cells[0], 'table-cell')!;
           expect(
             props.getAttribute('background-color', namespaceUri: _foNs),
@@ -459,7 +459,7 @@ void main() {
           );
           expect(
             props.getAttribute('border-bottom', namespaceUri: _foNs),
-            '0.5pt solid #000000',
+            '0.500pt solid #000000',
           );
           expect(_tableStyle(output.cells[1]), isNull);
           expect(_tableStyle(output.cells[0]), _tableStyle(output.cells[2]));
@@ -514,13 +514,16 @@ WmlTableCell _cell(String text) => WmlTableCell(blocks: [_paragraph(text)]);
   );
 }
 
-_OdtExport _table(List<WmlTableRow> rows) => _OdtExport(
-  WmlDocument(
-    sections: [
-      WmlSection(blocks: [WmlTable(rows: rows)]),
-    ],
-  ),
-);
+_OdtExport _table(List<WmlTableRow> rows, {WmlTableProps? properties}) =>
+    _OdtExport(
+      WmlDocument(
+        sections: [
+          WmlSection(
+            blocks: [WmlTable(rows: rows, properties: properties)],
+          ),
+        ],
+      ),
+    );
 
 Iterable<XmlElement> _elements(
   XmlElement root,

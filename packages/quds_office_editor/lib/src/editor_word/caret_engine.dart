@@ -72,6 +72,45 @@ class CaretEngine {
     );
   }
 
+  /// True for a body selection that includes the entire paragraph story.
+  bool coversEntireStory(List<WmlParagraph> paragraphs) {
+    if (paragraphs.isEmpty || isCollapsed) return false;
+    final range = normalizedRange;
+    return range.startPara == 0 &&
+        range.startIdx <= 0 &&
+        range.endPara == paragraphs.length - 1 &&
+        range.endIdx >= paragraphs.last.text.length;
+  }
+
+  /// Resolves physical caret endpoints into the table's logical cell grid.
+  WordTableCellRange? tableCellRange(
+    WmlDocument document,
+    List<WmlParagraph> paragraphs, {
+    bool spanningOnly = false,
+  }) {
+    final range = normalizedRange;
+    if (spanningOnly &&
+        (range.startPara == range.endPara || coversEntireStory(paragraphs))) {
+      return null;
+    }
+    if (range.startPara < 0 || range.endPara >= paragraphs.length) return null;
+    final first = paragraphs[range.startPara];
+    final last = paragraphs[range.endPara];
+    final a = WordTable.locationOfParagraph(document, first);
+    final b = identical(first, last)
+        ? a
+        : WordTable.locationOfParagraph(document, last);
+    if (a == null ||
+        b == null ||
+        !identical(a.table, b.table) ||
+        (spanningOnly && a == b)) {
+      return null;
+    }
+    final rect = WordTable.gridRect(a.table, a.row, a.col, b.row, b.col);
+    if (rect == null) return null;
+    return (table: a.table, r0: rect.r0, g0: rect.g0, r1: rect.r1, g1: rect.g1);
+  }
+
   /// collapseSelection API.
   void collapseSelection() {
     selectionAnchorParagraph = paragraphIndex;

@@ -148,6 +148,7 @@ class PmlTextRun {
     this.baseline = 0,
     this.fontFamily = '',
     this.letterSpacingPt,
+    this.kerningMinSizePt,
   });
 
   String text;
@@ -164,6 +165,9 @@ class PmlTextRun {
   /// Signed character spacing in points. Null inherits the paragraph default.
   double? letterSpacingPt;
 
+  /// Smallest authored point size at which pair kerning is enabled.
+  double? kerningMinSizePt;
+
   PmlTextRun copy() => PmlTextRun(
     text: text,
     fontSizePt: fontSizePt,
@@ -176,6 +180,7 @@ class PmlTextRun {
     baseline: baseline,
     fontFamily: fontFamily,
     letterSpacingPt: letterSpacingPt,
+    kerningMinSizePt: kerningMinSizePt,
   );
 }
 

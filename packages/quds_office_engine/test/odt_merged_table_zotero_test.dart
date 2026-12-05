@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:quds_office_engine/quds_office_engine.dart';
@@ -6,8 +7,8 @@ import 'package:test/test.dart';
 
 // Synthetic packages, not installed LibreOffice/Zotero captures. Coverage follows
 // ODF 1.3 Part 3 section 9.1.5 and span attributes 19.680/19.682. Covered cells
-// may contain stored content in ODF; refusing it is this reader's bounded,
-// no-loss conversion policy, not a claim that all such ODF is invalid.
+// can contain stored content. Only the leading slot of a vertical
+// continuation has its own corresponding Word cell.
 const _office = 'urn:oasis:names:tc:opendocument:xmlns:office:1.0';
 const _text = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0';
 const _table = 'urn:oasis:names:tc:opendocument:xmlns:table:1.0';
@@ -612,9 +613,14 @@ void main() {
         ),
       ),
     ),
-    'repeated covered positions': _tableXml(
+    'covered repeat extends past its origin': _tableXml(
       _row(
-        '${_cell('<text:p>Cell</text:p>', attributes: 'table:number-columns-spanned="3"')}<table:covered-table-cell table:number-columns-repeated="2"/>',
+        '$wide<table:covered-table-cell table:number-columns-repeated="2"/>',
+      ),
+    ),
+    'covered repeat exceeds the row budget': _tableXml(
+      _row(
+        '$wide<table:covered-table-cell table:number-columns-repeated="32"/>',
       ),
     ),
     'repeated row': _tableXml(
@@ -629,6 +635,163 @@ void main() {
       expect(bytes, before);
     });
   }
+
+  test(
+    'ordinary export reopens compact covered runs across both merge axes',
+    () async {
+      const repeat =
+          '<table:covered-table-cell table:number-columns-repeated="2"/>';
+      final source = _combinedTable().replaceAll('$_covered$_covered', repeat);
+      final opened = await OdtDocumentReader.readBytes(_package(source));
+      final exported = OdtDocumentWriter.writeBytes(opened);
+      final content = utf8.decode(
+        ZipReader.fromBytes(exported).read('content.xml'),
+      );
+      expect(content, contains(repeat));
+      for (final doc in [opened, await OdtDocumentReader.readBytes(exported)]) {
+        final table = _bodyTable(doc);
+        expect(
+          table.rows.map(
+            (row) => row.cells.map((cell) => cell.gridSpan).toList(),
+          ),
+          [
+            [2, 1],
+            [2, 1],
+            [3],
+          ],
+        );
+        expect(table.rows[0].cells.first.vMerge, WmlVMerge.restart);
+        expect(table.rows[1].cells.first.vMerge, WmlVMerge.cont);
+      }
+    },
+  );
+
+  test('vertical continuation keeps formatted text and nested blocks', () async {
+    const hidden =
+        '<text:p><text:span text:style-name="Em">Stored continuation</text:span>'
+        '<text:tab/>and<text:line-break/>a break</text:p>';
+    final nested = _tableXml(
+      _row(_cell('<text:p>Stored nested table</text:p>')),
+    );
+    final source = _combinedTable().replaceFirst(
+      '$_covered$_covered',
+      '<table:covered-table-cell office:value-type="string">'
+          '$hidden$nested</table:covered-table-cell>$_covered',
+    );
+    final opened = await OdtDocumentReader.readBytes(_package(source));
+    final odt = OdtDocumentWriter.writeBytes(opened);
+    final native = WordSerializer().writeBytes(opened);
+    for (final doc in [
+      opened,
+      await OdtDocumentReader.readBytes(odt),
+      WordDeserializer().readBytes(native),
+    ]) {
+      final table = _bodyTable(doc);
+      final continuation = table.rows[1].cells.first;
+      expect(continuation.vMerge, WmlVMerge.cont);
+      expect(continuation.gridSpan, 2);
+      final paragraph = continuation.blocks.first as WmlParagraph;
+      expect(paragraph.text, 'Stored continuation\tand\na break');
+      expect((paragraph.inlines.first as WmlRun).properties.italic, isTrue);
+      final storedTable = continuation.blocks.whereType<WmlTable>().single;
+      final nestedParagraph = WordTree.paragraphs(
+        storedTable.rows.single.cells.single.blocks,
+      ).single;
+      expect(nestedParagraph.text, 'Stored nested table');
+      final layout = WordLayoutEngine(font: null).layout(doc);
+      final painted = layout.pages
+          .expand((page) => page.lines)
+          .map((line) => line.sourceText)
+          .join(' ');
+      expect(painted, contains('Before'));
+      expect(painted, isNot(contains('Stored')));
+    }
+    expect(WordZotero.fields(opened), hasLength(4));
+    if (Platform.environment['CRISP_WRITER_COVERED_CONTENT_DIR']
+        case final dir?) {
+      File('$dir/covered-content.odt').writeAsBytesSync(odt);
+      File(
+        '$dir/crisp-covered-content.pdf',
+      ).writeAsBytesSync(OfficePdfExport.word(opened));
+    }
+  });
+
+  final compound = _cell(
+    '<text:p>Anchor</text:p>',
+    attributes:
+        'table:number-columns-spanned="2" table:number-rows-spanned="2"',
+  );
+  String covered(String payload, {String attributes = ''}) =>
+      '<table:covered-table-cell $attributes>$payload</table:covered-table-cell>';
+  final unsupportedContinuations = <String, String>{
+    'nonleading continuation slot':
+        _covered + covered('<text:p>Stored text</text:p>'),
+    'repeated nonempty continuation slot': covered(
+      '<text:p>Duplicated text</text:p>',
+      attributes: 'table:number-columns-repeated="2"',
+    ),
+    'unwrapped text at continuation slot': covered('Hidden') + _covered,
+    'unmapped typed value in a continuation':
+        covered(
+          '<text:p>12</text:p>',
+          attributes: 'office:value-type="float"',
+        ) +
+        _covered,
+    'unwrapped nonbreaking space at continuation slot': covered(' ') + _covered,
+    'active citation in a continuation':
+        covered('<text:p>${_mark('hidden')}</text:p>') + _covered,
+    'inline formula in a continuation':
+        covered(
+          '<text:p><text:table-formula text:formula="1+1">2'
+          '</text:table-formula></text:p>',
+        ) +
+        _covered,
+    'nested cell formula in a continuation':
+        covered(
+          _tableXml(
+            _row(
+              _cell(
+                '<text:p>2</text:p>',
+                attributes:
+                    'office:value-type="float" office:value="2" table:formula="1+1"',
+              ),
+            ),
+          ),
+        ) +
+        _covered,
+    'note in a continuation':
+        covered(
+          '<text:p><text:note text:note-class="footnote" text:id="fn1">'
+          '<text:note-citation>1</text:note-citation><text:note-body>'
+          '<text:p>Note</text:p></text:note-body></text:note></text:p>',
+        ) +
+        _covered,
+  };
+  for (final entry in unsupportedContinuations.entries) {
+    test('refuses ${entry.key}', () async {
+      final bytes = _package(
+        _tableXml(_row(compound + _covered) + _row(entry.value)),
+      );
+      final before = Uint8List.fromList(bytes);
+      await expectLater(OdtDocumentReader.readBytes(bytes), _refused);
+      expect(bytes, before);
+    });
+  }
+
+  test('continuation paragraphs count towards the document limit', () async {
+    final bytes = _package(
+      _tableXml(
+        _row(tall) + _row(covered('<text:p>One</text:p><text:p>Two</text:p>')),
+      ),
+    );
+    await expectLater(
+      OdtDocumentReader.readBytes(
+        bytes,
+        limits: const OdfZoteroLimits(maxParagraphs: 2),
+      ),
+      throwsA(isA<OdfZoteroLimitException>()),
+    );
+  });
 
   final hiddenPayloads = <String, String>{
     'hidden prose': '<text:p>Hidden</text:p>',

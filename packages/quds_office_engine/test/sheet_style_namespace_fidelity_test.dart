@@ -240,6 +240,75 @@ void _assertNativeFont(XmlElement font, double size) {
 }
 
 void main() {
+  test('workbook indexed colors survive import, PDF output and XLSX save', () {
+    final book = SmlWorkbook();
+    book.firstSheet.cellA1('A1').value = 'Indexed';
+    final package = SheetSerializer().write(book);
+    package
+        .createPart('/xl/styles.xml', OfficeContentTypes.sheetStyles)
+        .writeText('''
+<styleSheet xmlns="$_x" xmlns:e="$_extension">
+  <fonts count="1"><font><color indexed="3"/><sz val="11"/><name val="Arial"/></font></fonts>
+  <fills count="3">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor indexed="2"/></patternFill></fill>
+  </fills>
+  <borders count="2">
+    <border/>
+    <border><bottom style="thin"><color indexed="1"/></bottom></border>
+  </borders>
+  <cellXfs count="1"><xf fontId="0" fillId="2" borderId="1"/></cellXfs>
+  <dxfs count="1"><dxf>
+    <font><color indexed="4"/></font>
+    <fill><patternFill patternType="solid"><fgColor indexed="3"/></patternFill></fill>
+  </dxf></dxfs>
+  <e:colors><e:indexedColors><e:rgbColor rgb="FFFFFF00"/></e:indexedColors></e:colors>
+  <colors><indexedColors>
+    <rgbColor rgb="FF000000"/><rgbColor rgb="FF2468AC"/>
+    <e:rgbColor rgb="FFFF0000"/>
+    <rgbColor rgb="ffb0b0b0"/><rgbColor rgb="FF193755"/>
+  </indexedColors></colors>
+</styleSheet>''');
+    final workbook = SheetDeserializer().read(package);
+    final styles = workbook.styles!;
+    final cell = workbook.firstSheet.cellA1('A1');
+    expect(cell.fillRgb, 'B0B0B0');
+    expect(cell.fontRgb, '193755');
+    expect(styles.bordersAt(cell.styleIndex)?.bottom?.color, '2468AC');
+    expect(styles.dxfFills, ['193755']);
+    expect(styles.dxfFonts, ['0000FF']);
+
+    final page = PdfFile.open(OfficePrint.workbook(workbook)).displayList(0);
+    expect(
+      page.ops.whereType<PdfDrawText>().map((op) => op.color),
+      contains(0xFF193755),
+    );
+    expect(
+      page.ops.whereType<PdfStrokePath>().map((op) => op.color),
+      contains(0xFF2468AC),
+    );
+    expect(
+      page.ops.whereType<PdfFillPath>().map((op) => op.color),
+      contains(0xFFB0B0B0),
+    );
+
+    final saved = SheetSerializer().write(workbook);
+    final savedStyles = XmlDocument.parse(
+      saved.getPart('/xl/styles.xml')!.readText(),
+    ).root!;
+    final savedPalette = savedStyles
+        .firstChild('colors', namespaceUri: _x)!
+        .firstChild('indexedColors', namespaceUri: _x)!;
+    expect(
+      savedPalette.childrenNamed('rgbColor', namespaceUri: _x),
+      hasLength(4),
+    );
+    final reopened = SheetDeserializer().read(saved);
+    expect(reopened.firstSheet.cellA1('A1').fillRgb, 'B0B0B0');
+    expect(reopened.styles!.dxfFills, ['193755']);
+  });
+
   for (final (label, prefix, foreignDefault, rebindFontPrefix) in [
     ('default namespace', '', false, false),
     ('prefixed namespace', 's', false, false),

@@ -1579,6 +1579,12 @@ void main() {
     expect(word.semanticsLabel, contains('Photo'));
     expect(word.semanticsValue, contains('Picture'));
     word.beginVisualTransform();
+    word.previewVisualMove(20);
+    word.commitVisualTransform();
+    expect(word.selectedVisual!.visual.offsetX, 0);
+
+    word.setSelectedPictureWrap(PictureWrap.square);
+    word.beginVisualTransform();
     word.previewVisualResize(width: 240, height: 140);
     word.previewVisualMove(20);
     word.previewVisualRotate(45);

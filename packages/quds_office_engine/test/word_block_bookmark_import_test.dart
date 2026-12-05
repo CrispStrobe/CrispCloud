@@ -52,6 +52,8 @@ void main() {
       'Row two',
       'Omega',
     ]);
+    final table = doc.sections.single.blocks.whereType<WmlTable>().single;
+    expect(WordBookmarks.formulaTables(doc), {'AROUNDTABLE': same(table)});
     expect(_texts(doc), {
       'Before': 'Alpha',
       'AroundTable': 'Cell A\nCell B\nRow two',
@@ -59,6 +61,25 @@ void main() {
       'RowLevel': 'Row two',
       'Empty': '',
     });
+  });
+
+  test('column-marked and case-ambiguous bookmarks cannot name a table', () {
+    final column = WordDeserializer().read(
+      _package(
+        _body.replaceFirst(
+          'w:name="AroundTable"/>',
+          'w:name="AroundTable" w:colFirst="0" w:colLast="0"/>',
+        ),
+      ),
+    );
+    expect(WordBookmarks.formulaTables(column), isEmpty);
+    final duplicate = WordDeserializer().read(
+      _package(
+        '$_body<w:p><w:bookmarkStart w:id="20" w:name="aroundtable"/>'
+        '<w:r><w:t>Other</w:t></w:r><w:bookmarkEnd w:id="20"/></w:p>',
+      ),
+    );
+    expect(WordBookmarks.formulaTables(duplicate), isEmpty);
   });
 
   test('relocated bookmarks survive repeated export and reimport', () {

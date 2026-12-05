@@ -21,6 +21,51 @@ ui.Image _image() {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('primed pictures skip decoding and respect the pixel budget', () {
+    var decodes = 0;
+    final cache = VisualImageCache(
+      decodedByteBudget: 4,
+      decodeImage: (_, ready) {
+        decodes++;
+        ready(_image());
+      },
+    );
+    final source = _image();
+    final first = Uint8List.fromList([1]);
+    final second = Uint8List.fromList([2]);
+    cache.prime(first, source);
+    cache.prime(second, source);
+    source.dispose();
+    final primed = cache.get(first)!;
+    expect(primed.debugDisposed, isFalse);
+    expect(cache.get(second), isNull);
+    cache.load(first, () {});
+    expect(decodes, 0);
+    cache.dispose();
+    expect(primed.debugDisposed, isTrue);
+  });
+
+  test('the picture budget evicts older offscreen images first', () {
+    final cache = VisualImageCache(
+      decodedByteBudget: 8,
+      decodeImage: (_, ready) => ready(_image()),
+    );
+    addTearDown(cache.dispose);
+    final first = Uint8List.fromList([1]);
+    final second = Uint8List.fromList([2]);
+    final third = Uint8List.fromList([3]);
+    cache.load(first, () {});
+    cache.load(second, () {});
+    final recentlyPainted = cache.get(first);
+    cache.endFrame();
+    cache.load(third, () {});
+    final visible = cache.get(third);
+    cache.endFrame();
+    expect(cache.get(second), isNull);
+    expect(cache.get(first), same(recentlyPainted));
+    expect(cache.get(third), same(visible));
+  });
+
   test('a frame exceeding the budget keeps visible images through paint', () {
     final images = <ui.Image>[];
     final cache = VisualImageCache(

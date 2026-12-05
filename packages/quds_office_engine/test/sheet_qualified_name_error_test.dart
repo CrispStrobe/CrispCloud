@@ -50,6 +50,7 @@ void main() {
     'EXP(@)',
     'LN(@)',
     'LOG(2,@)',
+    'LOG10(@)',
     '_xlfn.LOG10(@)',
     'SIGN(@)',
     'INT(@)',
@@ -187,9 +188,7 @@ void main() {
   test('unsupported parser/function/name paths keep authored caches', () {
     final book = _read();
     for (final formula in [
-      // Bare LOG10 is an existing cell-token ambiguity; the supported future
-      // prefix reaches the numeric function. This change does not alter lexing.
-      'LOG10($_problem)',
+      'IF(,1,2)',
       'IFERROR(UnmodeledFunction(),12)',
       'IFERROR($_unsupported,12)',
     ]) {

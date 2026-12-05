@@ -263,9 +263,13 @@ void main() {
       });
       expect(marks, [10, 8]);
       final pages = WordLayoutEngine(font: null).layout(document).pages;
-      final line = pages.single.lines.single;
+      final lines = pages.single.lines;
+      final blankLines = lines.where((line) => line.paragraphIndex < 2);
+      expect(blankLines.map((line) => line.paragraphIndex), [0, 1]);
+      expect(blankLines.every((line) => line.emptyCaretOffset != null), isTrue);
+      final following = lines.where((line) => line.paragraphIndex == 2).single;
       expect(
-        line.y,
+        following.y,
         closeTo(document.sections.single.margins.top + 23.76, 0.001),
       );
       expect(WmlRunEdit.propsAt(paragraphs.last, 0).fontSizePoints, 12);

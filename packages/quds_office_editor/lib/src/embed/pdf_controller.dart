@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' show Offset, Rect, Size, lerpDouble;
 
 import 'package:flutter/animation.dart';
@@ -14,6 +15,22 @@ import 'office_clipboard.dart';
 import 'office_theme.dart';
 import 'office_uri.dart';
 import 'pdf_viewer_options.dart';
+
+typedef _PdfViewPosition = ({
+  int page,
+  double scale,
+  Offset origin,
+  bool horizontal,
+  Size extent,
+});
+
+typedef _PdfReadingInput = ({
+  PdfStructNode? structure,
+  int pageCount,
+  String language,
+  List<PdfRedactRect> redactions,
+  List<PdfDisplayList> lists,
+});
 
 /// View / select controller for an opened PDF.
 class PdfViewerController extends ChangeNotifier {
@@ -45,6 +62,14 @@ class PdfViewerController extends ChangeNotifier {
 
   PdfFile? _file;
   List<PdfDisplayList> _lists;
+  PdfFile? _readingFile;
+  List<PdfDisplayList>? _readingLists;
+  PdfStructNode? _readingTree;
+  int _readingRedactions = 0;
+  int _readingRequest = 0;
+  Future<void>? _readingWorker;
+  Future<List<PdfReadingBlock>>? _readingOrder;
+  bool _disposed = false;
   OfficeSurfaceConfig config;
   final VirtualViewport viewport = VirtualViewport();
   PdfTextSelection? selection;
@@ -72,6 +97,11 @@ class PdfViewerController extends ChangeNotifier {
   Offset _zoomOrigin0 = Offset.zero;
   Offset _zoomFocal = Offset.zero;
   Duration? _zoomStart;
+  int? _zoomCallback;
+
+  static const int _navigationLimit = 64;
+  final List<_PdfViewPosition> _back = [];
+  final List<_PdfViewPosition> _forward = [];
 
   /// file API.
   PdfFile? get file => _file;
@@ -87,7 +117,7 @@ class PdfViewerController extends ChangeNotifier {
     options = next;
     viewport.applyZoomLimits(min: next.minZoom, max: next.maxZoom);
     if (jumpToDefaultPage && pageCount > 0) {
-      goToPage(next.defaultPage);
+      goToPage(next.defaultPage, history: false);
     }
     notifyListeners();
   }
@@ -127,11 +157,11 @@ class PdfViewerController extends ChangeNotifier {
       _file = payload.file;
       _lists = payload.lists;
       selection = null;
+      _clearNavigationHistory();
       _clearFind();
       pageIndex = options.defaultPage.clamp(0, mathMax(0, pageCount - 1));
       viewport.origin = Offset.zero;
-      goToPage(pageIndex);
-      notifyListeners();
+      goToPage(pageIndex, history: false);
     } catch (error) {
       onLoadError?.call(error);
       onError?.call(error);
@@ -143,39 +173,239 @@ class PdfViewerController extends ChangeNotifier {
   ///
   /// [destY] / [destX] are top-left page offsets. The page start stays visible
   /// when they are omitted or already near the start edge.
-  void goToPage(int index, {double? destY, double? destX}) {
+  /// Set [history] to false for incidental moves such as scroll snapping.
+  void goToPage(
+    int index, {
+    double? destY,
+    double? destX,
+    bool history = true,
+  }) {
+    final before = history ? _viewPosition : null;
+    _stopZoomAnimation();
     pageIndex = index.clamp(0, mathMax(0, pageCount - 1));
+    final double scale = PdfPageLayout.viewScale(viewport.scale);
+    final Offset paper = _paperOrigin(pageIndex, viewport.scale);
+    final bool anchorX = destX != null && destX.isFinite && destX > 12;
+    final bool anchorY = destY != null && destY.isFinite && destY > 12;
     if (swipeHorizontal) {
-      var left = PdfPageLayout.stackStart(_lists, pageIndex, viewport.scale);
-      if (destX != null && destX > 12) {
-        left += destX * PdfPageLayout.viewScale(viewport.scale) - 36;
-      }
-      var top = viewport.origin.dy;
-      if (destY != null && destY > 12) {
-        top = destY * PdfPageLayout.viewScale(viewport.scale) - 36;
-        if (top < 0) {
-          top = 0;
-        }
-      }
-      viewport.origin = Offset(left < 0 ? 0 : left, top);
+      viewport.origin = Offset(
+        math.max(0, paper.dx + (anchorX ? destX * scale - 36 : 0)),
+        anchorY
+            ? math.max(0, paper.dy + destY * scale - 36)
+            : viewport.origin.dy,
+      );
     } else {
-      var top = PdfPageLayout.stackTop(_lists, pageIndex, viewport.scale);
-      if (destY != null && destY > 12) {
-        top += destY * PdfPageLayout.viewScale(viewport.scale) - 36;
-      }
-      viewport.origin = Offset(viewport.origin.dx, top < 0 ? 0 : top);
-    }
-    if (viewport.extent.width > 0 && viewport.extent.height > 0) {
-      viewport.clampTo(
-        content: PdfPageLayout.contentSize(
-          _lists,
-          viewport.scale,
-          horizontal: swipeHorizontal,
-        ),
-        view: viewport.extent,
+      viewport.origin = Offset(
+        anchorX
+            ? math.max(0, paper.dx + destX * scale - 36)
+            : viewport.origin.dx,
+        math.max(0, paper.dy + (anchorY ? destY * scale - 36 : 0)),
       );
     }
+    _finishNavigation(before);
+  }
+
+  /// Follow an internal PDF destination, honoring crop, rotation and zoom.
+  void goToDestination(PdfDestination destination) {
+    final int index = destination.pageIndex;
+    if (index < 0 || index >= _lists.length) return;
+    final before = _viewPosition;
+    _stopZoomAnimation();
+    final PdfPageInfo page = _lists[index].page;
+    final Rect? region = PdfPageLayout.destinationRect(page, destination);
+    final Offset target = PdfPageLayout.destinationOffset(
+      page,
+      destination,
+      retained: _retainedPdfPoint(),
+    );
+    final double nextScale = _destinationScale(destination, page, region);
+    viewport.scale = nextScale;
+    pageIndex = index;
+    final double pixels = PdfPageLayout.viewScale(nextScale);
+    final Offset paper = _paperOrigin(index, nextScale);
+    final Offset content = paper + target * pixels;
+    final bool fitWhole =
+        destination.mode == PdfDestinationMode.fit ||
+        destination.mode == PdfDestinationMode.fitB ||
+        destination.mode == PdfDestinationMode.fitR;
+    if (!fitWhole) {
+      viewport.origin = content;
+    } else {
+      final Size fittedSize = region?.size ?? Size(page.width, page.height);
+      final double reserved = options.showScrollIndicators
+          ? PdfPageLayout.scrollBar
+          : 0;
+      viewport.origin =
+          content -
+          Offset(
+            math.max(
+                  0,
+                  viewport.extent.width - reserved - fittedSize.width * pixels,
+                ) /
+                2,
+            math.max(0, viewport.extent.height - fittedSize.height * pixels) /
+                2,
+          );
+    }
+    _finishNavigation(before);
+  }
+
+  /// Follow a bookmark through the same navigation path as a page link.
+  void goToOutline(PdfOutlineNode outline) {
+    followLink(
+      PdfLinkAction(
+        destination: outline.destination,
+        pageIndex: outline.pageIndex,
+        destY: outline.destY,
+        uri: outline.uri,
+      ),
+    );
+  }
+
+  /// Whether an earlier explicitly visited view can be restored.
+  bool get canGoBack => _back.isNotEmpty;
+
+  /// Whether a view can be restored after using [goBack].
+  bool get canGoForward => _forward.isNotEmpty;
+
+  /// Restore the previous view including origin and zoom.
+  void goBack() => _restoreNavigation(_back, _forward);
+
+  /// Restore the next view from navigation history.
+  void goForward() => _restoreNavigation(_forward, _back);
+
+  _PdfViewPosition get _viewPosition => (
+    page: pageIndex,
+    scale: viewport.scale,
+    origin: viewport.origin,
+    horizontal: swipeHorizontal,
+    extent: viewport.extent,
+  );
+
+  void _clearNavigationHistory() {
+    _back.clear();
+    _forward.clear();
+  }
+
+  void _finishNavigation(_PdfViewPosition? previous) {
+    _clampViewport();
+    if (previous != null &&
+        pageCount > 0 &&
+        (previous.page != pageIndex ||
+            (previous.scale - viewport.scale).abs() > 1e-9 ||
+            (previous.origin - viewport.origin).distanceSquared > 1e-12)) {
+      _pushNavigation(_back, previous);
+      _forward.clear();
+    }
     notifyListeners();
+  }
+
+  void _pushNavigation(List<_PdfViewPosition> list, _PdfViewPosition position) {
+    if (list.length == _navigationLimit) list.removeAt(0);
+    list.add(position);
+  }
+
+  void _restoreNavigation(
+    List<_PdfViewPosition> from,
+    List<_PdfViewPosition> to,
+  ) {
+    if (from.isEmpty || pageCount == 0) return;
+    _stopZoomAnimation();
+    _pushNavigation(to, _viewPosition);
+    final position = from.removeLast();
+    pageIndex = position.page.clamp(0, pageCount - 1);
+    viewport.scale = position.scale.clamp(viewport.clampMin, viewport.clampMax);
+    if (position.horizontal == swipeHorizontal &&
+        position.scale == viewport.scale &&
+        position.extent == viewport.extent) {
+      viewport.origin = position.origin;
+    } else {
+      final Offset before = _paperOrigin(
+        pageIndex,
+        position.scale,
+        horizontal: position.horizontal,
+        extent: position.extent,
+      );
+      final Offset after = _paperOrigin(pageIndex, viewport.scale);
+      viewport.origin =
+          after +
+          (position.origin - before) * (viewport.scale / position.scale);
+    }
+    _finishNavigation(null);
+  }
+
+  Offset _paperOrigin(
+    int index,
+    double scale, {
+    bool? horizontal,
+    Size? extent,
+  }) {
+    final bool sideways = horizontal ?? swipeHorizontal;
+    final Size view = extent ?? viewport.extent;
+    final double pixels = PdfPageLayout.viewScale(scale);
+    final PdfPageInfo? page = index < _lists.length ? _lists[index].page : null;
+    if (sideways) {
+      return Offset(
+        PdfPageLayout.stackStart(_lists, index, scale),
+        PdfPageLayout.crossStart(
+          (page?.height ?? 0) * pixels,
+          view.height,
+          inset: PdfPageLayout.gap,
+          showScrollIndicators: options.showScrollIndicators,
+        ),
+      );
+    }
+    return Offset(
+      PdfPageLayout.crossStart(
+        (page?.width ?? 0) * pixels,
+        view.width,
+        inset: PdfPageLayout.gutter,
+        showScrollIndicators: options.showScrollIndicators,
+      ),
+      PdfPageLayout.stackTop(_lists, index, scale),
+    );
+  }
+
+  Offset? _retainedPdfPoint() {
+    if (pageIndex < 0 || pageIndex >= _lists.length) return null;
+    final PdfPageInfo current = _lists[pageIndex].page;
+    final Offset relative =
+        (viewport.origin - _paperOrigin(pageIndex, viewport.scale)) /
+        PdfPageLayout.viewScale(viewport.scale);
+    final point = PdfPageView.fromView(current, relative.dx, relative.dy);
+    return Offset(current.cropBox.llx + point.x, current.cropBox.ury - point.y);
+  }
+
+  double _destinationScale(
+    PdfDestination destination,
+    PdfPageInfo page,
+    Rect? region,
+  ) {
+    final double? requested = destination.zoom;
+    if (destination.mode == PdfDestinationMode.xyz) {
+      return requested != null && requested.isFinite && requested > 0
+          ? requested.clamp(viewport.clampMin, viewport.clampMax)
+          : viewport.scale;
+    }
+    final double scrollbar = options.showScrollIndicators
+        ? PdfPageLayout.scrollBar
+        : 0;
+    final double w =
+        viewport.extent.width - scrollbar - PdfPageLayout.gutter * 2;
+    final double h = viewport.extent.height - PdfPageLayout.gap * 2;
+    final double x = w / (region?.width ?? page.width);
+    final double y = h / (region?.height ?? page.height);
+    final double fit = switch (destination.mode) {
+      PdfDestinationMode.fitH || PdfDestinationMode.fitBH => x,
+      PdfDestinationMode.fitV || PdfDestinationMode.fitBV => y,
+      _ => math.min(x, y),
+    };
+    return fit.isFinite && fit > 0
+        ? (fit / PdfPageLayout.pointsToPixels).clamp(
+            viewport.clampMin,
+            viewport.clampMax,
+          )
+        : viewport.scale;
   }
 
   /// Keep [pageIndex] aligned with the visible stack (wheel / scrollbar).
@@ -202,13 +432,14 @@ class PdfViewerController extends ChangeNotifier {
       return;
     }
     adoptVisiblePage();
-    goToPage(pageIndex);
+    goToPage(pageIndex, history: false);
   }
 
   /// Canvas pan / wheel / pinch finished — keep chrome in sync.
   void viewportChanged() {
+    final previous = pageIndex;
     adoptVisiblePage();
-    notifyListeners();
+    if (pageIndex != previous) notifyListeners();
   }
 
   /// setScale API. Zooms about [focal] (content space) or the view center.
@@ -302,11 +533,18 @@ class PdfViewerController extends ChangeNotifier {
       return;
     }
     _zoomAnimating = true;
-    SchedulerBinding.instance.scheduleFrameCallback(_onZoomFrame);
+    _scheduleZoomFrame();
     SchedulerBinding.instance.ensureVisualUpdate();
   }
 
+  void _scheduleZoomFrame() {
+    _zoomCallback = SchedulerBinding.instance.scheduleFrameCallback(
+      _onZoomFrame,
+    );
+  }
+
   void _onZoomFrame(Duration timestamp) {
+    _zoomCallback = null;
     if (!_zoomAnimating) {
       return;
     }
@@ -329,8 +567,9 @@ class PdfViewerController extends ChangeNotifier {
     );
     _clampViewport();
     notifyListeners();
+    if (!_zoomAnimating) return;
     if (t < 1) {
-      SchedulerBinding.instance.scheduleFrameCallback(_onZoomFrame);
+      _scheduleZoomFrame();
       return;
     }
     _zoomAnimating = false;
@@ -349,16 +588,169 @@ class PdfViewerController extends ChangeNotifier {
 
   void _stopZoomAnimation() {
     _zoomAnimating = false;
+    final int? callback = _zoomCallback;
+    if (callback != null) {
+      SchedulerBinding.instance.cancelFrameCallbackWithId(callback);
+      _zoomCallback = null;
+    }
   }
 
   @override
   void dispose() {
+    _disposed = true;
+    _discardReadingOrder();
     _stopZoomAnimation();
     super.dispose();
   }
 
+  @override
+  void notifyListeners() {
+    if (_readingOrder != null &&
+        (!identical(_readingFile, _file) ||
+            !identical(_readingLists, _lists) ||
+            !identical(_readingTree, _file?.structTree))) {
+      _discardReadingOrder();
+    }
+    super.notifyListeners();
+  }
+
+  void _discardReadingOrder() {
+    _readingRequest++;
+    _readingFile = null;
+    _readingLists = null;
+    _readingTree = null;
+    _readingOrder = null;
+  }
+
   /// copySelection API.
-  String copySelection() => selection?.plainText(_lists) ?? '';
+  String copySelection() =>
+      canCopyText ? selection?.plainText(_lists) ?? '' : '';
+
+  /// Whether this document permits copying selected text.
+  bool get canCopyText => _file?.permissions?.canCopy ?? true;
+
+  /// Extracts structured reading text with the current visibility and run
+  /// positions. Repeated calls reuse the same result while the page data is
+  /// unchanged.
+  Future<List<PdfReadingBlock>> readingBlocksAsync({bool refresh = false}) {
+    final file = _file;
+    if (file == null || _disposed) return Future.value(const []);
+    final redactions = file.redactions.length;
+    if (!refresh &&
+        identical(_readingFile, file) &&
+        identical(_readingLists, _lists) &&
+        identical(_readingTree, file.structTree) &&
+        _readingRedactions == redactions) {
+      return _readingOrder!;
+    }
+    _readingFile = file;
+    _readingLists = _lists;
+    _readingTree = file.structTree;
+    _readingRedactions = redactions;
+    final id = ++_readingRequest;
+    final pageLists = _lists;
+    final structure = file.structTree;
+    final pageCount = file.pageCount;
+    final language = file.info.language;
+    final masks = file.redactions.toList();
+    final prior = _readingWorker ?? Future<void>.value();
+    final reading = prior.then<List<PdfReadingBlock>>((_) {
+      if (_disposed || id != _readingRequest) return const [];
+      return compute(_readPdfBlocks, (
+        structure: structure,
+        pageCount: pageCount,
+        language: language,
+        redactions: masks,
+        lists: [
+          for (final list in pageLists)
+            PdfDisplayList(page: list.page, runs: list.runs),
+        ],
+      ), debugLabel: 'Read PDF structure');
+    });
+    _readingWorker = reading.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return _readingOrder = reading;
+  }
+
+  /// Jumps from a reading-order row to its first visible text run or page.
+  void goToReadingBlock(PdfReadingBlock block, {int? onPage}) {
+    final span = onPage == null
+        ? block.spans.firstOrNull
+        : block.spans.where((span) => span.pageIndex == onPage).firstOrNull;
+    final index = span?.pageIndex ?? block.pageIndex;
+    if (index == null || index < 0 || index >= _lists.length) return;
+    if (span == null) {
+      goToPage(index);
+      return;
+    }
+    final run = span.run;
+    final crop = _lists[index].page.cropBox;
+    goToDestination(
+      PdfDestination(
+        pageIndex: index,
+        left: crop.llx + run.x,
+        top: crop.ury - run.y,
+      ),
+    );
+  }
+
+  /// Copies just the current visual selection in document reading order.
+  Future<void> copySelectionInReadingOrder() async {
+    final file = _file;
+    final lists = _lists;
+    final selected = selection;
+    if (!canCopyText ||
+        file == null ||
+        selected == null ||
+        selected.isCollapsed) {
+      return;
+    }
+    final range = selected.normalized;
+    final tree = file.structTree;
+    final redactions = file.redactions.length;
+    final List<PdfReadingBlock> blocks;
+    try {
+      blocks = await readingBlocksAsync();
+    } on Object {
+      return;
+    }
+    if (_disposed ||
+        file.redactions.length != redactions ||
+        !identical(tree, file.structTree) ||
+        !identical(file, _file) ||
+        !identical(lists, _lists) ||
+        !identical(selected, selection) ||
+        !canCopyText) {
+      return;
+    }
+    final buffer = StringBuffer();
+    for (final block in blocks) {
+      final text = block.selectedText((page, run) {
+        final hit = PdfTextHit(page: page, run: run, offset: 0);
+        final start = range.anchor;
+        final end = range.extent;
+        final from = hit.compareTo(
+          PdfTextHit(page: start.page, run: start.run, offset: 0),
+        );
+        final to = hit.compareTo(
+          PdfTextHit(page: end.page, run: end.run, offset: 0),
+        );
+        if (from < 0 || to > 0) return null;
+        final length = lists[page].runs[run].text.length;
+        return (from == 0 ? start.offset : 0, to == 0 ? end.offset : length);
+      });
+      if (text.isEmpty) continue;
+      if (buffer.isNotEmpty) buffer.write('\n');
+      buffer.write(text);
+    }
+    if (buffer.isNotEmpty) {
+      await OfficeClipboard.instance.write(
+        OfficeClipboardPayload.fromPlain(buffer.toString()),
+      );
+    }
+  }
 
   /// copyToClipboard API.
   Future<void> copyToClipboard() async {
@@ -382,8 +774,7 @@ class PdfViewerController extends ChangeNotifier {
       ..clear()
       ..addAll(PdfFind.search(_lists, query));
     findIndex = findMarks.isEmpty ? -1 : 0;
-    _revealFind();
-    notifyListeners();
+    _revealFind(history: false);
     return findMarks;
   }
 
@@ -393,8 +784,7 @@ class PdfViewerController extends ChangeNotifier {
       return null;
     }
     findIndex = (findIndex + 1) % findMarks.length;
-    _revealFind();
-    notifyListeners();
+    _revealFind(history: true);
     return findMarks[findIndex];
   }
 
@@ -404,8 +794,7 @@ class PdfViewerController extends ChangeNotifier {
       return null;
     }
     findIndex = findIndex <= 0 ? findMarks.length - 1 : findIndex - 1;
-    _revealFind();
-    notifyListeners();
+    _revealFind(history: true);
     return findMarks[findIndex];
   }
 
@@ -414,13 +803,26 @@ class PdfViewerController extends ChangeNotifier {
     findIndex = -1;
   }
 
-  void _revealFind() {
+  void _revealFind({required bool history}) {
     if (findIndex < 0 || findIndex >= findMarks.length) {
+      notifyListeners();
       return;
     }
     final PdfFindMark mark = findMarks[findIndex];
-    final double? destY = mark.rects.isEmpty ? null : mark.rects.first.top;
-    goToPage(mark.page, destY: destY);
+    final Rect? rect = mark.rects.firstOrNull;
+    if (rect == null) {
+      goToPage(mark.page, history: history);
+      return;
+    }
+    final PdfPageInfo page = _lists[mark.page].page;
+    final first = PdfPageView.toView(page, rect.left, rect.top);
+    final last = PdfPageView.toView(page, rect.right, rect.bottom);
+    goToPage(
+      mark.page,
+      destX: math.min(first.x, last.x),
+      destY: math.min(first.y, last.y),
+      history: history,
+    );
   }
 
   /// Select every text run in the file.
@@ -476,7 +878,7 @@ class PdfViewerController extends ChangeNotifier {
         offset: runs.last.text.length,
       ),
     );
-    goToPage(index);
+    goToPage(index, history: false);
   }
 
   /// selectRun API.
@@ -512,9 +914,28 @@ class PdfViewerController extends ChangeNotifier {
 
   /// followLink API.
   void followLink(PdfLinkAction action) {
+    final layerAction = action.layerAction;
+    if (layerAction != null) {
+      final file = _file;
+      if (file != null && file.applyLayerAction(layerAction)) {
+        _lists = file.displayLists();
+        notifyListeners();
+      }
+      return;
+    }
+    final PdfDestination? destination = action.destination;
     final int? page = action.pageIndex;
-    if (page != null) {
-      goToPage(page, destY: _topFromPdfY(action.destY, page));
+    if (action.kind != PdfLinkKind.goToR) {
+      if (destination != null) {
+        goToDestination(destination);
+      } else if (page != null && page >= 0 && page < _lists.length) {
+        final double? top = action.destY;
+        if (top == null) {
+          goToPage(page);
+        } else {
+          goToDestination(PdfDestination(pageIndex: page, top: top));
+        }
+      }
     }
     final String? uri = action.uri;
     if (uri == null || !launchableUri(uri)) {
@@ -529,18 +950,6 @@ class PdfViewerController extends ChangeNotifier {
     } else {
       openExternalUri(uri);
     }
-  }
-
-  /// PDF `/XYZ` y is bottom-left. Null when the target is already the page top.
-  double? _topFromPdfY(double? pdfY, int page) {
-    if (pdfY == null || pdfY <= 0 || page < 0 || page >= _lists.length) {
-      return null;
-    }
-    final double height = _lists[page].page.height;
-    if (pdfY >= height - 1) {
-      return 0;
-    }
-    return height - pdfY;
   }
 
   /// stats API.
@@ -609,14 +1018,17 @@ class PdfViewerController extends ChangeNotifier {
   int mathMax(int a, int b) => a > b ? a : b;
 }
 
-/// Editing controller: annotations, forms, incremental save.
+/// A structural edit of an existing bookmark relative to its siblings.
+enum PdfBookmarkMove { up, down, indent, outdent }
+
+/// Editing controller for annotations, forms, navigation and document metadata.
 class PdfEditorController extends PdfViewerController {
   /// PdfEditorController API.
   PdfEditorController({
     super.file,
-    super.lists,
+    List<PdfDisplayList>? lists,
     super.config = const OfficeSurfaceConfig(),
-  }) {
+  }) : super(lists: lists?.toList()) {
     commands.addListener(_recordContentChange);
   }
 
@@ -627,11 +1039,7 @@ class PdfEditorController extends PdfViewerController {
     OfficeSurfaceConfig config = const OfficeSurfaceConfig(),
   }) {
     final PdfFile file = PdfFile.open(bytes, password: password);
-    return PdfEditorController(
-      file: file,
-      lists: file.displayLists(),
-      config: config,
-    );
+    return PdfEditorController(file: file, config: config);
   }
 
   final CommandPipeline commands = CommandPipeline();
@@ -686,10 +1094,380 @@ class PdfEditorController extends PdfViewerController {
   }
 
   /// canUndo API.
-  bool get canUndo => commands.canUndo;
+  bool get canUndo =>
+      commands.canUndo && _canRunHistoryCommand(commands.nextUndoCommand);
 
   /// canRedo API.
-  bool get canRedo => commands.canRedo;
+  bool get canRedo =>
+      commands.canRedo && _canRunHistoryCommand(commands.nextRedoCommand);
+
+  bool _canRunHistoryCommand(OfficeCommand? command) => switch (command) {
+    _PdfFileEditCommand(:final canRun) => canRun(),
+    CompositeCommand(:final commands) => commands.every(_canRunHistoryCommand),
+    _ => true,
+  };
+
+  /// Whether this controller can change bookmarks and numbering in this PDF.
+  bool get canEditNavigation =>
+      config.allowsMutation && (_file?.canEditNavigation ?? false);
+
+  /// Whether changes can be serialized in this workspace.
+  bool get canEditPdfDocument =>
+      config.allowsMutation && _file != null && !_file!.encrypted;
+
+  /// Whether this controller can change the PDF's document properties.
+  bool get canEditMetadata =>
+      config.allowsMutation && (_file?.canEditMetadata ?? false);
+
+  /// Apply the editable document properties as one undoable change.
+  bool replaceDocumentInfo(PdfDocInfo value) {
+    final file = _file;
+    if (file == null || !canEditMetadata) return false;
+    final before = file.info;
+    return _commitFileEdit(
+      file,
+      permitted: () => canEditMetadata,
+      apply: () => file.replaceDocumentInfo(value),
+      revert: () => file.replaceDocumentInfo(before),
+    );
+  }
+
+  /// Append a bookmark to the document outline or to [parent]'s children.
+  /// A null [targetPage] creates a heading with no destination. With
+  /// [captureCurrentView], the current page, anchor and zoom are used instead.
+  PdfOutlineNode? addBookmark({
+    required String title,
+    int? targetPage,
+    bool isOpen = true,
+    PdfOutlineNode? parent,
+    bool captureCurrentView = false,
+  }) {
+    final file = _file;
+    title = title.trim();
+    if (file == null || !canEditNavigation || title.isEmpty) return null;
+    final root = file.outline ?? PdfOutlineNode(title: '');
+    final path = parent == null ? const <int>[] : _bookmarkPath(root, parent);
+    if (path == null ||
+        !captureCurrentView && !_validBookmarkPage(file, targetPage)) {
+      return null;
+    }
+    final destination = captureCurrentView
+        ? _currentBookmarkDestination(file)
+        : _bookmarkPageStart(file, targetPage);
+    if (captureCurrentView && destination == null) return null;
+    final bookmark = PdfOutlineNode(
+      title: title,
+      destination: destination,
+      isOpen: isOpen,
+    );
+    final next = _withBookmarkChildren(root, path, [
+      ..._bookmarkAt(root, path).children,
+      bookmark,
+    ]);
+    return _commitOutline(file, next) ? bookmark : null;
+  }
+
+  /// Edit a bookmark in the current document. Set [replaceTarget] to retarget
+  /// it to a physical page, or pass a null [targetPage] to make it a heading.
+  /// Leaving [replaceTarget] false preserves the source action and coordinates.
+  /// [captureCurrentView] saves the current page, anchor and zoom as its target.
+  PdfOutlineNode? editBookmark(
+    PdfOutlineNode node, {
+    required String title,
+    bool? isOpen,
+    int? targetPage,
+    bool replaceTarget = false,
+    bool captureCurrentView = false,
+  }) {
+    final file = _file;
+    if (file == null || !canEditNavigation || title.trim().isEmpty) return null;
+    if (replaceTarget &&
+        !captureCurrentView &&
+        !_validBookmarkPage(file, targetPage)) {
+      return null;
+    }
+    var changed = node.copyWith(title: title, isOpen: isOpen);
+    if (captureCurrentView) {
+      final destination = _currentBookmarkDestination(file);
+      if (destination == null) return null;
+      changed = changed.withDestination(destination);
+    } else if (replaceTarget) {
+      changed = changed.withDestination(_bookmarkPageStart(file, targetPage));
+    }
+    return _replaceBookmark(file, node, changed);
+  }
+
+  /// Retarget a bookmark to the current page, PDF user-space anchor and zoom.
+  PdfOutlineNode? setBookmarkToCurrentView(PdfOutlineNode node) {
+    final file = _file;
+    if (file == null || !canEditNavigation) return null;
+    final destination = _currentBookmarkDestination(file);
+    if (destination == null) return null;
+    return _replaceBookmark(file, node, node.withDestination(destination));
+  }
+
+  /// Delete a bookmark and its descendants in one undoable edit.
+  bool deleteBookmark(PdfOutlineNode node) {
+    final file = _file;
+    final root = file?.outline;
+    if (file == null || root == null || !canEditNavigation) return false;
+    final path = _bookmarkPath(root, node);
+    if (path == null) return false;
+    final parentPath = path.sublist(0, path.length - 1);
+    final siblings = _bookmarkAt(root, parentPath).children.toList()
+      ..removeAt(path.last);
+    return _commitOutline(
+      file,
+      _withBookmarkChildren(root, parentPath, siblings),
+    );
+  }
+
+  /// Whether the specified bookmark has the relatives required for [move].
+  bool canMoveBookmark(PdfOutlineNode node, PdfBookmarkMove move) {
+    final root = _file?.outline;
+    if (root == null || !canEditNavigation) return false;
+    final path = _bookmarkPath(root, node);
+    return path != null && _canMoveBookmark(root, path, move);
+  }
+
+  /// Move a bookmark and its descendants, preserving the bookmark's identity.
+  /// Indent nests it under the previous sibling. Outdent places it immediately
+  /// after its current parent.
+  PdfOutlineNode? moveBookmark(PdfOutlineNode node, PdfBookmarkMove move) {
+    final file = _file;
+    final root = file?.outline;
+    if (file == null || root == null || !canEditNavigation) return null;
+    final path = _bookmarkPath(root, node);
+    if (path == null || !_canMoveBookmark(root, path, move)) return null;
+    final parentPath = path.sublist(0, path.length - 1);
+    final index = path.last;
+    final siblings = _bookmarkAt(root, parentPath).children.toList()
+      ..removeAt(index);
+    final PdfOutlineNode next;
+    switch (move) {
+      case PdfBookmarkMove.up:
+        siblings.insert(index - 1, node);
+        next = _withBookmarkChildren(root, parentPath, siblings);
+      case PdfBookmarkMove.down:
+        siblings.insert(index + 1, node);
+        next = _withBookmarkChildren(root, parentPath, siblings);
+      case PdfBookmarkMove.indent:
+        final previous = siblings[index - 1];
+        siblings[index - 1] = previous.copyWith(
+          children: [...previous.children, node],
+        );
+        next = _withBookmarkChildren(root, parentPath, siblings);
+      case PdfBookmarkMove.outdent:
+        final grandparentPath = parentPath.sublist(0, parentPath.length - 1);
+        final withoutNode = _withBookmarkChildren(root, parentPath, siblings);
+        final branches = _bookmarkAt(
+          withoutNode,
+          grandparentPath,
+        ).children.toList()..insert(parentPath.last + 1, node);
+        next = _withBookmarkChildren(withoutNode, grandparentPath, branches);
+    }
+    return _commitOutline(file, next) ? node : null;
+  }
+
+  /// Set numbering for zero-based physical pages [firstPage] through [lastPage]
+  /// inclusive. Existing labels before and after the edit are preserved.
+  bool setPageLabelRange({
+    required int firstPage,
+    required int lastPage,
+    required PdfPageLabelStyle style,
+    String prefix = '',
+    int start = 1,
+  }) {
+    final file = _file;
+    if (file == null || !canEditNavigation) return false;
+    final List<PdfPageLabelRange> next;
+    try {
+      next = file.pageLabelRangesFor(
+        firstPage,
+        lastPage,
+        style: style,
+        prefix: prefix,
+        start: start,
+      );
+    } on ArgumentError {
+      return false;
+    }
+    return _commitPageLabels(file, next);
+  }
+
+  /// Restore physical numbering on the full PDF or one inclusive page range.
+  bool resetPageLabels({int? firstPage, int? lastPage}) {
+    final file = _file;
+    if (file == null || !canEditNavigation) return false;
+    if (firstPage == null && lastPage == null) {
+      return _commitPageLabels(file, const []);
+    }
+    if (firstPage == null || lastPage == null) return false;
+    return setPageLabelRange(
+      firstPage: firstPage,
+      lastPage: lastPage,
+      style: PdfPageLabelStyle.decimal,
+      start: firstPage + 1,
+    );
+  }
+
+  PdfOutlineNode? _replaceBookmark(
+    PdfFile file,
+    PdfOutlineNode node,
+    PdfOutlineNode changed,
+  ) {
+    final root = file.outline;
+    if (root == null) return null;
+    final path = _bookmarkPath(root, node);
+    if (path == null) return null;
+    final parentPath = path.sublist(0, path.length - 1);
+    final siblings = _bookmarkAt(root, parentPath).children.toList();
+    siblings[path.last] = changed;
+    final next = _withBookmarkChildren(root, parentPath, siblings);
+    return _commitOutline(file, next) ? _bookmarkAt(file.outline!, path) : null;
+  }
+
+  bool _commitOutline(PdfFile file, PdfOutlineNode root) {
+    final before = file.outline;
+    final after = root.children.isEmpty ? null : root;
+    return _commitFileEdit(
+      file,
+      permitted: () => canEditNavigation,
+      apply: () => file.replaceOutline(after),
+      revert: () => file.replaceOutline(before),
+    );
+  }
+
+  bool _commitPageLabels(PdfFile file, List<PdfPageLabelRange> after) {
+    final before = file.pageLabelRanges;
+    bool apply(List<PdfPageLabelRange> ranges) {
+      if (!file.replacePageLabelRanges(ranges)) return false;
+      // These edits change metadata only. Keep the display list container and
+      // all paint operations so the renderer can retain decoded images/tiles.
+      for (var index = 0; index < _lists.length; index++) {
+        final old = _lists[index];
+        final page = file.pageAt(index);
+        if (page.label == old.page.label) continue;
+        _lists[index] = PdfDisplayList(
+          page: page,
+          ops: old.ops,
+          runs: old.runs,
+          hotspots: old.hotspots,
+          issues: old.issues,
+          error: old.error,
+        );
+      }
+      return true;
+    }
+
+    return _commitFileEdit(
+      file,
+      permitted: () => canEditNavigation,
+      apply: () => apply(after),
+      revert: () => apply(before),
+    );
+  }
+
+  bool _commitFileEdit(
+    PdfFile file, {
+    required bool Function() permitted,
+    required bool Function() apply,
+    required VoidCallback revert,
+  }) {
+    try {
+      if (!apply()) return false;
+    } on ArgumentError {
+      return false;
+    }
+    commands.commit(
+      _PdfFileEditCommand(
+        canRun: () => identical(_file, file) && permitted(),
+        apply: apply,
+        revert: revert,
+      ),
+    );
+    return true;
+  }
+
+  bool _validBookmarkPage(PdfFile file, int? page) =>
+      page == null || page >= 0 && page < file.pageCount;
+
+  PdfDestination? _bookmarkPageStart(PdfFile file, int? index) {
+    if (index == null) return null;
+    final page = file.pageAt(index);
+    final point = PdfPageView.fromView(page, 0, 0);
+    return PdfDestination(
+      pageIndex: index,
+      left: page.cropBox.llx + point.x,
+      top: page.cropBox.ury - point.y,
+    );
+  }
+
+  PdfDestination? _currentBookmarkDestination(PdfFile file) {
+    if (pageIndex < 0 || pageIndex >= file.pageCount) return null;
+    final point = _retainedPdfPoint();
+    if (point == null) return null;
+    final crop = file.pageAt(pageIndex).cropBox;
+    return PdfDestination(
+      pageIndex: pageIndex,
+      left: point.dx.clamp(crop.llx, crop.urx),
+      top: point.dy.clamp(crop.lly, crop.ury),
+      zoom: viewport.scale,
+    );
+  }
+
+  List<int>? _bookmarkPath(PdfOutlineNode root, PdfOutlineNode bookmark) {
+    final path = <int>[];
+    bool visit(PdfOutlineNode branch) {
+      for (var index = 0; index < branch.children.length; index++) {
+        final child = branch.children[index];
+        path.add(index);
+        if (identical(child, bookmark) || visit(child)) return true;
+        path.removeLast();
+      }
+      return false;
+    }
+
+    return visit(root) ? path : null;
+  }
+
+  PdfOutlineNode _bookmarkAt(PdfOutlineNode root, List<int> path) {
+    var node = root;
+    for (final index in path) {
+      node = node.children[index];
+    }
+    return node;
+  }
+
+  bool _canMoveBookmark(
+    PdfOutlineNode root,
+    List<int> path,
+    PdfBookmarkMove move,
+  ) => switch (move) {
+    PdfBookmarkMove.up || PdfBookmarkMove.indent => path.last > 0,
+    PdfBookmarkMove.down =>
+      path.last + 1 <
+          _bookmarkAt(root, path.sublist(0, path.length - 1)).children.length,
+    PdfBookmarkMove.outdent => path.length > 1,
+  };
+
+  PdfOutlineNode _withBookmarkChildren(
+    PdfOutlineNode root,
+    List<int> path,
+    List<PdfOutlineNode> children,
+  ) {
+    PdfOutlineNode replace(PdfOutlineNode node, int depth) {
+      if (depth == path.length) {
+        return node.copyWith(children: children);
+      }
+      final index = path[depth];
+      final siblings = node.children.toList();
+      siblings[index] = replace(siblings[index], depth + 1);
+      return node.copyWith(children: siblings);
+    }
+
+    return replace(root, 0);
+  }
 
   /// highlightSelection API.
   void highlightSelection({int color = 0x66FFE066}) {
@@ -703,7 +1481,7 @@ class PdfEditorController extends PdfViewerController {
     if (file == null ||
         range == null ||
         range.isCollapsed ||
-        !config.allowsMutation) {
+        !canEditPdfDocument) {
       return;
     }
     if (file.permissions != null && !file.permissions!.canAnnotate) {
@@ -751,7 +1529,7 @@ class PdfEditorController extends PdfViewerController {
   /// addNote API.
   void addNote(PdfRect rect, String text) {
     final PdfFile? file = _file;
-    if (file == null || !config.allowsMutation) {
+    if (file == null || !canEditPdfDocument) {
       return;
     }
     commands.commit(
@@ -767,7 +1545,7 @@ class PdfEditorController extends PdfViewerController {
   /// addInk API.
   void addInk(List<PdfPoint> points) {
     final PdfFile? file = _file;
-    if (file == null || points.length < 2 || !config.allowsMutation) {
+    if (file == null || points.length < 2 || !canEditPdfDocument) {
       return;
     }
     var minX = points.first.x, minY = points.first.y, maxX = minX, maxY = minY;
@@ -799,38 +1577,87 @@ class PdfEditorController extends PdfViewerController {
 
   /// Toggle an optional-content group and rebuild display lists.
   void setLayerVisible(int objectId, bool visible) {
-    _file?.setLayerVisible(objectId, visible);
-    _lists = _file?.displayLists() ?? _lists;
+    final file = _file;
+    if (file == null || !file.setLayerVisible(objectId, visible)) return;
+    _lists = file.displayLists();
+    notifyListeners();
+  }
+
+  /// Restore the file's default layer visibility without editing it.
+  void resetLayers() {
+    final file = _file;
+    if (file == null || !file.resetLayers()) return;
+    _lists = file.displayLists();
     notifyListeners();
   }
 
   /// setFieldValue API.
-  void setFieldValue(String name, String value) {
-    final PdfFormField? field = _file?.form.field(name);
-    if (field == null || field.readOnly || !config.allowsMutation) {
-      return;
+  void setFieldValue(String name, String value) =>
+      setFieldValues({name: value});
+
+  /// Apply a group of form edits through one undo command.
+  bool setFieldValues(Map<String, String> values) {
+    final file = _file;
+    if (file == null || !canEditPdfDocument || values.isEmpty) return false;
+    final changes = <PdfFormField, (String, String)>{};
+    for (final entry in values.entries) {
+      final field = file.form.field(entry.key);
+      if (field == null || !field.canEdit || !field.acceptsValue(entry.value)) {
+        return false;
+      }
+      if (field.value != entry.value) {
+        changes[field] = (field.value, entry.value);
+      }
     }
-    if (field.value == value) return;
-    field.value = value;
-    _file?.form.needAppearances = true;
-    _file?.markDirty(field.pageIndex);
-    _recordContentChange();
+    if (changes.isEmpty) return false;
+    final pages = {
+      for (final field in changes.keys) ...[
+        field.pageIndex,
+        ...field.widgets.map((widget) => widget.pageIndex),
+      ],
+    };
+    void update(bool edited) {
+      for (final entry in changes.entries) {
+        entry.key.value = edited ? entry.value.$2 : entry.value.$1;
+      }
+      final lists = _lists.toList();
+      for (final page in pages) {
+        if (page < 0 || page >= lists.length) continue;
+        lists[page] = file.displayList(page);
+      }
+      _lists = lists;
+    }
+
+    commands.commit(
+      _PdfFileEditCommand(
+        canRun: () => canEditPdfDocument && identical(_file, file),
+        apply: () => update(true),
+        revert: () => update(false),
+        applied: false,
+      ),
+    );
+    return true;
   }
 
   /// deletePage API.
   void deletePageAt(int index) {
+    if (!canEditPdfDocument) return;
     final int before = pageCount;
     _file?.deletePage(index);
     _lists = _file?.displayLists() ?? _lists;
-    if (pageCount != before) _recordContentChange();
+    if (pageCount != before) {
+      _clearNavigationHistory();
+      commands.clear();
+    }
   }
 
   /// insertBlankPage API.
   void insertBlankPage(int index) {
-    if (_file == null) return;
+    if (!canEditPdfDocument) return;
     _file?.insertBlankPage(index);
     _lists = _file?.displayLists() ?? _lists;
-    _recordContentChange();
+    _clearNavigationHistory();
+    commands.clear();
   }
 
   /// rotatePage API.
@@ -841,7 +1668,7 @@ class PdfEditorController extends PdfViewerController {
     final file = _file;
     if (file == null ||
         pageCount == 0 ||
-        !config.allowsMutation ||
+        !canEditPdfDocument ||
         file.permissions?.canModify == false) {
       return;
     }
@@ -851,6 +1678,7 @@ class PdfEditorController extends PdfViewerController {
     void apply(int rotation) {
       file.rotatePage(index, rotation - file.pageAt(index).rotate);
       _lists = file.displayLists();
+      _clearNavigationHistory();
     }
 
     commands.commit(
@@ -861,7 +1689,7 @@ class PdfEditorController extends PdfViewerController {
   /// Remove a markup annotation, undoable.
   void deleteAnnot(int page, PdfAnnot annot) {
     final PdfFile? file = _file;
-    if (file == null || !config.allowsMutation) {
+    if (file == null || !canEditPdfDocument) {
       return;
     }
     if (file.permissions != null && !file.permissions!.canAnnotate) {
@@ -873,19 +1701,21 @@ class PdfEditorController extends PdfViewerController {
 
   /// mergeFrom API.
   void mergeFrom(PdfFile other) {
-    if (_file == null || other.pageCount == 0) return;
+    if (!canEditPdfDocument || other.encrypted || other.pageCount == 0) return;
     _file?.appendPages(other);
     _lists = _file?.displayLists() ?? _lists;
-    _recordContentChange();
+    _clearNavigationHistory();
+    commands.clear();
   }
 
   /// extractPages API.
-  Uint8List? extractPages(List<int> indices) => _file?.extractPages(indices);
+  Uint8List? extractPages(List<int> indices) =>
+      _file?.encrypted == true ? null : _file?.extractPages(indices);
 
   /// exportXfdf API.
   String exportXfdf() {
     final PdfFile? file = _file;
-    if (file == null) {
+    if (file == null || file.encrypted) {
       return '';
     }
     return PdfXfdf.exportXml(file);
@@ -894,7 +1724,7 @@ class PdfEditorController extends PdfViewerController {
   /// importXfdf API.
   void importXfdf(String xml) {
     final PdfFile? file = _file;
-    if (file == null || !config.allowsMutation) {
+    if (file == null || !canEditPdfDocument) {
       return;
     }
     PdfXfdf.importXml(file, xml);
@@ -909,7 +1739,7 @@ class PdfEditorController extends PdfViewerController {
     if (file == null ||
         range == null ||
         range.isCollapsed ||
-        !config.allowsMutation) {
+        !canEditPdfDocument) {
       return;
     }
     final List<({int page, Rect rect})> boxes = range.boxes(_lists);
@@ -945,59 +1775,84 @@ class PdfEditorController extends PdfViewerController {
     return compute<PdfFile, Uint8List>(_encodePdfSnapshot, file);
   }
 
+  /// Captures the current source for private raster redaction staging.
+  ///
+  /// The source still contains sensitive content and is never the export.
+  Future<Uint8List> redactionSourceBytesAsync() async {
+    final file = _file;
+    if (file == null) return Uint8List(0);
+    if (!file.isDirty) {
+      if (file.encrypted) {
+        throw UnsupportedError('Redaction requires an unencrypted PDF');
+      }
+      return file.originalBytes;
+    }
+    return compute(PdfIncrementalSave.redactionSource, file);
+  }
+
   /// undo API.
   void undo() {
-    if (commands.canUndo) {
+    if (canUndo) {
       commands.undo();
-      notifyListeners();
     }
   }
 
   /// redo API.
   void redo() {
-    if (commands.canRedo) {
+    if (canRedo) {
       commands.redo();
-      notifyListeners();
     }
   }
 }
 
-// The incremental writer allocates PDF object IDs and edits page dictionaries.
-// Encoding is only a snapshot: cancellation and failed disk writes must leave
-// those allocations out of the live model, so repeated saves stay complete.
-Uint8List _encodePdfSnapshot(PdfFile file) {
-  final int? infoObjectId = file.infoObjectId;
-  final pages =
-      <({PdfPageRec page, int? objectId, Map<String, PdfCos> values})>[
-        for (final page in file.pageRecs)
-          (
-            page: page,
-            objectId: page.objectId,
-            values: Map<String, PdfCos>.of(page.dict.values),
-          ),
-      ];
-  final annots = <({PdfAnnot annot, int? objectId})>[
-    for (final page in file.pageRecs)
-      for (final annot in page.annots) (annot: annot, objectId: annot.objectId),
-  ];
-  try {
-    return PdfIncrementalSave.write(
-      originalBytes: file.originalBytes,
-      file: file,
-    );
-  } finally {
-    file.infoObjectId = infoObjectId;
-    for (final saved in pages) {
-      saved.page.objectId = saved.objectId;
-      saved.page.dict.values
-        ..clear()
-        ..addAll(saved.values);
-    }
-    for (final saved in annots) {
-      saved.annot.objectId = saved.objectId;
+/// A file edit that has already passed initial validation and application.
+class _PdfFileEditCommand implements OfficeCommand {
+  _PdfFileEditCommand({
+    required this.canRun,
+    required this.apply,
+    required this.revert,
+    bool applied = true,
+  }) : _alreadyApplied = applied;
+
+  final bool Function() canRun;
+  final VoidCallback apply;
+  final VoidCallback revert;
+  bool _alreadyApplied;
+
+  @override
+  void execute() {
+    if (_alreadyApplied) {
+      _alreadyApplied = false;
+    } else {
+      apply();
     }
   }
+
+  @override
+  void undo() => revert();
+
+  @override
+  OfficeCommand invert() => _PdfFileEditCommand(
+    canRun: canRun,
+    apply: revert,
+    revert: apply,
+    applied: false,
+  );
 }
+
+// The incremental writer keeps its PDF object allocations local. Saving
+// captures bytes for this revision without changing editor state.
+Uint8List _encodePdfSnapshot(PdfFile file) =>
+    PdfIncrementalSave.write(originalBytes: file.originalBytes, file: file);
+
+List<PdfReadingBlock> _readPdfBlocks(_PdfReadingInput input) =>
+    PdfExtract.readingBlocksFromLists(
+      structure: input.structure,
+      pageCount: input.pageCount,
+      language: input.language,
+      redactions: input.redactions,
+      lists: input.lists,
+    );
 
 class _PdfRemoveAnnotCommand implements OfficeCommand {
   _PdfRemoveAnnotCommand(this.file, this.page, this.annot);

@@ -96,19 +96,60 @@ class OfficeFontDiagnostics {
 /// [primary]/[fallbacks] callers retain their original coverage-only ordering.
 /// CFF faces are intentionally excluded by the current PDF embedder.
 class OfficeFontSet {
+  static const _quotedGoogleSansText = '"google sans text"';
+  static const _quotedHelveticaNeue = '"helvetica neue"';
   const OfficeFontSet({
     this.primary,
     this.fallbacks = const <SfntFont>[],
     this.faces = const <OfficeFontFace>[],
     this.defaultFamily,
     this.diagnostics,
-  });
+  }) : _worksheetPrint = false;
+
+  OfficeFontSet._worksheet(OfficeFontSet source)
+    : primary = source.primary,
+      fallbacks = source.fallbacks,
+      faces = source.faces,
+      defaultFamily = source.defaultFamily,
+      diagnostics = source.diagnostics,
+      _worksheetPrint = true;
 
   final SfntFont? primary;
   final List<SfntFont> fallbacks;
   final List<OfficeFontFace> faces;
   final String? defaultFamily;
   final OfficeFontDiagnostics? diagnostics;
+  final bool _worksheetPrint;
+
+  /// Use spreadsheet print substitutions without changing the saved font names.
+  OfficeFontSet forWorksheetPrint() => OfficeFontSet._worksheet(this);
+
+  /// Only interpret legacy symbol bytes in an explicitly requested print face.
+  bool usesWorksheetSymbolBytes(String? family, OfficeFontFace face) =>
+      _worksheetPrint && family != null && face.matches(family);
+
+  /// Optional faces the host should supply for native worksheet printing.
+  static List<String> worksheetPrintFallbackFamilies(String family) =>
+      switch (family.trim().toLowerCase()) {
+        '-webkit-standard' => const ['Times New Roman'],
+        _quotedHelveticaNeue => const ['Times New Roman', 'Helvetica'],
+        _quotedGoogleSansText => const ['Helvetica'],
+        _ => const [],
+      };
+
+  /// These pasted fonts align against the grid but paint with face advances.
+  bool usesFractionalWorksheetAdvances(
+    String? family, {
+    int weight = 400,
+    bool italic = false,
+  }) =>
+      _worksheetPrint &&
+      !italic &&
+      switch (family?.trim().toLowerCase()) {
+        _quotedHelveticaNeue => true,
+        _quotedGoogleSansText => weight >= 600,
+        _ => false,
+      };
 
   factory OfficeFontSet.single(SfntFont? font) => OfficeFontSet(primary: font);
   bool get isEmpty => primary == null && fallbacks.isEmpty && faces.isEmpty;
@@ -147,12 +188,19 @@ class OfficeFontSet {
     bool hasMetrics(SfntFont font) =>
         font.hasTable('glyf') ||
         (allowPostScriptOutlines && font.hasTable('CFF '));
-    OfficeFontFace? choose(Iterable<OfficeFontFace> candidates) {
+    OfficeFontFace? choose(
+      Iterable<OfficeFontFace> candidates, {
+      bool allowSymbolByte = false,
+    }) {
       OfficeFontFace? best;
       var bestScore = 1 << 30;
       for (final candidate in candidates) {
         if (!hasMetrics(candidate.font) ||
-            candidate.font.glyphIdFor(codePoint) == 0) {
+            candidate.font.glyphIdFor(
+                  codePoint,
+                  allowSymbolByte: allowSymbolByte,
+                ) ==
+                0) {
           continue;
         }
         final score =
@@ -166,22 +214,45 @@ class OfficeFontSet {
       return best;
     }
 
+    OfficeFontFace? chooseFamily(
+      String normalized, {
+      bool allowSymbolByte = false,
+    }) {
+      // Exact installed families outrank compatibility aliases. This keeps a
+      // local Calibri/Arial/Times face authoritative over Carlito/Liberation.
+      return choose(
+            faces.where(
+              (face) => face.family.trim().toLowerCase() == normalized,
+            ),
+            allowSymbolByte: allowSymbolByte,
+          ) ??
+          choose(
+            faces.where((face) => face.matches(normalized)),
+            allowSymbolByte: allowSymbolByte,
+          );
+    }
+
     OfficeFontFace? selected;
     if (family != null && family.length <= 256) {
       final requested = family.trim().toLowerCase();
-      // Exact installed families outrank compatibility aliases. This keeps a
-      // local Calibri/Arial/Times face authoritative over Carlito/Liberation.
-      selected = choose(
-        faces.where((face) => face.family.trim().toLowerCase() == requested),
-      );
-      selected ??= choose(faces.where((face) => face.matches(family)));
+      selected = chooseFamily(requested, allowSymbolByte: _worksheetPrint);
+      if (selected == null) {
+        final replacement = switch (requested) {
+          '-webkit-standard' => 'times new roman',
+          // Pasted browser styles can leave the quotes in the font name.
+          // The native worksheet printer substitutes different faces by weight.
+          _quotedHelveticaNeue when _worksheetPrint && !italic =>
+            weight >= 600 ? 'helvetica' : 'times new roman',
+          _quotedGoogleSansText
+              when _worksheetPrint && !italic && weight >= 600 =>
+            'helvetica',
+          _ => null,
+        };
+        if (replacement != null) selected = chooseFamily(replacement);
+      }
     }
     if (selected == null && defaultFamily != null) {
-      final fallback = defaultFamily!.trim().toLowerCase();
-      selected = choose(
-        faces.where((face) => face.family.trim().toLowerCase() == fallback),
-      );
-      selected ??= choose(faces.where((face) => face.matches(defaultFamily!)));
+      selected = chooseFamily(defaultFamily!.trim().toLowerCase());
     }
     if (selected == null) {
       for (final font in <SfntFont>[?primary, ...fallbacks]) {

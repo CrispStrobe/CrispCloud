@@ -73,6 +73,44 @@ void main() {
     expect(props.creator, 'Quds');
   });
 
+  test('XLSX saves retain the existing print and editing history', () {
+    final book = SmlWorkbook()..firstSheet.cellA1('A1').value = 'History';
+    final source = SheetSerializer().write(book);
+    const printed = '2024-06-08T10:00:00Z';
+    final core = source.getPart('/docProps/core.xml')!;
+    final app = source.getPart('/docProps/app.xml')!;
+    core.writeText(
+      core.readText().replaceFirst(
+        '</cp:coreProperties>',
+        '<cp:lastPrinted>$printed</cp:lastPrinted></cp:coreProperties>',
+      ),
+    );
+    app.writeText(
+      app.readText().replaceFirst(
+        '<Application>',
+        '<TotalTime>17</TotalTime><Application>',
+      ),
+    );
+
+    final reopened = SheetDeserializer().read(source);
+    expect(reopened.properties.copy().lastPrintedIso, printed);
+    expect(reopened.properties.copy().totalEditingMinutes, 17);
+    reopened.firstSheet.cellA1('A1').value = 'Updated';
+    final saved = SheetSerializer().write(reopened);
+    final after = SheetDeserializer().read(saved);
+    expect(after.firstSheet.cellA1('A1').value, 'Updated');
+    expect(after.properties.lastPrintedIso, printed);
+    expect(after.properties.totalEditingMinutes, 17);
+    expect(
+      saved.getPart('/docProps/core.xml')!.readText(),
+      contains('<cp:lastPrinted>$printed</cp:lastPrinted>'),
+    );
+    expect(
+      saved.getPart('/docProps/app.xml')!.readText(),
+      contains('<TotalTime>17</TotalTime>'),
+    );
+  });
+
   test('applies styles footnotes revisions and captions', () {
     final WmlDocument document = WmlDocument.empty(text: 'Body');
     final WmlParagraph para = document.paragraphs.first;

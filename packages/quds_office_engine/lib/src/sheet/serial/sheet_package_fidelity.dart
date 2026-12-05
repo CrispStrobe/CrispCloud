@@ -1,5 +1,125 @@
 part of 'sheet_serial.dart';
 
+// Keep text headers and their table column names consistent at export.
+// Leave an existing column identity intact if a formula refers to it.
+void _syncTableHeaders(SmlWorkbook book, OpcPackage package) {
+  List<String>? structuredFormulas;
+  for (final sheet in book.sheets) {
+    final uri = sheet.sourcePartUri;
+    if (uri == null) continue;
+    final relationships = package.relationshipsFor(uri);
+    for (final relationship in relationships.byType(
+      '${OfficeNamespaces.r}/table',
+    )) {
+      if (relationship.targetMode != RelationshipTargetMode.internal) continue;
+      final part = package.getPart(relationships.resolve(relationship));
+      if (part == null) continue;
+      final document = XmlDocument.parse(part.readText());
+      final table = document.root;
+      final ref = table?.getAttribute('ref');
+      final columns = table
+          ?.firstChild('tableColumns')
+          ?.childrenNamed('tableColumn')
+          .toList();
+      if (ref == null ||
+          columns == null ||
+          table?.localName != 'table' ||
+          table?.getAttribute('headerRowCount') == '0') {
+        continue;
+      }
+      final SmlRange range;
+      try {
+        range = SmlRange.parse(ref);
+      } on FormatException {
+        continue;
+      }
+      if (range.minRow < 0 ||
+          range.maxRow >= SmlWorksheet.excelRowCount ||
+          range.maxCol >= SmlWorksheet.excelColumnCount ||
+          range.maxCol - range.minCol + 1 != columns.length) {
+        continue;
+      }
+
+      final currentNames = [
+        for (final column in columns)
+          decodeSpreadsheetString(column.getAttribute('name') ?? ''),
+      ];
+      final names = <String>[];
+      for (var index = 0; index < columns.length; index++) {
+        final cell = sheet.cellOrNull(
+          SmlCellRef(range.minCol + index, range.minRow),
+        );
+        final value = cell?.value;
+        names.add(
+          cell?.formula == null && value is String && value.trim().isNotEmpty
+              ? value
+              : currentNames[index],
+        );
+      }
+      if (names.map((name) => name.toLowerCase()).toSet().length !=
+          names.length) {
+        continue;
+      }
+
+      var modified = false;
+      final activeNames = currentNames
+          .map((name) => name.toLowerCase())
+          .toList();
+      for (final (index, column) in columns.indexed) {
+        final existing = currentNames[index];
+        final name = names[index];
+        if (existing == name || existing.isEmpty) continue;
+        final folded = activeNames[index];
+        final updated = name.toLowerCase();
+        if (updated != folded && activeNames.contains(updated)) continue;
+        final escaped = folded.replaceAllMapped(
+          RegExp(r"[\[\]#@']"),
+          (match) => "'${match[0]}",
+        );
+        structuredFormulas ??= _tableHeaderFormulaTexts(package).toList();
+        if (structuredFormulas.any(
+          (formula) => formula.contains(folded) || formula.contains(escaped),
+        )) {
+          continue;
+        }
+        activeNames[index] = updated;
+        column.setAttribute('name', encodeSpreadsheetString(name));
+        modified = true;
+      }
+      if (modified) part.writeText(document.toXmlString());
+    }
+  }
+}
+
+Iterable<String> _tableHeaderFormulaTexts(OpcPackage package) sync* {
+  const elements = {
+    'f',
+    'formula',
+    'formula1',
+    'formula2',
+    'definedName',
+    'calculatedColumnFormula',
+    'totalsRowFormula',
+  };
+  for (final part in package.parts) {
+    if (!part.contentType.endsWith('+xml') ||
+        !_isStrictOfficeXml(part.contentType)) {
+      continue;
+    }
+    final xml = package.getPart(part.uri)!.readText();
+    if (!xml.contains('[')) continue;
+    final reader = XmlPullReader(xml);
+    while (reader.next()) {
+      if (reader.eventType != XmlEventType.startElement ||
+          !elements.contains(reader.localName)) {
+        continue;
+      }
+      final text = SheetDeserializer._readText(reader);
+      if (text.contains('[')) yield text.toLowerCase();
+    }
+  }
+}
+
 const _worksheetOrder = [
   'sheetPr',
   'dimension',

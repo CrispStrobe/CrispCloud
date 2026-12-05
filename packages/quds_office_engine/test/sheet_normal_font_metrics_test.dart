@@ -45,6 +45,28 @@ void main() {
     },
   );
 
+  test('the sole untagged localized base style supplies the Normal font', () {
+    final source =
+        '''
+<styleSheet xmlns="${OfficeNamespaces.x}">
+  <fonts count="2">
+    <font><name val="Arial"/><sz val="10"/></font>
+    <font><name val="Calibri"/><sz val="11"/></font>
+  </fonts>
+  <cellStyleXfs count="1"><xf fontId="1"/></cellStyleXfs>
+  <cellXfs count="1"><xf xfId="0" fontId="0"/></cellXfs>
+  <cellStyles count="1"><cellStyle name="Standard" xfId="0"/></cellStyles>
+</styleSheet>''';
+    final font = SmlStyleSheet.parse(source).normalFont!;
+    expect(font.family, 'Calibri');
+    expect(font.sizePoints, 11);
+    final tagged = source.replaceFirst(
+      'name="Standard"',
+      'name="Standard" builtinId="1"',
+    );
+    expect(SmlStyleSheet.parse(tagged).normalFont, isNull);
+  });
+
   test('theme Latin font takes precedence over the cached font name', () {
     final package = _native();
     final source = package
@@ -64,6 +86,37 @@ void main() {
     final styles = SmlStyleSheet.parse(source, themeFontFamilies: faces);
     expect(styles.normalFont!.family, 'Minor');
     expect(SmlStyleSheet.parse(source).normalFont!.family, 'Cached face');
+  });
+
+  test('partial cell fonts inherit the Normal family and size', () {
+    final source =
+        '''
+<styleSheet xmlns="${OfficeNamespaces.x}">
+  <fonts count="3">
+    <font><name val="Courier New"/><sz val="14"/></font>
+    <font><b/></font>
+    <font><name val="Arial"/><sz val="10"/></font>
+  </fonts>
+  <cellStyleXfs count="1"><xf fontId="0"/></cellStyleXfs>
+  <cellXfs count="3">
+    <xf fontId="0" xfId="0"/>
+    <xf fontId="1" xfId="0"/>
+    <xf fontId="2" xfId="0"/>
+  </cellXfs>
+  <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>''';
+    final styles = SmlStyleSheet.parse(source);
+    expect(styles.familyAt(1), 'Courier New');
+    expect(styles.sizeAt(1), 14);
+    expect(styles.boldAt(1), isTrue);
+    expect(styles.familyAt(2), 'Arial');
+    expect(styles.sizeAt(2), 10);
+
+    final unlabelled = SmlStyleSheet.parse(
+      source.replaceFirst('builtinId="0"', 'builtinId="1"'),
+    );
+    expect(unlabelled.familyAt(1), isNull);
+    expect(unlabelled.sizeAt(1), 11);
   });
 
   test('bold and italic are measured properties of the selected Normal', () {

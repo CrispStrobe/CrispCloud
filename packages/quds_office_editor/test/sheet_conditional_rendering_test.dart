@@ -115,6 +115,17 @@ SmlConditionalRule _rule({
 );
 
 void main() {
+  testWidgets('paints a worksheet with only extended conditional rules', (
+    tester,
+  ) async {
+    final sheet = _sheet();
+    sheet.importedExtendedConditionalFormats.add(
+      _rule(priority: 1, fill: 'FFCCFF'),
+    );
+    final pixels = await _paint(tester, sheet);
+    expect(_pixelsOf(pixels, 0xFFCCFF), greaterThan(100));
+  });
+
   testWidgets('native cell borders remain visible with gridlines off', (
     tester,
   ) async {

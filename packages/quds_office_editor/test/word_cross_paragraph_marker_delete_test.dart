@@ -106,20 +106,29 @@ void main() {
 
     final int cut2 = paras[2].text.length ~/ 2;
     final int cut4 = paras[4].text.length ~/ 3;
-    final String kept4 = paras[4].text.substring(cut4);
+    final suffixes = {
+      for (final name in [name4, name8])
+        name: paras[4].text.substring(
+          cut4,
+          WordBookmarks.byName(
+            c.document,
+            name,
+          )!.endOffset.clamp(cut4, paras[4].text.length),
+        ),
+    };
     _select(c, 2, cut2, 4, cut4);
     c.deleteSelectionOr(backward: true);
 
     final Map<String, String> after = _ranges(c.document);
     expect(after.containsKey(name3), isFalse, reason: 'wholly inside');
-    // Clamped: the range now starts at the deletion point (end of ¶2) and
-    // still ends where it ended in the old ¶4.
+    // The old paragraph break is deleted. Both endpoints are now in ¶2,
+    // where the surviving text from the old ¶4 starts at cut2.
     for (final String name in <String>[name4, name8]) {
       final WmlBookmarkRange r = WordBookmarks.byName(c.document, name)!;
       expect(identical(r.startParagraph, _paras(c)[2]), isTrue);
       expect(r.startOffset, cut2);
-      expect(r.text.startsWith('\n'), isTrue);
-      expect(kept4.startsWith(r.text.substring(1)), isTrue);
+      expect(r.endParagraph, same(r.startParagraph));
+      expect(r.text, suffixes[name]);
     }
     // Ranges outside the deletion are unchanged.
     for (final String name in original.keys) {
@@ -174,7 +183,9 @@ void main() {
     )!;
     expect(identical(after.startParagraph, _paras(c)[1]), isTrue);
     expect(after.startOffset, cut1);
-    expect(after.text, '\n');
+    expect(after.endParagraph, same(after.startParagraph));
+    expect(after.endOffset, cut1);
+    expect(after.text, isEmpty);
     _expectValidSave(c);
   });
 
@@ -295,9 +306,9 @@ void main() {
       c.deleteSelectionOr(backward: true);
       final Map<String, String> after = _ranges(c.document);
       expect(after.containsKey('Inside'), isFalse);
-      expect(after['Cut'], '\nrter ');
-      expect(after['TableCut'], '\nrter Absatz');
-      expect(_paras(c)[1].text, 'Zwe');
+      expect(after['Cut'], 'rter ');
+      expect(after['TableCut'], 'rter Absatz');
+      expect(_paras(c)[1].text, 'Zwerter Absatz Ende');
       final WmlComment comment = c.document.comments.single;
       final List<WmlRun> anchored = <WmlRun>[
         for (final WmlParagraph p in _paras(c))
@@ -309,6 +320,46 @@ void main() {
       _expectValidSave(c, comments: true);
     },
   );
+
+  test('clamps a removed bookmark before joining equally formatted runs', () {
+    final c = WordEditorController(
+      document: WmlDocument(
+        sections: [
+          WmlSection(
+            blocks: [
+              WmlParagraph(inlines: [WmlRun(text: 'Left cut')]),
+              WmlParagraph(
+                inlines: [
+                  WmlBookmarkBoundary(id: '1', isStart: true, name: 'Kept'),
+                  WmlRun(text: 'Middle'),
+                ],
+              ),
+              WmlParagraph(
+                inlines: [
+                  WmlRun(text: 'cut Right'),
+                  WmlBookmarkBoundary(id: '1', isStart: false),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+    addTearDown(c.dispose);
+    final original = _ranges(c.document);
+    _select(c, 0, 4, 2, 4);
+    c.deleteSelectionOr(backward: true);
+    expect(_paras(c).single.text, 'LeftRight');
+    final range = WordBookmarks.byName(c.document, 'Kept')!;
+    expect(range.startOffset, 4);
+    expect(range.text, 'Right');
+    _expectValidSave(c);
+    c.undo();
+    expect(_ranges(c.document), original);
+    c.redo();
+    expect(_ranges(c.document), {'Kept': 'Right'});
+    _expectValidSave(c);
+  });
 
   test('a cross-paragraph delete inside a header clamps cut ranges', () {
     TestWidgetsFlutterBinding.ensureInitialized();

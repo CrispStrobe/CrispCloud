@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:intl/intl.dart';
@@ -64,6 +65,7 @@ typedef SmlColumnMetricsResolver =
 /// Parsed `styles.xml` subset: numFmts, fills, fonts, and cellXfs.
 class SmlStyleSheet {
   XmlDocument? _source;
+  final SmlNormalFont? _generatedNormalFont;
   List<XmlElement>? _sourceFonts;
   List<XmlElement>? _sourceFills;
   final Map<int, int> _fontBases = {};
@@ -72,6 +74,8 @@ class SmlStyleSheet {
   final List<SmlCellBorders> _borders = [];
   final List<int> _cellXfsBorderIds = [];
   final List<String?> _verticalAlignments = [];
+  final List<int> _textRotations = [];
+  final List<bool> _horizontalJustification = [];
   final List<int> _indentations = [];
 
   /// SmlStyleSheet API.
@@ -91,15 +95,17 @@ class SmlStyleSheet {
     List<String>? dxfFonts,
     List<String>? themeColors,
     Map<String, String>? themeFontFamilies,
-  }) : numFmts = numFmts ?? Map<int, String>.from(_builtIn),
+    SmlNormalFont? normalFont,
+  }) : _generatedNormalFont = normalFont,
+       numFmts = numFmts ?? Map<int, String>.from(_builtIn),
        cellXfsNumFmt = cellXfsNumFmt ?? <int>[0],
        cellXfsAlign = cellXfsAlign ?? <SmlHAlign>[SmlHAlign.general],
        cellXfsWrap = cellXfsWrap ?? <bool>[false],
        fillRgbs = fillRgbs ?? <String>['', ''],
        fontRgbs = fontRgbs ?? <String>[''],
-       fontBolds = fontBolds ?? <bool>[false],
-       fontSizes = fontSizes ?? <double>[11],
-       fontFamilies = fontFamilies ?? <String>['Calibri'],
+       fontBolds = fontBolds ?? <bool>[normalFont?.bold ?? false],
+       fontSizes = fontSizes ?? <double>[normalFont?.sizePoints ?? 11],
+       fontFamilies = fontFamilies ?? <String>[normalFont?.family ?? 'Calibri'],
        cellXfsFillId = cellXfsFillId ?? <int>[0],
        cellXfsFontId = cellXfsFontId ?? <int>[0],
        dxfFills = dxfFills ?? <String>[],
@@ -108,6 +114,11 @@ class SmlStyleSheet {
        themeFontFamilies = Map<String, String>.unmodifiable(
          themeFontFamilies ?? const <String, String>{},
        );
+
+  List<String> _indexedColors = const [];
+
+  /// Indexed color entries supplied by the workbook, in native index order.
+  List<String> get indexedColors => _indexedColors;
 
   /// Whether this stylesheet was parsed from a native styles part.
   bool get hasNativeSource => _source != null;
@@ -159,35 +170,51 @@ class SmlStyleSheet {
 
   /// Uses the built-in Normal identity, with the conventional untagged name
   /// as a fallback for producers that omit builtinId.
-  SmlNormalFont? get normalFont {
+  late final SmlNormalFont? normalFont = _resolveNormalFont();
+
+  SmlNormalFont? _resolveNormalFont() {
     final root = _source?.root;
-    if (root == null) return null;
+    if (root == null) return _generatedNormalFont;
     final styles = root
         .firstChild('cellStyles', namespaceUri: root.namespaceUri)
         ?.childrenNamed('cellStyle', namespaceUri: root.namespaceUri);
-    if (styles == null) return null;
-    final builtIn = styles
-        .where(
-          (style) => int.tryParse(_attribute(style, 'builtinId') ?? '') == 0,
-        )
-        .toList();
-    final normal = builtIn.isNotEmpty
-        ? builtIn
-        : styles
-              .where(
-                (style) =>
-                    _attribute(style, 'builtinId') == null &&
-                    _attribute(style, 'name') == 'Normal',
-              )
-              .toList();
-    if (normal.length != 1) return null;
-    final xfId = int.tryParse(
-      normal.single.getAttribute('xfId', namespaceUri: '') ?? '',
-    );
     final xfs = root
         .firstChild('cellStyleXfs', namespaceUri: root.namespaceUri)
         ?.childrenNamed('xf', namespaceUri: root.namespaceUri)
         .toList();
+    final implicitNormal = styles == null || styles.isEmpty;
+    int? xfId;
+    if (implicitNormal) {
+      // The first base style is the workbook default when the producer
+      // does not supply a named style table.
+      xfId = 0;
+    } else {
+      final builtIn = styles
+          .where(
+            (style) => int.tryParse(_attribute(style, 'builtinId') ?? '') == 0,
+          )
+          .toList();
+      final normal = builtIn.isNotEmpty
+          ? builtIn
+          : styles
+                .where(
+                  (style) =>
+                      _attribute(style, 'builtinId') == null &&
+                      _attribute(style, 'name') == 'Normal',
+                )
+                .toList();
+      if (normal.length == 1) {
+        xfId = int.tryParse(_attribute(normal.single, 'xfId') ?? '');
+      } else if (normal.isEmpty &&
+          styles.length == 1 &&
+          xfs?.length == 1 &&
+          _attribute(styles.single, 'builtinId') == null &&
+          int.tryParse(_attribute(styles.single, 'xfId') ?? '') == 0) {
+        // Some producers emit only the default base style and omit its
+        // built-in ID. Its localized name does not change that identity.
+        xfId = 0;
+      }
+    }
     if (xfId == null || xfs == null || xfId < 0 || xfId >= xfs.length) {
       return null;
     }
@@ -208,8 +235,12 @@ class SmlStyleSheet {
     final scheme = font
         .firstChild('scheme', namespaceUri: root.namespaceUri)
         ?.getAttribute('val', namespaceUri: '');
+    final implicitTheme = implicitNormal && themeFontFamilies.isEmpty
+        ? const {'major': 'Aptos Display', 'minor': 'Aptos Narrow'}
+        : const <String, String>{};
     final family =
         themeFontFamilies[scheme] ??
+        implicitTheme[scheme] ??
         font
             .firstChild('name', namespaceUri: root.namespaceUri)
             ?.getAttribute('val', namespaceUri: '');
@@ -292,12 +323,26 @@ class SmlStyleSheet {
             ?.childrenNamed(name, namespaceUri: namespace) ??
         const <XmlElement>[];
 
+    final palette = root
+        .firstChild('colors', namespaceUri: namespace)
+        ?.firstChild('indexedColors', namespaceUri: namespace);
+    if (palette != null) {
+      sheet._indexedColors = List.unmodifiable([
+        for (final entry
+            in palette
+                .childrenNamed('rgbColor', namespaceUri: namespace)
+                .take(_indexed.length))
+          normalizeRgb(_attribute(entry, 'rgb') ?? ''),
+      ]);
+    }
+
     String color(XmlElement? element) => resolveColor(
       rgb: element == null ? null : _attribute(element, 'rgb'),
       theme: element == null ? null : _attribute(element, 'theme'),
       indexed: element == null ? null : _attribute(element, 'indexed'),
       tint: element == null ? null : _attribute(element, 'tint'),
       themeColors: sheet.themeColors,
+      indexedColors: sheet.indexedColors,
     );
 
     for (final format in entries('numFmts', 'numFmt')) {
@@ -317,6 +362,7 @@ class SmlStyleSheet {
             : color(pattern?.firstChild('bgColor', namespaceUri: namespace)),
       );
     }
+    final normalFont = sheet.normalFont;
     for (final font in entries('fonts', 'font')) {
       final bold = font.firstChild('b', namespaceUri: namespace);
       final enabled = bold == null ? null : _attribute(bold, 'val');
@@ -332,11 +378,14 @@ class SmlStyleSheet {
       );
       sheet.fontSizes.add(
         double.tryParse(size == null ? '' : _attribute(size, 'val') ?? '') ??
+            normalFont?.sizePoints ??
             11,
       );
       final name = font.firstChild('name', namespaceUri: namespace);
       sheet.fontFamilies.add(
-        name == null ? 'Calibri' : (_attribute(name, 'val') ?? 'Calibri'),
+        (name == null ? null : _attribute(name, 'val')) ??
+            normalFont?.family ??
+            'Calibri',
       );
     }
 
@@ -413,6 +462,20 @@ class SmlStyleSheet {
           ? baseAlignments[baseId]
           : null;
       final usesDirect = alignment != null && apply != '0' && apply != 'false';
+      final appliedAlignment = usesDirect ? alignment : inherited ?? alignment;
+      sheet._horizontalJustification.add(
+        appliedAlignment != null &&
+            _attribute(appliedAlignment, 'horizontal') == 'justify',
+      );
+      final rotation = appliedAlignment == null
+          ? 0
+          : int.tryParse(_attribute(appliedAlignment, 'textRotation') ?? '') ??
+                0;
+      sheet._textRotations.add(switch (rotation) {
+        >= 0 && <= 90 => rotation,
+        > 90 && <= 180 => 90 - rotation,
+        _ => 0,
+      });
       sheet._verticalAlignments.add(
         usesDirect
             ? vertical(alignment)
@@ -490,6 +553,31 @@ class SmlStyleSheet {
   String numberFormatCodeAt(int styleIndex) =>
       numFmts[_numberFormatIdAt(styleIndex)] ?? 'General';
 
+  static final _leadingNumberSpaceFill = RegExp(r'^(?:_.)*\* ');
+
+  /// Whether this numeric section pads its left edge with repeated spaces.
+  bool hasLeadingNumberSpaceFill(num value, int styleIndex) {
+    final code = numberFormatCodeAt(styleIndex);
+    if (!code.contains('* ')) return false;
+    final sections = _numberFormatSections(code);
+    return _leadingNumberSpaceFill.hasMatch(
+      sections[_numberFormatSectionIndex(sections, value)],
+    );
+  }
+
+  static final _minusThenSpaceFill = RegExp(r'^(?:\\?-|"-")\* ');
+
+  /// Whether fill spaces separate the minus sign from a negative amount.
+  bool hasAccountingMinusSpaceFill(num value, int styleIndex) {
+    if (value >= 0) return false;
+    final code = numberFormatCodeAt(styleIndex);
+    if (!code.contains('* ')) return false;
+    final sections = _numberFormatSections(code);
+    return _minusThenSpaceFill.hasMatch(
+      sections[_numberFormatSectionIndex(sections, value)],
+    );
+  }
+
   /// Character whose width the selected numeric section reserves at its end.
   String? numberFormatTrailingSpacer(num value, int styleIndex) {
     final code = numberFormatCodeAt(styleIndex);
@@ -511,6 +599,47 @@ class SmlStyleSheet {
     return null;
   }
 
+  /// Blank digit positions within the formatted zero value, if specified.
+  ({int offset, int count})? zeroDigitSpacingAt(int styleIndex) {
+    final code = numberFormatCodeAt(styleIndex);
+    if (!code.contains('?')) return null;
+    final sections = _numberFormatSections(code);
+    final section = sections[_numberFormatSectionIndex(sections, 0)];
+    ({int offset, int count})? spacing;
+    _formatNumberSection(
+      0,
+      section.replaceAll('[Red]', ''),
+      '.',
+      ',',
+      '.',
+      ',',
+      onBlankDigits: (offset, count) =>
+          spacing = (offset: offset, count: count),
+    );
+    return spacing;
+  }
+
+  static final _textSpacerSection = RegExp(
+    r'^((?:_.)*)@((?:_.)*)$',
+    unicode: true,
+  );
+  static final _spacerGlyph = RegExp(r'_(.)', unicode: true);
+
+  /// Glyph widths reserved around a bare text placeholder in the fourth section.
+  ({String leading, String trailing})? textFormatSpacersAt(int styleIndex) {
+    final code = numberFormatCodeAt(styleIndex);
+    if (!code.contains('_') || !code.contains('@')) return null;
+    final sections = _numberFormatSections(code);
+    if (sections.length != 4) return null;
+    final spacer = _textSpacerSection.firstMatch(sections[3]);
+    if (spacer == null) return null;
+    String glyphs(int group) => _spacerGlyph
+        .allMatches(spacer.group(group)!)
+        .map((match) => match.group(1)!)
+        .join();
+    return (leading: glyphs(1), trailing: glyphs(2));
+  }
+
   /// format API.
   String format(
     Object? value,
@@ -530,10 +659,13 @@ class SmlStyleSheet {
           onFailure: (_) => 'en_US',
         ) ??
         'en_US';
-    if (numFmtId == 14 && code == _builtIn[14]) {
-      return value is num && value.isFinite
-          ? _formatRegionalShortDate(value.toDouble(), verified, uses1904Dates)
-          : value?.toString() ?? '';
+    if ((numFmtId == 14 || numFmtId == 22) && code == _builtIn[numFmtId]) {
+      if (value is! num || !value.isFinite) return value?.toString() ?? '';
+      final serial = value.toDouble();
+      final date = _formatRegionalShortDate(serial, verified, uses1904Dates);
+      if (numFmtId == 14) return date;
+      final clock = _numberFormatCalendar(serial, uses1904Dates).date;
+      return '$date ${DateFormat.Hm(verified).format(clock)}';
     }
     final symbols = NumberFormat.decimalPattern(verified).symbols;
     return applyNumberFormat(
@@ -581,6 +713,17 @@ class SmlStyleSheet {
     return SmlHAlign.general;
   }
 
+  /// Whether this style explicitly justifies wrapped lines in the worksheet.
+  bool isJustifiedAt(int styleIndex) {
+    var index = styleIndex;
+    while (index >= _horizontalJustification.length) {
+      final base = _xfBases[index];
+      if (base == null || alignAt(index) != SmlHAlign.general) return false;
+      index = base;
+    }
+    return index >= 0 && _horizontalJustification[index];
+  }
+
   /// Authored vertical placement, including styles derived by unrelated edits.
   SmlVAlign? verticalAlignAt(int styleIndex) =>
       switch (_verticalAlignmentNameAt(styleIndex)) {
@@ -598,6 +741,17 @@ class SmlStyleSheet {
       index = base;
     }
     return index < 0 ? null : _verticalAlignments[index];
+  }
+
+  /// The signed angle of the worksheet label, positive counterclockwise.
+  int textRotationAt(int styleIndex) {
+    var index = styleIndex;
+    while (index >= _textRotations.length) {
+      final base = _xfBases[index];
+      if (base == null) return 0;
+      index = base;
+    }
+    return index < 0 ? 0 : _textRotations[index];
   }
 
   /// Authored cell indent in three-space levels.
@@ -707,10 +861,14 @@ class SmlStyleSheet {
     final scheme = font
         .firstChild('scheme', namespaceUri: font.namespaceUri)
         ?.getAttribute('val', namespaceUri: '');
-    return themeFontFamilies[scheme] ??
+    final family =
+        themeFontFamilies[scheme] ??
         font
             .firstChild('name', namespaceUri: font.namespaceUri)
             ?.getAttribute('val', namespaceUri: '');
+    // Sparse font records can specify only an emphasis such as bold.
+    // Excel uses the Normal face when the record omits its own family.
+    return family == null || family.isEmpty ? normalFont?.family : family;
   }
 
   /// Italic from the retained native font. Scalar cell edits keep these source
@@ -718,7 +876,12 @@ class SmlStyleSheet {
   bool italicAt(int styleIndex) {
     final font = _nativeFontAt(styleIndex);
     final value = font?.firstChild('i', namespaceUri: font.namespaceUri);
-    if (value == null) return false;
+    if (value == null) {
+      return _generatedNormalFont?.italic == true &&
+          styleIndex >= 0 &&
+          styleIndex < cellXfsFontId.length &&
+          cellXfsFontId[styleIndex] == 0;
+    }
     final enabled = value.getAttribute('val', namespaceUri: '');
     return enabled == null || enabled == '1' || enabled.toLowerCase() == 'true';
   }
@@ -1069,6 +1232,9 @@ class SmlStyleSheet {
       if (bold) {
         buf.write('<b/>');
       }
+      if (i == 0 && _generatedNormalFont?.italic == true) {
+        buf.write('<i/>');
+      }
       buf.write('<sz val="$size"/>');
       if (font.isNotEmpty) {
         buf.write('<color rgb="FF$font"/>');
@@ -1126,6 +1292,13 @@ class SmlStyleSheet {
       }
     }
     buf.write('</cellXfs>');
+    if (_generatedNormalFont != null) {
+      buf.write(
+        '<cellStyles count="1">'
+        '<cellStyle name="Normal" xfId="0" builtinId="0"/>'
+        '</cellStyles>',
+      );
+    }
     if (dxfs.isNotEmpty) {
       buf.write('<dxfs count="${dxfs.length}">');
       for (final dxf in dxfs) {
@@ -1135,8 +1308,8 @@ class SmlStyleSheet {
         }
         if (dxf.fillRgb.isNotEmpty) {
           buf.write(
-            '<fill><patternFill patternType="solid">'
-            '<fgColor rgb="FF${dxf.fillRgb}"/></patternFill></fill>',
+            '<fill><patternFill>'
+            '<bgColor rgb="FF${dxf.fillRgb}"/></patternFill></fill>',
           );
         }
         buf.write('</dxf>');
@@ -1477,6 +1650,7 @@ class SmlStyleSheet {
     String? indexed,
     String? tint,
     List<String> themeColors = const <String>[],
+    List<String> indexedColors = const <String>[],
   }) {
     var hex = normalizeRgb(rgb ?? '');
     if (hex.isEmpty && theme != null) {
@@ -1491,7 +1665,8 @@ class SmlStyleSheet {
     if (hex.isEmpty && indexed != null) {
       final int i = int.tryParse(indexed) ?? -1;
       if (i >= 0 && i < _indexed.length) {
-        hex = _indexed[i];
+        hex = i < indexedColors.length ? normalizeRgb(indexedColors[i]) : '';
+        if (hex.isEmpty) hex = _indexed[i];
       }
     }
     if (hex.isEmpty) {
@@ -1530,21 +1705,70 @@ class SmlStyleSheet {
     return hex;
   }
 
-  /// applyTint API.
+  /// Applies SpreadsheetML tint in Excel's integer HLS colour space.
   static String applyTint(String rgb, double tint) {
-    int channel(int value) {
-      final double n = value / 255;
-      final double out = tint < 0 ? n * (1 + tint) : n * (1 - tint) + tint;
-      return (out.clamp(0, 1) * 255).round();
+    if (!tint.isFinite || tint == 0) return rgb;
+    const hlsMax = 240;
+    const channelMax = 255;
+    final value = int.parse(rgb, radix: 16);
+    final red = (value >> 16) & channelMax;
+    final green = (value >> 8) & channelMax;
+    final blue = value & channelMax;
+    final high = math.max(red, math.max(green, blue));
+    final low = math.min(red, math.min(green, blue));
+    final sum = high + low;
+    final light = (sum * hlsMax + channelMax) ~/ (2 * channelMax);
+    final tinted =
+        (tint < 0 ? light * (1 + tint) : light + (hlsMax - light) * tint)
+            .clamp(0, hlsMax)
+            .toInt();
+
+    String channel(int level) => ((level * channelMax + hlsMax ~/ 2) ~/ hlsMax)
+        .toRadixString(16)
+        .padLeft(2, '0')
+        .toUpperCase();
+
+    if (high == low) {
+      final gray = channel(tinted);
+      return '$gray$gray$gray';
     }
 
-    final int v = int.parse(rgb, radix: 16);
-    final String r = channel(
-      (v >> 16) & 0xFF,
-    ).toRadixString(16).padLeft(2, '0');
-    final String g = channel((v >> 8) & 0xFF).toRadixString(16).padLeft(2, '0');
-    final String b = channel(v & 0xFF).toRadixString(16).padLeft(2, '0');
-    return '$r$g$b'.toUpperCase();
+    final range = high - low;
+    final saturationDivisor = light <= hlsMax ~/ 2 ? sum : 2 * channelMax - sum;
+    final saturation =
+        (range * hlsMax + saturationDivisor ~/ 2) ~/ saturationDivisor;
+    const sixth = hlsMax ~/ 6;
+    const third = hlsMax ~/ 3;
+    int hueDistance(int component) =>
+        ((high - component) * sixth + range ~/ 2) ~/ range;
+
+    final redDistance = hueDistance(red);
+    final greenDistance = hueDistance(green);
+    final blueDistance = hueDistance(blue);
+    final hue = red == high
+        ? blueDistance - greenDistance
+        : green == high
+        ? third + redDistance - blueDistance
+        : 2 * third + greenDistance - redDistance;
+    final upper = tinted <= hlsMax ~/ 2
+        ? (tinted * (hlsMax + saturation) + hlsMax ~/ 2) ~/ hlsMax
+        : tinted + saturation - (tinted * saturation + hlsMax ~/ 2) ~/ hlsMax;
+    final lower = 2 * tinted - upper;
+
+    int levelAt(int angle) {
+      final wrapped = angle % hlsMax;
+      final edge = switch (wrapped) {
+        < sixth => wrapped,
+        < 3 * sixth => sixth,
+        < 4 * sixth => 4 * sixth - wrapped,
+        _ => 0,
+      };
+      return lower + ((upper - lower) * edge + sixth ~/ 2) ~/ sixth;
+    }
+
+    return '${channel(levelAt(hue + third))}'
+        '${channel(levelAt(hue))}'
+        '${channel(levelAt(hue - third))}';
   }
 }
 
@@ -1556,10 +1780,19 @@ DateFormat _regionalShortDate(String locale) =>
         // Bundled Intl date data installs synchronously.
         unawaited(initializeDateFormatting());
       }
-      final regional = DateFormat(null, locale);
+      final verified = Intl.verifiedLocale(
+        locale,
+        DateFormat.localeExists,
+        onFailure: (_) => 'en_US',
+      );
+      final regional = DateFormat(null, verified);
       // CLDR's short style includes regional padding as well as field order.
       return DateFormat(regional.dateSymbols.DATEFORMATS.last, regional.locale);
     });
+
+/// Formats a civil date using the same regional short pattern as a worksheet.
+String formatSpreadsheetShortDate(DateTime date, String locale) =>
+    _regionalShortDate(locale).format(date);
 
 String _formatRegionalShortDate(
   double serial,
@@ -1635,13 +1868,10 @@ String applyNumberFormat(
     return value.toString();
   }
 
-  /// n API.
-  final double? n = value is num
-      ? value.toDouble()
-      : double.tryParse(value.toString());
-  if (n == null) {
-    return value.toString();
-  }
+  // A numeric format applies to numeric cells. Text that looks like a
+  // number keeps its saved spelling and separators.
+  if (value is! num) return value.toString();
+  final n = value.toDouble();
 
   final List<String> sections = _numberFormatSections(code);
   final sectionIndex = _numberFormatSectionIndex(sections, n);
@@ -1732,8 +1962,9 @@ String _formatNumberSection(
   String decimalSeparator,
   String groupSeparator,
   String displayDecimalSeparator,
-  String displayGroupSeparator,
-) {
+  String displayGroupSeparator, {
+  void Function(int offset, int count)? onBlankDigits,
+}) {
   final StringBuffer literal = StringBuffer();
   final StringBuffer pattern = StringBuffer();
   var prefix = '';
@@ -1834,6 +2065,12 @@ String _formatNumberSection(
       : '$displayDecimalSeparator${text.substring(point + 1)}';
   if (whole == '0' && minInteger == 0) {
     whole = '';
+  }
+  if (onBlankDigits != null &&
+      n == 0 &&
+      whole.isEmpty &&
+      digits.codeUnits.every((ch) => ch == 0x3f)) {
+    onBlankDigits(prefix.length, digits.length);
   }
   whole = whole.padLeft(minInteger, '0');
   if (group && whole.length > 3) {
@@ -2178,6 +2415,12 @@ const Map<int, String> _builtIn = <int, String>{
   15: 'd-mmm-yy',
   16: 'd-mmm',
   17: 'mmm-yy',
+  18: 'h:mm AM/PM',
+  19: 'h:mm:ss AM/PM',
+  20: 'h:mm',
+  21: 'h:mm:ss',
+  22: 'm/d/yy h:mm',
+  49: '@',
   164: '"\$"#,##0.00',
 };
 

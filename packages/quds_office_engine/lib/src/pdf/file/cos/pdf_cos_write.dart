@@ -26,11 +26,13 @@ abstract final class PdfCosWrite {
       case PdfCosReal(:final double value):
         out.add(ascii(_num(value)));
       case PdfCosName(:final String value):
-        out.add(ascii('/$value'));
+        out.add(ascii('/${_name(value)}'));
       case PdfCosString(:final Uint8List bytes):
-        out.add(ascii('('));
-        out.add(ascii(_escapeLiteral(String.fromCharCodes(bytes))));
-        out.add(ascii(')'));
+        out.addByte(0x3c);
+        for (final byte in bytes) {
+          out.add(ascii(_hex(byte)));
+        }
+        out.addByte(0x3e);
       case PdfCosArray(:final List<PdfCos> items):
         out.add(ascii('['));
         for (int i = 0; i < items.length; i++) {
@@ -43,7 +45,7 @@ abstract final class PdfCosWrite {
       case PdfCosDict(:final Map<String, PdfCos> values):
         out.add(ascii('<<'));
         values.forEach((String key, PdfCos item) {
-          out.add(ascii('/$key '));
+          out.add(ascii('/${_name(key)} '));
           _write(out, item);
         });
         out.add(ascii('>>'));
@@ -59,18 +61,32 @@ abstract final class PdfCosWrite {
     }
   }
 
-  static String _escapeLiteral(String text) {
-    return text
-        .replaceAll(r'\', r'\\')
-        .replaceAll('(', r'\(')
-        .replaceAll(')', r'\)');
+  static String _hex(int byte) => byte.toRadixString(16).padLeft(2, '0');
+
+  static String _name(String name) {
+    const delimiters = '()<>[]{}/%#';
+    final units = name.codeUnits;
+    final bytes = units.any((unit) => unit > 255) ? utf8.encode(name) : units;
+    final output = StringBuffer();
+    for (final byte in bytes) {
+      final char = String.fromCharCode(byte);
+      if (byte <= 32 || byte >= 127 || delimiters.contains(char)) {
+        output.write('#${_hex(byte)}');
+      } else {
+        output.write(char);
+      }
+    }
+    return output.toString();
   }
 
   static String _num(double value) {
     if (value == value.roundToDouble()) {
       return value.round().toString();
     }
-    return value.toStringAsFixed(4).replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
+    return value
+        .toStringAsFixed(4)
+        .replaceFirst(RegExp(r'0+$'), '')
+        .replaceFirst(RegExp(r'\.$'), '');
   }
 
   static List<int> ascii(String text) => utf8.encode(text);

@@ -147,6 +147,46 @@ void main() {
     },
   );
 
+  test(
+    'in-line drop keeps its character position in DOCX and history',
+    () async {
+      final paragraph = WmlParagraph(inlines: [WmlRun(text: 'Alpha Beta')]);
+      final controller = WordEditorController(
+        document: WmlDocument(
+          sections: [
+            WmlSection(blocks: [paragraph]),
+          ],
+        ),
+      );
+      addTearDown(controller.dispose);
+      final image = await WordImageImport.normalize(
+        PngBytes.studioCard(width: 40, height: 20),
+      );
+      expect(
+        controller.insertImportedPictures(
+          [image!],
+          after: paragraph,
+          inlineOffset: 6,
+        ),
+        isTrue,
+      );
+      expect(paragraph.text, 'Alpha \uFFFCBeta');
+      expect(
+        controller.document.inlineVisuals.single.visual.imageBytes,
+        same(image.imageBytes),
+      );
+      final reopened = WordDeserializer().read(
+        OfficeRepair.open(controller.saveBytes()),
+      );
+      expect(reopened.paragraphs.single.text, 'Alpha \uFFFCBeta');
+      expect(reopened.inlineVisuals.single.visual.imageBytes, image.imageBytes);
+      controller.undo();
+      expect(paragraph.text, 'Alpha Beta');
+      controller.redo();
+      expect(paragraph.text, 'Alpha \uFFFCBeta');
+    },
+  );
+
   testWidgets('native file drop inserts a PNG through the Word canvas', (
     tester,
   ) async {
@@ -174,7 +214,10 @@ void main() {
     await tester.runAsync(
       () => importFiles(center, [(read) => read(file.path)]),
     );
-    expect(controller.document.visuals, hasLength(1));
+    expect(controller.document.inlineVisuals, hasLength(1));
+    final imported = controller.document.inlineVisuals.single;
+    expect(controller.selectedVisual, same(imported));
+    expect(controller.document.paragraphs.single.text, '\uFFFC');
     controller.undo();
     expect(controller.document.visuals, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());

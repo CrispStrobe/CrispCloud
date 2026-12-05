@@ -3,6 +3,7 @@ import 'wml_run_edit.dart';
 import 'word_bookmarks.dart';
 import 'word_link.dart';
 import 'word_mail_merge.dart';
+import 'word_table_formulas.dart';
 
 /// Live Word field kinds we evaluate on layout / update.
 enum WmlFieldKind {
@@ -303,15 +304,24 @@ abstract final class WordFields {
   /// Refreshes every field in [document] (body, headers, footers).
   static void update(WmlDocument document, {int pageCount = 1, DateTime? now}) {
     final Map<String, int> seq = <String, int>{};
+    var hasFormula = false;
     void walk(
       Iterable<WmlParagraph> story, {
       int pageNumber = 1,
       bool updateParagraphFields = true,
     }) {
       for (final WmlParagraph paragraph in story) {
+        if (paragraph.properties.fieldInstruction case final code?
+            when WordTableFormulas.isFormula(code)) {
+          hasFormula = true;
+        }
         for (final WmlRun run in paragraph.inlines.whereType<WmlRun>()) {
           final String? instruction = run.fieldInstruction;
           if (instruction == null || run.fieldLocked) continue;
+          if (WordTableFormulas.isFormula(instruction)) {
+            hasFormula = true;
+            continue;
+          }
           final WmlFieldKind kind = kindOf(instruction);
           if (kind == WmlFieldKind.unknown || kind == WmlFieldKind.toc) {
             continue;
@@ -396,6 +406,7 @@ abstract final class WordFields {
     for (final WmlComment comment in document.comments) {
       walk(comment.paragraphs, updateParagraphFields: false);
     }
+    if (hasFormula) WordTableFormulas.refresh(document);
   }
 
   /// chromeText API.

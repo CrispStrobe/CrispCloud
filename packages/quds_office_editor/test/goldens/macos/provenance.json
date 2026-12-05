@@ -14,7 +14,7 @@
     "frame_wrap_square.png": "5ef5c35e64a5fed5977144423672e960bdb78489bea16e0426bf0acc7b06dcd4",
     "frame_wrap_topBottom.png": "002a4cdf701d8999e1076d9071f15ecdc2c4aa180ea8aded530356d089a2c3ba",
     "nested_table_content.png": "0c86e7c9cb9cea9a3f10f713b7b99f667f891bb0b3ff63b9df24ed128f602dfd",
-    "office_fidelity_word.png": "51075673762c5421bfff946d6cd86c7cbc27f4a4aa3ab654d6b88843d404336a",
+    "office_fidelity_word.png": "93b0cdfbb5f402917311d1eeaa4fc260f0efc3c5979adf92cd31aeaf6e1420ba",
     "office_stories_page_1.png": "c9d66827c2c5ab3bb0d11eb9c7dbc4bac4dfece370053e67c68ab4b1e80cd325",
     "office_stories_page_2.png": "fd75db2d296658d80800285d4fdf30e7b01887e2f50483ab24dd1e40bad57e5c",
     "office_stories_page_3.png": "19597c0ac3175270539fb3ae804055766268bc8dc356c037481d56dc37bb22da",
@@ -23,14 +23,106 @@
     "structure_edit_1.png": "183f3e64cac78baa33a88afb037ab41ef50848c8ba69edf698e30af88267cc56",
     "structure_edit_2.png": "6152301eaafd1b3378a012c87dfd8f06db8ebb4578e4b1ac8b34e1ff199bc536",
     "structure_remove_1.png": "6e779d3f1a2def63a956f78113924891fddcdffc3dd22bc1f6da5aedd034d695",
-    "table_grid_format.png": "da6e418961d47e1bb26555cfd8ac0e33b47c166d1aec5f6e856b13faff4f8377",
-    "table_grid_replace.png": "b93a5968523a5036a3d028e3106d23b6b700a73e8fff6f85249090582901d050",
-    "table_grid_unchanged.png": "cc974858174658170a3a82decdf395a230be52b380db55e797b078aa27de4798",
-    "table_grid_unmerge.png": "92bca0a4c73426d29fc3daa6eff924b6eac59453b9b6f811b14ff1904f3e130b",
+    "table_grid_format.png": "e0ff2f723913f24f7a8302fd46a977148ce90e8aa49d1ec10f260dacd928225c",
+    "table_grid_replace.png": "e63df7a2f65fad90f761e32d63488ea742009b18fc3d81eba5e2b6802494b502",
+    "table_grid_unchanged.png": "78ae495b97f202be47066ad6d31c5314b1e739bef7ba2f825518271c280b08b0",
+    "table_grid_unmerge.png": "8d6760a13d9d87883e417a021dc6ceaee6f53d28e9202489bfcd9cd375102b2c",
     "tall_table_1.png": "6add7f6ed54096b3b5c5bbde9cc490887fee9287d3a5b4ae13e50dac4e9f366b",
     "tall_table_2.png": "d5b38f59f839d61b70f0a37f825be3981494e6a0c2bed1de7a8f10f0a52000c6",
     "tall_table_3.png": "4ef2e26f71410f0bdbf6e0c7fe7cca128684a3798edda8b2bbefe4e27be2d693",
-    "word_selection_macOS.png": "e52af86dafcb80ead054a0d44ae6b0a621ab61a67b83b3717834c9e85d60fd6e",
-    "word_selection_windows.png": "c2495b8be651cbfe04dad302b28991ed63ace67bfff6470ca34cdcec8ca36e0f"
+    "word_selection_macOS.png": "ae9f940b6151451f4716f79d4989e2fd0b4964a2cb98b348b86aa64e49c8bef9",
+    "word_selection_windows.png": "136ae2f2608332ec061c6ec4513f852721e2454ecc05ce6286ef1996f3402098"
+  },
+  "docx_margin_default_refresh": {
+    "date": "2026-12-05",
+    "production_checkpoint": "7e65490ec7fbace53a5db41ab239f8d9077bf94d",
+    "capture": "Native Flutter references from the original fixtures. Grid renders still match each independently authored source through three direct and isolate saves.",
+    "review": "Selection and grid differences fall within the table and subsequent content. A baseline render of office_fidelity_word isolated the new table padding change to the cell, following image, and endnote block.",
+    "measurements": [
+      {
+        "file": "office_fidelity_word.png",
+        "previous_sha256": "51075673762c5421bfff946d6cd86c7cbc27f4a4aa3ab654d6b88843d404336a",
+        "reference_sha256": "93b0cdfbb5f402917311d1eeaa4fc260f0efc3c5979adf92cd31aeaf6e1420ba",
+        "changed_pixels": 8742,
+        "changed_bounds_exclusive": [
+          159,
+          83,
+          294,
+          1045
+        ]
+      },
+      {
+        "file": "table_grid_format.png",
+        "previous_sha256": "73c55356c64a3ff292a1456182f49491d9ae7f27a02a31176ed8be5982b7274d",
+        "reference_sha256": "e0ff2f723913f24f7a8302fd46a977148ce90e8aa49d1ec10f260dacd928225c",
+        "changed_pixels": 26725,
+        "changed_bounds_exclusive": [
+          160,
+          140,
+          464,
+          696
+        ]
+      },
+      {
+        "file": "table_grid_replace.png",
+        "previous_sha256": "ec8d1bb04aa346e6d8947eb567c68aa99df556207bd20dd101fb0ffb6d36c097",
+        "reference_sha256": "e63df7a2f65fad90f761e32d63488ea742009b18fc3d81eba5e2b6802494b502",
+        "changed_pixels": 25927,
+        "changed_bounds_exclusive": [
+          160,
+          140,
+          464,
+          691
+        ]
+      },
+      {
+        "file": "table_grid_unchanged.png",
+        "previous_sha256": "0658dee0fbbca66f7aed2cc1a4a86f4e402934033946097bc6fb0710cbe70cb4",
+        "reference_sha256": "78ae495b97f202be47066ad6d31c5314b1e739bef7ba2f825518271c280b08b0",
+        "changed_pixels": 10427,
+        "changed_bounds_exclusive": [
+          160,
+          140,
+          464,
+          484
+        ]
+      },
+      {
+        "file": "table_grid_unmerge.png",
+        "previous_sha256": "beb7518fae802647eed1d4c8a85b0a71fe80749f4683cfc0d5cab7b64194f638",
+        "reference_sha256": "8d6760a13d9d87883e417a021dc6ceaee6f53d28e9202489bfcd9cd375102b2c",
+        "changed_pixels": 26612,
+        "changed_bounds_exclusive": [
+          160,
+          140,
+          464,
+          755
+        ]
+      },
+      {
+        "file": "word_selection_macOS.png",
+        "previous_sha256": "a64c3ec61b945764b6375d640ba7e47f2e1f9132377849dbb7e3c19f629a52e6",
+        "reference_sha256": "ae9f940b6151451f4716f79d4989e2fd0b4964a2cb98b348b86aa64e49c8bef9",
+        "changed_pixels": 6176,
+        "changed_bounds_exclusive": [
+          159,
+          282,
+          561,
+          354
+        ]
+      },
+      {
+        "file": "word_selection_windows.png",
+        "previous_sha256": "e39b078f4a9149b6acefb20f2157c7604a001e757c9b831006598033db9bc388",
+        "reference_sha256": "136ae2f2608332ec061c6ec4513f852721e2454ecc05ce6286ef1996f3402098",
+        "changed_pixels": 6176,
+        "changed_bounds_exclusive": [
+          159,
+          282,
+          561,
+          354
+        ]
+      }
+    ]
   }
 }

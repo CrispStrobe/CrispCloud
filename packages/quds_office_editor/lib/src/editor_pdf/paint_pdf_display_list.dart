@@ -13,6 +13,7 @@ abstract final class PaintPdfDisplayList {
     Canvas canvas,
     PdfDisplayList list, {
     ui.Image? Function(Uint8List bytes, bool jpeg)? decodeImage,
+    ui.Image? Function(PdfDrawImage image)? resolveImage,
   }) {
     for (final PdfPaintOp op in list.ops) {
       switch (op) {
@@ -30,16 +31,18 @@ abstract final class PaintPdfDisplayList {
           :final bool evenOdd,
           :final PdfBlendMode blend,
         ):
-          final Path path = _path(points)
-            ..fillType = evenOdd ? PathFillType.evenOdd : PathFillType.nonZero;
-          canvas.drawPath(
-            path,
-            Paint()
-              ..color = Color(color)
-              ..style = PaintingStyle.fill
-              ..blendMode = _blend(blend)
-              ..isAntiAlias = true,
-          );
+          final paint = Paint()
+            ..color = Color(color)
+            ..blendMode = _blend(blend);
+          final rect = _singleRectangle(points);
+          if (rect != null) {
+            canvas.drawRect(rect, paint);
+          } else {
+            final path = _path(
+              points,
+            )..fillType = evenOdd ? PathFillType.evenOdd : PathFillType.nonZero;
+            canvas.drawPath(path, paint);
+          }
         case PdfStrokePath(
           :final List<PdfPathVerb> points,
           :final int color,
@@ -152,6 +155,7 @@ abstract final class PaintPdfDisplayList {
                       );
             painter.paint(canvas, Offset(x, baselineY));
           }
+          painter.dispose();
         case PdfDrawImage(
           :final double x,
           :final double y,
@@ -161,12 +165,37 @@ abstract final class PaintPdfDisplayList {
           :final bool jpeg,
           :final bool placeholder,
           :final PdfBlendMode blend,
+          :final PdfImageTransform? transform,
         ):
           final Rect rect = Rect.fromLTWH(x, y, width, height);
           final ui.Image? image = placeholder
               ? null
-              : decodeImage?.call(bytes, jpeg);
+              : resolveImage?.call(op) ?? decodeImage?.call(bytes, jpeg);
           if (image != null) {
+            if (transform != null) {
+              final (:a, :b, :c, :d, :tx, :ty) = transform;
+              canvas.save();
+              canvas.transform(
+                Float64List.fromList([
+                  a,
+                  b,
+                  0,
+                  0,
+                  c,
+                  d,
+                  0,
+                  0,
+                  0,
+                  0,
+                  1,
+                  0,
+                  tx,
+                  ty,
+                  0,
+                  1,
+                ]),
+              );
+            }
             canvas.drawImageRect(
               image,
               Rect.fromLTWH(
@@ -175,12 +204,13 @@ abstract final class PaintPdfDisplayList {
                 image.width.toDouble(),
                 image.height.toDouble(),
               ),
-              rect,
+              transform == null ? rect : const Rect.fromLTWH(0, 0, 1, 1),
               Paint()
                 ..filterQuality = FilterQuality.high
                 ..isAntiAlias = true
                 ..blendMode = _blend(blend),
             );
+            if (transform != null) canvas.restore();
           } else {
             canvas.drawRect(rect, Paint()..color = const Color(0xFFE0E4EA));
             canvas.drawRect(
@@ -192,6 +222,28 @@ abstract final class PaintPdfDisplayList {
           }
       }
     }
+  }
+
+  // The PDF interpreter expands re into an explicit four-corner contour
+  // so skewed rectangles and compound winding remain available as paths.
+  static Rect? _singleRectangle(List<PdfPathVerb> points) {
+    if (points.length != 5) return null;
+    final a = points[0];
+    final b = points[1];
+    final c = points[2];
+    final d = points[3];
+    if (a.kind != PdfPathKind.move ||
+        b.kind != PdfPathKind.line ||
+        c.kind != PdfPathKind.line ||
+        d.kind != PdfPathKind.line ||
+        points[4].kind != PdfPathKind.close) {
+      return null;
+    }
+    final horizontal = a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x;
+    final vertical = a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y;
+    if (!horizontal && !vertical) return null;
+    final rect = Rect.fromPoints(Offset(a.x, a.y), Offset(c.x, c.y));
+    return rect.isFinite && !rect.isEmpty ? rect : null;
   }
 
   static Path _path(List<PdfPathVerb> verbs) {

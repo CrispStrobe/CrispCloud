@@ -60,6 +60,37 @@ Uint8List _changed(void Function(WmlDocument) edit) {
 void main() {
   registerOfficeMacroCliCleanup();
 
+  test('header snapshots retain content changes and prefix rebinding', () {
+    final input = portable.wordCellParagraphInput();
+    final baseline = portable.wordCellParagraphUntouched(input);
+    final package = OpcPackage.openBytes(input);
+    final header = package.getPart('/word/header1.xml')!;
+    final original = header.readText();
+    expect(original, contains('<w:rPr'));
+    expect(original, contains('Untouched header'));
+
+    header.writeText(
+      original.replaceFirst('<w:rPr', '<w:rPr xmlns:r="${OfficeNamespaces.r}"'),
+    );
+    expect(portable.wordCellParagraphUntouched(package.save()), baseline);
+
+    header.writeText(
+      original.replaceFirst('<w:rPr', '<w:rPr xmlns:r="urn:rebound"'),
+    );
+    expect(
+      portable.wordCellParagraphUntouched(package.save()),
+      isNot(baseline),
+    );
+
+    header.writeText(
+      original.replaceFirst('Untouched header', 'Changed header'),
+    );
+    expect(
+      portable.wordCellParagraphUntouched(package.save()),
+      isNot(baseline),
+    );
+  });
+
   for (final macroEnabled in [false, true]) {
     test(
       '${macroEnabled ? 'DOCM' : 'DOCX'} table paragraph example validates, reopens and replays',

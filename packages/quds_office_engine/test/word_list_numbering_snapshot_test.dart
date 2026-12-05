@@ -50,6 +50,56 @@ void main() {
     );
   }
 
+  test('refresh preserves authored starts for numbered note paragraphs', () {
+    final document = WmlDocument.empty();
+    final source = document.paragraphs.single;
+    final id = WordLists.numberingId(
+      document,
+      numbered: true,
+      independent: true,
+      outline: true,
+    );
+    for (final endnote in [false, true]) {
+      final note = WordNotes.insert(
+        document,
+        source,
+        text: '',
+        endnote: endnote,
+      );
+      note.paragraphs = [
+        WmlParagraph(
+          inlines: [WmlRun(text: 'First note item')],
+          properties: WmlParagraphProps(numId: id, listRestart: 3),
+        ),
+        WmlParagraph(
+          inlines: [WmlRun(text: 'Second note item')],
+          properties: WmlParagraphProps(numId: id),
+        ),
+      ];
+    }
+
+    final notes = [...document.footnotes, ...document.endnotes];
+    for (var pass = 0; pass < 2; pass++) {
+      WordDeserializer().refreshNumbering(document);
+      for (final note in notes) {
+        expect(note.paragraphs.map((p) => p.properties.listLabel), [
+          '3. ',
+          '4. ',
+        ]);
+        expect(note.paragraphs.first.properties.listRestart, 3);
+      }
+    }
+    final reopened = WordDeserializer().readBytes(
+      WordSerializer().writeBytes(document),
+    );
+    for (final note in [...reopened.footnotes, ...reopened.endnotes]) {
+      expect(note.paragraphs.map((p) => p.properties.listLabel), [
+        '3. ',
+        '4. ',
+      ]);
+    }
+  });
+
   test('independent lists share definitions while isolating counters', () {
     final document = WmlDocument.empty();
     final shared = WordLists.numberingId(document, numbered: true);

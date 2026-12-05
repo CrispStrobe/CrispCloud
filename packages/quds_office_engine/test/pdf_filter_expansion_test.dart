@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:jbig2/jbig2.dart' as jb;
 import 'package:quds_office_engine/pdf_file.dart';
 import 'package:quds_office_engine/src/pdf/file/decode/pdf_filters.dart';
+import 'package:quds_office_engine/src/pdf/pdf_document.dart';
+import 'package:quds_office_engine/src/pdf/pdf_image.dart';
 import 'package:quds_office_engine/src/pdf/pdf_stream.dart';
 import 'package:test/test.dart';
 
@@ -362,6 +364,102 @@ void main() {
         }
       }
     }
+  });
+
+  test('PDF writer preserves the component layout of embedded JPEGs', () {
+    for (final (encoded, expected) in [
+      (_grayJpeg, [64, 64, 64]),
+      (_cmykJpeg, [207, 180, 152]),
+    ]) {
+      final raster = PdfImageCodec.decodeJpeg(base64Decode(encoded))!;
+      final document = PdfDocument()
+        ..addPage(
+          PdfPage(
+            width: 20,
+            height: 20,
+            content: Uint8List.fromList(ascii.encode('q 8 0 0 8 0 0 cm /Im1 Do Q')),
+            images: [
+              PdfEmbeddedImage(
+                name: 'Im1',
+                width: raster.width,
+                height: raster.height,
+                bytes: raster.jpegBytes!,
+                jpeg: true,
+              ),
+            ],
+          ),
+        );
+      final pdf = PdfFile.open(document.save());
+      final op = pdf.displayList(0).ops.whereType<PdfDrawImage>().single;
+      expect(op.placeholder, isFalse);
+      if (op.jpeg) {
+        _expectSolid(
+          PdfFilters.decodeResult(
+            op.bytes,
+            _dct('DeviceGray'),
+            decodeDct: true,
+          ).bytes,
+          expected,
+        );
+      } else {
+        _expectSolid(op.bytes, expected);
+      }
+    }
+  });
+
+  test('worksheet JPEG profiles are assembled and embedded once', () {
+    final profile = Uint8List(132);
+    ByteData.sublistView(profile)
+      ..setUint32(0, profile.length)
+      ..setUint32(16, 0x434d594b)
+      ..setUint32(36, 0x61637370);
+    final raw = base64Decode(_cmykJpeg);
+    List<int> segment(int index, List<int> bytes) => [
+      0xff,
+      0xe2,
+      0,
+      bytes.length + 16,
+      ...ascii.encode('ICC_PROFILE\u0000'),
+      index,
+      2,
+      ...bytes,
+    ];
+    final tagged = Uint8List.fromList([
+      ...raw.take(2),
+      ...segment(2, profile.sublist(66)),
+      ...segment(1, profile.sublist(0, 66)),
+      ...raw.skip(2),
+    ]);
+    final selected = PdfImageCodec.jpegPrintColorProfile(tagged);
+    expect(selected, profile);
+    final document = PdfDocument();
+    for (var i = 0; i < 2; i++) {
+      document.addPage(
+        PdfPage(
+          width: 20,
+          height: 20,
+          content: Uint8List.fromList(
+            ascii.encode('q 8 0 0 8 0 0 cm /Im1 Do Q'),
+          ),
+          images: [
+            PdfEmbeddedImage(
+              name: 'Im1',
+              width: 8,
+              height: 8,
+              bytes: tagged,
+              jpeg: true,
+              colorProfile: selected,
+            ),
+          ],
+        ),
+      );
+    }
+    final generated = document.save();
+    final syntax = latin1.decode(generated);
+    expect('/ICCBased '.allMatches(syntax), hasLength(2));
+    expect('/N 4/Alternate /DeviceCMYK'.allMatches(syntax), hasLength(1));
+    expect('/Decode [1 0 1 0 1 0 1 0]'.allMatches(syntax), hasLength(2));
+    expect(PdfFile.open(generated).pageCount, 2);
   });
 
   test('DCT CMYK XObject composes a JPEG soft mask in the display list', () {

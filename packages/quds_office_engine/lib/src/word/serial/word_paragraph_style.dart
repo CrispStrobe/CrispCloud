@@ -402,9 +402,11 @@ extension _ParagraphStyleAssignment on _StyleCascade {
               'Table context requires a resolved native table style.',
             );
           }
-          for (var row = 0; row < block.rows.length; row++) {
-            for (final cell in block.rows[row].cells) {
-              visit(cell.blocks, _tableCellLayers(block, row));
+          final layersForRow = _tableLayers(block);
+          for (final (row, record) in block.rows.indexed) {
+            final layers = layersForRow(row);
+            for (final (col, cell) in record.cells.indexed) {
+              visit(cell.blocks, layers[col]);
             }
           }
         } else if (block is WmlToc) {

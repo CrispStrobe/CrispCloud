@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import 'package:quds_office_engine/quds_office_engine.dart';
 
 import '../core/virtual_viewport.dart';
+import '../core/viewport_scroll_motion.dart';
 import '../embed/office_context_menu.dart';
 import '../embed/office_host_fonts.dart';
 import '../embed/office_theme.dart';
@@ -21,6 +22,9 @@ import 'selection_matrix.dart';
 import 'sheet_scroll_extent.dart';
 
 enum _HeaderDrag { none, rows, columns }
+
+typedef _DrawingPane = (bool frozenRows, bool frozenCols);
+typedef _DrawingSpan = ({int index, double top, double bottom});
 
 /// Class SheetGrid.
 class SheetGrid extends LeafRenderObjectWidget {
@@ -316,7 +320,8 @@ class SheetGrid extends LeafRenderObjectWidget {
       ..onInsertColAt = onInsertColAt
       ..findHits = findHits
       ..activeFindIndex = activeFindIndex;
-    if (viewport != null) {
+    if (viewport != null && !identical(renderObject.viewport, viewport)) {
+      renderObject._scrollMotion.stop();
       renderObject.viewport = viewport!;
     }
     renderObject.markNeedsPaint();
@@ -539,7 +544,19 @@ class RenderSheetGrid extends RenderBox
   );
 
   final _cellTextPainters = <_CellTextLayout, TextPainter>{};
-  final _panePictures = <(bool, bool), _SheetPanePicture>{};
+  final _headerLabels = <(bool, int, double, Color, String?), ui.Paragraph>{};
+  ui.Picture? _formulaBarPicture;
+  double? _formulaBarWidth;
+  Set<(int, int)>? _commentCoordinates;
+  Map<(int, int), SmlSparkline>? _sparklinesByCell;
+  final _panePictures = <(bool, bool), _SheetPanePictures>{};
+  Map<_DrawingPane, _SheetDrawingIndex>? _drawingIndices;
+  late final _scrollMotion = ViewportScrollMotion(
+    _panViewport,
+    () => viewport.origin,
+  );
+  SmlConditionalResolver? _conditionalResolver;
+  (int, int, int)? _conditionalDay;
   final _rowHeights = <int, double>{};
   _SheetAxisOffsets? _columnOffsets;
   _SheetAxisOffsets? _rowOffsets;
@@ -559,19 +576,25 @@ class RenderSheetGrid extends RenderBox
     _columnOffsets = null;
     _rowHeights.clear();
     _findHitIndices = null;
+    _conditionalResolver = null;
+    _commentCoordinates = null;
+    _sparklinesByCell = null;
+    _drawingIndices = null;
+    _clearFormulaBarPicture();
     _clearPanePictures();
     super.markNeedsPaint();
   }
 
   void _clearPanePictures() {
     for (final entry in _panePictures.values) {
-      entry.picture.dispose();
+      entry.dispose();
     }
     _panePictures.clear();
   }
 
   @override
   void systemFontsDidChange() {
+    _clearHeaderLabels();
     _clearCellTextPainters();
     markNeedsPaint();
     super.systemFontsDidChange();
@@ -579,10 +602,25 @@ class RenderSheetGrid extends RenderBox
 
   @override
   void dispose() {
+    _scrollMotion.dispose();
     _clearPanePictures();
+    _clearHeaderLabels();
+    _clearFormulaBarPicture();
     _clearCellTextPainters();
     _images.dispose();
     super.dispose();
+  }
+
+  void _clearHeaderLabels() {
+    for (final paragraph in _headerLabels.values) {
+      paragraph.dispose();
+    }
+    _headerLabels.clear();
+  }
+
+  void _clearFormulaBarPicture() {
+    _formulaBarPicture?.dispose();
+    _formulaBarPicture = null;
   }
 
   /// theme API.
@@ -882,6 +920,8 @@ class RenderSheetGrid extends RenderBox
     required int c1,
     required List<(FormulaRefSpan, Color)> formulaRefs,
     required SmlConditionalResolver? conditionalFormats,
+    Canvas? borderLayer,
+    Canvas? contentLayer,
   }) {
     if (r1 <= r0 || c1 <= c0) {
       return;
@@ -970,7 +1010,7 @@ class RenderSheetGrid extends RenderBox
         }
       }
     }
-    _paintNativeBorders(canvas, r0, r1, c0, c1);
+    _paintNativeBorders(borderLayer ?? canvas, r0, r1, c0, c1);
     if (formulaRefs.isNotEmpty) {
       _paintFormulaRefs(canvas, refs: formulaRefs, borders: false);
       if (editing) {
@@ -990,6 +1030,7 @@ class RenderSheetGrid extends RenderBox
         }
       }
     }
+    final ink = contentLayer ?? canvas;
     for (int r = r0; r < r1; r++) {
       for (int c = c0; c < c1; c++) {
         final SmlMerge? merge = sheet.mergeAt(c, r);
@@ -1069,7 +1110,7 @@ class RenderSheetGrid extends RenderBox
             );
           }
           _paintCellText(
-            canvas,
+            ink,
             _indentedTextRect(textCell, data),
             label,
             isEdit: isEdit,
@@ -1093,7 +1134,7 @@ class RenderSheetGrid extends RenderBox
                 false,
           );
         }
-        _paintCellChrome(canvas, cell, textCol, textRow);
+        _paintCellChrome(ink, cell, textCol, textRow);
       }
     }
     if (formulaRefs.isNotEmpty) {
@@ -1136,43 +1177,84 @@ class RenderSheetGrid extends RenderBox
       if (cached == null ||
           cached.scale != viewport.scale ||
           cached.size != size ||
-          r0 < cached.r0 ||
-          r1 > cached.r1 ||
-          c0 < cached.c0 ||
-          c1 > cached.c1) {
-        cached?.picture.dispose();
-        // Record beyond the viewport so a small pan across a row or column
-        // boundary can still translate the existing display list.
-        final firstRow = frozenRows ? r0 : math.max(_fr, r0 - 6);
-        final lastRow = frozenRows ? r1 : math.min(_excelRows, r1 + 6);
+          c0 < cached.firstColumn ||
+          c1 > cached.endColumn) {
+        cached?.dispose();
         final firstCol = frozenCols ? c0 : math.max(_fc, c0 - 2);
         final lastCol = frozenCols ? c1 : math.min(_excelCols, c1 + 2);
-        final recorder = ui.PictureRecorder();
-        _paintCellRange(
-          Canvas(recorder),
-          r0: firstRow,
-          r1: lastRow,
-          c0: firstCol,
-          c1: lastCol,
-          formulaRefs: const [],
-          conditionalFormats: conditionalFormats,
-        );
-        cached = _panePictures[key] = (
-          picture: recorder.endRecording(),
-          r0: firstRow,
-          r1: lastRow,
-          c0: firstCol,
-          c1: lastCol,
-          pan: pan,
+        cached = _panePictures[key] = _SheetPanePictures(
+          firstColumn: firstCol,
+          endColumn: lastCol,
           scale: viewport.scale,
           size: size,
         );
       }
-      final delta = pan - cached.pan;
-      canvas.translate(delta.dx, delta.dy);
-      canvas.drawPicture(cached.picture);
+      _paintPaneBands(
+        canvas,
+        cached,
+        pan: pan,
+        firstRow: r0,
+        endRow: r1,
+        frozenRows: frozenRows,
+        conditionalFormats: conditionalFormats,
+      );
     }
     canvas.restore();
+  }
+
+  void _paintPaneBands(
+    Canvas canvas,
+    _SheetPanePictures pane, {
+    required Offset pan,
+    required int firstRow,
+    required int endRow,
+    required bool frozenRows,
+    required SmlConditionalResolver? conditionalFormats,
+  }) {
+    const rowsPerBand = 8;
+    const layers = 3;
+    final paneStart = frozenRows ? 0 : _fr;
+    final paneEnd = frozenRows ? _fr : _excelRows;
+    final first = firstRow ~/ rowsPerBand;
+    final last = (endRow - 1) ~/ rowsPerBand;
+    final warm = pane.bands.isEmpty ? 1 : 0;
+    final warmFirst = math.max(paneStart ~/ rowsPerBand, first - warm);
+    final warmLast = math.min((paneEnd - 1) ~/ rowsPerBand, last + warm);
+    for (var band = warmFirst; band <= warmLast; band++) {
+      pane.bands.putIfAbsent(band, () {
+        final recorders = List.generate(layers, (_) => ui.PictureRecorder());
+        _paintCellRange(
+          Canvas(recorders[0]),
+          r0: math.max(paneStart, band * rowsPerBand),
+          r1: math.min(paneEnd, (band + 1) * rowsPerBand),
+          c0: pane.firstColumn,
+          c1: pane.endColumn,
+          formulaRefs: const [],
+          conditionalFormats: conditionalFormats,
+          borderLayer: Canvas(recorders[1]),
+          contentLayer: Canvas(recorders[2]),
+        );
+        return _SheetBandPictures(pan, [
+          for (final recorder in recorders) recorder.endRecording(),
+        ]);
+      });
+    }
+    pane.bands.removeWhere((band, picture) {
+      if (band >= first - 2 && band <= last + 2) return false;
+      picture.dispose();
+      return true;
+    });
+    // Preserve the pane's paint order across shared cell edges.
+    for (var layer = 0; layer < layers; layer++) {
+      for (var band = first; band <= last; band++) {
+        final pictures = pane.bands[band]!;
+        final delta = pan - pictures.pan;
+        canvas.save();
+        canvas.translate(delta.dx, delta.dy);
+        canvas.drawPicture(pictures.layers[layer]);
+        canvas.restore();
+      }
+    }
   }
 
   Size get _sheetContentSize {
@@ -1206,6 +1288,30 @@ class RenderSheetGrid extends RenderBox
     } else {
       onChanged?.call();
     }
+  }
+
+  Offset _panViewport(Offset delta) {
+    final origin = viewport.origin;
+    final scale = viewport.scale;
+    viewport.pan(delta);
+    _updateViewport(origin, scale);
+    return viewport.origin - origin;
+  }
+
+  SmlConditionalResolver? _conditionalFormatsForPaint() {
+    if (sheet.paintedConditionalFormats.isEmpty) return null;
+    final now = DateTime.now();
+    final day = (now.year, now.month, now.day);
+    if (_conditionalDay != day) {
+      _conditionalDay = day;
+      _conditionalResolver = null;
+      _clearPanePictures();
+    }
+    return _conditionalResolver ??= SmlConditionalResolver(
+      sheet: sheet,
+      workbook: workbook,
+      cacheLimit: 16384,
+    );
   }
 
   int _lastVisibleCol(int firstCol) {
@@ -1256,6 +1362,10 @@ class RenderSheetGrid extends RenderBox
         hidden.addAll(values.skip(1));
       } else {
         hidden.clear();
+      }
+      if (workbook case final book?) {
+        FormulaEvaluator.recalculate(book);
+        SheetChartData.refreshWorkbook(book);
       }
       return true;
     }
@@ -1419,6 +1529,7 @@ class RenderSheetGrid extends RenderBox
   @override
   /// detach API.
   void detach() {
+    _scrollMotion.stop();
     _pan?.dispose();
     _pan = null;
     super.detach();
@@ -1438,47 +1549,62 @@ class RenderSheetGrid extends RenderBox
         if (signal is! PointerScrollEvent) {
           return;
         }
-        final origin = viewport.origin;
-        final scale = viewport.scale;
         if (HardwareKeyboard.instance.isControlPressed ||
             HardwareKeyboard.instance.isMetaPressed) {
+          _scrollMotion.stop();
+          final origin = viewport.origin;
+          final scale = viewport.scale;
           viewport.setScale(
             viewport.scale * (signal.scrollDelta.dy > 0 ? 0.9 : 1.1),
           );
-        } else if (HardwareKeyboard.instance.isShiftPressed) {
-          viewport.pan(Offset(signal.scrollDelta.dy, signal.scrollDelta.dx));
+          _updateViewport(origin, scale);
         } else {
-          viewport.pan(Offset(signal.scrollDelta.dx, signal.scrollDelta.dy));
+          final raw = signal.scrollDelta;
+          _scrollMotion.scroll(
+            HardwareKeyboard.instance.isShiftPressed
+                ? Offset(raw.dy, raw.dx)
+                : raw,
+            precise: signal.kind == ui.PointerDeviceKind.trackpad,
+          );
         }
-        _updateViewport(origin, scale);
       });
       return;
     }
     if (event is PointerPanZoomStartEvent) {
+      _scrollMotion.beginTrackpad(event.timeStamp);
       _panZoomScale = 1;
       return;
     }
     if (event is PointerPanZoomUpdateEvent) {
-      final origin = viewport.origin;
-      final scale = viewport.scale;
       final bool zoomKeys =
           HardwareKeyboard.instance.isControlPressed ||
           HardwareKeyboard.instance.isMetaPressed;
       if (zoomKeys || (event.scale - _panZoomScale).abs() > 0.02) {
+        _scrollMotion.stop();
+        final origin = viewport.origin;
+        final scale = viewport.scale;
         final double current = _panZoomScale == 0 ? 1 : _panZoomScale;
         viewport.setScale(viewport.scale * (event.scale / current));
         _panZoomScale = event.scale == 0 ? current : event.scale;
-      } else if (HardwareKeyboard.instance.isShiftPressed) {
-        viewport.pan(Offset(-event.localPanDelta.dy, -event.localPanDelta.dx));
+        _updateViewport(origin, scale);
       } else {
-        viewport.pan(-event.localPanDelta);
+        final delta = -event.localPanDelta;
+        _scrollMotion.panTrackpad(
+          HardwareKeyboard.instance.isShiftPressed
+              ? Offset(delta.dy, delta.dx)
+              : delta,
+          event.timeStamp,
+        );
       }
-      _updateViewport(origin, scale);
       return;
     }
     if (event is PointerPanZoomEndEvent) {
+      _scrollMotion.endTrackpad(event.timeStamp);
       _panZoomScale = 1;
       return;
+    }
+    if (event is PointerDownEvent || event is PointerScrollInertiaCancelEvent) {
+      _scrollMotion.stop();
     }
     if (!config.allowsSelection) {
       return;
@@ -1835,6 +1961,9 @@ class RenderSheetGrid extends RenderBox
   }
 
   _SheetInsertHit? _sheetInsertHit(Offset local) {
+    final nearColumnHandle = (local.dy - (_barH + 2)).abs() <= 8;
+    final rowHandleX = _rtl ? _rowHeadLeft + _headW + 8 : _rowHeadLeft - 2;
+    if (!nearColumnHandle && (local.dx - rowHandleX).abs() > 8) return null;
     for (final _SheetInsertHit hit in _sheetInsertHits()) {
       if (hit.button.inflate(2).contains(local)) {
         return hit;
@@ -2247,16 +2376,18 @@ class RenderSheetGrid extends RenderBox
   }
 
   void _paintCellChrome(Canvas canvas, Rect cell, int col, int row) {
-    for (final SmlComment comment in sheet.comments) {
-      if (comment.ref.col == col && comment.ref.row == row) {
-        final Path mark = Path()
-          ..moveTo(cell.right - 8, cell.top)
-          ..lineTo(cell.right, cell.top)
-          ..lineTo(cell.right, cell.top + 8)
-          ..close();
-        canvas.drawPath(mark, Paint()..color = const Color(0xFFE67E22));
-        break;
-      }
+    final key = (col, row);
+    if (sheet.comments.isNotEmpty &&
+        (_commentCoordinates ??= {
+          for (final comment in sheet.comments)
+            (comment.ref.col, comment.ref.row),
+        }).contains(key)) {
+      final Path mark = Path()
+        ..moveTo(cell.right - 8, cell.top)
+        ..lineTo(cell.right, cell.top)
+        ..lineTo(cell.right, cell.top + 8)
+        ..close();
+      canvas.drawPath(mark, Paint()..color = const Color(0xFFE67E22));
     }
     if (_isFilterHeader(col, row)) {
       final Rect arrow = _filterArrowRect(col, row);
@@ -2272,11 +2403,12 @@ class RenderSheetGrid extends RenderBox
           ..strokeWidth = 1.4,
       );
     }
-    for (final SmlSparkline spark in sheet.sparklines) {
-      if (spark.anchor.col == col && spark.anchor.row == row) {
-        _paintSparkline(canvas, cell, spark);
-        break;
-      }
+    if (sheet.sparklines.isNotEmpty) {
+      final byCell = _sparklinesByCell ??= {
+        for (final spark in sheet.sparklines.reversed)
+          (spark.anchor.col, spark.anchor.row): spark,
+      };
+      if (byCell[key] case final spark?) _paintSparkline(canvas, cell, spark);
     }
     if (_listValidationAt(col, row) != null) {
       final Rect arrow = _validationArrowRect(col, row);
@@ -2296,6 +2428,71 @@ class RenderSheetGrid extends RenderBox
         Paint()..color = const Color(0xFF333333),
       );
     }
+  }
+
+  void _paintGridHeader(
+    Canvas canvas,
+    Rect rect,
+    int index, {
+    required bool column,
+    required bool selected,
+  }) {
+    final key = (
+      column,
+      index,
+      rect.width,
+      _theme.headerText,
+      _theme.fontFamily,
+    );
+    var paragraph = _headerLabels[key];
+    if (paragraph == null) {
+      if (_headerLabels.length >= 256) {
+        _headerLabels.remove(_headerLabels.keys.first)!.dispose();
+      }
+      final a1 = column ? SmlCellRef(index, 0).a1 : '';
+      final label = column ? a1.substring(0, a1.length - 1) : '${index + 1}';
+      paragraph = _headerLabels[key] = OfficeChrome.layoutSheetHeaderLabel(
+        label,
+        rect.width,
+        _theme.headerText,
+        _theme.fontFamily,
+      );
+    }
+    OfficeChrome.paintSheetHeader(
+      canvas,
+      rect: rect,
+      label: '',
+      theme: _theme,
+      selected: selected,
+      preparedLabel: paragraph,
+    );
+  }
+
+  void _paintFormulaBar(Canvas canvas, List<(FormulaRefSpan, Color)> refs) {
+    void paintOn(Canvas target) => OfficeChrome.paintFormulaBar(
+      target,
+      size,
+      formulaBar,
+      nameBox: nameBox,
+      theme: _theme,
+      fontFamily: _theme.fontFamily,
+      rtl: _rtl,
+      highlights: [
+        for (final (span, color) in refs) (span.start, span.end, color),
+      ],
+    );
+    if (editing) {
+      paintOn(canvas);
+      return;
+    }
+    if (_formulaBarPicture == null || _formulaBarWidth != size.width) {
+      _clearFormulaBarPicture();
+      final recorder = ui.PictureRecorder();
+      paintOn(Canvas(recorder));
+      _formulaBarPicture = recorder.endRecording();
+      _formulaBarWidth = size.width;
+    }
+    canvas.drawPicture(_formulaBarPicture!);
   }
 
   void _paintSparkline(Canvas canvas, Rect cell, SmlSparkline spark) {
@@ -2555,28 +2752,85 @@ class RenderSheetGrid extends RenderBox
     );
   }
 
+  _DrawingPane _drawingPane(SmlDrawing drawing) =>
+      (drawing.row < _fr, drawing.col < _fc);
+
+  Map<_DrawingPane, _SheetDrawingIndex> _indexSheetDrawings() {
+    final panes = <_DrawingPane, _SheetDrawingIndex>{};
+    for (var i = 0; i < sheet.drawings.length; i++) {
+      final drawing = sheet.drawings[i];
+      final pane = panes.putIfAbsent(
+        _drawingPane(drawing),
+        _SheetDrawingIndex.new,
+      );
+      final top = _rowTop(drawing.row) + drawing.offsetY;
+      final bottom = top + drawing.visual.height;
+      if (top.isFinite &&
+          bottom.isFinite &&
+          bottom > top &&
+          PaintOfficeVisual.hasBoundedPicturePaint(drawing.visual)) {
+        pane.pictures.add((index: i, top: top, bottom: bottom));
+      } else {
+        pane.otherDrawings.add(i);
+      }
+    }
+    for (final pane in panes.values) {
+      pane.prepare();
+    }
+    return panes;
+  }
+
   void _paintSheetDrawings(Canvas canvas) {
-    void paintPane(Rect clip, bool Function(SmlDrawing drawing) include) {
-      if (clip.width <= 0 || clip.height <= 0) {
+    if (sheet.drawings.isEmpty) return;
+    final panes = _drawingIndices ??= _indexSheetDrawings();
+    final selectedIndex = config.allowsSelection ? selectedDrawingIndex : null;
+    final selectedPane =
+        selectedIndex != null &&
+            selectedIndex >= 0 &&
+            selectedIndex < sheet.drawings.length
+        ? _drawingPane(sheet.drawings[selectedIndex])
+        : null;
+    void paintPane(Rect clip, _DrawingPane key) {
+      final pane = panes[key];
+      if (pane == null || clip.width <= 0 || clip.height <= 0) {
         return;
       }
+      final scrollY = key.$1 ? 0.0 : viewport.origin.dy;
+      final shift = scrollY - _barH - _headH;
+      const overscan = PaintOfficeVisual.pictureOverscan;
+      final indices = pane.visible(
+        (clip.top + shift - overscan) / viewport.scale,
+        (clip.bottom + shift + overscan) / viewport.scale,
+      );
+      if (selectedPane == key && !indices.contains(selectedIndex)) {
+        indices.add(selectedIndex!);
+      }
+      if (indices.isEmpty) return;
+      // Worksheet order determines which drawing appears on top.
+      indices.sort();
       canvas.save();
       canvas.clipRect(clip);
-      for (int i = 0; i < sheet.drawings.length; i++) {
+      for (final i in indices) {
         final SmlDrawing drawing = sheet.drawings[i];
-        if (!include(drawing)) {
+        final Rect box = _drawingRect(drawing);
+        final selected = selectedIndex == i;
+        if (!selected &&
+            PaintOfficeVisual.pictureOutsideViewport(
+              drawing.visual,
+              box,
+              clip,
+            )) {
           continue;
         }
-        final Rect box = _drawingRect(drawing);
         PaintOfficeVisual.paint(
           canvas,
           box,
           drawing.visual,
           fontFamily: _theme.fontFamily ?? PaintRunText.fontFallbacks.first,
           images: _images,
-          onImageReady: markNeedsPaint,
+          onImageReady: super.markNeedsPaint,
         );
-        if (config.allowsSelection && selectedDrawingIndex == i) {
+        if (selected) {
           TransformHandles(box).paint(
             canvas,
             strokeColor: _theme.focusRing,
@@ -2588,27 +2842,15 @@ class RenderSheetGrid extends RenderBox
       canvas.restore();
     }
 
-    paintPane(
-      _unfrozenRect,
-      (SmlDrawing drawing) => drawing.col >= _fc && drawing.row >= _fr,
-    );
+    paintPane(_unfrozenRect, (false, false));
     if (_fr > 0) {
-      paintPane(
-        _frozenRowScrollRect,
-        (SmlDrawing drawing) => drawing.row < _fr && drawing.col >= _fc,
-      );
+      paintPane(_frozenRowScrollRect, (true, false));
     }
     if (_fc > 0) {
-      paintPane(
-        _frozenColBand,
-        (SmlDrawing drawing) => drawing.col < _fc && drawing.row >= _fr,
-      );
+      paintPane(_frozenColBand, (false, true));
     }
     if (_fr > 0 && _fc > 0) {
-      paintPane(
-        _frozenCornerRect,
-        (SmlDrawing drawing) => drawing.col < _fc && drawing.row < _fr,
-      );
+      paintPane(_frozenCornerRect, (true, true));
     }
   }
 
@@ -2857,9 +3099,7 @@ class RenderSheetGrid extends RenderBox
   @override
   /// paint API.
   void paint(PaintingContext context, Offset offset) {
-    final conditionalFormats = sheet.conditionalFormats.isEmpty
-        ? null
-        : SmlConditionalResolver(sheet: sheet, workbook: workbook);
+    final conditionalFormats = _conditionalFormatsForPaint();
     final Canvas canvas = context.canvas;
     canvas.save();
     canvas.translate(offset.dx, offset.dy);
@@ -2868,26 +3108,10 @@ class RenderSheetGrid extends RenderBox
         ? FormulaRefStyle.colored(editText)
         : const <(FormulaRefSpan, Color)>[];
     if (config.showFormulaBar) {
-      OfficeChrome.paintFormulaBar(
-        canvas,
-        size,
-        formulaBar,
-        nameBox: nameBox,
-        theme: _theme,
-        fontFamily: _theme.fontFamily,
-        rtl: _rtl,
-        highlights: <(int, int, Color)>[
-          for (final (FormulaRefSpan span, Color color) in formulaRefs)
-            (span.start, span.end, color),
-        ],
-      );
+      _paintFormulaBar(canvas, formulaRefs);
     }
-    final int firstCol = sheet
-        .columnAt(viewport.origin.dx / viewport.scale)
-        .clamp(0, _excelCols - 1);
-    final int firstRow = sheet
-        .rowAt(viewport.origin.dy / viewport.scale)
-        .clamp(0, _excelRows - 1);
+    final int firstCol = _columnAt(viewport.origin.dx / viewport.scale);
+    final int firstRow = _rowAt(viewport.origin.dy / viewport.scale);
     final int lastCol = _lastVisibleCol(firstCol);
     final int lastRow = _lastVisibleRow(firstRow);
     final int scrollCol0 = firstCol < _fc ? _fc : firstCol;
@@ -2952,12 +3176,11 @@ class RenderSheetGrid extends RenderBox
     _paintSheetDrawings(canvas);
     if (config.showGridHeaders) {
       void paintColHeader(int c) {
-        OfficeChrome.paintSheetHeader(
+        _paintGridHeader(
           canvas,
-          rect: Rect.fromLTWH(_colLeft(c), _barH, _colWAt(c), _headH),
-          label: SmlCellRef(c, 0).a1.replaceAll(RegExp(r'\d'), ''),
-          theme: _theme,
-          fontFamily: _theme.fontFamily,
+          Rect.fromLTWH(_colLeft(c), _barH, _colWAt(c), _headH),
+          c,
+          column: true,
           selected: config.allowsSelection && c >= selC0 && c <= selC1,
         );
       }
@@ -2966,12 +3189,11 @@ class RenderSheetGrid extends RenderBox
         if (_rowHAt(r) <= 0) {
           return;
         }
-        OfficeChrome.paintSheetHeader(
+        _paintGridHeader(
           canvas,
-          rect: Rect.fromLTWH(_rowHeadLeft, _rowTopY(r), _headW, _rowHAt(r)),
-          label: '${r + 1}',
-          theme: _theme,
-          fontFamily: _theme.fontFamily,
+          Rect.fromLTWH(_rowHeadLeft, _rowTopY(r), _headW, _rowHAt(r)),
+          r,
+          column: false,
           selected: config.allowsSelection && r >= selR0 && r <= selR1,
         );
       }
@@ -3064,18 +3286,78 @@ typedef _CellTextLayout = ({
   double maxWidth,
 });
 
-/// Prefix sums for the sparse authored size overrides used by the grid.
-typedef _SheetPanePicture = ({
-  ui.Picture picture,
-  int r0,
-  int r1,
-  int c0,
-  int c1,
-  Offset pan,
-  double scale,
-  Size size,
-});
+/// Vertical picture bounds in worksheet coordinates, grouped by frozen pane.
+final class _SheetDrawingIndex {
+  final pictures = <_DrawingSpan>[];
+  final otherDrawings = <int>[];
+  final _prefixBottoms = <double>[];
 
+  void prepare() {
+    pictures.sort((a, b) => a.top.compareTo(b.top));
+    var bottom = double.negativeInfinity;
+    for (final picture in pictures) {
+      bottom = math.max(bottom, picture.bottom);
+      _prefixBottoms.add(bottom);
+    }
+  }
+
+  List<int> visible(double top, double bottom) {
+    // Find the first picture that could reach the viewport, even if its
+    // anchor is several rows above it.
+    var low = 0;
+    var high = pictures.length;
+    while (low < high) {
+      final middle = (low + high) ~/ 2;
+      if (_prefixBottoms[middle] < top) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return [
+      ...otherDrawings,
+      for (var i = low; i < pictures.length && pictures[i].top <= bottom; i++)
+        if (pictures[i].bottom >= top) pictures[i].index,
+    ];
+  }
+}
+
+final class _SheetPanePictures {
+  _SheetPanePictures({
+    required this.firstColumn,
+    required this.endColumn,
+    required this.scale,
+    required this.size,
+  });
+
+  final int firstColumn;
+  final int endColumn;
+  final double scale;
+  final Size size;
+  final bands = <int, _SheetBandPictures>{};
+
+  void dispose() {
+    for (final band in bands.values) {
+      band.dispose();
+    }
+    bands.clear();
+  }
+}
+
+final class _SheetBandPictures {
+  _SheetBandPictures(this.pan, this.layers);
+
+  final Offset pan;
+  final List<ui.Picture> layers;
+
+  void dispose() {
+    for (final picture in layers) {
+      picture.dispose();
+    }
+  }
+}
+
+/// Prefix sums for the sparse authored size overrides used by the grid.
 final class _SheetAxisOffsets {
   _SheetAxisOffsets(Map<int, double> sizes, this.defaultSize, int limit)
     : _indices =

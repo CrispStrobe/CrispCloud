@@ -73,6 +73,43 @@ String _xml(WmlDocument doc) =>
     WordSerializer().write(doc).getPart('/word/document.xml')!.readText();
 
 void main() {
+  test(
+    'square wraps text beside the picture while top and bottom clears it',
+    () {
+      final picture = OfficeVisual(
+        kind: OfficeVisualKind.picture,
+        width: 120,
+        height: 75,
+        picture: PictureAdjust(wrap: PictureWrap.square),
+      );
+      final paragraph = WmlParagraph(
+        inlines: [WmlRun(text: 'Text next to a picture.')],
+      );
+      final doc = WmlDocument(
+        sections: [
+          WmlSection(
+            blocks: [
+              WmlVisual(visual: picture),
+              paragraph,
+            ],
+          ),
+        ],
+      );
+      final engine = WordLayoutEngine(font: null);
+      var page = engine.layout(doc).pages.first;
+      var box = page.frames.single;
+      expect(
+        page.lines.first.x,
+        greaterThanOrEqualTo(box.x + box.width + 9 - 0.1),
+      );
+      expect(page.lines.first.y, lessThan(box.y + box.height));
+      picture.picture.wrap = PictureWrap.topAndBottom;
+      page = engine.layout(doc).pages.first;
+      box = page.frames.single;
+      expect(page.lines.first.y, greaterThanOrEqualTo(box.y + box.height));
+    },
+  );
+
   test('a picture inside a sentence stays inside it', () async {
     var doc = WordDeserializer().read(_package());
     for (var cycle = 0; cycle < 3; cycle++) {

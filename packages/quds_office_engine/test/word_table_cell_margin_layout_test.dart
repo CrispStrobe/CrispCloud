@@ -148,13 +148,13 @@ void main() {
       (box) => identical(box.table, sibling),
     );
     expect(innerBox.x, outerBox.x + 7);
-    expect(innerBox.y, outerBox.y + 7 + 6);
+    expect(innerBox.y, outerBox.y + 7);
     expect(innerBox.width, outerBox.width - 14);
     final innerLine = _lines(laid, innerText).single;
     expect(innerLine.boxX, innerBox.x + 19);
     expect(innerLine.boxWidth, innerBox.width - 38);
     expect(innerLine.y, innerBox.y + 19);
-    expect(outerBox.height, innerBox.height + 14 + 10);
+    expect(outerBox.height, innerBox.height + 14);
     final siblingLine = _lines(laid, siblingText).single;
     expect(siblingLine.boxX, siblingBox.x);
     expect(siblingLine.boxWidth, siblingBox.width);

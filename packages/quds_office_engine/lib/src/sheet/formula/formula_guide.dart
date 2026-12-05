@@ -1,3 +1,13 @@
+part 'formula_guide_batch_five.dart';
+
+part 'formula_guide_batch_four.dart';
+
+part 'formula_guide_batch_three.dart';
+
+part 'formula_guide_batch_two.dart';
+
+part 'formula_guide_batch.dart';
+
 /// Category for the in-app Excel function guide.
 enum FormulaFnCategory {
   math,
@@ -81,6 +91,14 @@ abstract final class FormulaFunctionGuide {
       en: 'Adds all numbers in the arguments, including ranges.',
       ar: 'يجمع كل الأرقام في المعاملات، بما فيها المدد.',
       example: '=SUM(A1:A10)',
+    ),
+    FormulaFnDoc(
+      name: 'SUBTOTAL',
+      syntax: 'SUBTOTAL(function_num, ref1, [ref2], …)',
+      category: FormulaFnCategory.math,
+      en: 'Aggregates references and excludes filtered rows and other subtotals.',
+      ar: 'يحسب إجمالياً فرعياً مع استبعاد الصفوف المستبعدة بالتصفية والإجماليات الفرعية الأخرى.',
+      example: '=SUBTOTAL(109, A2:A10)',
     ),
     FormulaFnDoc(
       name: 'AVERAGE',
@@ -338,6 +356,15 @@ abstract final class FormulaFunctionGuide {
       example: '=MEDIAN(1, 5, 9)',
     ),
     FormulaFnDoc(
+      name: 'MODE.SNGL',
+      syntax: 'MODE.SNGL(number1, [number2], …)',
+      category: FormulaFnCategory.statistical,
+      en: 'Returns the most frequently occurring number.',
+      ar: 'يعيد الرقم الأكثر تكراراً.',
+      example: '=MODE.SNGL(1, 2, 2)',
+      aliases: <String>['MODE'],
+    ),
+    FormulaFnDoc(
       name: 'AVEDEV',
       syntax: 'AVEDEV(number1, [number2], …)',
       category: FormulaFnCategory.statistical,
@@ -534,12 +561,36 @@ abstract final class FormulaFunctionGuide {
       example: '=AVERAGEIF(A1:A10, ">0", B1:B10)',
     ),
     FormulaFnDoc(
+      name: 'AVERAGEIFS',
+      syntax: 'AVERAGEIFS(average_range, criteria_range1, criteria1, …)',
+      category: FormulaFnCategory.statistical,
+      en: 'Averages numeric cells that meet several conditions.',
+      ar: 'يحسب متوسط الخلايا الرقمية وفق شروط متعددة.',
+      example: '=AVERAGEIFS(C1:C10, A1:A10, "East", B1:B10, ">0")',
+    ),
+    FormulaFnDoc(
       name: 'SUMIFS',
       syntax: 'SUMIFS(sum_range, criteria_range1, criteria1, …)',
       category: FormulaFnCategory.statistical,
       en: 'Sums cells that meet several conditions.',
       ar: 'يجمع الخلايا وفق شروط متعددة.',
       example: '=SUMIFS(C1:C10, A1:A10, "East", B1:B10, ">0")',
+    ),
+    FormulaFnDoc(
+      name: 'MINIFS',
+      syntax: 'MINIFS(min_range, criteria_range1, criteria1, …)',
+      category: FormulaFnCategory.statistical,
+      en: 'Returns the smallest number that meets several conditions.',
+      ar: 'يعيد أصغر رقم يحقق شروطاً متعددة.',
+      example: '=MINIFS(C1:C10, A1:A10, "East", B1:B10, ">0")',
+    ),
+    FormulaFnDoc(
+      name: 'MAXIFS',
+      syntax: 'MAXIFS(max_range, criteria_range1, criteria1, …)',
+      category: FormulaFnCategory.statistical,
+      en: 'Returns the largest number that meets several conditions.',
+      ar: 'يعيد أكبر رقم يحقق شروطاً متعددة.',
+      example: '=MAXIFS(C1:C10, A1:A10, "East", B1:B10, ">0")',
     ),
     FormulaFnDoc(
       name: 'COUNTIFS',
@@ -565,6 +616,36 @@ abstract final class FormulaFunctionGuide {
       en: 'Joins text with a delimiter.',
       ar: 'يدمج نصوصاً بفاصل.',
       example: '=TEXTJOIN(", ", TRUE, A1:A4)',
+    ),
+    FormulaFnDoc(
+      name: 'TEXTBEFORE',
+      syntax:
+          'TEXTBEFORE(text, delimiter, [instance_num], [match_mode], '
+          '[match_end], [if_not_found])',
+      category: FormulaFnCategory.text,
+      en: 'Returns the text before a delimiter.',
+      ar: 'يعيد النص قبل الفاصل.',
+      example: '=TEXTBEFORE(A1, "@")',
+    ),
+    FormulaFnDoc(
+      name: 'TEXTAFTER',
+      syntax:
+          'TEXTAFTER(text, delimiter, [instance_num], [match_mode], '
+          '[match_end], [if_not_found])',
+      category: FormulaFnCategory.text,
+      en: 'Returns the text after a delimiter.',
+      ar: 'يعيد النص بعد الفاصل.',
+      example: '=TEXTAFTER(A1, "@")',
+    ),
+    FormulaFnDoc(
+      name: 'TEXTSPLIT',
+      syntax:
+          'TEXTSPLIT(text, col_delimiter, [row_delimiter], [ignore_empty], '
+          '[match_mode], [pad_with])',
+      category: FormulaFnCategory.text,
+      en: 'Splits text into rows and columns using delimiters.',
+      ar: 'يقسم النص إلى صفوف وأعمدة باستخدام الفواصل.',
+      example: '=TEXTSPLIT(A1, ",", ";")',
     ),
     FormulaFnDoc(
       name: 'LEFT',
@@ -826,7 +907,9 @@ abstract final class FormulaFunctionGuide {
     ),
     FormulaFnDoc(
       name: 'XLOOKUP',
-      syntax: 'XLOOKUP(lookup_value, lookup_array, return_array)',
+      syntax:
+          'XLOOKUP(lookup_value, lookup_array, return_array, [if_not_found], '
+          '[match_mode], [search_mode])',
       category: FormulaFnCategory.lookup,
       en: 'Finds a match and returns a corresponding value.',
       ar: 'يجد تطابقاً ويعيد القيمة المقابلة.',
@@ -849,6 +932,14 @@ abstract final class FormulaFunctionGuide {
       example: '=MATCH("B", A1:A5, 0)',
     ),
     FormulaFnDoc(
+      name: 'XMATCH',
+      syntax: 'XMATCH(lookup_value, lookup_array, [match_mode], [search_mode])',
+      category: FormulaFnCategory.lookup,
+      en: 'Returns the position of a match in a row or column.',
+      ar: 'يعيد موضع التطابق في صف أو عمود.',
+      example: '=XMATCH("B", A1:A5, 0, -1)',
+    ),
+    FormulaFnDoc(
       name: 'CHOOSE',
       syntax: 'CHOOSE(index_num, value1, [value2], …)',
       category: FormulaFnCategory.lookup,
@@ -863,6 +954,30 @@ abstract final class FormulaFunctionGuide {
       en: 'Approximate lookup in a one-row or one-column range.',
       ar: 'بحث تقريبي في صف أو عمود واحد.',
       example: '=LOOKUP(8, A1:A5, B1:B5)',
+    ),
+    FormulaFnDoc(
+      name: 'FILTER',
+      syntax: 'FILTER(array, include, [if_empty])',
+      category: FormulaFnCategory.lookup,
+      en: 'Returns rows or columns that meet the supplied conditions.',
+      ar: 'يعيد الصفوف أو الأعمدة التي تحقق الشروط.',
+      example: '=FILTER(A2:C10, C2:C10="Open", "None")',
+    ),
+    FormulaFnDoc(
+      name: 'SORT',
+      syntax: 'SORT(array, [sort_index], [sort_order], [by_col])',
+      category: FormulaFnCategory.lookup,
+      en: 'Sorts an array by a row or column.',
+      ar: 'يرتب مصفوفة حسب صف أو عمود.',
+      example: '=SORT(A2:C10, 3, -1)',
+    ),
+    FormulaFnDoc(
+      name: 'UNIQUE',
+      syntax: 'UNIQUE(array, [by_col], [exactly_once])',
+      category: FormulaFnCategory.lookup,
+      en: 'Returns distinct rows or columns from an array.',
+      ar: 'يعيد الصفوف أو الأعمدة الفريدة من مصفوفة.',
+      example: '=UNIQUE(A2:A10)',
     ),
     FormulaFnDoc(
       name: 'ROW',
@@ -978,6 +1093,14 @@ abstract final class FormulaFunctionGuide {
       example: '=DATE(2026, 9, 5)',
     ),
     FormulaFnDoc(
+      name: 'DATEDIF',
+      syntax: 'DATEDIF(start_date, end_date, unit)',
+      category: FormulaFnCategory.date,
+      en: 'Returns the difference between two dates using the specified unit.',
+      ar: 'يعيد الفرق بين تاريخين بالوحدة المحددة.',
+      example: '=DATEDIF(A1, B1, "Y")',
+    ),
+    FormulaFnDoc(
       name: 'TODAY',
       syntax: 'TODAY()',
       category: FormulaFnCategory.date,
@@ -1081,6 +1204,11 @@ abstract final class FormulaFunctionGuide {
       ar: 'صافي القيمة الحالية لتدفقات نقدية.',
       example: '=NPV(0.1, A1:A5)',
     ),
+    ..._expandedFormulaGuide,
+    ..._secondExpandedFormulaGuide,
+    ..._thirdExpandedFormulaGuide,
+    ..._fourthExpandedFormulaGuide,
+    ..._fifthExpandedFormulaGuide,
   ];
 
   /// byName API.

@@ -118,4 +118,32 @@ void main() {
       },
     );
   }
+  test('table border patterns share geometric segments across renderers', () {
+    for (final (style, lengths) in [
+      ('triple', [30.0, 30.0, 30.0]),
+      ('dashSmallGap', [2.0, 2.0, 2.0]),
+      ('dotDash', [4.0, 1.0, 4.0]),
+      ('dotDotDash', [4.0, 1.0, 1.0]),
+    ]) {
+      final box = LaidOutBox(
+        x: 0,
+        y: 0,
+        width: 30,
+        height: 10,
+        strokeTop: true,
+        strokeLeft: false,
+        strokeBottom: false,
+        strokeRight: false,
+        strokePattern: style,
+        strokeColor: '334455',
+        strokeWidth: 1,
+      );
+      final segments = box.tableBorderSegments().take(3).toList();
+      expect(segments.map((edge) => edge.x2 - edge.x1), lengths);
+      expect(segments.map((edge) => edge.color), everyElement('334455'));
+      if (style == 'triple') {
+        expect(segments.map((edge) => edge.y1), [-0.4, 0.0, 0.4]);
+      }
+    }
+  });
 }

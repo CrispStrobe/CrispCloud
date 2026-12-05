@@ -391,6 +391,55 @@ void main() {
     ),
   );
 
+  test('a picture in a vertical continuation survives ODT and DOCX', () async {
+    final doc = WmlDocument(
+      sections: [
+        WmlSection(
+          blocks: [
+            WmlTable(
+              grid: [100],
+              rows: [
+                WmlTableRow(
+                  cells: [
+                    WmlTableCell(
+                      vMerge: WmlVMerge.restart,
+                      blocks: [WmlParagraph()],
+                    ),
+                  ],
+                ),
+                WmlTableRow(
+                  cells: [
+                    WmlTableCell(
+                      vMerge: WmlVMerge.cont,
+                      blocks: [
+                        WmlParagraph(inlines: [nativePicture()]),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
+    );
+    final reopened = await OdtDocumentReader.readBytes(
+      OdtDocumentWriter.writeBytes(doc),
+    );
+    final docx = WordDeserializer().readBytes(
+      WordSerializer().writeBytes(reopened),
+    );
+    for (final saved in [reopened, docx]) {
+      final table = saved.sections.single.blocks.whereType<WmlTable>().single;
+      final continuation = table.rows.last.cells.single;
+      final paragraph = continuation.blocks.single as WmlParagraph;
+      final run = paragraph.inlines.whereType<WmlRun>().single;
+      expect(continuation.vMerge, WmlVMerge.cont);
+      expect(run.inlineVisual?.visual.imageBytes, orderedEquals(_png));
+      expect(run.inlineVisual?.visual.picture.altDescription, 'Description');
+    }
+  });
+
   WmlDocument nativeDocument(WmlRun picture) => WmlDocument(
     sections: [
       WmlSection(

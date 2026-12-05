@@ -79,7 +79,56 @@ void main() {
     expect(reopened.firstSheet.allCells.length, 4);
   });
 
-  test('SUM coerces scalar arguments and ignores text and logical cells', () {
+  test('CELL location metadata does not read its own formula result', () {
+    final book = SmlWorkbook();
+    final sheet = book.firstSheet;
+    final filename = _formula(
+      sheet,
+      'A1',
+      r'RIGHT(CELL("Dateiname",$A$1),8)',
+      '#VALUE!',
+      type: SmlCellType.error,
+    );
+    final address = _formula(sheet, 'B2', 'CELL("address",B2:C3)', null);
+    final row = _formula(sheet, 'C3', 'CELL("r"&"ow",C3)', null);
+    final column = _formula(sheet, 'D4', 'CELL("column",D4)', null);
+
+    final graph = FormulaDepGraph(book)..recalculate();
+    expect(graph.circular, isEmpty);
+    expect(filename.value, '#VALUE!');
+    expect(filename.type, SmlCellType.error);
+    expect(address.value, 'B2');
+    expect(row.value, 3);
+    expect(column.value, 4);
+
+    final reopened = SheetDeserializer().readBytes(
+      SheetSerializer().writeBytes(book),
+    );
+    final saved = reopened.firstSheet.cellA1('A1');
+    expect(saved.formula, filename.formula);
+    expect(saved.value, '#VALUE!');
+    expect(saved.type, SmlCellType.error);
+  });
+
+  test('CELL contents and type still depend on the referenced value', () {
+    final book = SmlWorkbook();
+    final sheet = book.firstSheet;
+    final contents = _formula(sheet, 'A1', 'CELL("contents",A1)', 42);
+    final type = _formula(sheet, 'B2', 'CELL("type",B2)', 42);
+    final result = _formula(sheet, 'C3', 'CELL("contents",D4)', null);
+    _formula(sheet, 'D4', '6*7', 0);
+
+    final graph = FormulaDepGraph(book)..recalculate();
+    expect(
+      graph.circular,
+      unorderedEquals(['${sheet.name}!A1', '${sheet.name}!B2']),
+    );
+    expect(contents.value, '#CIRC!');
+    expect(type.value, '#CIRC!');
+    expect(result.value, 42);
+  });
+
+  test('numeric aggregates distinguish scalar arguments from references', () {
     final book = SmlWorkbook();
     final sheet = book.firstSheet;
     sheet.cellA1('A1').value = 15;
@@ -105,6 +154,11 @@ void main() {
       'SUM("not a number")': '#VALUE!',
       'SUM(TextCell,2)': 2,
       'SUM(INDIRECT("A2"),OFFSET(A2,0,0),INDEX(A1:A3,2),2)': 2,
+      'AVERAGE(2,TRUE,"5")': 8 / 3,
+      'AVERAGE(2,"text")': '#VALUE!',
+      'MIN(A2,A3,7)': 7,
+      'MAX(A2:A3,TRUE,"4")': 4,
+      'COUNT(2,TRUE,"5",NA(),"text")': 3,
     };
     for (final entry in expectations.entries) {
       expect(
@@ -127,13 +181,502 @@ void main() {
     final graph = FormulaDepGraph(book)..recalculate();
     expect(sheet.cellA1('B1').value, '#DIV/0!');
     expect(sheet.cellA1('C1').value, '#CIRC!');
-    expect(sheet.cellA1('D1').value, 42);
+    expect(sheet.cellA1('D1').value, '#DIV/0!');
     expect(sheet.cellA1('E1').value, '#REF!');
     expect(graph.circular, contains('Data!C1'));
 
     sheet.cellA1('F1').value = 42;
     graph.recalculate(budget: FormulaBudget(maxRangeCells: 1));
     expect(sheet.cellA1('F1').value, 42);
+  });
+
+  test('numeric aggregates recalculate mixed sparse rows and columns', () {
+    final inputs = SmlWorksheet(name: 'Inputs', sheetId: 1);
+    final output = SmlWorksheet(name: 'Results', sheetId: 2);
+    final book = SmlWorkbook(sheets: [inputs, output]);
+    inputs
+      ..cellA1('A1').value = 12
+      ..cellA1('A2').value = '40'
+      ..cellA1('A3').value = true
+      ..cellA1('A4').value = 0
+      ..cellA1('A5').value = false
+      ..cellA1('XFD8').value = 60;
+    _formula(inputs, 'A1048576', 'A1*2', 999);
+    _formula(inputs, 'C1', '1/0', 999);
+    final expectations = <String, (String, Object)>{
+      'A1': ('AVERAGE(Inputs!A:A)', 12),
+      'A2': ('MIN(Inputs!A:A)', 0),
+      'A3': ('MAX(Inputs!A:A)', 24),
+      'A4': ('COUNT(Inputs!A:A)', 3),
+      'A5': ('AVERAGE(Inputs!8:8)', 60),
+      'A6': ('AVERAGE(Inputs!B:B)', '#DIV/0!'),
+      'A7': ('MIN(Inputs!B:B)', 0),
+      'A8': ('MAX(Inputs!B:B)', 0),
+      'A9': ('COUNT(Inputs!C:C)', 0),
+      'A10': ('MAX(Inputs!C:C)', '#DIV/0!'),
+      'A11': ('AVERAGE(Inputs!A2:A4,Inputs!A1)', 6),
+      'A12': ('COUNT(Inputs!A2:A3,"5",TRUE,Inputs!A4)', 3),
+      'A13': ('CONCAT(Inputs!A:A)', 999),
+    };
+    for (final entry in expectations.entries) {
+      _formula(output, entry.key, entry.value.$1, 999);
+    }
+    final before = book.sheets.map((sheet) => sheet.allCells.length).toList();
+    FormulaDepGraph(
+      book,
+    ).recalculate(budget: FormulaBudget(maxRangeCells: 300));
+    for (final entry in expectations.entries) {
+      expect(
+        output.cellA1(entry.key).value,
+        entry.value.$2,
+        reason: entry.value.$1,
+      );
+    }
+    expect(book.sheets.map((sheet) => sheet.allCells.length), before);
+    final reopened = SheetDeserializer().readBytes(
+      SheetSerializer().writeBytes(book),
+    );
+    expect(reopened.firstSheet.cellA1('A3').type, SmlCellType.boolean);
+    expect(reopened.firstSheet.cellA1('A3').value, isTrue);
+    expect(reopened.firstSheet.cellA1('A5').type, SmlCellType.boolean);
+    expect(reopened.firstSheet.cellA1('A5').value, isFalse);
+    reopened.firstSheet.cellA1('A1').value = 9;
+    FormulaDepGraph(reopened).recalculate();
+    expect(reopened.sheets[1].cellA1('A1').value, 9);
+    expect(reopened.sheets[1].cellA1('A3').value, 18);
+  });
+
+  test('blank counts distinguish empty strings from missing cells', () {
+    final inputs = SmlWorksheet(name: 'Inputs', sheetId: 1);
+    final output = SmlWorksheet(name: 'Results', sheetId: 2);
+    final book = SmlWorkbook(sheets: [inputs, output]);
+    inputs
+      ..cellA1('A1').value = 0
+      ..cellA1('A2').value = false
+      ..cellA1('A3').value = ' '
+      ..cellA1('A7').fontBold = true
+      ..cellA1('XFD8').value = 60;
+    _formula(inputs, 'A4', '""', 999);
+    _formula(inputs, 'A5', '1/0', 999);
+    _formula(inputs, 'A1048576', '2*12', 999);
+    final examples = <String, (String, Object)>{
+      'A1': ('COUNTA(Inputs!A:A)', 6),
+      'A2': ('COUNTBLANK(Inputs!A:A)', 1048571),
+      'A3': (r'COUNTBLANK(Inputs!$A:$B)', 2097147),
+      'A4': ('COUNTA(Inputs!8:8)', 1),
+      'A5': ('COUNTBLANK(Inputs!8:8)', 16383),
+      'A6': ('COUNTA(Inputs!A1:A7)', 5),
+      'A7': ('COUNTBLANK(Inputs!A1:A7)', 3),
+      'A8': ('COUNTA(Inputs!A4,Inputs!B2,Inputs!A5,"")', 3),
+      'A9': ('COUNTBLANK(Inputs!A4)', 1),
+      'A10': ('COUNTBLANK(Inputs!A5)', 0),
+      'A11': ('COUNTBLANK(Inputs!A:XFD)', 17179869178),
+      'A12': ('COUNTBLANK(Missing!A:A)', '#REF!'),
+      'A13': ('COUNTA(Inputs!A:A,Inputs!8:8,Inputs!B5)', 7),
+      'A14': ('COUNTBLANK(42)', '#VALUE!'),
+    };
+    for (final entry in examples.entries) {
+      _formula(output, entry.key, entry.value.$1, 999);
+    }
+    final before = inputs.allCells.length;
+    FormulaDepGraph(
+      book,
+    ).recalculate(budget: FormulaBudget(maxRangeCells: 300));
+    for (final entry in examples.entries) {
+      expect(
+        output.cellA1(entry.key).value,
+        entry.value.$2,
+        reason: entry.value.$1,
+      );
+    }
+    expect(inputs.allCells.length, before);
+    final reopened = SheetDeserializer().readBytes(
+      SheetSerializer().writeBytes(book),
+    );
+    expect(reopened.firstSheet.cellA1('A4').value, '');
+    reopened.firstSheet.cellA1('A6').value = 7;
+    FormulaDepGraph(reopened).recalculate();
+    expect(reopened.sheets[1].cellA1('A1').value, 7);
+    expect(reopened.sheets[1].cellA1('A2').value, 1048570);
+  });
+
+  test('COUNTIF applies criteria across sparse worksheet rows and columns', () {
+    final inputs = SmlWorksheet(name: 'Inputs', sheetId: 1);
+    final output = SmlWorksheet(name: 'Results', sheetId: 2);
+    final book = SmlWorkbook(sheets: [inputs, output]);
+    inputs
+      ..cellA1('A1').value = 0
+      ..cellA1('A2').value = '0'
+      ..cellA1('A3').value = 'oak'
+      ..cellA1('A4').value = false
+      ..cellA1('A7').value = 12
+      ..cellA1('A8').value = '12'
+      ..cellA1('XFD8').value = 'O*K'
+      ..cellA1('A1048576').value = 'OAK';
+    _formula(inputs, 'A5', '""', 999);
+    _formula(inputs, 'A6', '1/0', 999);
+    final examples = <String, (String, Object)>{
+      'A1': ('COUNTIF(Inputs!A:A,"")', 1048568),
+      'A2': ('COUNTIF(Inputs!A:A,"=")', 1048567),
+      'A3': ('COUNTIF(Inputs!A:A,"<>")', 9),
+      'A4': ('COUNTIF(Inputs!A:A,Inputs!B2)', 2),
+      'A5': ('COUNTIF(Inputs!A:A,"<>0")', 1048575),
+      'A6': ('COUNTIF(Inputs!A1:A9,"<>0")', 8),
+      'A7': ('COUNTIF(Inputs!A:A,12)', 2),
+      'A8': ('COUNTIF(Inputs!A:A,"<>12")', 1048575),
+      'A9': ('COUNTIF(Inputs!A:A,"*")', 5),
+      'A10': ('COUNTIF(Inputs!A:XFD,"o?k")', 3),
+      'A11': ('COUNTIF(Inputs!8:8,"o~*k")', 1),
+      'A12': ('COUNTIF(Inputs!A:A,"#DIV/0!")', 1),
+      'A13': ('COUNTIF(Missing!A:A,"")', '#REF!'),
+      'A14': ('AGGREGATE(4,0,Inputs!A:A)', '#DIV/0!'),
+      'A15': ('AGGREGATE(4,6,Inputs!A:A)', 12),
+    };
+    for (final entry in examples.entries) {
+      _formula(output, entry.key, entry.value.$1, 999);
+    }
+    final before = inputs.allCells.length;
+    FormulaDepGraph(
+      book,
+    ).recalculate(budget: FormulaBudget(maxRangeCells: 300));
+    for (final entry in examples.entries) {
+      expect(
+        output.cellA1(entry.key).value,
+        entry.value.$2,
+        reason: entry.value.$1,
+      );
+    }
+    expect(inputs.allCells.length, before);
+    final reopened = SheetDeserializer().readBytes(
+      SheetSerializer().writeBytes(book),
+    );
+    reopened.firstSheet.cellA1('A2').value = 'oak';
+    FormulaDepGraph(reopened).recalculate();
+    expect(reopened.sheets[1].cellA1('A4').value, 1);
+    expect(reopened.sheets[1].cellA1('A10').value, 4);
+  });
+
+  test('COUNTIFS aligns sparse criteria across sheets and shifted ranges', () {
+    final orders = SmlWorksheet(name: 'Orders', sheetId: 1);
+    final flags = SmlWorksheet(name: 'Flags', sheetId: 2);
+    final checks = SmlWorksheet(name: 'Checks', sheetId: 3);
+    final book = SmlWorkbook(sheets: [orders, flags, checks]);
+    orders
+      ..cellA1('A1').value = 'Oak'
+      ..cellA1('A2').value = 'OAK'
+      ..cellA1('A3').value = 'Elm'
+      ..cellA1('A4').value = '0'
+      ..cellA1('A5').value = 0
+      ..cellA1('A8').value = 'O*K'
+      ..cellA1('XFD8').value = 'oak';
+    _formula(orders, 'A6', '""', 999);
+    _formula(orders, 'A7', '1/0', 999);
+    _formula(orders, 'A1048576', '"oak"', 999);
+    _formula(flags, 'C6', '""', 999);
+    for (final address in [
+      'C2',
+      'C3',
+      'C4',
+      'C5',
+      'C8',
+      'C1048576',
+      'A17',
+      'XFD17',
+    ]) {
+      flags.cellA1(address).value = 'keep';
+    }
+
+    final examples = <String, (String, Object)>{
+      'A1': ('COUNTIFS(Orders!A:A,"oak",Flags!C:C,"keep")', 2),
+      'A2': ('COUNTIFS(Orders!A:A,"o~*k",Flags!C:C,"keep")', 1),
+      'A3': ('COUNTIFS(Orders!A:A,"",Flags!C:C,"")', 1048568),
+      'A4': ('COUNTIFS(Orders!A:A,"=",Flags!C:C,"=")', 1048567),
+      'A5': ('COUNTIFS(Orders!A:A,"<>0",Flags!C:C,"keep")', 5),
+      'A6': ('COUNTIFS(Orders!8:8,"o?k",Flags!17:17,"keep")', 2),
+      'A7': ('COUNTIFS(Orders!A:A,"oak",Flags!C1:C1048576,"keep")', 2),
+      'A8': ('COUNTIFS(Orders!A:A,"oak",Flags!C1:C10,"keep")', '#VALUE!'),
+      'A9': ('COUNTIFS(Orders!A:A,"#DIV/0!",Flags!C:C,"")', 1),
+      'A10': ('COUNTIFS(Orders!A:XFD,"=",Flags!A:XFD,"=")', 17179869165),
+      'A11': ('COUNTIFS(Orders!A:A,Orders!B1,Flags!C:C,"keep")', 2),
+      'A12': ('COUNTIFS(Orders!A:A,"oak",Missing!C:C,"keep")', '#REF!'),
+    };
+    for (final entry in examples.entries) {
+      _formula(checks, entry.key, entry.value.$1, 999);
+    }
+    final before = book.sheets.map((sheet) => sheet.allCells.length).toList();
+    FormulaDepGraph(
+      book,
+    ).recalculate(budget: FormulaBudget(maxRangeCells: 1500));
+    for (final entry in examples.entries) {
+      expect(
+        checks.cellA1(entry.key).value,
+        entry.value.$2,
+        reason: entry.value.$1,
+      );
+    }
+    expect(book.sheets.map((sheet) => sheet.allCells.length), before);
+
+    final reopened = SheetDeserializer().readBytes(
+      SheetSerializer().writeBytes(book),
+    );
+    final result = reopened.sheets[2].cellA1('A7');
+    expect(result.value, 2);
+    reopened.sheets[1].cellA1('C1').value = 'keep';
+    FormulaDepGraph(reopened).recalculate();
+    expect(result.value, 3);
+    FormulaDepGraph(
+      reopened,
+    ).recalculate(budget: FormulaBudget(maxRangeCells: 2));
+    expect(result.value, 3);
+  });
+
+  test('SUMIF and AVERAGEIF align sparse numeric cells across sheets', () {
+    final keys = SmlWorksheet(name: 'Keys', sheetId: 1);
+    final amounts = SmlWorksheet(name: 'Amounts', sheetId: 2);
+    final checks = SmlWorksheet(name: 'Checks', sheetId: 3);
+    final book = SmlWorkbook(sheets: [keys, amounts, checks]);
+    keys
+      ..cellA1('A1').value = 'Oak'
+      ..cellA1('A2').value = '0'
+      ..cellA1('A3').value = 0
+      ..cellA1('A5').value = 'OAK'
+      ..cellA1('A1048576').value = 'oak'
+      ..cellA1('XFD8').value = 'oak';
+    _formula(keys, 'A4', '""', 999);
+    amounts
+      ..cellA1('C1').value = 4
+      ..cellA1('C2').value = 6
+      ..cellA1('C3').value = 8
+      ..cellA1('C4').value = 10
+      ..cellA1('C5').value = 0
+      ..cellA1('C6').value = 12
+      ..cellA1('C1048576').value = 2
+      ..cellA1('B17').value = 25
+      ..cellA1('XFD17').value = 17;
+    _formula(amounts, 'D1', '1/0', 999);
+    final examples = <String, (String, Object)>{
+      'A1': ('SUMIF(Keys!A:A,"oak",Amounts!C:C)', 6),
+      'A2': ('AVERAGEIF(Keys!A:A,"oak",Amounts!C1:C1048576)', 2),
+      'A3': ('SUMIF(Keys!A:A,"=",Amounts!C:C)', 12),
+      'A4': ('SUMIF(Keys!A:A,"",Amounts!C:C)', 22),
+      'A5': ('SUMIF(Keys!A:A,"<>0",Amounts!C:C)', 34),
+      'A6': ('SUMIF(Keys!A:A,"oak",Amounts!C2)', 18),
+      'A7': ('AVERAGEIF(Keys!A:A,"oak",Amounts!C2)', 9),
+      'A8': ('SUMIF(Keys!8:8,"oak",Amounts!17:17)', 17),
+      'A9': ('SUMIF(Keys!8:8,"oak",Amounts!B17)', 0),
+      'A10': ('SUMIF(Keys!A1:A5,"oak",Amounts!C:C)', 4),
+      'A11': ('SUMIF(Keys!A1:A5,"oak",Amounts!C1048576)', 2),
+      'A12': ('AVERAGEIF(Keys!A:A,"oak",Amounts!D:D)', '#DIV/0!'),
+      'A13': ('SUMIF(Keys!A:A,Keys!B1,Amounts!C:C)', 14),
+      'A14': ('AVERAGEIF(Keys!A:A,"never",Amounts!C:C)', '#DIV/0!'),
+    };
+    for (final entry in examples.entries) {
+      _formula(checks, entry.key, entry.value.$1, 999);
+    }
+    final initialCellCounts = book.sheets
+        .map((sheet) => sheet.allCells.length)
+        .toList();
+    FormulaDepGraph(
+      book,
+    ).recalculate(budget: FormulaBudget(maxRangeCells: 750));
+    for (final entry in examples.entries) {
+      expect(
+        checks.cellA1(entry.key).value,
+        entry.value.$2,
+        reason: entry.value.$1,
+      );
+    }
+    expect(
+      book.sheets.map((sheet) => sheet.allCells.length),
+      initialCellCounts,
+    );
+
+    final reopened = SheetDeserializer().readBytes(
+      SheetSerializer().writeBytes(book),
+    );
+    final sum = reopened.sheets[2].cellA1('A1');
+    expect(sum.value, 6);
+    reopened.sheets[1].cellA1('C1048576').value = 3;
+    FormulaDepGraph(reopened).recalculate();
+    expect(sum.value, 7);
+    FormulaDepGraph(
+      reopened,
+    ).recalculate(budget: FormulaBudget(maxRangeCells: 2));
+    expect(sum.value, 7);
+  });
+
+  test('SUMIFS sums matching sparse operands across parallel ranges', () {
+    final orders = SmlWorksheet(name: 'Orders', sheetId: 1);
+    final totals = SmlWorksheet(name: 'Totals', sheetId: 2);
+    final results = SmlWorksheet(name: 'Results', sheetId: 3);
+    final book = SmlWorkbook(sheets: [orders, totals, results]);
+    orders
+      ..cellA1('A1').value = 'Oak'
+      ..cellA1('A2').value = 'oak'
+      ..cellA1('A3').value = 'elm'
+      ..cellA1('A5').value = 'oak'
+      ..cellA1('A6').value = '0'
+      ..cellA1('A7').value = 0
+      ..cellA1('A9').value = 'oak'
+      ..cellA1('A1048576').value = 'OAK'
+      ..cellA1('A17').value = 'oak'
+      ..cellA1('XFD17').value = 'oak'
+      ..cellA1('B1').value = 1
+      ..cellA1('B2').value = 0
+      ..cellA1('B3').value = 1
+      ..cellA1('B5').value = 1
+      ..cellA1('B9').value = 1
+      ..cellA1('B1048576').value = 1;
+    totals
+      ..cellA1('C1').value = 4
+      ..cellA1('C2').value = 5
+      ..cellA1('C4').value = 8
+      ..cellA1('C5').value = true
+      ..cellA1('C9').value = '31'
+      ..cellA1('A25').value = 11
+      ..cellA1('XFD25').value = 12;
+    _formula(orders, 'A8', '1/0', 999);
+    _formula(totals, 'C3', '1/0', 999);
+    totals
+      ..cellA1('C6').value = 7
+      ..cellA1('C7').value = 8
+      ..cellA1('C8').value = 9;
+    _formula(totals, 'C1048576', '2*3', 999);
+    final examples = <String, (String, Object)>{
+      'A1': ('SUMIFS(Totals!C:C,Orders!A:A,"oak",Orders!B:B,1)', 10),
+      'A2': ('SUMIFS(Totals!C1:C1048576,Orders!A:A,"oak")', 15),
+      'A3': ('SUMIFS(Totals!C:C,Orders!A1:A1048576,"oak")', 15),
+      'A4': ('SUMIFS(Totals!C:C,Orders!A:A,"",Orders!B:B,"")', 8),
+      'A5': ('SUMIFS(Totals!C:C,Orders!A:A,"elm",Orders!B:B,0)', 0),
+      'A6': ('SUMIFS(Totals!C:C,Orders!A:A,"elm",Orders!B:B,1)', '#DIV/0!'),
+      'A7': ('SUMIFS(Totals!25:25,Orders!17:17,"o?k")', 23),
+      'A8': ('SUMIFS(Totals!C:C,Orders!A1:A10,"oak")', '#VALUE!'),
+      'A9': ('SUMIFS(Totals!C:C,Missing!A:A,"oak")', '#REF!'),
+      'A10': ('SUMIFS(Totals!C:C,Orders!A:A,Totals!C3)', 9),
+      'A11': ('SUMIFS(Totals!C6:C8,Orders!A6:A8,#DIV/0!)', 9),
+      'A12': ('SUMIFS(Totals!C6:C7,Orders!A6:A7,"<>0")', 7),
+    };
+    for (final entry in examples.entries) {
+      _formula(results, entry.key, entry.value.$1, 999);
+    }
+    final initialCellCounts = book.sheets
+        .map((sheet) => sheet.allCells.length)
+        .toList();
+    FormulaDepGraph(
+      book,
+    ).recalculate(budget: FormulaBudget(maxRangeCells: 600));
+    for (final entry in examples.entries) {
+      expect(
+        results.cellA1(entry.key).value,
+        entry.value.$2,
+        reason: entry.value.$1,
+      );
+    }
+    expect(
+      book.sheets.map((sheet) => sheet.allCells.length),
+      initialCellCounts,
+    );
+
+    final reopened = SheetDeserializer().readBytes(
+      SheetSerializer().writeBytes(book),
+    );
+    final sum = reopened.sheets[2].cellA1('A1');
+    expect(sum.value, 10);
+    reopened.sheets[0].cellA1('B2').value = 1;
+    FormulaDepGraph(reopened).recalculate();
+    expect(sum.value, 15);
+    FormulaDepGraph(
+      reopened,
+    ).recalculate(budget: FormulaBudget(maxRangeCells: 2));
+    expect(sum.value, 15);
+  });
+
+  test('MINIFS and MAXIFS preserve extrema across sparse criteria ranges', () {
+    final amounts = SmlWorksheet(name: 'Amounts', sheetId: 1);
+    final criteria = SmlWorksheet(name: 'Criteria', sheetId: 2);
+    final results = SmlWorksheet(name: 'Results', sheetId: 3);
+    final book = SmlWorkbook(sheets: [amounts, criteria, results]);
+    amounts
+      ..cellA1('A1').value = 8
+      ..cellA1('A2').value = 3
+      ..cellA1('A4').value = '2'
+      ..cellA1('A5').value = true
+      ..cellA1('A6').value = -6
+      ..cellA1('A7').value = -2
+      ..cellA1('A8').value = 0
+      ..cellA1('A17').value = 14
+      ..cellA1('XFD17').value = 17;
+    _formula(amounts, 'A9', '1/0', 999);
+    _formula(amounts, 'A1048576', '2*6', 999);
+    for (final (row, group, state) in [
+      (1, 'Oak', 'keep'),
+      (2, 'OAK', 'skip'),
+      (3, 'Oak', 'keep'),
+      (4, 'Oak', 'keep'),
+      (5, 'Oak', 'keep'),
+      (6, 'Ash', 'keep'),
+      (7, 'Ash', 'keep'),
+      (8, 'Oak', 'skip'),
+      (9, 'Error', 'keep'),
+      (1048576, 'OaK', 'keep'),
+    ]) {
+      criteria.cellA1('C$row').value = group;
+      criteria.cellA1('D$row').value = state;
+    }
+    criteria
+      ..cellA1('A25').value = 'yes'
+      ..cellA1('XFD25').value = 'yes';
+    final cases = <String, (String, Object)>{
+      'A1': ('MINIFS(Amounts!A:A,Criteria!C:C,"o?k",Criteria!D:D,"keep")', 8),
+      'A2': (
+        'MAXIFS(Amounts!A1:A1048576,Criteria!C:C,"oak",Criteria!D:D,"keep")',
+        12,
+      ),
+      'A3': ('MAXIFS(Amounts!A:A,Criteria!C:C,"ash")', -2),
+      'A4': ('MINIFS(Amounts!A:A,Criteria!C:C,"ash")', -6),
+      'A5': ('MINIFS(Amounts!A:A,Criteria!C:C,"oak")', 0),
+      'A6': ('MINIFS(Amounts!A:A,Criteria!C:C,"never")', 0),
+      'A7': ('MAXIFS(Amounts!A:A,Criteria!C:C,"error")', '#DIV/0!'),
+      'A8': ('MINIFS(Amounts!A:A,Criteria!C1:C9,"oak")', '#VALUE!'),
+      'A9': ('MINIFS(Amounts!17:17,Criteria!25:25,"yes")', 14),
+      'A10': ('MAXIFS(Amounts!17:17,Criteria!25:25,"yes")', 17),
+      'A11': ('MINIFS(Amounts!A1:A3,Criteria!C2:C4,"oak")', 3),
+      'A12': ('MAXIFS(Amounts!A:A,Missing!C:C,"oak")', '#REF!'),
+    };
+    for (final entry in cases.entries) {
+      _formula(results, entry.key, entry.value.$1, 999);
+    }
+    final initialCellCounts = book.sheets
+        .map((sheet) => sheet.allCells.length)
+        .toList();
+    FormulaDepGraph(
+      book,
+    ).recalculate(budget: FormulaBudget(maxRangeCells: 800));
+    for (final entry in cases.entries) {
+      expect(
+        results.cellA1(entry.key).value,
+        entry.value.$2,
+        reason: entry.value.$1,
+      );
+    }
+    expect(
+      book.sheets.map((sheet) => sheet.allCells.length),
+      initialCellCounts,
+    );
+
+    final reopened = SheetDeserializer().readBytes(
+      SheetSerializer().writeBytes(book, recalculate: false),
+    );
+    final maximum = reopened.sheets[2].cellA1('A2');
+    expect(maximum.formula, startsWith('_xlfn.MAXIFS('));
+    expect(maximum.value, 12);
+    reopened.sheets[1].cellA1('D1048576').value = 'skip';
+    FormulaDepGraph(reopened).recalculate();
+    expect(maximum.value, 8);
+    FormulaDepGraph(
+      reopened,
+    ).recalculate(budget: FormulaBudget(maxRangeCells: 2));
+    expect(maximum.value, 8);
   });
 
   test('external cell caches recalculate without opening the source', () {

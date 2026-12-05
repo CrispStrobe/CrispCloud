@@ -9,7 +9,7 @@ class PdfCanvas {
   /// PdfCanvas API.
   PdfCanvas(this.pageWidth, this.pageHeight) {
     // Map top-left document space to PDF bottom-left via 1 0 0 -1 0 H cm.
-    _buf.writeln('1 0 0 -1 0 ${_n(pageHeight)} cm');
+    _buf.writeln('1 0 0 -1 0 ${_n(pageHeight, precision: 4)} cm');
   }
 
   /// pageWidth API.
@@ -104,29 +104,38 @@ class PdfCanvas {
     bool italic = false,
     bool bold = false,
     String fontName = 'F1',
+    double horizontalScale = 1,
   }) {
     beginText();
     setFillColor(color);
     _setFont(fontName, fontSize);
     final String hex = glyphId.toRadixString(16).padLeft(4, '0');
-    final double shear = italic ? 0.25 : 0;
+    final String shear = _n(
+      italic ? 0.25 * horizontalScale : 0,
+      precision: horizontalScale == 1 ? 3 : 8,
+    );
+    final String scale = _n(horizontalScale, precision: 8);
     // Page CTM is Y-flipped (top-left). Negate d so glyphs grow up the page.
-    _buf.writeln('1 0 ${_n(shear)} -1 ${_n(x)} ${_n(y)} Tm');
+    _buf.writeln('$scale 0 $shear -1 ${_n(x)} ${_n(y)} Tm');
     _buf.writeln('[<$hex>] TJ');
     if (bold) {
       // A second pass 5% of the em over thickens stems by about the gap
       // between a regular and a bold cut.
-      final double dx = math.max(0.35, fontSize * 0.05);
-      _buf.writeln('1 0 ${_n(shear)} -1 ${_n(x + dx)} ${_n(y)} Tm');
+      final double dx = math.max(0.35, fontSize * 0.05) * horizontalScale;
+      _buf.writeln('$scale 0 $shear -1 ${_n(x + dx)} ${_n(y)} Tm');
       _buf.writeln('[<$hex>] TJ');
     }
   }
 
   /// moveTo API.
-  void moveTo(double x, double y) => _buf.writeln('${_n(x)} ${_n(y)} m');
+  void moveTo(double x, double y, {int precision = 3}) => _buf.writeln(
+    '${_n(x, precision: precision)} ${_n(y, precision: precision)} m',
+  );
 
   /// lineTo API.
-  void lineTo(double x, double y) => _buf.writeln('${_n(x)} ${_n(y)} l');
+  void lineTo(double x, double y, {int precision = 3}) => _buf.writeln(
+    '${_n(x, precision: precision)} ${_n(y, precision: precision)} l',
+  );
 
   /// curveTo API.
   void curveTo(
@@ -135,11 +144,12 @@ class PdfCanvas {
     double x2,
     double y2,
     double x3,
-    double y3,
-
-    /// writeln API.
-  ) => _buf.writeln(
-    '${_n(x1)} ${_n(y1)} ${_n(x2)} ${_n(y2)} ${_n(x3)} ${_n(y3)} c',
+    double y3, {
+    int precision = 3,
+  }) => _buf.writeln(
+    '${_n(x1, precision: precision)} ${_n(y1, precision: precision)} '
+    '${_n(x2, precision: precision)} ${_n(y2, precision: precision)} '
+    '${_n(x3, precision: precision)} ${_n(y3, precision: precision)} c',
   );
 
   /// rect API.
@@ -163,6 +173,9 @@ class PdfCanvas {
 
   /// setLineWidth API.
   void setLineWidth(double w) => _buf.writeln('${_n(w)} w');
+
+  /// Line cap style: 0 butt, 1 round, 2 projecting square.
+  void setLineCap(int style) => _buf.writeln('$style J');
 
   /// Line join style: 0 miter, 1 round, 2 bevel.
   void setLineJoin(int style) => _buf.writeln('$style j');
@@ -207,9 +220,12 @@ class PdfCanvas {
   }
 
   /// translateScale API.
-  void translateScale(double x, double y, double scale) {
+  void translateScale(double x, double y, double scale, {int precision = 3}) {
     endText();
-    _buf.writeln('${_n(scale)} 0 0 ${_n(scale)} ${_n(x)} ${_n(y)} cm');
+    final factor = _n(scale, precision: precision);
+    _buf.writeln(
+      '$factor 0 0 $factor ${_n(x, precision: precision)} ${_n(y, precision: precision)} cm',
+    );
   }
 
   /// Shift subsequent drawing by ([dx], [dy]) in the current user space.
@@ -325,12 +341,27 @@ class PdfCanvas {
     required double fontSize,
     required String text,
     required String color,
+    double horizontalScale = 1,
   }) {
     beginText();
     setFillColor(color);
     _setFont('F2', fontSize);
-    _buf.writeln('1 0 0 -1 ${_n(x)} ${_n(y)} Tm');
+    _buf.writeln(
+      '${_n(horizontalScale, precision: 8)} 0 0 -1 ${_n(x)} ${_n(y)} Tm',
+    );
     _buf.writeln('(${_pdfEscape(text)}) Tj');
+  }
+
+  /// Gives an ActualText span a text position when its visible ink is an
+  /// image. PDF text extractors generally skip spans with image operators only.
+  void anchorActualText(double x, double y, double fontSize) {
+    beginText();
+    _setFont('F2', fontSize);
+    _buf.writeln('3 Tr');
+    _buf.writeln('1 0 0 -1 ${_n(x)} ${_n(y)} Tm');
+    _buf.writeln('(x) Tj');
+    _buf.writeln('0 Tr');
+    endText();
   }
 
   /// One text showing under the current CTM, not one operator per letter.
@@ -427,6 +458,6 @@ class PdfCanvas {
     _fontSize = size;
   }
 
-  static String _n(double v) =>
-      v == v.roundToDouble() ? '${v.round()}' : v.toStringAsFixed(3);
+  static String _n(double v, {int precision = 3}) =>
+      v == v.roundToDouble() ? '${v.round()}' : v.toStringAsFixed(precision);
 }

@@ -5,6 +5,27 @@ const _ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const _stylesUri = '/xl/styles.xml';
 
 void main() {
+  test('editing an Excel conditional fill keeps its background color slot', () {
+    final book = _native(backgroundFill: true);
+    book.firstSheet.conditionalFormats.single.fillRgb = '12AB34';
+    final saved = _save(book);
+    final rule = SheetDeserializer()
+        .read(saved)
+        .firstSheet
+        .conditionalFormats
+        .single;
+    expect(rule.fillRgb, '12AB34');
+    final dxf = _dxfs(saved)[rule.dxfId!];
+    final pattern = dxf
+        .firstChild('fill', namespaceUri: _ns)!
+        .firstChild('patternFill', namespaceUri: _ns)!;
+    expect(pattern.getAttribute('patternType', namespaceUri: ''), isNull);
+    expect(pattern.firstChild('fgColor', namespaceUri: _ns), isNull);
+    final background = pattern.firstChild('bgColor', namespaceUri: _ns)!;
+    expect(background.getAttribute('rgb', namespaceUri: ''), 'FF12AB34');
+    _expectNativeExtras(dxf);
+  });
+
   test('native conditional color edits retain unmodeled DXF properties', () {
     var book = _native();
     final original = _dxfs(book.package!).map(_xml).toList();
@@ -356,7 +377,11 @@ void _expectValidIds(SmlWorkbook book, OpcPackage package) {
   }
 }
 
-SmlWorkbook _native({bool shared = false, bool theme = false}) {
+SmlWorkbook _native({
+  bool shared = false,
+  bool theme = false,
+  bool backgroundFill = false,
+}) {
   final initial = SmlWorkbook()..firstSheet.cellA1('A1').value = 7;
   final package = _save(initial);
   final styles = XmlDocument.parse(SmlStyleSheet().toXml());
@@ -370,13 +395,15 @@ SmlWorkbook _native({bool shared = false, bool theme = false}) {
   );
   final fontColor = theme ? 'theme="4" tint="0.25"' : 'rgb="FF003366"';
   final fillColor = theme ? 'theme="5" tint="0.4"' : 'rgb="FFAA0000"';
+  final pattern = backgroundFill
+      ? '<patternFill><bgColor $fillColor/></patternFill>'
+      : '<patternFill patternType="solid"><fgColor $fillColor/></patternFill>';
   styles.root!.addChild(
     XmlDocument.parse(
       '<dxfs xmlns="$_ns" xmlns:q="urn:quds:dxf-test" count="2">'
       '<dxf><font><b/><color $fontColor q:theme="opaque"/></font>'
       '<numFmt numFmtId="2" formatCode="0.00"/>'
-      '<fill><patternFill patternType="solid"><fgColor $fillColor/>'
-      '</patternFill></fill>'
+      '<fill>$pattern</fill>'
       '<border><bottom style="thin"><color rgb="FF112233"/></bottom></border>'
       '<q:opaque value="retained"/></dxf>'
       '<dxf><font><i/><color rgb="FF445566"/></font></dxf>'

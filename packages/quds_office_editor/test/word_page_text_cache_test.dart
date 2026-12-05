@@ -40,7 +40,7 @@ int _differentBytes(Uint8List actual, Uint8List expected) {
 }
 
 void main() {
-  testWidgets('cell fills are drawn only while their page region is visible', (
+  testWidgets('uncached cell fills are culled outside the viewport', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -48,7 +48,14 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
     const pageSize = WmlPageSize(width: 300, height: 1000);
-    final document = WmlDocument(sections: [WmlSection(pageSize: pageSize)]);
+    final document = WmlDocument(
+      sections: [
+        WmlSection(pageSize: pageSize, blocks: [_paragraph('Text')]),
+      ],
+    );
+    final caret = CaretEngine()
+      ..selectionAnchor = 0
+      ..logicalIndex = 1;
     final layout = LaidOutDocument(
       pageSize: pageSize,
       pages: [
@@ -83,7 +90,7 @@ void main() {
         child: WordCanvas(
           document: document,
           laidOut: layout,
-          caret: CaretEngine(),
+          caret: caret,
           viewport: viewport,
           config: const OfficeSurfaceConfig(showRulers: false),
         ),

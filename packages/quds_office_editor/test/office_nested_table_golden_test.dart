@@ -111,9 +111,37 @@ WmlDocument _source() {
   return document;
 }
 
-Future<void> _expectPicturePixels(WidgetTester tester) async {
+Future<void> _expectPicturePixels(WidgetTester tester, LaidOutPage page) async {
   final boundary = tester.renderObject<RenderRepaintBoundary>(
     find.byKey(const ValueKey('nested-table-page')),
+  );
+  final canvas = tester.renderObject<RenderWordCanvas>(find.byType(WordCanvas));
+  Offset pixelAt(double x, double y) => boundary.globalToLocal(
+    canvas.localToGlobal(canvas.windowForPagePoint(page.index, Offset(x, y))),
+  );
+
+  final frame = page.frames.singleWhere(
+    (box) => box.kind == LaidOutBoxKind.frame,
+  );
+  final frameInterior = Rect.fromPoints(
+    pixelAt(frame.x + 2, frame.y + 2),
+    pixelAt(frame.x + frame.width - 2, frame.y + frame.height - 2),
+  );
+  final entry = page.lines.singleWhere((line) => line.tocLeader);
+  final cell = page.frames.firstWhere(
+    (box) =>
+        box.kind == LaidOutBoxKind.tableCell &&
+        box.y <= entry.y &&
+        entry.y < box.y + box.height &&
+        box.x <= entry.x &&
+        entry.x < box.x + box.width,
+  );
+  // The number should paint at the inside right edge of its containing cell.
+  // Stop above the dotted leader so its last dots cannot count as the number.
+  final cellRight = cell.x + cell.width;
+  final numberArea = Rect.fromPoints(
+    pixelAt(cellRight - 16, entry.y),
+    pixelAt(cellRight - 1, entry.y + entry.height * .8),
   );
   var visible = false;
   for (var attempt = 0; attempt < 100 && !visible; attempt++) {
@@ -135,12 +163,10 @@ Future<void> _expectPicturePixels(WidgetTester tester) async {
                 data.getUint8(offset) < 100 &&
                 data.getUint8(offset + 1) < 150 &&
                 data.getUint8(offset + 2) < 230;
-            // Fixed authored scene/viewport regions exclude borders, leaders and
-            // backgrounds. These checks reject blank frame text and a page number
-            // painted at the document edge outside its cell.
-            if (dark && x >= 445 && x < 630 && y >= 510 && y < 552) frameInk++;
-            if (dark && x >= 422 && x < 438 && y >= 267 && y < 292) {
-              pageNumberInk++;
+            if (dark) {
+              final pixel = Offset(x.toDouble(), y.toDouble());
+              if (frameInterior.contains(pixel)) frameInk++;
+              if (numberArea.contains(pixel)) pageNumberInk++;
             }
             if ((data.getUint8(offset) - 11).abs() <= 2 &&
                 (data.getUint8(offset + 1) - 177).abs() <= 2 &&
@@ -238,7 +264,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await _expectPicturePixels(tester);
+      await _expectPicturePixels(tester, laid.pages.single);
       await expectLater(
         find.byKey(const ValueKey('nested-table-page')),
         matchesGoldenFile(officeGolden('nested_table_content.png')),

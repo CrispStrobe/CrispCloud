@@ -41,7 +41,11 @@ InstalledFontData? parseInstalledFont(
   }
   try {
     final font = SfntFont.parse(bytes);
-    if (font.familyName.trim().toLowerCase() != family.trim().toLowerCase() ||
+    final requested = family.trim().toLowerCase();
+    final matchesFamily =
+        font.familyName.trim().toLowerCase() == requested ||
+        font.legacyFamilyName.trim().toLowerCase() == requested;
+    if (!matchesFamily ||
         !(postScript
             ? font.hasTable('CFF ')
             : font.hasTable('glyf') && font.hasTable('loca')) ||

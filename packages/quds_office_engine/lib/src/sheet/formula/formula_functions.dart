@@ -8,9 +8,122 @@ import '../styles/sml_styles.dart';
 import 'formula_ast.dart';
 import 'formula_date_input.dart';
 import 'formula_eval.dart';
+import 'formula_refs.dart';
+
+part 'formula_lookups.dart';
+part 'formula_array_text.dart';
+part 'formula_batch_arrays.dart';
+part 'formula_batch_bonds.dart';
+part 'formula_batch_calendar.dart';
+part 'formula_batch_complex.dart';
+part 'formula_batch_conversion.dart';
+part 'formula_batch_database.dart';
+part 'formula_batch_distributions.dart';
+part 'formula_batch_engineering.dart';
+part 'formula_batch_finance.dart';
+part 'formula_batch_hypothesis.dart';
+part 'formula_batch_legacy.dart';
+part 'formula_batch_legacy_inference.dart';
+part 'formula_batch_math.dart';
+part 'formula_batch_matrix.dart';
+part 'formula_batch_probability.dart';
+part 'formula_batch_regression.dart';
+part 'formula_batch_securities.dart';
+part 'formula_batch_special.dart';
+part 'formula_batch_statistics.dart';
+part 'formula_batch_trig.dart';
+part 'formula_batch_units.dart';
+part 'formula_batch_utility.dart';
+part 'formula_batch_models.dart';
+part 'formula_batch_modern.dart';
 
 /// Broad catalog of spreadsheet functions (Excel-like names; not full Excel).
 abstract final class FormulaFunctions {
+  static const _numericAggregates = {'SUM', 'AVERAGE', 'MIN', 'MAX', 'COUNT'};
+  static const _multiCriteriaAggregates = {
+    'COUNTIFS',
+    'SUMIFS',
+    'AVERAGEIFS',
+    'MINIFS',
+    'MAXIFS',
+  };
+  static const _sparseConditionalAggregates = {
+    ..._multiCriteriaAggregates,
+    'COUNTIF',
+    'SUMIF',
+    'AVERAGEIF',
+  };
+  static const _sparseAggregates = {
+    ..._numericAggregates,
+    ..._sparseConditionalAggregates,
+    'COUNTA',
+    'COUNTBLANK',
+    'MODE',
+    'MODE.SNGL',
+    'SUBTOTAL',
+  };
+
+  /// Whether this argument names a range in a conditional aggregate.
+  static bool conditionalRangeArgument(String function, int index) =>
+      _multiCriteriaAggregates.contains(function) && function != 'COUNTIFS'
+      ? index == 0 || index.isOdd
+      : index.isEven;
+
+  /// Whether the conditional evaluator reads ranges through the sparse resolver.
+  static bool conditionalUsesSparseRanges(
+    String function,
+    List<FormulaNode> args,
+  ) =>
+      _sparseConditionalAggregates.contains(function) &&
+      args.indexed.any(
+        (arg) =>
+            conditionalRangeArgument(function, arg.$1) &&
+            arg.$2 is WholeAxisRangeNode,
+      );
+
+  /// These ranges are read through the runtime resolver only when needed.
+  static bool usesLazyLookupRange(String operation, int index) =>
+      switch (operation) {
+        'INDEX' || 'TRIMRANGE' => index == 0,
+        'LOOKUP' || 'XLOOKUP' => index == 1 || index == 2,
+        'VLOOKUP' || 'HLOOKUP' || 'MATCH' || 'XMATCH' => index == 1,
+        _ => false,
+      };
+
+  /// The unprefixed name used by the in-memory binding table.
+  static String lambdaParameterName(String name) {
+    final upper = name.toUpperCase();
+    return upper.startsWith('_XLPM.') || upper.startsWith('_XLOP.')
+        ? name.substring(6)
+        : name;
+  }
+
+  /// Matches the supported function expression in an Excel defined name.
+  static bool isLambdaDefinition(String formula) =>
+      _BatchModern.isLambdaDefinition(formula);
+
+  /// Evaluates a workbook lambda in its own lexical scope.
+  static Object? namedLambda(String formula, FormulaContext ctx) =>
+      _BatchModern.withBindings(
+        ctx,
+        const {},
+        () => parseFormula(formula).eval(ctx),
+      );
+
+  /// Calls the lambda value supplied by a postfix invocation.
+  static Object? invokeLambda(
+    Object? callee,
+    List<FormulaNode> args,
+    FormulaContext ctx,
+  ) => _BatchModern.invoke(callee, args, ctx);
+
+  /// Maps internal values to the errors and numbers stored in cells.
+  static Object? lambdaCellResult(Object? value) => switch (value) {
+    _FormulaLambda() => _emptyArray,
+    _LambdaArgument.omitted => 0,
+    _ => value,
+  };
+
   /// call API.
   static Object? call(String name, List<FormulaNode> args, FormulaContext ctx) {
     final typed = ctx.tracksErrorTypes;
@@ -25,7 +138,99 @@ abstract final class FormulaFunctions {
     FormulaContext ctx,
   ) {
     final String n = stripFutureFunctionPrefix(name.toUpperCase());
-    if (n != 'SUM' && args.any((arg) => arg is WholeAxisRangeNode)) {
+    final binding = lambdaParameterName(n);
+    if (ctx.lets[binding] case final _FormulaLambda lambda) {
+      return invokeLambda(lambda, args, ctx);
+    }
+    if (_BatchLegacyInference.functions.contains(n)) {
+      return _BatchLegacyInference.call(n, args, ctx);
+    }
+    if (_BatchLegacy.targets.containsKey(n)) {
+      return _BatchLegacy.call(n, args, ctx);
+    }
+    if (_BatchBonds.functions.contains(n)) {
+      return _BatchBonds.call(n, args, ctx);
+    }
+    if (_BatchModels.functions.contains(n)) {
+      return _BatchModels.call(n, args, ctx);
+    }
+    if (_BatchModern.functions.contains(n)) {
+      return _BatchModern.call(n, args, ctx);
+    }
+    if (_FormulaLookups.functions.contains(n)) {
+      return _FormulaLookups.call(n, args, ctx);
+    }
+    if (_BatchUnits.functions.contains(n)) {
+      return _BatchUnits.call(n, args, ctx);
+    }
+    if (_BatchComplex.functions.contains(n)) {
+      return _BatchComplex.call(n, args, ctx);
+    }
+    if (_BatchDistributions.functions.contains(n)) {
+      return _BatchDistributions.call(n, args, ctx);
+    }
+    if (_BatchDatabase.functions.contains(n)) {
+      return _BatchDatabase.call(n, args, ctx);
+    }
+    if (_BatchEngineering.functions.contains(n)) {
+      return _BatchEngineering.call(n, args, ctx);
+    }
+    if (_BatchHypothesis.functions.contains(n)) {
+      return _BatchHypothesis.call(n, args, ctx);
+    }
+    if (_BatchUtility.functions.contains(n)) {
+      return _BatchUtility.call(n, args, ctx);
+    }
+    if (_BatchProbability.functions.contains(n)) {
+      return _BatchProbability.call(n, args, ctx);
+    }
+    if (_BatchRegression.functions.contains(n)) {
+      return _BatchRegression.call(n, args, ctx);
+    }
+    if (_BatchSecurities.functions.contains(n)) {
+      return _BatchSecurities.call(n, args, ctx);
+    }
+    if (_BatchSpecial.functions.contains(n)) {
+      return _BatchSpecial.call(n, args, ctx);
+    }
+    if (_BatchStatistics.functions.contains(n)) {
+      return _BatchStatistics.call(n, args, ctx);
+    }
+    if (_BatchCalendar.functions.contains(n)) {
+      return _BatchCalendar.call(n, args, ctx);
+    }
+    if (_BatchArrays.functions.contains(n)) {
+      return _BatchArrays.call(n, args, ctx);
+    }
+    if (_BatchConversion.functions.contains(n)) {
+      return _BatchConversion.call(n, args, ctx);
+    }
+    if (_BatchFinance.functions.contains(n)) {
+      return _BatchFinance.call(n, args, ctx);
+    }
+    if (_BatchMatrix.functions.contains(n)) {
+      return _BatchMatrix.call(n, args, ctx);
+    }
+    if (_BatchTrig.functions.contains(n)) {
+      return _BatchTrig.call(n, args, ctx);
+    }
+    if (_BatchMath.functions.contains(n)) {
+      return _BatchMath.call(n, args, ctx);
+    }
+    // Defined lambdas bind independently of any LET names at the call site.
+    if (ctx.workbook.formulaNames.isNotEmpty &&
+        ctx.workbook.formulaNames.any(
+          (item) =>
+              item.name.toUpperCase() == binding &&
+              isLambdaDefinition(item.formula),
+        )) {
+      final defined = ctx.workbook.definedName(binding, onSheet: ctx.sheet);
+      if (defined is SmlFormulaName && isLambdaDefinition(defined.formula)) {
+        return invokeLambda(namedLambda(defined.formula, ctx), args, ctx);
+      }
+    }
+    if (!_sparseAggregates.contains(n) &&
+        args.any((arg) => arg is WholeAxisRangeNode)) {
       return ctx.error(
         '#ERROR! Unsupported whole-row or whole-column operation',
         unsupported: true,
@@ -35,18 +240,8 @@ abstract final class FormulaFunctions {
       return _let(args, ctx);
     }
     if (n == 'OFFSET') {
-      // The first argument supplies an address, not its current value. Reading
-      // it would invent dependencies (including self-cycles) outside the
-      // offset's actual target range.
-      final vals = <Object?>[
-        null,
-        for (final arg in args.skip(1)) arg.eval(ctx),
-      ];
-      final unsupported = FormulaErrorValue.unsupportedIn(vals);
-      if (unsupported != null) return unsupported;
-      final errors = flattenValues(vals).whereType<FormulaErrorValue>();
-      if (errors.isNotEmpty) return errors.first;
-      return _offset(ctx, args, vals);
+      final target = _offsetTarget(ctx, args);
+      return target is FormulaNode ? target.eval(ctx) : target;
     }
     // Branching functions consume errors intentionally and evaluate only the
     // selected expression. An unused opaque name must not block a known result.
@@ -62,29 +257,39 @@ abstract final class FormulaFunctions {
       return args.length > selected ? args[selected].eval(ctx) : selected == 1;
     }
     if (n == 'IFERROR' || n == 'IFNA') {
-      final value = args.isEmpty ? null : args[0].eval(ctx);
-      // Missing evaluator capability is not a genuine Excel error that a
-      // fallback can safely replace. Preserve its provenance for cache policy.
-      final unsupported = FormulaErrorValue.unsupportedIn(value);
-      if (unsupported != null) return unsupported;
-      final fallback =
-          _isErr(value, ctx) &&
-          (n == 'IFERROR' || formulaString(value) == '#N/A');
-      return fallback ? (args.length > 1 ? args[1].eval(ctx) : 0) : value;
+      return _catchFormulaErrors(args, ctx, onlyNa: n == 'IFNA');
     }
-    if (n == 'SUMIFS' || n == 'COUNTIFS') {
-      return _conditionalAggregate(ctx, args, sum: n == 'SUMIFS');
+    if (_multiCriteriaAggregates.contains(n)) {
+      return _conditionalAggregate(ctx, args, operation: n);
     }
     if (n == 'SUMIF' || n == 'COUNTIF' || n == 'AVERAGEIF') {
       return _conditionalSingle(ctx, args, operation: n);
     }
-    final List<Object?> vals = args
-        .map(
-          (FormulaNode a) => n == 'SUM' && a is WholeAxisRangeNode
-              ? a.valuesForSum(ctx)
-              : a.eval(ctx),
-        )
-        .toList();
+    if (n == 'SUBTOTAL') return _subtotal(args, ctx);
+    switch (n) {
+      case 'ANCHORARRAY':
+        return _anchorArray(args, ctx);
+      case 'FILTER':
+        return _filterArray(args, ctx);
+      case 'SORT':
+        return _sortArray(args, ctx);
+      case 'UNIQUE':
+        return _uniqueArray(args, ctx);
+      case 'TEXTBEFORE' || 'TEXTAFTER':
+        return _textAtDelimiter(args, ctx, after: n == 'TEXTAFTER');
+      case 'TEXTSPLIT':
+        return _splitText(args, ctx);
+    }
+    final numericOnly = _numericAggregates.contains(n);
+    final List<Object?> vals = n == 'CELL'
+        ? _cellArguments(args, ctx)
+        : args
+              .map(
+                (FormulaNode a) => a is WholeAxisRangeNode
+                    ? a.sparseValues(ctx, numericOnly: numericOnly)
+                    : a.eval(ctx),
+              )
+              .toList();
     // Missing capability is never a native Excel error or ordinary text that
     // COUNT, ISERROR, lookups, Boolean or text functions may consume safely.
     final unsupported = FormulaErrorValue.unsupportedIn(vals);
@@ -130,6 +335,8 @@ abstract final class FormulaFunctions {
           'QUOTIENT',
           'MROUND',
           'MEDIAN',
+          'MODE',
+          'MODE.SNGL',
           'AVEDEV',
           'STDEV',
           'STDEVP',
@@ -139,6 +346,7 @@ abstract final class FormulaFunctions {
           'IRR',
           'TIME',
           'DAYS',
+          'DATEDIF',
           'VALUE',
           'NUMBERVALUE',
           'CHAR',
@@ -189,20 +397,13 @@ abstract final class FormulaFunctions {
           'SUBSTITUTE',
           'REPT',
           'TEXT',
-          'T',
         }.contains(n)) {
       final errors = flattenValues(vals).whereType<FormulaErrorValue>();
       if (errors.isNotEmpty) return errors.first;
     }
     switch (n) {
-      case 'SUM':
-        return _sum(args, vals, ctx);
-      case 'AVERAGE':
-        return _avg(vals);
-      case 'MIN':
-        return _minmax(vals, true);
-      case 'MAX':
-        return _minmax(vals, false);
+      case 'SUM' || 'AVERAGE' || 'MIN' || 'MAX' || 'COUNT':
+        return _numericAggregate(n, args, vals, ctx);
       case 'ABS':
         return _n1(vals)?.abs();
       case 'ROUND':
@@ -280,6 +481,8 @@ abstract final class FormulaFunctions {
         ).fold<double>(0, (double s, double x) => s + x * x);
       case 'MEDIAN':
         return _median(flattenNumbers(vals));
+      case 'MODE' || 'MODE.SNGL':
+        return _mode(args, vals, ctx);
       case 'AVEDEV':
         return _avedev(flattenNumbers(vals));
       case 'STDEV':
@@ -307,6 +510,8 @@ abstract final class FormulaFunctions {
         return _time(vals);
       case 'DAYS':
         return _days(vals, ctx.workbook.uses1904Dates);
+      case 'DATEDIF':
+        return _datedif(vals, ctx);
       case 'SHEET':
         if (args.firstOrNull is ExternalCellNode) {
           throw UnsupportedError('SHEET metadata for external references');
@@ -366,16 +571,10 @@ abstract final class FormulaFunctions {
           if (formulaString(expr) == formulaString(vals[i])) return vals[i + 1];
         }
         return vals.length.isEven ? vals.last : const FormulaErrorValue('#N/A');
-      case 'COUNT':
-        return flattenNumbers(vals).length.toDouble();
       case 'COUNTA':
-        return flattenValues(
-          vals,
-        ).where((Object? v) => v != null && v != '').length.toDouble();
+        return flattenValues(vals).where((v) => v != null).length.toDouble();
       case 'COUNTBLANK':
-        return flattenValues(
-          vals,
-        ).where((Object? v) => v == null || v == '').length.toDouble();
+        return _countBlank(args, vals, ctx);
       case 'CONCATENATE':
       case 'CONCAT':
         return vals.map(formulaString).join();
@@ -396,7 +595,10 @@ abstract final class FormulaFunctions {
       case 'LEN':
         return formulaString(vals[0]).length.toDouble();
       case 'TRIM':
-        return formulaString(vals[0]).trim().replaceAll(RegExp(r'\s+'), ' ');
+        // Excel only trims and collapses ordinary U+0020 spaces.
+        return formulaString(
+          vals[0],
+        ).split(' ').where((part) => part.isNotEmpty).join(' ');
       case 'UPPER':
         return formulaString(vals[0]).toUpperCase();
       case 'LOWER':
@@ -450,8 +652,6 @@ abstract final class FormulaFunctions {
             : formulaString(vals[0]).runes.first.toDouble();
       case 'CLEAN':
         return formulaString(vals[0]).replaceAll(RegExp(r'[\x00-\x1F]'), '');
-      case 'T':
-        return vals[0] is String ? vals[0] : '';
       case 'HYPERLINK':
         // Display text is the friendly name when provided; else the link.
         if (vals.length > 1 && vals[1] != null && '${vals[1]}'.isNotEmpty) {
@@ -586,29 +786,11 @@ abstract final class FormulaFunctions {
             .where((Object? v) => !skip || (v != null && v != ''))
             .map(formulaString)
             .join(delim);
-      case 'VLOOKUP':
-        return _vlookup(ctx, args, false);
-      case 'HLOOKUP':
-        return _vlookup(ctx, args, true);
-      case 'INDEX':
-        return _index(vals);
-      case 'MATCH':
-        return _match(vals);
-      case 'XLOOKUP':
-        return _xlookup(vals);
-      case 'FILTER':
-        return _filter(vals);
-      case 'UNIQUE':
-        return _unique(vals);
-      case 'SORT':
-        return _sortFn(vals);
       case 'CHOOSE':
         final int i = _n1(vals)?.toInt() ?? 1;
         return (i >= 1 && i < vals.length)
             ? vals[i]
             : const FormulaErrorValue('#VALUE!');
-      case 'LOOKUP':
-        return _lookup(vals);
       case 'ROW':
         if (args.firstOrNull case ExternalCellNode(:final ref)) {
           return ref.row + 1;
@@ -630,6 +812,7 @@ abstract final class FormulaFunctions {
                       : ctx.origin.col)) +
             1;
       case 'ROWS':
+        if (vals.firstOrNull case FormulaSpill(:final rows)) return rows.length;
         return args.isNotEmpty && args[0] is RangeNode
             ? ((args[0] as RangeNode).range.end.row -
                           (args[0] as RangeNode).range.start.row)
@@ -637,6 +820,9 @@ abstract final class FormulaFunctions {
                   1
             : 1;
       case 'COLUMNS':
+        if (vals.firstOrNull case FormulaSpill(:final rows)) {
+          return rows.first.length;
+        }
         return args.isNotEmpty && args[0] is RangeNode
             ? ((args[0] as RangeNode).range.end.col -
                           (args[0] as RangeNode).range.start.col)
@@ -739,6 +925,120 @@ abstract final class FormulaFunctions {
     }
   }
 
+  static List<Object?> _cellArguments(
+    List<FormulaNode> args,
+    FormulaContext ctx,
+  ) {
+    if (args.isEmpty) return const [];
+    final info = args.first.eval(ctx);
+    final locationOnly = switch (formulaString(info).toLowerCase()) {
+      'address' ||
+      'row' ||
+      'col' ||
+      'column' ||
+      'filename' ||
+      'dateiname' => true,
+      _ => false,
+    };
+    return [
+      info,
+      // Location metadata refers to the address itself. Reading its current
+      // value would manufacture a cycle when a formula names its own cell.
+      for (final (index, arg) in args.indexed.skip(1))
+        if (index == 1 && locationOnly && (arg is CellNode || arg is RangeNode))
+          null
+        else
+          arg.eval(ctx),
+    ];
+  }
+
+  /// True when syntax can produce a spill before dependent cells are read.
+  static bool maySpill(FormulaNode node) => switch (node) {
+    LiteralNode(value: FormulaSpill()) || LambdaInvocationNode() => true,
+    CallNode(:final name, :final args) =>
+      const {
+            ..._BatchArrays.functions,
+            ..._BatchMatrix.spillFunctions,
+            ..._BatchModels.spillFunctions,
+            ..._BatchModern.spillFunctions,
+            'ANCHORARRAY',
+            'FILTER',
+            'INDEX',
+            'SEQUENCE',
+            'SORT',
+            'TEXTSPLIT',
+            'TRANSPOSE',
+            'UNIQUE',
+            'XLOOKUP',
+          }.contains(stripFutureFunctionPrefix(name)) ||
+          _BatchUtility.maySpill(stripFutureFunctionPrefix(name), args) ||
+          _arrayParameterMaySpill(stripFutureFunctionPrefix(name), args) ||
+          _BatchLegacy.maySpill(stripFutureFunctionPrefix(name), args) ||
+          _BatchFinance.maySpill(stripFutureFunctionPrefix(name), args) ||
+          (const {'IF', 'IFNA', 'IFERROR', 'LET'}.contains(name) &&
+              args.any(maySpill)),
+    _ => false,
+  };
+
+  static bool _arrayParameterMaySpill(String function, List<FormulaNode> args) {
+    bool isArray(FormulaNode parameter) =>
+        parameter is RangeNode ||
+        parameter is NamedRangeNode ||
+        maySpill(parameter);
+    if (_BatchLegacyInference.functions.contains(function)) {
+      return _BatchLegacyInference.spillOperands(function, args).any(isArray);
+    }
+    if (function == 'T.TEST') return args.skip(2).any(isArray);
+    if (function == 'Z.TEST') return args.skip(1).any(isArray);
+    if (const {'F.DIST', 'F.DIST.RT', 'F.INV'}.contains(function)) {
+      return args.any(isArray);
+    }
+    if (function != 'CHISQ.TEST' &&
+        _BatchHypothesis.functions.contains(function)) {
+      return args.any(isArray);
+    }
+    if (function == 'VALUETOTEXT') {
+      return args.isNotEmpty && isArray(args.first);
+    }
+    if (_BatchUnits.functions.contains(function)) {
+      return function != 'AREAS' && args.any(isArray);
+    }
+    if (_BatchBonds.functions.contains(function)) return args.any(isArray);
+    if (_BatchComplex.functions.contains(function) &&
+        !_BatchComplex.aggregates.contains(function)) {
+      return args.any(isArray);
+    }
+    if (_BatchSpecial.functions.contains(function) &&
+        !_BatchSpecial.aggregates.contains(function)) {
+      return args.any(isArray);
+    }
+    if (function == 'STANDARDIZE' ||
+        _BatchDistributions.functions.contains(function) ||
+        _BatchEngineering.functions.contains(function) ||
+        _BatchSecurities.functions.contains(function) ||
+        _BatchProbability.functions.contains(function)) {
+      return args.any(isArray);
+    }
+    final index = switch (function) {
+      'ERROR.TYPE' ||
+      'FORECAST' ||
+      'FORECAST.LINEAR' ||
+      'RANK.EQ' ||
+      'RANK.AVG' => 0,
+      'LARGE' ||
+      'SMALL' ||
+      'PERCENTILE.INC' ||
+      'PERCENTILE.EXC' ||
+      'QUARTILE.INC' ||
+      'QUARTILE.EXC' ||
+      'TRIMMEAN' => 1,
+      _ when _BatchTrig.functions.contains(function) => 0,
+      _ => -1,
+    };
+    if (index < 0 || index >= args.length) return false;
+    return isArray(args[index]);
+  }
+
   /// Drops the `_xlfn.` / `_xlws.` prefixes Excel stores on functions added
   /// after Excel 2007 (`_xlfn.CONCAT`, `_xlfn._xlws.FILTER`). The formula text
   /// keeps them, so files round-trip unchanged.
@@ -779,36 +1079,169 @@ abstract final class FormulaFunctions {
     'LENB': 'LEN',
     'REPLACEB': 'REPLACE',
     'SEARCHB': 'SEARCH',
-    'FILTER': 'FILTER',
-    'SORT': 'SORT',
-    'UNIQUE': 'UNIQUE',
   };
 
-  static Object _sum(
+  static Object _numericAggregate(
+    String operation,
     List<FormulaNode> args,
     List<Object?> values,
     FormulaContext ctx,
   ) {
-    var total = 0.0;
+    var count = 0;
+    double? result;
+    void add(num value) {
+      count++;
+      final number = value.toDouble();
+      result = switch (operation) {
+        'MIN' => math.min(result ?? number, number),
+        'MAX' => math.max(result ?? number, number),
+        'COUNT' => null,
+        _ => (result ?? 0.0) + number,
+      };
+    }
+
     for (var i = 0; i < values.length; i++) {
       final value = values[i];
-      if (value is List || _isSumReference(args[i], ctx)) {
+      if (value is List ||
+          value is FormulaSpill ||
+          _isReferenceArgument(args[i], ctx)) {
         for (final number in flattenValues(value).whereType<num>()) {
-          total += number;
+          add(number);
         }
         continue;
       }
       final number = asFormulaNumber(value);
       if (number != null) {
-        total += number;
-      } else if (value is String) {
+        add(number);
+      } else if (value is String && operation != 'COUNT') {
         return ctx.error('#VALUE!');
       }
     }
-    return total;
+    return switch (operation) {
+      'AVERAGE' when count == 0 => ctx.error('#DIV/0!'),
+      'AVERAGE' => result! / count,
+      'COUNT' => count.toDouble(),
+      _ => result ?? 0.0,
+    };
   }
 
-  static bool _isSumReference(FormulaNode node, FormulaContext ctx) {
+  static Object? _subtotal(List<FormulaNode> args, FormulaContext ctx) {
+    final invalid = ctx.error('#VALUE!');
+    if (args.length < 2 || args.length > 255) return invalid;
+    final selector = args.first.eval(ctx);
+    if (selector is FormulaErrorValue) return selector;
+    if (selector is List || selector is FormulaSpill) return invalid;
+    final number = asFormulaNumber(selector);
+    if (number == null || !number.isFinite) return invalid;
+    final function = number.truncate();
+    final ignoreHidden = function >= 101 && function <= 111;
+    final operation = ignoreHidden ? function - 100 : function;
+    if (operation < 1 || operation > 11) return invalid;
+
+    final numbers = <double>[];
+    var occupied = 0;
+    FormulaErrorValue? firstError;
+    for (final arg in args.skip(1)) {
+      final reference = _subtotalReference(ctx, arg);
+      if (reference is FormulaErrorValue) return reference;
+      if (reference is! ({SmlRange range, SmlWorksheet sheet})) {
+        if (arg case LiteralNode(value: final FormulaErrorValue error)) {
+          return error;
+        }
+        return invalid;
+      }
+      final (range: range, sheet: sheet) = reference;
+      final refs = range.isSingleCell
+          ? [range.start]
+          : ctx.storedCellsInRowOrder(sheet, range);
+      final filters = [?sheet.autoFilter, ...sheet.importedTableFilters];
+      // Excel treats saved hidden flags anywhere on a worksheet in filter mode
+      // as filtered, including rows outside the AutoFilter rectangle.
+      final excludeHiddenRows = ignoreHidden || sheet.retainsImportedFilterMode;
+      int? lastRow;
+      var skipRow = false;
+      for (final ref in refs) {
+        if (_containsSubtotal(sheet.cellOrNull(ref)?.formula)) continue;
+        if (ref.row != lastRow) {
+          lastRow = ref.row;
+          skipRow = excludeHiddenRows && sheet.isRowHidden(ref.row);
+          if (!skipRow) {
+            var unknownVisibility = false;
+            for (final filter in filters) {
+              final filtered = filter.isRowExcludedFromSubtotal(sheet, ref.row);
+              if (filtered == true) {
+                skipRow = true;
+                break;
+              }
+              unknownVisibility |= filtered == null;
+            }
+            if (unknownVisibility && !skipRow) {
+              return ctx.error('#VALUE!', unsupported: true);
+            }
+          }
+        }
+        if (skipRow) continue;
+        final value = ctx.valueOf(ref, onSheet: sheet);
+        if (value is FormulaErrorValue) {
+          if (value.isUnsupported) return value;
+          firstError ??= value;
+        }
+        if (value != null) occupied++;
+        if (value is num) numbers.add(value.toDouble());
+      }
+    }
+    if (operation == 2) return numbers.length;
+    if (operation == 3) return occupied;
+    if (firstError != null) return firstError;
+    if (numbers.isEmpty) {
+      return operation == 4 ||
+              operation == 5 ||
+              operation == 6 ||
+              operation == 9
+          ? 0
+          : ctx.error('#DIV/0!');
+    }
+    return switch (operation) {
+      1 => numbers.reduce((a, b) => a + b) / numbers.length,
+      4 => numbers.reduce(math.max),
+      5 => numbers.reduce(math.min),
+      6 => numbers.reduce((a, b) => a * b),
+      7 || 8 => _stdev(numbers, operation == 8),
+      9 => numbers.reduce((a, b) => a + b),
+      _ => _variance(numbers, operation == 11),
+    };
+  }
+
+  static Object? _subtotalReference(FormulaContext ctx, FormulaNode arg) {
+    if (arg case CallNode(:final name, :final args)) {
+      final target = switch (stripFutureFunctionPrefix(name.toUpperCase())) {
+        'OFFSET' => _offsetTarget(ctx, args),
+        'INDIRECT' => _indirectTarget(ctx, [
+          for (final value in args) value.eval(ctx),
+        ], allowWholeAxis: true),
+        _ => arg,
+      };
+      if (target is FormulaErrorValue) return target;
+      return _conditionalRange(ctx, target as FormulaNode);
+    }
+    return _conditionalRange(ctx, arg);
+  }
+
+  static bool _containsSubtotal(String? formula) {
+    if (formula == null || !formula.toUpperCase().contains('SUBTOTAL')) {
+      return false;
+    }
+    final tokens = FormulaLexer(formula).tokenize();
+    return tokens.indexed.any(
+      (entry) =>
+          entry.$2.kind == FormulaTokenKind.name &&
+          stripFutureFunctionPrefix(entry.$2.lexeme.toUpperCase()) ==
+              'SUBTOTAL' &&
+          tokens[entry.$1 + 1].kind == FormulaTokenKind.lparen,
+    );
+  }
+
+  static bool _isReferenceArgument(FormulaNode node, FormulaContext ctx) {
     switch (node) {
       case CellNode() ||
           ExternalCellNode() ||
@@ -824,7 +1257,7 @@ abstract final class FormulaFunctions {
       case CallNode(:final name, :final args):
         return switch (stripFutureFunctionPrefix(name.toUpperCase())) {
           'OFFSET' || 'INDIRECT' => true,
-          'INDEX' => args.isNotEmpty && _isSumReference(args.first, ctx),
+          'INDEX' => args.isNotEmpty && _isReferenceArgument(args.first, ctx),
           _ => false,
         };
       default:
@@ -832,21 +1265,28 @@ abstract final class FormulaFunctions {
     }
   }
 
-  static Object? _avg(List<Object?> vals) {
-    final List<double> n = flattenNumbers(vals);
-    return n.isEmpty
-        ? const FormulaErrorValue('#DIV/0!')
-        : n.fold(0.0, (double s, double x) => s + x) / n.length;
-  }
-
-  static Object? _minmax(List<Object?> vals, bool min) {
-    final List<double> n = flattenNumbers(vals);
-    if (n.isEmpty) return 0;
-    var m = n.first;
-    for (final double x in n) {
-      if (min ? x < m : x > m) m = x;
+  static Object _countBlank(
+    List<FormulaNode> args,
+    List<Object?> values,
+    FormulaContext ctx,
+  ) {
+    if (args.length != 1) return ctx.error('#VALUE!');
+    final arg = args.single;
+    final value = values.single;
+    if (arg case WholeAxisRangeNode(:final range)) {
+      if (value is FormulaErrorValue) return value;
+      // Only occupied cells reduce the range's implicit blank count.
+      final occupied = (value as List)
+          .where((v) => v != null && v != '')
+          .length;
+      return (range.cellCount - occupied).toDouble();
     }
-    return m;
+    if (value is! List && !_isReferenceArgument(arg, ctx)) {
+      return ctx.error('#VALUE!');
+    }
+    return flattenValues(
+      value,
+    ).where((v) => v == null || v == '').length.toDouble();
   }
 
   static double? _n1(List<Object?> vals) =>
@@ -1197,6 +1637,44 @@ abstract final class FormulaFunctions {
     return n.length.isOdd ? n[m] : (n[m - 1] + n[m]) / 2;
   }
 
+  static Object _mode(
+    List<FormulaNode> args,
+    List<Object?> values,
+    FormulaContext ctx,
+  ) {
+    if (args.isEmpty || args.length > 255) return ctx.error('#VALUE!');
+    final counts = <double, int>{};
+    void add(num value) {
+      counts.update(value.toDouble(), (count) => count + 1, ifAbsent: () => 1);
+    }
+
+    for (final (index, value) in values.indexed) {
+      if (value is List ||
+          value is FormulaSpill ||
+          _isReferenceArgument(args[index], ctx)) {
+        final items = flattenValues(value is FormulaSpill ? value.rows : value);
+        for (final item in items) {
+          if (item is FormulaErrorValue) return item;
+          if (item is num) add(item);
+        }
+      } else {
+        if (value is num) add(value);
+        if (value is String && double.tryParse(value) == null) {
+          return ctx.error('#VALUE!');
+        }
+      }
+    }
+    var largest = 1;
+    Object mode = ctx.error('#N/A');
+    for (final entry in counts.entries) {
+      if (entry.value > largest) {
+        mode = entry.key;
+        largest = entry.value;
+      }
+    }
+    return mode;
+  }
+
   static Object? _avedev(List<double> n) {
     if (n.isEmpty) return 0;
     final double avg = n.fold(0.0, (double s, double x) => s + x) / n.length;
@@ -1229,6 +1707,7 @@ abstract final class FormulaFunctions {
     if (args.length < 2 || args.length > (countOnly ? 2 : 3)) {
       return invalid;
     }
+    final sparse = conditionalUsesSparseRanges(operation, args);
     final keys = _conditionalRange(ctx, args[0]);
     if (keys is FormulaErrorValue) return keys;
     if (keys is! ({SmlRange range, SmlWorksheet sheet})) return invalid;
@@ -1238,27 +1717,50 @@ abstract final class FormulaFunctions {
       return const FormulaErrorValue('#VALUE!', isUnsupported: true);
     }
     final matches = _compileCriterion(criterion ?? 0);
+    if (countOnly) {
+      final implicitBlankMatches = sparse && matches(null);
+      var count = implicitBlankMatches ? keys.range.cellCount : 0;
+      final refs = sparse
+          ? ctx.storedCellsIn(keys.sheet, keys.range)
+          : keys.range.cells;
+      for (final ref in refs) {
+        final value = ctx.valueOf(ref, onSheet: keys.sheet);
+        if (value is FormulaErrorValue && value.isUnsupported) return value;
+        if (implicitBlankMatches) count--;
+        if (matches(value)) count++;
+      }
+      return count.toDouble();
+    }
     final nums = args.length == 3 ? _conditionalRange(ctx, args[2]) : keys;
     if (nums is FormulaErrorValue) return nums;
     if (nums is! ({SmlRange range, SmlWorksheet sheet})) return invalid;
 
+    // Excel uses the criteria rectangle's dimensions and the numeric range's
+    // top-left cell, clipping the resulting rectangle at the worksheet edge.
+    final colShift = nums.range.minCol - keys.range.minCol;
+    final rowShift = nums.range.minRow - keys.range.minRow;
+    final start = SmlCellRef(nums.range.minCol, nums.range.minRow);
+    if (!_validCell(start)) return const FormulaErrorValue('#REF!');
+    final targets = SmlRange(
+      start,
+      SmlCellRef(
+        math.min(16383, keys.range.maxCol + colShift),
+        math.min(1048575, keys.range.maxRow + rowShift),
+      ),
+    );
+    // An absent operand can neither add to a sum nor count in an average.
+    final refs = sparse
+        ? ctx.storedCellsInRowOrder(nums.sheet, targets)
+        : targets.cells;
     var count = 0;
     var total = 0.0;
-    for (final key in keys.range.cells) {
-      final value = ctx.valueOf(key, onSheet: keys.sheet);
+    for (final target in refs) {
+      final value = ctx.valueOf(
+        SmlCellRef(target.col - colShift, target.row - rowShift),
+        onSheet: keys.sheet,
+      );
       if (value is FormulaErrorValue && value.isUnsupported) return value;
       if (!matches(value)) continue;
-      if (countOnly) {
-        count++;
-        continue;
-      }
-      // Excel aligns the numeric range's upper-left cell and uses the
-      // criteria range's shape, even when a different size was supplied.
-      final target = SmlCellRef(
-        nums.range.minCol + key.col - keys.range.minCol,
-        nums.range.minRow + key.row - keys.range.minRow,
-      );
-      if (!_validCell(target)) return const FormulaErrorValue('#REF!');
       final operand = ctx.valueOf(target, onSheet: nums.sheet);
       if (operand is FormulaErrorValue) return operand;
       if (operand is num) {
@@ -1266,21 +1768,20 @@ abstract final class FormulaFunctions {
         count++;
       }
     }
-    return switch (operation) {
-      'COUNTIF' => count.toDouble(),
-      'AVERAGEIF' =>
-        count == 0 ? const FormulaErrorValue('#DIV/0!') : total / count,
-      _ => total,
-    };
+    if (operation != 'AVERAGEIF') return total;
+    return count == 0 ? const FormulaErrorValue('#DIV/0!') : total / count;
   }
 
   static Object? _conditionalAggregate(
     FormulaContext ctx,
     List<FormulaNode> args, {
-    required bool sum,
+    required String operation,
   }) {
     const invalid = FormulaErrorValue('#VALUE!');
-    final first = sum ? 1 : 0;
+    final countOnly = operation == 'COUNTIFS';
+    final average = operation == 'AVERAGEIFS';
+    final first = countOnly ? 0 : 1;
+    final sparse = conditionalUsesSparseRanges(operation, args);
     final criteriaArgs = args.length - first;
     if (criteriaArgs < 2 || criteriaArgs > 254 || criteriaArgs.isOdd) {
       return invalid;
@@ -1290,7 +1791,7 @@ abstract final class FormulaFunctions {
     final tests = <bool Function(Object?)>[];
     for (var i = 0; i < args.length; i++) {
       final arg = args[i];
-      if (i < first || (i - first).isEven) {
+      if (conditionalRangeArgument(operation, i)) {
         final reference = _conditionalRange(ctx, arg);
         if (reference is FormulaErrorValue) return reference;
         if (reference is! ({SmlRange range, SmlWorksheet sheet})) {
@@ -1307,13 +1808,18 @@ abstract final class FormulaFunctions {
         ranges.add(reference);
       } else {
         final criterion = arg.eval(ctx);
-        if (criterion is FormulaErrorValue) return criterion;
+        if (criterion is FormulaErrorValue && criterion.isUnsupported) {
+          return criterion;
+        }
         if (criterion is List || criterion is FormulaSpill) {
           // Array criteria can return spilled results. The scalar evaluator
           // must leave any saved result of that formula intact.
           return const FormulaErrorValue('#VALUE!', isUnsupported: true);
         }
-        tests.add(_compileCriterion(criterion ?? 0));
+        final criterionValue = criterion is FormulaErrorValue
+            ? criterion.code
+            : criterion;
+        tests.add(_compileCriterion(criterionValue ?? 0));
       }
     }
 
@@ -1326,36 +1832,86 @@ abstract final class FormulaFunctions {
       );
     }
 
-    var total = 0.0;
-    for (var row = 0; row <= shape.maxRow - shape.minRow; row++) {
-      for (var col = 0; col <= shape.maxCol - shape.minCol; col++) {
-        var matches = true;
-        for (var i = 0; i < tests.length; i++) {
-          final candidate = valueAt(first + i, col, row);
-          if (candidate is FormulaErrorValue && candidate.isUnsupported) {
-            return candidate;
-          }
-          if (!tests[i](candidate)) {
-            matches = false;
-            break;
-          }
+    Object matchesAt(int col, int row) {
+      for (var i = 0; i < tests.length; i++) {
+        if (sparse) ctx.budget?.spendRange(1);
+        final candidate = valueAt(first + i, col, row);
+        if (candidate is FormulaErrorValue && candidate.isUnsupported) {
+          return candidate;
         }
-        if (!matches) continue;
-        if (!sum) {
-          total++;
-          continue;
+        if (!tests[i](candidate)) return false;
+      }
+      return true;
+    }
+
+    if (sparse && countOnly) {
+      final width = shape.maxCol - shape.minCol + 1;
+      final occupied = <int>{};
+      for (final reference in ranges) {
+        final range = reference.range;
+        for (final ref in ctx.storedCellsIn(reference.sheet, range)) {
+          // Ranges align by position within each rectangle, even across sheets.
+          occupied.add(
+            (ref.row - range.minRow) * width + ref.col - range.minCol,
+          );
         }
-        final candidate = valueAt(0, col, row);
-        if (candidate is FormulaErrorValue) return candidate;
-        if (candidate is num) total += candidate.toDouble();
+      }
+      final allBlanksMatch = tests.every((matches) => matches(null));
+      var count = allBlanksMatch ? shape.cellCount - occupied.length : 0;
+      for (final offset in occupied) {
+        final match = matchesAt(offset % width, offset ~/ width);
+        if (match is FormulaErrorValue) return match;
+        if (match == true) count++;
+      }
+      return count.toDouble();
+    }
+
+    // Blank numeric operands do not affect these aggregates. Stored formulas
+    // still need evaluation because they can yield numbers or errors.
+    final refs = sparse
+        ? ctx.storedCellsInRowOrder(ranges.first.sheet, shape)
+        : shape.cells;
+    var count = 0;
+    double? aggregate;
+    for (final ref in refs) {
+      final col = ref.col - shape.minCol;
+      final row = ref.row - shape.minRow;
+      final match = matchesAt(col, row);
+      if (match is FormulaErrorValue) return match;
+      if (match != true) continue;
+      if (countOnly) {
+        count++;
+        continue;
+      }
+      final candidate = ctx.valueOf(ref, onSheet: ranges.first.sheet);
+      if (candidate is FormulaErrorValue) {
+        return average && !candidate.isUnsupported
+            ? const FormulaErrorValue('#DIV/0!')
+            : candidate;
+      }
+      if (candidate is num) {
+        final value = candidate.toDouble();
+        aggregate = switch (operation) {
+          'MINIFS' => math.min(aggregate ?? value, value),
+          'MAXIFS' => math.max(aggregate ?? value, value),
+          _ => (aggregate ?? 0.0) + value,
+        };
+        count++;
       }
     }
-    return total;
+    if (countOnly) return count.toDouble();
+    if (average) {
+      return count == 0
+          ? const FormulaErrorValue('#DIV/0!')
+          : aggregate! / count;
+    }
+    return aggregate ?? 0.0;
   }
 
   static Object? _conditionalRange(FormulaContext ctx, FormulaNode node) {
     switch (node) {
       case RangeNode(:final range, :final sheetName):
+      case WholeAxisRangeNode(:final range, :final sheetName):
         return _onWorksheet(ctx, range, sheetName);
       case CellNode(:final ref, :final sheetName):
         return _onWorksheet(ctx, SmlRange(ref, ref), sheetName);
@@ -1426,6 +1982,10 @@ abstract final class FormulaFunctions {
     };
 
     if (number != null && number.isFinite) {
+      if (op == '<>') {
+        // Numeric equality and exclusion handle numeric text differently.
+        return (value) => value is! num || value != number;
+      }
       if (!isEquality) {
         return (value) => value is num && ordered(value.compareTo(number));
       }
@@ -1442,6 +2002,10 @@ abstract final class FormulaFunctions {
       return (value) => (op == '=') == (value == logical);
     }
     if (isEquality) {
+      if (text.isEmpty && match != null) {
+        // Explicit operators distinguish an unused cell from empty text.
+        return op == '=' ? (value) => value == null : (value) => value != null;
+      }
       final wildcard = _criterionWildcard(lower);
       return (value) {
         final candidate = value is String
@@ -1510,100 +2074,6 @@ abstract final class FormulaFunctions {
       return patternIndex == tokens.length;
     };
   }
-
-  static Object? _vlookup(
-    FormulaContext ctx,
-    List<FormulaNode> args,
-    bool horiz,
-  ) {
-    if (args.length < 3 || args[1] is! RangeNode) {
-      return const FormulaErrorValue('#N/A');
-    }
-    final Object? key = args[0].eval(ctx);
-    final RangeNode table = args[1] as RangeNode;
-    final int index = (asFormulaNumber(args[2].eval(ctx)) ?? 1).toInt();
-    final SmlWorksheet? target = table.sheetName == null
-        ? ctx.sheet
-        : ctx.workbook.sheetByName(table.sheetName!);
-    if (target == null) return const FormulaErrorValue('#REF!');
-    final List<SmlCellRef> cells = table.range.cells.toList();
-    final int cols = (table.range.end.col - table.range.start.col).abs() + 1;
-    final int rows = (table.range.end.row - table.range.start.row).abs() + 1;
-    if (horiz) {
-      for (int c = 0; c < cols; c++) {
-        if (formulaString(
-              ctx.valueOf(
-                SmlCellRef(table.range.start.col + c, table.range.start.row),
-                onSheet: target,
-              ),
-            ) ==
-            formulaString(key)) {
-          return ctx.valueOf(
-            SmlCellRef(
-              table.range.start.col + c,
-              table.range.start.row + index - 1,
-            ),
-            onSheet: target,
-          );
-        }
-      }
-    } else {
-      for (int r = 0; r < rows; r++) {
-        if (formulaString(
-              ctx.valueOf(
-                SmlCellRef(table.range.start.col, table.range.start.row + r),
-                onSheet: target,
-              ),
-            ) ==
-            formulaString(key)) {
-          return ctx.valueOf(
-            SmlCellRef(
-              table.range.start.col + index - 1,
-              table.range.start.row + r,
-            ),
-            onSheet: target,
-          );
-        }
-      }
-    }
-    cells.length;
-    return const FormulaErrorValue('#N/A');
-  }
-
-  static Object? _index(List<Object?> vals) {
-    if (vals.isEmpty) return const FormulaErrorValue('#VALUE!');
-    final List<Object?> arr = flattenValues(vals[0]);
-    final int r = (_n(vals, 1)?.toInt() ?? 1) - 1;
-    if (r < 0 || r >= arr.length) return const FormulaErrorValue('#REF!');
-    return arr[r];
-  }
-
-  static Object? _match(List<Object?> vals) {
-    final Object? key = vals[0];
-    final List<Object?> arr = flattenValues(
-      vals.length > 1 ? vals[1] : <Object?>[],
-    );
-    for (int i = 0; i < arr.length; i++) {
-      if (formulaString(arr[i]) == formulaString(key)) {
-        return (i + 1).toDouble();
-      }
-    }
-    return const FormulaErrorValue('#N/A');
-  }
-
-  static Object? _xlookup(List<Object?> vals) {
-    final Object? found = _match(vals);
-    if (found is! num) return found;
-    final List<Object?> ret = flattenValues(
-      vals.length > 2 ? vals[2] : vals[1],
-    );
-    final int i = found.toInt() - 1;
-    return (i >= 0 && i < ret.length)
-        ? ret[i]
-        : const FormulaErrorValue('#N/A');
-  }
-
-  static Object? _lookup(List<Object?> vals) => _xlookup(vals);
 
   static final _serialEpoch = DateTime.utc(1899, 12, 31);
   static final _serialEpoch1904 = DateTime.utc(1904);
@@ -1700,7 +2170,7 @@ abstract final class FormulaFunctions {
     if (args.length < 3 || args.length.isEven) {
       return const FormulaErrorValue('#VALUE!');
     }
-    final List<String> added = <String>[];
+    final previous = Map<String, Object?>.of(ctx.lets);
     try {
       for (int i = 0; i < args.length - 1; i += 2) {
         final FormulaNode nameNode = args[i];
@@ -1712,91 +2182,14 @@ abstract final class FormulaFunctions {
         if (name.isEmpty) {
           return const FormulaErrorValue('#VALUE!');
         }
-        ctx.lets[name] = args[i + 1].eval(ctx);
-        added.add(name);
+        ctx.lets[name] = evaluateArrayOperand(args[i + 1], ctx);
       }
-      return args.last.eval(ctx);
+      return evaluateArrayOperand(args.last, ctx);
     } finally {
-      for (final String name in added) {
-        ctx.lets.remove(name);
-      }
+      ctx.lets
+        ..clear()
+        ..addAll(previous);
     }
-  }
-
-  static Object? _filter(List<Object?> vals) {
-    if (vals.length < 2) {
-      return const FormulaErrorValue('#VALUE!');
-    }
-    final List<Object?> array = flattenValues(vals[0]);
-    final List<Object?> include = flattenValues(vals[1]);
-    if (array.isEmpty) {
-      return const FormulaErrorValue('#CALC!');
-    }
-    final List<Object?> out = <Object?>[];
-    for (int i = 0; i < array.length; i++) {
-      final Object? flag = i < include.length
-          ? include[i]
-          : (include.isEmpty ? false : include.last);
-      if (_truth(flag)) {
-        out.add(array[i]);
-      }
-    }
-    if (out.isEmpty) {
-      return const FormulaErrorValue('#CALC!');
-    }
-    if (out.length == 1) {
-      return out.first;
-    }
-    return out.map(formulaString).join(',');
-  }
-
-  static Object? _unique(List<Object?> vals) {
-    if (vals.isEmpty) {
-      return const FormulaErrorValue('#VALUE!');
-    }
-    final List<Object?> array = flattenValues(vals);
-    final List<Object?> out = <Object?>[];
-    final Set<String> seen = <String>{};
-    for (final Object? item in array) {
-      if (seen.add(formulaString(item).toLowerCase())) {
-        out.add(item);
-      }
-    }
-    if (out.isEmpty) {
-      return '';
-    }
-    if (out.length == 1) {
-      return out.first;
-    }
-    return out.map(formulaString).join(',');
-  }
-
-  static Object? _sortFn(List<Object?> vals) {
-    if (vals.isEmpty) {
-      return const FormulaErrorValue('#VALUE!');
-    }
-    final List<Object?> array = flattenValues(vals[0]);
-    final bool ascending = vals.length < 2 || _truth(vals[1]);
-    array.sort((Object? a, Object? b) {
-      final double? an = asFormulaNumber(a);
-      final double? bn = asFormulaNumber(b);
-      final int cmp;
-      if (an != null && bn != null) {
-        cmp = an.compareTo(bn);
-      } else {
-        cmp = formulaString(
-          a,
-        ).toLowerCase().compareTo(formulaString(b).toLowerCase());
-      }
-      return ascending ? cmp : -cmp;
-    });
-    if (array.isEmpty) {
-      return '';
-    }
-    if (array.length == 1) {
-      return array.first;
-    }
-    return array.map(formulaString).join(',');
   }
 
   static Object? _textFmt(List<Object?> vals, bool use1904, String locale) {
@@ -1918,6 +2311,21 @@ abstract final class FormulaFunctions {
   }
 
   static Object? _indirect(FormulaContext ctx, List<Object?> vals) {
+    try {
+      final target = _indirectTarget(ctx, vals);
+      return target is FormulaNode ? target.eval(ctx) : target;
+    } on UnsupportedError catch (error) {
+      return FormulaErrorValue('#ERROR! $error', isUnsupported: true);
+    } on Object {
+      return const FormulaErrorValue('#REF!');
+    }
+  }
+
+  static Object _indirectTarget(
+    FormulaContext ctx,
+    List<Object?> vals, {
+    bool allowWholeAxis = false,
+  }) {
     if (vals.isEmpty) {
       return const FormulaErrorValue('#REF!');
     }
@@ -1941,17 +2349,18 @@ abstract final class FormulaFunctions {
       final target = parseFormula(ref);
       if (target is CellNode) {
         if (!_validCell(target.ref)) return const FormulaErrorValue('#REF!');
-        return target.eval(ctx);
+        return target;
       }
       if (target is RangeNode) {
         if (!_validCell(target.range.start) || !_validCell(target.range.end)) {
           return const FormulaErrorValue('#REF!');
         }
-        return target.eval(ctx);
+        return target;
       }
+      if (allowWholeAxis && target is WholeAxisRangeNode) return target;
       if (target is NamedRangeNode) {
         final definition = target.resolve(ctx.workbook, ctx.sheet);
-        if (definition is SmlNamedRange) return target.eval(ctx);
+        if (definition is SmlNamedRange) return target;
         if (definition is SmlFormulaName) {
           return const FormulaErrorValue(
             '#ERROR! Computed INDIRECT names are not evaluated',
@@ -1970,14 +2379,16 @@ abstract final class FormulaFunctions {
   static bool _validCell(SmlCellRef ref) =>
       ref.col >= 0 && ref.col < 16384 && ref.row >= 0 && ref.row < 1048576;
 
-  static Object? _offset(
-    FormulaContext ctx,
-    List<FormulaNode> args,
-    List<Object?> vals,
-  ) {
+  static Object _offsetTarget(FormulaContext ctx, List<FormulaNode> args) {
     if (args.isEmpty) {
       return const FormulaErrorValue('#VALUE!');
     }
+    // The first argument supplies an address. Only evaluate the offsets.
+    final vals = <Object?>[null, for (final arg in args.skip(1)) arg.eval(ctx)];
+    final unsupported = FormulaErrorValue.unsupportedIn(vals);
+    if (unsupported != null) return unsupported;
+    final errors = flattenValues(vals).whereType<FormulaErrorValue>();
+    if (errors.isNotEmpty) return errors.first;
     SmlRange? range;
     SmlWorksheet? target = ctx.sheet;
     final FormulaNode first = args[0];
@@ -2024,9 +2435,9 @@ abstract final class FormulaFunctions {
       return const FormulaErrorValue('#REF!');
     }
     if (height == 1 && width == 1) {
-      return ctx.valueOf(start, onSheet: target);
+      return CellNode(start, sheetName: target.name);
     }
-    return RangeNode(SmlRange(start, end), sheetName: target.name).eval(ctx);
+    return RangeNode(SmlRange(start, end), sheetName: target.name);
   }
 
   static Object? _edate(List<Object?> vals, bool use1904) {
@@ -2174,6 +2585,102 @@ abstract final class FormulaFunctions {
       return const FormulaErrorValue('#VALUE!');
     }
     return end.difference(start).inDays.toDouble();
+  }
+
+  static Object _datedif(List<Object?> vals, FormulaContext ctx) {
+    final invalid = ctx.error('#VALUE!');
+    const units = {'Y', 'M', 'D', 'MD', 'YM', 'YD'};
+    if (vals.length != 3 || vals[2] is! String) return invalid;
+    final unit = (vals[2] as String).toUpperCase();
+    if (!units.contains(unit)) return invalid;
+    final use1904 = ctx.workbook.uses1904Dates;
+    final locale = ctx.workbook.formulaLocale ?? Intl.getCurrentLocale();
+    final startSerial = _datedifSerial(vals[0], use1904, locale);
+    final endSerial = _datedifSerial(vals[1], use1904, locale);
+    if (startSerial == null || endSerial == null) return invalid;
+    final lastSerial = use1904 ? 2957003 : 2958465;
+    if (!startSerial.isFinite ||
+        !endSerial.isFinite ||
+        startSerial < 0 ||
+        endSerial > lastSerial ||
+        startSerial > endSerial) {
+      return ctx.error('#NUM!');
+    }
+    final startDayNumber = startSerial.floor();
+    final endDayNumber = endSerial.floor();
+    if (unit == 'D') return endDayNumber - startDayNumber;
+
+    final start = _date(startDayNumber, use1904)!;
+    final end = _date(endDayNumber, use1904)!;
+    int month(DateTime date, int serial) =>
+        !use1904 && serial == 0 ? 1 : date.month;
+    int day(DateTime date, int serial) => switch (serial) {
+      0 when !use1904 => 0,
+      60 when !use1904 => 29,
+      _ => date.day,
+    };
+    final startMonth = month(start, startDayNumber);
+    final endMonth = month(end, endDayNumber);
+    final startDay = day(start, startDayNumber);
+    final endDay = day(end, endDayNumber);
+    final startYear = !use1904 && startDayNumber == 0 ? 1900 : start.year;
+    final endYear = !use1904 && endDayNumber == 0 ? 1900 : end.year;
+    final months =
+        (endYear - startYear) * 12 +
+        endMonth -
+        startMonth -
+        (endDay < startDay ? 1 : 0);
+    return switch (unit) {
+      'Y' => months ~/ 12,
+      'M' => months,
+      'YM' => months % 12,
+      'MD' =>
+        endDay >= startDay
+            ? endDay - startDay
+            : DateTime.utc(endYear, endMonth, 0).day + endDay - startDay,
+      // Excel measures YD on the starting year's calendar. Crossing February
+      // can therefore have a different result from measuring on the end year.
+      _ =>
+        _datedifCalendarSerial(
+              startYear +
+                  (endMonth < startMonth ||
+                          (endMonth == startMonth && endDay < startDay)
+                      ? 1
+                      : 0),
+              endMonth,
+              endDay,
+              use1904,
+            ) -
+            startDayNumber,
+    };
+  }
+
+  static int _datedifCalendarSerial(
+    int year,
+    int month,
+    int day,
+    bool use1904,
+  ) {
+    if (!use1904 && year == 1900 && month == 2 && day == 29) return 60;
+    return _dateSerial(DateTime.utc(year, month, day), use1904).toInt();
+  }
+
+  static double? _datedifSerial(Object? value, bool use1904, String locale) {
+    if (value is List || value is FormulaSpill) return null;
+    if (value == null) return 0;
+    if (value is DateTime) {
+      return _dateSerial(
+        DateTime.utc(value.year, value.month, value.day),
+        use1904,
+      );
+    }
+    final number = asFormulaNumber(value);
+    if (number != null || value is! String) return number;
+    final parsed = parseFormulaDateInput(value, locale);
+    if (parsed?.fictitiousLeapDay == true && !use1904) return 60;
+    final date = parsed?.date;
+    if (date == null || parsed!.fictitiousLeapDay) return null;
+    return _dateSerial(date, use1904);
   }
 
   static Object? _sequence(List<Object?> vals) {

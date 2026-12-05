@@ -149,6 +149,11 @@ void applyWordStructureStep(WmlDocument doc, Map<String, Object?> values) {
   s.fields(fields);
   WmlParagraph paragraph() => s.item('paragraph', doc.paragraphs);
   WmlTable table() => s.item('table', bodyBlocks(doc).whereType<WmlTable>());
+  void editTable(WmlTable table, void Function() edit) {
+    final tables = [table];
+    WordDeserializer().editTableStructure(doc, tables, tables, edit);
+  }
+
   WmlComment comment() {
     final found = WordComment.byId(doc, s.integer('id'));
     if (found == null) throw ArgumentError('Unknown comment id');
@@ -197,7 +202,8 @@ void applyWordStructureStep(WmlDocument doc, Map<String, Object?> values) {
       );
     case 'tableFormat':
       final t = table();
-      final p = t.properties.copy();
+      final previous = t.properties;
+      final p = previous.copy();
       if (s.has('alignment')) {
         p.alignment = WmlJustification.values.byName(s.string('alignment'));
         p.importedValues?.remove('jc');
@@ -215,15 +221,32 @@ void applyWordStructureStep(WmlDocument doc, Map<String, Object?> values) {
         p.importedValues?.remove('tblBorders');
       }
       t.properties = p;
+      if (p.styleId != null && p.rightToLeft != previous.rightToLeft) {
+        WordDeserializer().refreshTableLook(
+          doc,
+          t,
+          previous.styleLook,
+          previousRightToLeft: previous.rightToLeft,
+        );
+      }
     case 'tableRowInsert':
     case 'tableRowDelete':
     case 'tableColumnInsert':
     case 'tableColumnDelete':
       final t = table();
-      _plainGrid(t);
       final isRow = op.startsWith('tableRow');
       final adding = op.endsWith('Insert');
-      final count = isRow ? t.rows.length : WordTable.columnCount(t);
+      final omitted = WordTable.hasRowOmissions(t);
+      if (!omitted) {
+        _plainGrid(t);
+      } else if (isRow
+          ? !WordTable.canEditRows(t)
+          : !WordTable.canEditColumns(t)) {
+        throw ArgumentError('The table grid cannot be edited');
+      }
+      final count = isRow
+          ? t.rows.length
+          : WordTable.columnCount(t, includeOmitted: true);
       final at = s.integer(
         isRow ? 'row' : 'column',
         max: adding ? count : count - 1,
@@ -231,28 +254,43 @@ void applyWordStructureStep(WmlDocument doc, Map<String, Object?> values) {
       if (!adding && count == 1) {
         throw ArgumentError('Cannot delete the final table row or column');
       }
+      if (!isRow &&
+          (adding
+              ? !WordTable.canInsertColumn(t)
+              : !WordTable.canDeleteColumns(t, at, at + 1))) {
+        throw ArgumentError(
+          'The chosen column edit would leave an invalid grid',
+        );
+      }
       if (!adding) {
         final cells = isRow
             ? t.rows[at].cells
-            : t.rows.map((row) => row.cells[at]);
+            : [
+                for (final row in t.rows)
+                  if (WordTable.cellIndexAtGrid(row, at - row.gridBefore)
+                      case final col?)
+                    if (WordTable.spanOf(row.cells[col]) == 1) row.cells[col],
+              ];
         _checkBookmarkRemoval(
           doc,
           _removedParagraphs(cells.expand((cell) => cell.blocks)),
         );
       }
-      if (isRow) {
-        if (adding) {
-          WordTable.insertRow(t, at);
+      editTable(t, () {
+        if (isRow) {
+          if (adding) {
+            WordTable.insertRow(t, at);
+          } else {
+            WordTable.deleteRow(t, at);
+          }
         } else {
-          WordTable.deleteRow(t, at);
+          if (adding) {
+            WordTable.insertColumn(t, at);
+          } else {
+            WordTable.deleteColumn(t, at);
+          }
         }
-      } else {
-        if (adding) {
-          WordTable.insertColumn(t, at);
-        } else {
-          WordTable.deleteColumn(t, at);
-        }
-      }
+      });
     case 'tableMerge':
       final t = table();
       final row = s.integer('row', max: t.rows.length - 1);
@@ -262,14 +300,14 @@ void applyWordStructureStep(WmlDocument doc, Map<String, Object?> values) {
       if (!WordTable.canMerge(t, row, col, endRow, endCol)) {
         throw ArgumentError('Range cannot be merged');
       }
-      WordTable.merge(t, row, col, endRow, endCol);
+      editTable(t, () => WordTable.merge(t, row, col, endRow, endCol));
     case 'tableUnmerge':
       final t = table();
       final selected = wordStepCell(t, s);
       if (!WordTable.canUnmerge(t, selected.row, selected.col)) {
         throw ArgumentError('Cell is not merged');
       }
-      WordTable.unmerge(t, selected.row, selected.col);
+      editTable(t, () => WordTable.unmerge(t, selected.row, selected.col));
     case 'tableRowFormat':
       final row = s.item('row', table().rows);
       final height = s.has('height')
@@ -283,7 +321,7 @@ void applyWordStructureStep(WmlDocument doc, Map<String, Object?> values) {
       final cell = wordStepCell(table(), s).cell;
       final fill = s.has('fill')
           ? (values['fill'] == null ? null : s.color('fill'))
-          : cell.fillColor;
+          : cell.directFillColor;
       final width = s.has('width') ? s.number('width', min: 0.05) : cell.width;
       cell
         ..fillColor = fill

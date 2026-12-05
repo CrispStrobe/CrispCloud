@@ -331,11 +331,7 @@ class _BiffWorkbookParser {
         case 0x0042: // CODEPAGE
           break;
         case 0x0225: // DEFAULTROWHEIGHT
-          final reader = _Reader(record.data);
-          reader.u16(); // flags
-          _defaultRowHeightPx = SmlWorksheet.rowHeightFromExcel(
-            reader.u16() / 20,
-          );
+          _defaultRowHeightPx = _readDefaultRowHeight(_Reader(record.data));
         case 0x0085: // BOUNDSHEET
           final reader = _Reader(record.data);
           final position = reader.u32();
@@ -411,9 +407,22 @@ class _BiffWorkbookParser {
     if (_sheets.isEmpty) {
       throw const LegacySheetFormatException('Workbook has no worksheets');
     }
+    // BIFF's first style XF defines the workbook's built-in Normal style.
+    final normalFont = _xfs.isNotEmpty && _xfs.first.isStyle
+        ? _fontAt(_xfs.first.fontIndex)
+        : null;
     final book = SmlWorkbook(
       sheets: <SmlWorksheet>[],
-      styles: SmlStyleSheet(),
+      styles: SmlStyleSheet(
+        normalFont: normalFont == null
+            ? null
+            : SmlNormalFont(
+                family: normalFont.family,
+                sizePoints: normalFont.size,
+                bold: normalFont.bold,
+                italic: normalFont.italic,
+              ),
+      ),
       uses1904Dates: _uses1904Dates,
     );
     final styles = book.styles!;
@@ -436,11 +445,15 @@ class _BiffWorkbookParser {
     SmlStyleSheet styles,
     Map<int, int> styleCache,
   ) {
-    final sheet = SmlWorksheet(name: bound.name, sheetId: sheetId);
+    final sheet = SmlWorksheet(name: bound.name, sheetId: sheetId)
+      ..importedDefaultRowHeightPx = _defaultRowHeightPx;
     if (bound.position <= 0 || bound.position >= bytes.length) {
       return sheet;
     }
     final records = _records(bound.position, bytes.length);
+    final hasPrinterSettings = records.any(
+      (record) => record.id == 0x004d && record.data.length > 2,
+    );
     SmlPageSetup printSetup() => sheet.pageSetup ??= SmlPageSetup(
       marginLeftIn: 0.75,
       marginRightIn: 0.75,
@@ -453,7 +466,6 @@ class _BiffWorkbookParser {
     var paneRow = 0;
     var paneCol = 0;
     var frozen = false;
-    double? sheetDefaultRowHeight;
     Uint8List? sharedTokens;
     SmlCellRef? sharedOrigin;
     int sharedFirstRow = 0;
@@ -512,7 +524,11 @@ class _BiffWorkbookParser {
           }
         case 0x00A1: // Setup
           if (reader.remaining >= 34) {
-            _readPrintSetup(reader, printSetup());
+            _readPrintSetup(
+              reader,
+              printSetup(),
+              hasPrinterSettings: hasPrinterSettings,
+            );
           }
         case 0x0200: // DIMENSIONS
           break;
@@ -662,12 +678,19 @@ class _BiffWorkbookParser {
           reader.u16(); // last column
           final height = reader.u16() / 20;
           final px = SmlWorksheet.rowHeightFromExcel(height);
-          final baseline = sheetDefaultRowHeight ?? _defaultRowHeightPx;
+          final baseline = sheet.importedDefaultRowHeightPx;
           // ROW records are written for every used row; only non-default
           // heights are explicit formatting.
           if (height > 0 &&
               (baseline == null || (px - baseline).abs() > 0.01)) {
             sheet.rowHeights[row] = px;
+          }
+        case 0x0055: // DEFCOLWIDTH, in Normal-style characters
+          if (reader.remaining >= 2) {
+            final width = reader.u16();
+            if (width <= 255) {
+              sheet.importDefaultColumnWidth(baseCharacters: width);
+            }
           }
         case 0x007D: // COLINFO
           final first = reader.u16();
@@ -742,20 +765,27 @@ class _BiffWorkbookParser {
           final options = reader.u16();
           frozen = (options & 0x0004) != 0;
         case 0x0225: // DEFAULTROWHEIGHT inside the worksheet substream
-          if (reader.remaining >= 4) {
-            reader.u16(); // flags
-            sheetDefaultRowHeight = SmlWorksheet.rowHeightFromExcel(
-              reader.u16() / 20,
-            );
-          }
+          sheet.importedDefaultRowHeightPx =
+              _readDefaultRowHeight(reader) ?? _defaultRowHeightPx;
       }
     }
     return sheet;
   }
 
+  static double? _readDefaultRowHeight(_Reader reader) {
+    if (reader.remaining < 4) return null;
+    reader.u16(); // flags
+    final pixels = SmlWorksheet.rowHeightFromExcel(reader.u16() / 20);
+    return pixels > 0 && pixels <= SmlWorksheet.maxRowHeightPx ? pixels : null;
+  }
+
   static bool _validPrintMargin(double margin) => margin >= 0 && margin < 49;
 
-  static void _readPrintSetup(_Reader reader, SmlPageSetup setup) {
+  static void _readPrintSetup(
+    _Reader reader,
+    SmlPageSetup setup, {
+    required bool hasPrinterSettings,
+  }) {
     final paper = reader.u16();
     final scale = reader.u16();
     final firstPage = reader.u16().toSigned(16);
@@ -768,7 +798,12 @@ class _BiffWorkbookParser {
 
     // fNoPls marks printer-specific fields as undefined.
     if (flags & 0x0004 == 0) {
-      if (paper <= 118) setup.setExcelPaperSize(paper);
+      // A custom size needs the printer data to identify its dimensions.
+      // When those data are absent, retain the PDF renderer's A4 fallback
+      // in the saved XLSX too.
+      if (paper <= 118 && (paper != 0 || hasPrinterSettings)) {
+        setup.setExcelPaperSize(paper);
+      }
       if (scale >= 10 && scale <= 400) setup.scale = scale;
       setup.orientation = flags & 0x0042 == 0
           ? SmlPageOrientation.landscape
@@ -1107,10 +1142,12 @@ class _BiffFont {
     required this.bold,
     required this.color,
     required this.family,
+    required this.italic,
   });
 
   final double size;
   final bool bold;
+  final bool italic;
   final String color;
   final String family;
 
@@ -1139,6 +1176,7 @@ class _BiffFont {
     return _BiffFont(
       size: height / 20,
       bold: (weight >= 700) || (attributes & 0x01) != 0,
+      italic: (attributes & 0x02) != 0,
       color: rgb ?? '',
       family: name.isEmpty ? 'Calibri' : name,
     );

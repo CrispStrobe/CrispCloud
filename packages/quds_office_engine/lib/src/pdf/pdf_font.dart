@@ -189,6 +189,38 @@ class PdfCidFont {
     );
   }
 
+  /// An extraction-only font uses one embedded glyph with a separate Unicode
+  /// mapping for each CID. Content using this font must use render mode 3.
+  factory PdfCidFont.invisibleText(
+    SfntFont source,
+    Map<int, int> cidToUnicode,
+  ) {
+    const placeholder = 0x48;
+    final subset = FontSubsetter(source).subset({placeholder});
+    final base = PdfCidFont.build(subset, source);
+    final glyph = subset.unicodeToNewGlyph[placeholder]!;
+    final mapping = Uint8List((cidToUnicode.length + 1) * 2);
+    final data = ByteData.sublistView(mapping);
+    for (final cid in cidToUnicode.keys) {
+      data.setUint16(cid * 2, glyph);
+    }
+    return PdfCidFont(
+      fontFile: base.fontFile,
+      toUnicodeCmap: _cidToUnicode(cidToUnicode),
+      baseName: base.baseName,
+      ascent: base.ascent,
+      descent: base.descent,
+      capHeight: base.capHeight,
+      flags: base.flags,
+      bbox: base.bbox,
+      italicAngle: base.italicAngle,
+      stemV: base.stemV,
+      widths: const [],
+      dw: 1000,
+      cidToGidMap: mapping,
+    );
+  }
+
   /// type0Dict API.
   String type0Dict(int cidId, int toUnicodeId) =>
       '<</Type /Font/Subtype /Type0/BaseFont /$baseName/Encoding /Identity-H'

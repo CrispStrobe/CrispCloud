@@ -1,7 +1,10 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:quds_office_engine/quds_office_engine.dart';
 
 import 'office_controller.dart';
+import 'office_dialog_default_action.dart';
 import 'office_units.dart';
 import 'word_tab_stops_editor.dart';
 
@@ -56,66 +59,77 @@ Future<void> showWordTabIndentDialog(
           'Hanging indent',
           'Default tab interval',
         ];
-        return AlertDialog(
-          title: Text(
-            styleName == null
-                ? tr('Tabs and indents')
-                : '${tr('Style tabs and indents')} · $styleName',
-          ),
-          scrollable: true,
-          content: SizedBox(
-            width: 480,
-            child: Column(
-              children: [
-                for (var i = 0; i < (styleId == null ? 5 : 4); i++)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: TextFormField(
-                      initialValue: drafts[i],
-                      autofocus: i == 0,
-                      decoration: InputDecoration(
-                        labelText: '${tr(labels[i])} (${unit.suffix})',
-                        errorText: valid[i]
-                            ? null
-                            : tr('Enter a valid distance'),
-                      ),
-                      onChanged: (value) => setState(() => edits[i] = value),
-                    ),
-                  ),
-                WordTabStopsEditor(
-                  initialValue: current.tabs,
-                  unit: unit,
-                  translate: translate,
-                  onChanged: (value) => setState(() => tabs = value),
-                ),
-              ],
+        void apply() {
+          Navigator.pop(context, (
+            WmlIndent(
+              left: points[0]!,
+              right: points[1]!,
+              firstLine: points[2]!,
+              hanging: points[3]!,
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text(tr('Cancel')),
+            identical(tabs, current.tabs) ? null : tabs,
+            styleId == null ? points[4] : null,
+          ));
+        }
+
+        final onApply = tabs == null || valid.contains(false) || conflicting
+            ? null
+            : apply;
+        return OfficeDialogDefaultAction(
+          onApply: onApply,
+          child: AlertDialog(
+            title: Text(
+              styleName == null
+                  ? tr('Tabs and indents')
+                  : '${tr('Style tabs and indents')} · $styleName',
             ),
-            FilledButton(
-              onPressed: tabs == null || valid.contains(false) || conflicting
-                  ? null
-                  : () {
-                      final first = points[2]!;
-                      final hanging = points[3]!;
-                      Navigator.pop(context, (
-                        WmlIndent(
-                          left: points[0]!,
-                          right: points[1]!,
-                          firstLine: first,
-                          hanging: hanging,
+            content: SizedBox(
+              width: 480,
+              // Keep the action row visible and give the tab editor's
+              // responsive row layout real constraints instead of measuring
+              // its intrinsic dimensions in AlertDialog.
+              height: math.min(480.0, MediaQuery.sizeOf(context).height * 0.64),
+              child: SingleChildScrollView(
+                child: Column(
+                  children: [
+                    for (var i = 0; i < (styleId == null ? 5 : 4); i++)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: TextFormField(
+                          initialValue: drafts[i],
+                          decoration: InputDecoration(
+                            labelText: '${tr(labels[i])} (${unit.suffix})',
+                            errorText: valid[i]
+                                ? null
+                                : tr('Enter a valid distance'),
+                          ),
+                          onChanged: (value) =>
+                              setState(() => edits[i] = value),
                         ),
-                        identical(tabs, current.tabs) ? null : tabs,
-                        styleId == null ? points[4] : null,
-                      ));
-                    },
-              child: Text(tr('Apply')),
+                      ),
+                    WordTabStopsEditor(
+                      initialValue: current.tabs,
+                      unit: unit,
+                      translate: translate,
+                      onChanged: (value) => setState(() => tabs = value),
+                    ),
+                  ],
+                ),
+              ),
             ),
-          ],
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: Text(tr('Cancel')),
+              ),
+              FilledButton(
+                key: const ValueKey('word-tab-indent-apply'),
+                autofocus: true,
+                onPressed: onApply,
+                child: Text(tr('Apply')),
+              ),
+            ],
+          ),
         );
       },
     ),

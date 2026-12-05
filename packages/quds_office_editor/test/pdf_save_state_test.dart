@@ -3,6 +3,8 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quds_office_editor/quds_office_editor.dart';
 
+import '../example/test/support/pdf_interactive_fixture.dart';
+
 Uint8List _fixture() {
   final document = PdfDocument(title: 'Saved fixture');
   document.addPage(
@@ -103,17 +105,16 @@ void main() {
   );
 
   test('page and form changes advance PDF save revisions', () {
-    final controller = PdfEditorController.fromBytes(_fixture());
+    final controller = PdfEditorController.fromBytes(interactivePdfFixture());
     addTearDown(controller.dispose);
-    controller.file!.form.fields.add(PdfFormField(name: 'Name', type: 'Tx'));
     controller.markClean();
     final initial = controller.contentRevision;
-    controller.setFieldValue('Name', 'CrispOffice');
+    controller.setFieldValue('Recipient', 'CrispOffice');
     expect(controller.contentRevision, greaterThan(initial));
     expect(controller.isDirty, isTrue);
     controller.markClean();
     final filled = controller.contentRevision;
-    controller.setFieldValue('Name', 'CrispOffice');
+    controller.setFieldValue('Recipient', 'CrispOffice');
     expect(controller.contentRevision, filled);
     controller.rotatePageAt(0, 90);
     expect(controller.isDirty, isTrue);

@@ -16,8 +16,12 @@ List<List<_SheetPrintRun>> _sheetPrintLines(
   _SheetPrintStyle initial, {
   required String sheetName,
   required String fileName,
+  required String directory,
   required int page,
   required int pageCount,
+  required DateTime printTime,
+  required String locale,
+  bool nativeStyleNames = false,
 }) {
   final lines = <List<_SheetPrintRun>>[<_SheetPrintRun>[]];
   final text = StringBuffer();
@@ -67,16 +71,16 @@ List<List<_SheetPrintRun>> _sheetPrintLines(
         text.write(sheetName);
       case 'F':
         text.write(fileName);
+      case 'Z':
+        text.write(directory);
       case 'P':
         text.write(page);
       case 'N':
         text.write(pageCount);
       case 'D':
-        final now = DateTime.now();
-        text.write('${now.year}-${_two(now.month)}-${_two(now.day)}');
+        text.write(formatSpreadsheetShortDate(printTime, locale));
       case 'T':
-        final now = DateTime.now();
-        text.write('${_two(now.hour)}:${_two(now.minute)}');
+        text.write('${_two(printTime.hour)}:${_two(printTime.minute)}');
       case '"':
         final end = template.indexOf('"', index);
         if (end < 0) {
@@ -95,13 +99,14 @@ List<List<_SheetPrintRun>> _sheetPrintLines(
           bold: variant == null
               ? null
               : variant.contains('bold') ||
-                    variant.contains('fett') ||
-                    variant.contains('gras'),
+                    (!nativeStyleNames &&
+                        (variant.contains('fett') || variant.contains('gras'))),
           italic: variant == null
               ? null
               : variant.contains('italic') ||
-                    variant.contains('kursiv') ||
-                    variant.contains('italique'),
+                    (!nativeStyleNames &&
+                        (variant.contains('kursiv') ||
+                            variant.contains('italique'))),
         );
       case 'B':
         format(bold: !style.bold);
@@ -129,6 +134,68 @@ List<List<_SheetPrintRun>> _sheetPrintLines(
   }
   flush();
   return lines;
+}
+
+String _sheetPrintDirectory(String? directory) {
+  if (directory == null || directory.isEmpty) return '';
+  if (directory.endsWith('/') || directory.endsWith(r'\')) return directory;
+  return directory + (directory.contains(r'\') ? r'\' : '/');
+}
+
+List<List<_SheetPrintRun>> _wrapSheetPrintLines(
+  _PageSink sink,
+  List<List<_SheetPrintRun>> lines,
+  double width,
+  double scale,
+) {
+  final wrapped = <List<_SheetPrintRun>>[];
+  for (final line in lines) {
+    if (line.isEmpty) {
+      wrapped.add(line);
+      continue;
+    }
+    final text = line.map((run) => run.text).join();
+    final styles = _PageSink._sheetRunStyles([
+      for (final run in line)
+        (
+          text: run.text,
+          size: run.style.size * scale,
+          family: run.style.family,
+          bold: run.style.bold,
+          italic: run.style.italic,
+          color: run.style.color,
+          underline: 'none',
+          segmentedUnderline: false,
+          baselineOffset: 0.0,
+        ),
+    ]);
+    final pieces = sink._layoutLines(
+      text,
+      styles.first.size,
+      maxWidth: width,
+      runStyles: styles,
+      nativeScale: scale,
+      justify: false,
+    );
+    for (final piece in pieces) {
+      var offset = 0;
+      final runs = <_SheetPrintRun>[];
+      for (final run in line) {
+        final end = offset + run.text.length;
+        final from = math.max(offset, piece.logicalStart);
+        final to = math.min(end, piece.logicalEnd);
+        if (from < to) {
+          runs.add((
+            text: run.text.substring(from - offset, to - offset),
+            style: run.style,
+          ));
+        }
+        offset = end;
+      }
+      wrapped.add(runs);
+    }
+  }
+  return wrapped;
 }
 
 bool _sheetPrintDigit(int code) => code >= 0x30 && code <= 0x39;

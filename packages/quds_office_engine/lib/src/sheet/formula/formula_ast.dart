@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import '../model/sml_analysis.dart';
 import '../model/sml_workbook.dart';
@@ -161,6 +162,7 @@ class FormulaContext {
     required this.origin,
     this.onCircular,
     this.resolveCell,
+    this.resolveSpill,
     FormulaBudget? budget,
   }) : budget = budget ?? FormulaBudget(),
        _stack = <String>{};
@@ -169,6 +171,7 @@ class FormulaContext {
     : workbook = parent.workbook,
       onCircular = parent.onCircular,
       resolveCell = parent.resolveCell,
+      resolveSpill = parent.resolveSpill,
       budget = parent.budget,
       _stack = parent._stack,
       _typedErrors = parent._typedErrors;
@@ -188,6 +191,7 @@ class FormulaContext {
   /// Optional recalculation-run resolver. It returns fresh, typed results while
   /// leaving workbook caches unchanged until the entire run has evaluated.
   final Object? Function(SmlWorksheet sheet, SmlCellRef ref)? resolveCell;
+  final Object? Function(SmlWorksheet sheet, SmlCellRef ref)? resolveSpill;
 
   /// Shared counters for the complete recalculation run, if bounded.
   final FormulaBudget? budget;
@@ -217,8 +221,48 @@ class FormulaContext {
   Object? finiteScalar(Object? value) =>
       value is num && !value.isFinite ? error('#NUM!') : value;
 
-  /// LET bindings (uppercase name → value).
+  /// Excel used scalar evaluation for unmarked imported IFNA formulas.
+  bool legacyScalarIfNa = false;
+
+  /// A scalar result can still require array evaluation of a nested IFNA.
+  bool evaluatedArrayIfNa = false;
+
+  /// Depth shared by calls within a formula evaluation.
+  int lambdaDepth = 0;
+
+  /// LET and LAMBDA bindings (uppercase name → value).
   final Map<String, Object?> lets = <String, Object?>{};
+
+  /// Visits stored values and formulas without creating missing cells.
+  Iterable<SmlCellRef> storedCellsIn(SmlWorksheet sheet, SmlRange range) =>
+      scanStoredCells(sheet, range, () => budget?.spendRange(1));
+
+  /// Reads stored references in the same row-major order as a dense range.
+  List<SmlCellRef> storedCellsInRowOrder(SmlWorksheet sheet, SmlRange range) =>
+      storedCellsIn(sheet, range).toList()..sort((a, b) {
+        final rowOrder = a.row.compareTo(b.row);
+        return rowOrder == 0 ? a.col.compareTo(b.col) : rowOrder;
+      });
+
+  /// Shares sparse traversal with callers that maintain their own work budget.
+  static Iterable<SmlCellRef> scanStoredCells(
+    SmlWorksheet sheet,
+    SmlRange range,
+    void Function() visit,
+  ) sync* {
+    for (final row in sheet.rows.values) {
+      visit();
+      if (row.index < range.minRow || row.index > range.maxRow) continue;
+      for (final cell in row.cells.values) {
+        visit();
+        if (cell.ref.col >= range.minCol &&
+            cell.ref.col <= range.maxCol &&
+            (cell.value != null || cell.formula?.isNotEmpty == true)) {
+          yield cell.ref;
+        }
+      }
+    }
+  }
 
   /// valueOf API.
   Object? valueOf(SmlCellRef ref, {SmlWorksheet? onSheet}) {
@@ -243,9 +287,10 @@ class FormulaContext {
         // A referenced formula owns its worksheet scope and LET bindings.
         // Share only recursion/error state with the caller.
         final child = FormulaContext._cell(this, target, ref);
-        return tracksErrorTypes
+        final result = tracksErrorTypes
             ? evaluateFormulaForCache(cell.formula!, child)
             : evaluateFormula(cell.formula!, child);
+        return result is FormulaSpill ? result.rows.first.first : result;
       }
       final value = finiteScalar(cell.value);
       return tracksErrorTypes &&
@@ -258,6 +303,16 @@ class FormulaContext {
     }
   }
 }
+
+/// Evaluates an array operand while preserving its row and column boundaries.
+Object? evaluateArrayOperand(FormulaNode node, FormulaContext ctx) =>
+    switch (node) {
+      RangeNode() => node.evalArray(ctx),
+      NamedRangeNode() => node.evalArray(ctx),
+      BinaryNode() => node.evalArray(ctx),
+      UnaryNode() => node.evalArray(ctx),
+      _ => node.eval(ctx),
+    };
 
 /// Class LiteralNode.
 class LiteralNode extends FormulaNode {
@@ -276,11 +331,17 @@ class LiteralNode extends FormulaNode {
         return ctx.finiteScalar(ctx.lets[key]);
       }
     }
+    if (value case FormulaSpill(:final rows)) {
+      return FormulaSpill([
+        for (final row in rows)
+          [for (final item in row) ctx.finiteScalar(item)],
+      ]);
+    }
     return ctx.finiteScalar(value);
   }
 }
 
-/// A spilled array written into adjacent cells (SEQUENCE).
+/// A rectangular array that can be used as an operand or spilled into cells.
 class FormulaSpill {
   /// FormulaSpill API.
   FormulaSpill(this.rows);
@@ -292,7 +353,10 @@ class FormulaSpill {
 /// Resolves a workbook defined name.
 class NamedRangeNode extends FormulaNode {
   /// NamedRangeNode API.
-  NamedRangeNode(this.name, {this.sheetName});
+  NamedRangeNode(String name, {this.sheetName})
+    : name = sheetName == null
+          ? FormulaFunctions.lambdaParameterName(name)
+          : name;
 
   /// name API.
   final String name;
@@ -308,7 +372,11 @@ class NamedRangeNode extends FormulaNode {
   }
 
   @override
-  Object? eval(FormulaContext ctx) {
+  Object? eval(FormulaContext ctx) => _eval(ctx, array: false);
+
+  Object? evalArray(FormulaContext ctx) => _eval(ctx, array: true);
+
+  Object? _eval(FormulaContext ctx, {required bool array}) {
     final String key = name.toUpperCase();
     if (sheetName == null && ctx.lets.containsKey(key)) {
       return ctx.lets[key];
@@ -320,7 +388,8 @@ class NamedRangeNode extends FormulaNode {
       if (table.isSingleCell) {
         return ctx.valueOf(table.start);
       }
-      return RangeNode(table).eval(ctx);
+      final node = RangeNode(table);
+      return array ? node.evalArray(ctx) : node.eval(ctx);
     }
     if (sheetName != null && ctx.workbook.sheetByName(sheetName!) == null) {
       return ctx.error('#REF!');
@@ -336,7 +405,12 @@ class NamedRangeNode extends FormulaNode {
       }
       return ctx.error('#NAME?', unsupported: true);
     }
-    if (found is SmlFormulaName) return _scalar(found.formula, ctx);
+    if (found is SmlFormulaName) {
+      if (FormulaFunctions.isLambdaDefinition(found.formula)) {
+        return FormulaFunctions.namedLambda(found.formula, ctx);
+      }
+      return _scalar(found.formula, ctx);
+    }
     found as SmlNamedRange;
     final SmlWorksheet? sheet = ctx.workbook.sheetByName(found.sheetName);
     if (sheet == null) {
@@ -345,7 +419,8 @@ class NamedRangeNode extends FormulaNode {
     if (found.range.isSingleCell) {
       return ctx.valueOf(found.range.start, onSheet: sheet);
     }
-    return RangeNode(found.range, sheetName: found.sheetName).eval(ctx);
+    final node = RangeNode(found.range, sheetName: found.sheetName);
+    return array ? node.evalArray(ctx) : node.eval(ctx);
   }
 
   static Object _scalar(String formula, FormulaContext ctx) {
@@ -447,6 +522,16 @@ class RangeNode extends FormulaNode {
     }
     return values;
   }
+
+  Object? evalArray(FormulaContext ctx) {
+    final values = eval(ctx);
+    if (values is! List<Object?>) return values;
+    final width = range.maxCol - range.minCol + 1;
+    return FormulaSpill([
+      for (var start = 0; start < values.length; start += width)
+        values.sublist(start, start + width),
+    ]);
+  }
 }
 
 /// An entire row or column span. Only callers that can preserve the semantics
@@ -460,36 +545,14 @@ class WholeAxisRangeNode extends FormulaNode {
   SmlWorksheet? target(SmlWorkbook book, SmlWorksheet current) =>
       sheetName == null ? current : book.sheetByName(sheetName!);
 
-  Iterable<SmlCellRef> storedCells(
-    SmlWorksheet sheet,
-    void Function() visit,
-  ) sync* {
-    for (final row in sheet.rows.values) {
-      visit();
-      if (row.index < range.minRow || row.index > range.maxRow) continue;
-      for (final cell in row.cells.values) {
-        visit();
-        if (cell.ref.col >= range.minCol &&
-            cell.ref.col <= range.maxCol &&
-            (cell.value != null || cell.formula?.isNotEmpty == true)) {
-          yield cell.ref;
-        }
-      }
-    }
-  }
-
-  Object valuesForSum(FormulaContext ctx) {
+  Object sparseValues(FormulaContext ctx, {required bool numericOnly}) {
     final sheet = target(ctx.workbook, ctx.sheet);
     if (sheet == null) return ctx.error('#REF!');
-    final refs = storedCells(sheet, () => ctx.budget?.spendRange(1)).toList()
-      ..sort((a, b) {
-        final rowOrder = a.row.compareTo(b.row);
-        return rowOrder == 0 ? a.col.compareTo(b.col) : rowOrder;
-      });
+    final refs = ctx.storedCellsInRowOrder(sheet, range);
     return [
       for (final ref in refs)
         if (ctx.valueOf(ref, onSheet: sheet) case final value?
-            when value is num || value is FormulaErrorValue)
+            when !numericOnly || value is num || value is FormulaErrorValue)
           value,
     ];
   }
@@ -504,7 +567,15 @@ class WholeAxisRangeNode extends FormulaNode {
 /// Class BinaryNode.
 class BinaryNode extends FormulaNode {
   /// BinaryNode API.
-  BinaryNode(this.op, this.left, this.right);
+  BinaryNode(
+    this.op,
+    this.left,
+    this.right, {
+    this.correctCancellation = false,
+  });
+
+  /// Applies Excel's near-zero correction for a cell's final addition or subtraction.
+  final bool correctCancellation;
 
   /// op API.
   final String op;
@@ -520,6 +591,62 @@ class BinaryNode extends FormulaNode {
   Object? eval(FormulaContext ctx) {
     final Object? a = left.eval(ctx);
     final Object? b = right.eval(ctx);
+    return _evalScalar(a, b, ctx);
+  }
+
+  Object? evalArray(FormulaContext ctx) {
+    final a = evaluateArrayOperand(left, ctx);
+    final b = evaluateArrayOperand(right, ctx);
+    if (a is! FormulaSpill && b is! FormulaSpill) {
+      return _evalScalar(a, b, ctx);
+    }
+    final unsupported =
+        FormulaErrorValue.unsupportedIn(a) ??
+        FormulaErrorValue.unsupportedIn(b);
+    if (unsupported != null) return unsupported;
+    final leftRows = a is FormulaSpill
+        ? a.rows
+        : [
+            [a],
+          ];
+    final rightRows = b is FormulaSpill
+        ? b.rows
+        : [
+            [b],
+          ];
+    final leftWidth = leftRows.first.length;
+    final rightWidth = rightRows.first.length;
+    final height = math.max(leftRows.length, rightRows.length);
+    final width = math.max(leftWidth, rightWidth);
+    ctx.budget?.spendRange(height * width);
+    Object? at(List<List<Object?>> rows, int columns, int r, int c) {
+      final row = rows.length == 1 ? 0 : r;
+      final column = columns == 1 ? 0 : c;
+      return row < rows.length && column < columns
+          ? rows[row][column]
+          : ctx.error('#N/A');
+    }
+
+    return FormulaSpill([
+      for (var r = 0; r < height; r++)
+        [
+          for (var c = 0; c < width; c++)
+            _evalScalar(
+              at(leftRows, leftWidth, r, c),
+              at(rightRows, rightWidth, r, c),
+              ctx,
+              arrayComparison: true,
+            ),
+        ],
+    ]);
+  }
+
+  Object? _evalScalar(
+    Object? a,
+    Object? b,
+    FormulaContext ctx, {
+    bool arrayComparison = false,
+  }) {
     final unsupported =
         FormulaErrorValue.unsupportedIn(a) ??
         FormulaErrorValue.unsupportedIn(b);
@@ -528,6 +655,18 @@ class BinaryNode extends FormulaNode {
     if (b is FormulaErrorValue) return b;
     if (op == '&') {
       return '${_str(a)}${_str(b)}';
+    }
+    if (arrayComparison &&
+        const {'=', '<>', '<', '<=', '>', '>='}.contains(op)) {
+      final cmp = _compareArrayOperands(a, b);
+      return switch (op) {
+        '=' => cmp == 0,
+        '<>' => cmp != 0,
+        '<' => cmp < 0,
+        '<=' => cmp <= 0,
+        '>' => cmp > 0,
+        _ => cmp >= 0,
+      };
     }
     final arithmetic = const {'+', '-', '*', '/', '^'}.contains(op);
     final double? na = a == null && (arithmetic || b is! String) ? 0 : _num(a);
@@ -541,8 +680,8 @@ class BinaryNode extends FormulaNode {
     }
     if (!na.isFinite || !nb.isFinite) return ctx.error('#NUM!');
     return ctx.finiteScalar(switch (op) {
-      '+' => na + nb,
-      '-' => na - nb,
+      '+' => _correctFinalCancellation(na, na + nb),
+      '-' => _correctFinalCancellation(na, na - nb),
       '*' => na * nb,
       '/' => nb == 0 ? ctx.error('#DIV/0!') : na / nb,
       '^' => math.pow(na, nb).toDouble(),
@@ -554,6 +693,46 @@ class BinaryNode extends FormulaNode {
       '>=' => na >= nb,
       _ => ctx.error('#VALUE!'),
     });
+  }
+
+  double _correctFinalCancellation(double first, double result) {
+    // Eight ulps can never reach two parts in 10^15 of a normal first
+    // operand. Use that bound to skip the bit inspection on ordinary results.
+    if (!correctCancellation ||
+        result == 0 ||
+        result.abs() >= first.abs() * 2e-15) {
+      return result;
+    }
+    final bits = ByteData(8)..setFloat64(0, first);
+    final exponent = (bits.getUint32(0) >> 20) & 0x7ff;
+    // The biased exponent determines the binary64 ulp of the first operand.
+    final eightUlps = math.pow(2.0, math.max(1, exponent) - 1072);
+    return result.abs() < eightUlps ? 0.0 : result;
+  }
+
+  static int _compareArrayOperands(Object? a, Object? b) {
+    Object blankAs(Object? other) => switch (other) {
+      String() => '',
+      bool() => false,
+      _ => 0,
+    };
+    final first = a ?? blankAs(b);
+    final second = b ?? blankAs(a);
+    int order(Object value) => switch (value) {
+      num() => 0,
+      String() => 1,
+      bool() => 2,
+      _ => 3,
+    };
+    return switch ((first, second)) {
+      (final num first, final num second) =>
+        first == second ? 0 : first.compareTo(second),
+      (final String first, final String second) =>
+        first.toLowerCase().compareTo(second.toLowerCase()),
+      (final bool first, final bool second) =>
+        first == second ? 0 : (first ? 1 : -1),
+      _ => order(first).compareTo(order(second)),
+    };
   }
 }
 
@@ -572,6 +751,19 @@ class UnaryNode extends FormulaNode {
   /// eval API.
   Object? eval(FormulaContext ctx) {
     final value = expr.eval(ctx);
+    return _evalScalar(value, ctx);
+  }
+
+  Object? evalArray(FormulaContext ctx) {
+    final value = evaluateArrayOperand(expr, ctx);
+    if (value is! FormulaSpill) return _evalScalar(value, ctx);
+    return FormulaSpill([
+      for (final row in value.rows)
+        [for (final item in row) _evalScalar(item, ctx)],
+    ]);
+  }
+
+  Object? _evalScalar(Object? value, FormulaContext ctx) {
     final unsupported = FormulaErrorValue.unsupportedIn(value);
     if (unsupported != null) return unsupported;
     if (value is FormulaErrorValue) return value;
@@ -599,6 +791,22 @@ class CallNode extends FormulaNode {
   Object? eval(FormulaContext ctx) => FormulaFunctions.call(name, args, ctx);
 }
 
+/// Invokes a formula expression that evaluates to an Excel LAMBDA.
+class LambdaInvocationNode extends FormulaNode {
+  /// Stores the callee and its unevaluated arguments.
+  LambdaInvocationNode(this.callee, this.args);
+
+  /// The expression supplying the LAMBDA.
+  final FormulaNode callee;
+
+  /// Call arguments, including any explicit omitted slots.
+  final List<FormulaNode> args;
+
+  @override
+  Object? eval(FormulaContext ctx) =>
+      FormulaFunctions.invokeLambda(callee.eval(ctx), args, ctx);
+}
+
 /// asFormulaNumber helper.
 double? asFormulaNumber(Object? v) => _num(v);
 
@@ -609,6 +817,7 @@ List<double> flattenNumbers(Object? v) {
 
   /// walk API.
   void walk(Object? x) {
+    if (x is FormulaSpill) x = x.rows;
     if (x is List) {
       for (final Object? i in x) {
         walk(i);
@@ -633,6 +842,7 @@ List<Object?> flattenValues(Object? v) {
 
   /// walk API.
   void walk(Object? x) {
+    if (x is FormulaSpill) x = x.rows;
     if (x is List) {
       for (final Object? item in x) {
         walk(item);

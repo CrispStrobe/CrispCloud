@@ -2,7 +2,7 @@ import '../../xml/namespaces.dart';
 import '../../xml/xml_node.dart';
 import '../model/wml_document.dart';
 
-/// Owns three live settings without replacing the rest of the native part.
+/// Updates supported settings while preserving the rest of the native part.
 abstract final class WordSettingsIo {
   static ({
     bool tracking,
@@ -10,7 +10,9 @@ abstract final class WordSettingsIo {
     bool oddEven,
     bool autoHyphenation,
     double? defaultTabStop,
+    WmlFieldNumberSeparators? fieldNumberSeparators,
     bool noSpaceRaiseLower,
+    bool splitPageBreakAndParagraphMark,
     WmlRestrictMode restrictMode,
     bool protectionHasPassword,
     bool protectionFormattingRestricted,
@@ -27,8 +29,12 @@ abstract final class WordSettingsIo {
       oddEven: _enabled(root, 'evenAndOddHeaders'),
       autoHyphenation: _enabled(root, 'autoHyphenation'),
       defaultTabStop: _defaultTabStop(root),
+      fieldNumberSeparators: _fieldNumberSeparators(root),
       noSpaceRaiseLower:
           compatibility != null && _enabled(compatibility, 'noSpaceRaiseLower'),
+      splitPageBreakAndParagraphMark:
+          compatibility != null &&
+          _enabled(compatibility, 'splitPgBreakAndParaMark'),
       restrictMode: _restrictMode(root),
       protectionHasPassword: _hasPassword(root),
       protectionFormattingRestricted: const {'1', 'true', 'on'}.contains(
@@ -48,6 +54,7 @@ abstract final class WordSettingsIo {
     required bool oddEven,
     bool? autoHyphenation,
     double? defaultTabStop,
+    WmlFieldNumberSeparators? fieldNumberSeparators,
     WmlRestrictMode? restrictMode,
     List<int>? footnoteSpecialIds,
     List<int>? endnoteSpecialIds,
@@ -58,6 +65,7 @@ abstract final class WordSettingsIo {
         !oddEven &&
         autoHyphenation != true &&
         defaultTabStop == null &&
+        fieldNumberSeparators == null &&
         footnoteSpecialIds == null &&
         endnoteSpecialIds == null) {
       return null;
@@ -210,7 +218,68 @@ abstract final class WordSettingsIo {
       }
       changed = true;
     }
+    if (fieldNumberSeparators case final separators?) {
+      final existing = _fieldNumberSeparators(root);
+      for (final (name, value, old) in [
+        ('decimalSymbol', separators.decimal, existing?.decimal),
+        ('listSeparator', separators.list, existing?.list),
+      ]) {
+        if (value == null || value == old) continue;
+        var node = root.firstChild(name, namespaceUri: OfficeNamespaces.w);
+        if (node == null) {
+          node = XmlElement(
+            localName: name,
+            prefix: prefix,
+            namespaceUri: OfficeNamespaces.w,
+          );
+          final next = name == 'decimalSymbol'
+              ? root.firstChild(
+                  'listSeparator',
+                  namespaceUri: OfficeNamespaces.w,
+                )
+              : null;
+          if (next == null) {
+            root.addChild(node);
+          } else {
+            node.parent = root;
+            root.children.insert(root.children.indexOf(next), node);
+          }
+        }
+        node.setAttribute(
+          prefix,
+          OfficeNamespaces.w,
+          prefix: 'xmlns',
+          namespaceUri: 'http://www.w3.org/2000/xmlns/',
+        );
+        node.setAttribute(
+          'val',
+          value,
+          prefix: prefix,
+          namespaceUri: OfficeNamespaces.w,
+        );
+        changed = true;
+      }
+    }
     return !changed && source != null ? source : document.toXmlString();
+  }
+
+  static WmlFieldNumberSeparators? _fieldNumberSeparators(XmlElement root) {
+    String? read(String name, Set<String> allowed) {
+      final nodes = root.childrenNamed(name, namespaceUri: OfficeNamespaces.w);
+      final value = nodes.singleOrNull?.getAttribute(
+        'val',
+        namespaceUri: OfficeNamespaces.w,
+      );
+      return allowed.contains(value) ? value : null;
+    }
+
+    final decimal = read('decimalSymbol', {'.', ','});
+    final list = read('listSeparator', {',', ';'});
+    if ((decimal == null && list == null) ||
+        (decimal != null && decimal == list)) {
+      return null;
+    }
+    return (decimal: decimal, list: list);
   }
 
   static double? _defaultTabStop(XmlElement root) {

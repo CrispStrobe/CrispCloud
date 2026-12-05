@@ -124,7 +124,7 @@ void main() {
             expect(cell.borderTop, isFalse);
             expect(cell.borderBottom, isNull);
             expect(_serializedBorders(document), {
-              'top': 'nil',
+              'top': 'none',
               'left': 'single',
               'right': 'nil',
             });
@@ -156,7 +156,7 @@ void main() {
           expect(cell.borderLeft, rtl);
           expect(cell.borderRight, !rtl);
           expect(_serializedBorders(document), {
-            'left': 'nil',
+            'left': 'none',
             'right': 'single',
           });
         },

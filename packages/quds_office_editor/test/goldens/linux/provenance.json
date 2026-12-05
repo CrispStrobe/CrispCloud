@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "purpose": "Exact native Linux references for macOS/Windows selection-colour variants with Word-compatible line boxes and paragraph spacing.",
-  "policy": "Exact pixel comparison remains enabled. The reviewed table-margin refresh supersedes the prior table padding geometry; see table_margin_refresh.",
+  "policy": "Exact pixel comparison remains enabled. The table flow refresh records the current references and their previous hashes.",
   "toolchain": {
     "host_os": "linux",
     "flutter": "3.47.8",
@@ -26,26 +26,28 @@
     {
       "target_platform": "macOS",
       "file": "word_selection_macOS.png",
-      "reference_sha256": "b5b00b57a45899e53a9f40e520d11cadcff0279fae0347e4629b4094b15bfb3e",
+      "reference_sha256": "60a4969659cd4ffd2b628600278184d6054d5d85a4e5ad05553182a784cbbd1a",
       "before_word_line_box_sha256": "128574cf7ddba0b860901a68a4485328e170a4b0d24a5a3b1c6b32b0f70ebaa5",
       "image_size": [
         820,
         560
       ],
       "previous_provenance_reference_sha256": "549d9bf04ef7251f4520095dbb76f94ad048bd8a55385c78ee466a417fecb3fb",
-      "before_table_margin_reference_sha256": "7610764f724a853192335f0c37bc36459ccbef3fbd6e5e143b67ebea987bc186"
+      "before_table_margin_reference_sha256": "7610764f724a853192335f0c37bc36459ccbef3fbd6e5e143b67ebea987bc186",
+      "before_table_flow_reference_sha256": "b5b00b57a45899e53a9f40e520d11cadcff0279fae0347e4629b4094b15bfb3e"
     },
     {
       "target_platform": "windows",
       "file": "word_selection_windows.png",
-      "reference_sha256": "915aba428f767cf52a0193f8ea22e2225ea141e3a4fd8a3e455aaf3af1fa7633",
+      "reference_sha256": "e52225cf419a4e271ec8e3625f670b946b9fa91727969a2aeceb8f653a6581ed",
       "before_word_line_box_sha256": "3d0adafc213e36d073a84e1e1d0b41e5eb1708443a118fffd055b41083994d22",
       "image_size": [
         820,
         560
       ],
       "previous_provenance_reference_sha256": "f7dfe6e1672e41e497685e02e556c90f587398d18d297887866b9fba82544122",
-      "before_table_margin_reference_sha256": "632b4de2fd87b6ce1449268a308b215376f74e14fae2bc3d2be7dceb6d112932"
+      "before_table_margin_reference_sha256": "632b4de2fd87b6ce1449268a308b215376f74e14fae2bc3d2be7dceb6d112932",
+      "before_table_flow_reference_sha256": "915aba428f767cf52a0193f8ea22e2225ea141e3a4fd8a3e455aaf3af1fa7633"
     }
   ],
   "original_linux_reference_record": {
@@ -278,5 +280,194 @@
     "other_references_unchanged": 56,
     "validation": "docs/validation/zotero-table-layout-20261121/README.md",
     "review_record": "docs/validation/zotero-table-layout-20261121/golden-review.json"
+  },
+  "table_flow_refresh": {
+    "date": "2026-12-05",
+    "production_checkpoint": "8939a0b7dc62cddd1bf9dbce959e55a55d660892",
+    "host": "Ubuntu 24.04.5 LTS, x86_64",
+    "selection_test_sha256": "a5bc956ac8f1576985a3e321f135455fb7862320a4a7813001003ed8504618d8",
+    "capture": "Unmodified Linux comparator testImage PNGs, reviewed against their prior references.",
+    "qualification": "34 targeted editor tests passed in ordinary exact-comparison mode on native Linux and macOS.",
+    "review": "The selection variants change only the table and subsequent text. The four independently authored grid fixtures omit borders. The rich nested cell retains its picture, frame and TOC entry through native saves.",
+    "measurements": [
+      {
+        "file": "linux/word_selection_macOS.png",
+        "previous_sha256": "b5b00b57a45899e53a9f40e520d11cadcff0279fae0347e4629b4094b15bfb3e",
+        "reference_sha256": "750ca96736f7b04a423e0104d871f67fb32e6db8a9546245b180980a1f4a894e",
+        "changed_pixels": 7469,
+        "changed_bounds_exclusive": [
+          159,
+          280,
+          561,
+          366
+        ],
+        "matches_prior_hosted_pixels": true
+      },
+      {
+        "file": "linux/word_selection_windows.png",
+        "previous_sha256": "915aba428f767cf52a0193f8ea22e2225ea141e3a4fd8a3e455aaf3af1fa7633",
+        "reference_sha256": "c394eb44619a0a2e7d3d58eeafcc9e7b37f5cc9c4c4a5f330f8aae63ddf8e71b",
+        "changed_pixels": 7469,
+        "changed_bounds_exclusive": [
+          159,
+          280,
+          561,
+          366
+        ],
+        "matches_prior_hosted_pixels": true
+      },
+      {
+        "file": "nested_table_content.png",
+        "previous_sha256": "9eef18ad9e2b56067c664d355f7ee1bfe4a435340149d4a02a7a37c22a73a286",
+        "reference_sha256": "22c068364e50d9b7e90ce91fabe8ff4c4a436fef2ff719411ae92f3ffeb96a07",
+        "changed_pixels": 35428,
+        "changed_bounds_exclusive": [
+          95,
+          74,
+          657,
+          380
+        ]
+      },
+      {
+        "file": "table_grid_unchanged.png",
+        "previous_sha256": "e8a5274b118d445f69a0e7c225b64d468471dc67b55cace9c5f04241678b86df",
+        "reference_sha256": "d85448e0019dde56cb0a939f285d597ba95cd5179bc70a4060e14d80d06bccfb",
+        "changed_pixels": 15133,
+        "changed_bounds_exclusive": [
+          159,
+          146,
+          521,
+          456
+        ]
+      },
+      {
+        "file": "table_grid_format.png",
+        "previous_sha256": "1750647d6980ed9cfc136fb23f336e2991667bd51f320df48f6ef8cde567da6c",
+        "reference_sha256": "abd542613d3b39cfd3e7ecd68a3c3d2a7f71fdfe868e41b766502bd883440ca1",
+        "changed_pixels": 22455,
+        "changed_bounds_exclusive": [
+          159,
+          139,
+          521,
+          587
+        ]
+      },
+      {
+        "file": "table_grid_replace.png",
+        "previous_sha256": "6b5a70d72d47775ccf183667beeebf65736c117485e72604ab5aa23cd6c9e296",
+        "reference_sha256": "a8aa477e822acc5fb657b206f0c11a5ab64d5058f1304af4588774ac44089fd5",
+        "changed_pixels": 21432,
+        "changed_bounds_exclusive": [
+          159,
+          139,
+          521,
+          581
+        ]
+      },
+      {
+        "file": "table_grid_unmerge.png",
+        "previous_sha256": "29e7c266ec602715de689b0adc1b0fb5d696d3d511b08d96dde493037df503cb",
+        "reference_sha256": "b66ee90bb672c02a89b4f220bffa0bf717c8b324c7ccea5461966c87275908b9",
+        "changed_pixels": 24152,
+        "changed_bounds_exclusive": [
+          159,
+          139,
+          521,
+          645
+        ]
+      }
+    ]
+  },
+  "docx_margin_default_refresh": {
+    "date": "2026-12-05",
+    "production_checkpoint": "7e65490ec7fbace53a5db41ab239f8d9077bf94d",
+    "capture": "Native Flutter references from the original fixtures. Grid renders still match each independently authored source through three direct and isolate saves.",
+    "review": "Selection and grid differences fall within the table and subsequent content. A baseline render of office_fidelity_word isolated the new table padding change to the cell, following image, and endnote block.",
+    "measurements": [
+      {
+        "file": "linux/office_fidelity_word.png",
+        "previous_sha256": "f351f30eb401d03d1f59c5c6a6c4fcde2dd410f8367b7467e2c3909fb8493a5f",
+        "reference_sha256": "aa62ed59d94e23ca6d464aea42f55f1f5392124eb5d89e21844a8646e5b0218b",
+        "changed_pixels": 7033,
+        "changed_bounds_exclusive": [
+          159,
+          83,
+          294,
+          1044
+        ]
+      },
+      {
+        "file": "linux/word_selection_macOS.png",
+        "previous_sha256": "750ca96736f7b04a423e0104d871f67fb32e6db8a9546245b180980a1f4a894e",
+        "reference_sha256": "60a4969659cd4ffd2b628600278184d6054d5d85a4e5ad05553182a784cbbd1a",
+        "changed_pixels": 6000,
+        "changed_bounds_exclusive": [
+          159,
+          282,
+          561,
+          353
+        ]
+      },
+      {
+        "file": "linux/word_selection_windows.png",
+        "previous_sha256": "c394eb44619a0a2e7d3d58eeafcc9e7b37f5cc9c4c4a5f330f8aae63ddf8e71b",
+        "reference_sha256": "e52225cf419a4e271ec8e3625f670b946b9fa91727969a2aeceb8f653a6581ed",
+        "changed_pixels": 6000,
+        "changed_bounds_exclusive": [
+          159,
+          282,
+          561,
+          353
+        ]
+      },
+      {
+        "file": "table_grid_format.png",
+        "previous_sha256": "abd542613d3b39cfd3e7ecd68a3c3d2a7f71fdfe868e41b766502bd883440ca1",
+        "reference_sha256": "ad68cb514532530b6142ea39cd5332898676c36916e81c2a02986e20cccbcaea",
+        "changed_pixels": 26361,
+        "changed_bounds_exclusive": [
+          160,
+          140,
+          464,
+          695
+        ]
+      },
+      {
+        "file": "table_grid_replace.png",
+        "previous_sha256": "a8aa477e822acc5fb657b206f0c11a5ab64d5058f1304af4588774ac44089fd5",
+        "reference_sha256": "da0804b058aad89536311c944bb1f4c8812d85fecea6cb59fe5e53b223bf20b2",
+        "changed_pixels": 25576,
+        "changed_bounds_exclusive": [
+          160,
+          140,
+          464,
+          690
+        ]
+      },
+      {
+        "file": "table_grid_unchanged.png",
+        "previous_sha256": "d85448e0019dde56cb0a939f285d597ba95cd5179bc70a4060e14d80d06bccfb",
+        "reference_sha256": "dfc21b99eaff72c7f7f90b0a9a1c761d72c7bb572260a5872adc24ce84a414e0",
+        "changed_pixels": 10044,
+        "changed_bounds_exclusive": [
+          160,
+          140,
+          464,
+          483
+        ]
+      },
+      {
+        "file": "table_grid_unmerge.png",
+        "previous_sha256": "b66ee90bb672c02a89b4f220bffa0bf717c8b324c7ccea5461966c87275908b9",
+        "reference_sha256": "0d673ad102e346d531674e0b7715294fa453f92b3625c8404d5b2eaa0a2a3654",
+        "changed_pixels": 26226,
+        "changed_bounds_exclusive": [
+          160,
+          140,
+          464,
+          754
+        ]
+      }
+    ]
   }
 }

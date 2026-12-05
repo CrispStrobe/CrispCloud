@@ -5,18 +5,24 @@ import '../../../fonts/sfnt_parser.dart';
 import '../cos/pdf_cos.dart';
 import '../cos/pdf_cos_reader.dart';
 import '../cos/pdf_open_error.dart';
+import '../cos/pdf_search_budget.dart';
 import '../cos/pdf_store.dart';
 import '../cos/pdf_xref.dart';
 import '../crypto/pdf_security.dart';
 import '../decode/pdf_cms.dart';
 import '../interp/pdf_display_list.dart';
 import '../interp/pdf_interpreter.dart';
-import '../text/pdf_stream_redact.dart';
+import '../io/pdf_form_preview.dart';
 import '../tools/pdf_page_graft.dart';
 import 'pdf_annot.dart';
 import 'pdf_extra.dart';
 import 'pdf_form.dart';
+import 'pdf_metadata_xmp.dart';
+import 'pdf_optional_content.dart';
 import 'pdf_page_info.dart';
+
+part 'pdf_struct_tree.dart';
+part 'pdf_signature_policy.dart';
 
 /// Opened PDF file (ISO 32000). Parallel to OOXML models — not the writer.
 class PdfFile {
@@ -25,9 +31,12 @@ class PdfFile {
     required this.originalBytes,
     required this.version,
     required this.store,
+    required this._namedDestinations,
     required this.info,
+    required this._sourceXmp,
     required this._pages,
     required this.outline,
+    required List<PdfPageLabelRange> pageLabelRanges,
     required this.form,
     required this.permissions,
     required this.encrypted,
@@ -38,7 +47,10 @@ class PdfFile {
     required this.embeddedFiles,
     this.structTree,
     this.viewerPrefs = const PdfViewerPrefs(),
-  });
+  }) : _sourceOutline = outline,
+       _sourceInfo = info,
+       _sourcePageLabelRanges = pageLabelRanges,
+       _pageLabelRanges = pageLabelRanges;
 
   /// Original file bytes (for incremental save).
   Uint8List originalBytes;
@@ -51,9 +63,14 @@ class PdfFile {
 
   /// info API.
   PdfDocInfo info;
+  PdfDocInfo _sourceInfo;
+  PdfMetadataXmp? _sourceXmp;
 
   /// outline API.
   PdfOutlineNode? outline;
+  PdfOutlineNode? _sourceOutline;
+  List<PdfPageLabelRange> _sourcePageLabelRanges;
+  List<PdfPageLabelRange> _pageLabelRanges;
 
   /// form API.
   PdfAcroForm form;
@@ -98,6 +115,7 @@ class PdfFile {
   final List<PdfRedactRect> redactions = <PdfRedactRect>[];
 
   final List<PdfPageRec> _pages;
+  _NamedPdfDestinations _namedDestinations;
   var _nextAnnotId = 1;
 
   /// open API.
@@ -110,20 +128,24 @@ class PdfFile {
     final PdfXrefTable xref = PdfXref.parse(bytes, reader);
     PdfSecurity? security;
     final PdfCos? encryptRef = xref.trailer['Encrypt'];
-    if (encryptRef != null) {
+    if (encryptRef != null && encryptRef is! PdfCosNull) {
       final PdfCosStore probe = PdfCosStore(
         bytes: bytes,
         xref: xref,
         reader: reader,
       );
       final PdfCosDict? enc = probe.asDict(encryptRef);
-      if (enc != null) {
-        final PdfCos? idArr = xref.trailer['ID'];
-        final PdfCos? id0 = idArr is PdfCosArray && idArr.items.isNotEmpty
-            ? idArr.items.first
-            : null;
-        security = PdfSecurity.open(enc, id0, password: password);
+      if (enc == null) {
+        throw const PdfOpenException(
+          PdfOpenError.unsupportedHandler,
+          'Invalid encryption dictionary',
+        );
       }
+      final PdfCos? idArr = xref.trailer['ID'];
+      final PdfCos? id0 = idArr is PdfCosArray && idArr.items.isNotEmpty
+          ? idArr.items.first
+          : null;
+      security = PdfSecurity.open(enc, id0, password: password);
     }
     final PdfCosStore store = PdfCosStore(
       bytes: bytes,
@@ -152,11 +174,13 @@ class PdfFile {
     if (pages.length > 10000) {
       throw const PdfOpenException(PdfOpenError.limit, 'Too many pages');
     }
-    _applyLabels(store, catalog, pages);
-    final PdfDocInfo info = _readInfo(store, xref.trailer);
+    final pageLabelRanges = _readPageLabelRanges(store, catalog, pages.length);
+    _applyPageLabels(pages, pageLabelRanges);
+    final namedDestinations = _NamedPdfDestinations(store, catalog);
+    final metadata = _readInfo(store, xref.trailer, catalog);
     final PdfOutlineNode? outline = _readOutline(
       store,
-      catalog,
+      namedDestinations,
       catalog['Outlines'],
       pages,
     );
@@ -168,9 +192,12 @@ class PdfFile {
       originalBytes: bytes,
       version: version,
       store: store,
-      info: info,
+      namedDestinations: namedDestinations,
+      info: metadata.info,
+      sourceXmp: metadata.xmp,
       pages: pages,
       outline: outline,
+      pageLabelRanges: pageLabelRanges,
       form: form,
       permissions: security,
       encrypted: security != null,
@@ -179,7 +206,7 @@ class PdfFile {
       infoObjectId: infoRef is PdfCosRef ? infoRef.id : null,
       layers: _readLayers(store, catalog),
       embeddedFiles: _readEmbedded(store, catalog),
-      structTree: _readStruct(store, catalog, pages),
+      structTree: _PdfStructTreeReader.read(store, catalog, pages),
       viewerPrefs: _readViewerPrefs(store, catalog),
     );
     for (final PdfPageRec rec in pages) {
@@ -189,14 +216,366 @@ class PdfFile {
         pages,
         file,
         rec.info.cropBox,
-        catalog,
+        namedDestinations,
       );
     }
     return file;
   }
 
+  /// Extracts embedded page text for search without loading display media,
+  /// actions, annotations, attachments or embedded font programs.
+  ///
+  /// Password-protected and out-of-budget files have no search projection.
+  static String searchText(Uint8List bytes, {int maxTextCodeUnits = 65536}) {
+    final budget = PdfSearchBudget(maxTextCodeUnits.clamp(1, 65536));
+    if (bytes.length > 1024 * 1024 || maxTextCodeUnits < 1) budget.exceeded();
+    final reader = PdfCosReader(bytes, searchBudget: budget);
+    reader.readHeaderVersion();
+    final xref = PdfXref.parse(bytes, reader);
+    if (xref.trailer['Encrypt'] != null) {
+      throw const PdfOpenException(PdfOpenError.encrypted);
+    }
+    final store = PdfCosStore(bytes: bytes, xref: xref, reader: reader);
+    final catalog = store.asDict(xref.trailer['Root']);
+    if (catalog == null || pdfCosName(catalog['Type']) != 'Catalog') {
+      throw const PdfOpenException(PdfOpenError.badXref, 'Missing catalog');
+    }
+    final pages = <PdfPageRec>[];
+    _walkPages(store, catalog['Pages'], pages, _Inherit.empty, 0);
+    final interpreter = PdfInterpreter(
+      store,
+      maxFormDepth: 8,
+      layers: _readLayers(store, catalog),
+    );
+    final out = StringBuffer();
+    for (final page in pages) {
+      final display = interpreter.interpret(
+        page: page.info,
+        pageDict: page.dict,
+        hotspots: const [],
+      );
+      if (display.failed) {
+        throw const PdfOpenException(
+          PdfOpenError.badXref,
+          'Unsupported page content',
+        );
+      }
+      final text = display.plainText;
+      if (text.isEmpty) continue;
+      if (out.isNotEmpty) {
+        budget.text(1);
+        out.writeln();
+      }
+      out.write(text);
+    }
+    return out.toString();
+  }
+
   /// pageCount API.
   int get pageCount => _pages.length;
+
+  /// Resolves an exact displayed label or a one-based physical page number.
+  /// Duplicate labels resolve to their first page. Set [physical] to accept
+  /// page numbers without looking up labels.
+  int? resolvePageLabel(String input, {bool physical = false}) {
+    final trimmed = input.trim();
+    if (trimmed.isEmpty) return null;
+    if (!physical) {
+      final index = _pages.indexWhere((page) => page.info.label == input);
+      if (index >= 0) return index;
+    }
+    if (!RegExp(r'^[0-9]+$').hasMatch(trimmed)) return null;
+    final number = int.tryParse(trimmed);
+    return number != null && number >= 1 && number <= pageCount
+        ? number - 1
+        : null;
+  }
+
+  /// Resolves a named destination to a page and view in this document.
+  PdfDestination? resolveNamedDestination(String name) {
+    final value = _namedDestinations.lookup(name, preferTree: true);
+    return resolveLocalDestination(value);
+  }
+
+  /// Resolves an explicit or named COS destination within this document.
+  PdfDestination? resolveLocalDestination(PdfCos? value) =>
+      _dest(store, _namedDestinations, value, _pages).destination;
+
+  /// Whether this PDF can accept navigation metadata changes.
+  bool get canEditNavigation {
+    if (_pages.isEmpty) return false;
+    return _canEditCatalog;
+  }
+
+  bool get _canEditCatalog {
+    final root = store.xref.trailer['Root'];
+    if (encrypted ||
+        permissions?.canModify == false ||
+        root is! PdfCosRef ||
+        root.id != catalogObjectId) {
+      return false;
+    }
+    final catalog = store.asDict(root);
+    return catalog != null && store.asDict(catalog['Perms'])?['DocMDP'] == null;
+  }
+
+  /// Whether document properties can be safely synchronized and saved.
+  bool get canEditMetadata =>
+      _canEditCatalog &&
+      (_sourceXmp != null ||
+          store.asDict(store.xref.trailer['Root'])?['Metadata'] == null);
+
+  /// Pending changes to standard Info fields. Empty values remove a key.
+  Map<String, String> get documentInfoChanges => {
+    for (final field in _changedMetadataFields)
+      field.infoKey: field.valueIn(info),
+  };
+
+  Iterable<PdfMetadataField> get _changedMetadataFields => PdfMetadataField
+      .values
+      .where((field) => field.valueIn(info) != field.valueIn(_sourceInfo));
+
+  /// Whether the catalog default language differs from the saved source.
+  bool get documentLanguageChanged => info.language != _sourceInfo.language;
+
+  /// The current XMP packet, including changes awaiting incremental save.
+  String get documentXmp {
+    final changed = _changedMetadataFields;
+    return changed.isEmpty
+        ? _sourceInfo.xmp
+        : PdfMetadataXmp.update(_sourceXmp, info, changed);
+  }
+
+  /// Read-only access to the parsed XMP for file-level inspection.
+  ///
+  /// Ordinary opens reuse the packet parsed while loading document properties.
+  PdfMetadataXmp? get parsedDocumentXmp {
+    final changed = _changedMetadataFields;
+    return changed.isEmpty
+        ? _sourceXmp
+        : PdfMetadataXmp.parse(PdfMetadataXmp.update(_sourceXmp, info, changed));
+  }
+
+  /// Whether a replacement bookmark tree needs writing.
+  bool get outlineDirty => !identical(outline, _sourceOutline);
+
+  /// Whether replacement page-label rules need writing.
+  bool get pageLabelsDirty =>
+      !identical(_pageLabelRanges, _sourcePageLabelRanges);
+
+  /// Current immutable page label rules. An empty list means physical numbering.
+  List<PdfPageLabelRange> get pageLabelRanges => _pageLabelRanges;
+
+  /// Returns the page-label rule anchored at the requested physical page.
+  PdfPageLabelRange pageLabelRuleAt(int index) {
+    RangeError.checkValidIndex(index, _pages);
+    return _pageLabelRuleAt(_pageLabelRanges, index);
+  }
+
+  /// Replaces the document outline. [root] is a container for the top-level
+  /// bookmarks. An empty or null root removes the outline from the catalog.
+  bool replaceOutline(PdfOutlineNode? root) {
+    if (!canEditNavigation || identical(root, outline)) return false;
+    final path = Set<PdfOutlineNode>.identity();
+    var count = -1; // The root container is not a visible bookmark.
+    void validate(PdfOutlineNode node, int depth) {
+      if (depth > 64 || ++count > 4096 || !path.add(node)) {
+        throw ArgumentError('Invalid or oversized PDF bookmark tree');
+      }
+      final destination = node.destination;
+      final page = node.pageIndex;
+      if (node.title.length > PdfOutlineNode.maxTitleLength ||
+          (page != null && (page < 0 || page >= pageCount)) ||
+          [
+            destination?.left,
+            node.destY,
+            destination?.right,
+            destination?.bottom,
+            destination?.zoom,
+          ].whereType<double>().any(
+            (value) => !value.isFinite || value.abs() > 1e15,
+          )) {
+        throw ArgumentError('Invalid PDF bookmark title or destination');
+      }
+      for (final child in node.children) {
+        validate(child, depth + 1);
+      }
+      path.remove(node);
+    }
+
+    final replacement = root == null || root.children.isEmpty ? null : root;
+    if (replacement != null) validate(replacement, 0);
+    if (_sameOutline(outline, replacement)) return false;
+    outline = _sameOutline(_sourceOutline, replacement)
+        ? _sourceOutline
+        : replacement;
+    return true;
+  }
+
+  static bool _sameOutline(PdfOutlineNode? first, PdfOutlineNode? second) {
+    if (identical(first, second)) return true;
+    if (first == null ||
+        second == null ||
+        first.title != second.title ||
+        first.pageIndex != second.pageIndex ||
+        first.destY != second.destY ||
+        first.destination != second.destination ||
+        first.uri != second.uri ||
+        first.isOpen != second.isOpen ||
+        first.children.length != second.children.length ||
+        !identical(first.sourceDictionary, second.sourceDictionary)) {
+      return false;
+    }
+    for (var index = 0; index < first.children.length; index++) {
+      if (!_sameOutline(first.children[index], second.children[index])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Sets the whole document's page-label rules. An empty list resets numbering.
+  bool replacePageLabelRanges(List<PdfPageLabelRange> ranges) {
+    if (!canEditNavigation) return false;
+    final replacement = _canonicalPageLabels(ranges, pageCount);
+    if (_samePageLabels(
+      replacement,
+      _canonicalPageLabels(_pageLabelRanges, pageCount),
+    )) {
+      return false;
+    }
+    _pageLabelRanges =
+        _samePageLabels(
+          replacement,
+          _canonicalPageLabels(
+            _sourcePageLabelRanges,
+            pageCount,
+            validate: false,
+          ),
+        )
+        ? _sourcePageLabelRanges
+        : replacement;
+    _applyPageLabels(_pages, _pageLabelRanges);
+    return true;
+  }
+
+  /// Returns the rules for changing the zero-based inclusive [first] to [last]
+  /// range. The labels of pages outside the selected range are retained.
+  List<PdfPageLabelRange> pageLabelRangesFor(
+    int first,
+    int last, {
+    required PdfPageLabelStyle style,
+    String prefix = '',
+    int start = 1,
+  }) {
+    RangeError.checkValidRange(first, last + 1, pageCount);
+    if (first > last) throw ArgumentError('Page label range is empty');
+    if (style != PdfPageLabelStyle.prefixOnly &&
+        (start < 1 ||
+            start > style.maximumOrdinal ||
+            last - first > style.maximumOrdinal - start)) {
+      throw ArgumentError('Page label range exceeds its numbering style');
+    }
+    final next = last + 1;
+    final following = _pageLabelRuleAt(_pageLabelRanges, next);
+    return _canonicalPageLabels([
+      for (final rule in _pageLabelRanges)
+        if (rule.pageIndex < first || rule.pageIndex > next) rule,
+      PdfPageLabelRange(
+        pageIndex: first,
+        style: style,
+        prefix: prefix,
+        start: start,
+      ),
+      if (next < pageCount) following,
+    ], pageCount);
+  }
+
+  static PdfPageLabelRange _pageLabelRuleAt(
+    List<PdfPageLabelRange> ranges,
+    int index,
+  ) {
+    var low = 0;
+    var high = ranges.length;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (ranges[mid].pageIndex <= index) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    final rule = low == 0
+        ? const PdfPageLabelRange(pageIndex: 0)
+        : ranges[low - 1];
+    return PdfPageLabelRange(
+      pageIndex: index,
+      style: rule.style,
+      prefix: rule.prefix,
+      start: rule.style == PdfPageLabelStyle.prefixOnly
+          ? 1
+          : rule.start + index - rule.pageIndex,
+    );
+  }
+
+  static bool _samePageLabels(
+    List<PdfPageLabelRange> first,
+    List<PdfPageLabelRange> second,
+  ) {
+    if (first.length != second.length) return false;
+    for (var index = 0; index < first.length; index++) {
+      if (first[index] != second[index]) return false;
+    }
+    return true;
+  }
+
+  static List<PdfPageLabelRange> _canonicalPageLabels(
+    List<PdfPageLabelRange> source,
+    int pageCount, {
+    bool validate = true,
+  }) {
+    if (source.isEmpty) return const [];
+    final ordered = source.toList()
+      ..sort((a, b) => a.pageIndex.compareTo(b.pageIndex));
+    final result = <PdfPageLabelRange>[
+      if (ordered.first.pageIndex > 0) const PdfPageLabelRange(pageIndex: 0),
+    ];
+    var previousIndex = -1;
+    for (var index = 0; index < ordered.length; index++) {
+      final rule = ordered[index];
+      if (validate &&
+          (rule.pageIndex <= previousIndex ||
+              rule.pageIndex >= pageCount ||
+              (rule.style != PdfPageLabelStyle.prefixOnly &&
+                  (rule.start < 1 || rule.start > 0x7fffffff)) ||
+              rule.prefix.length > PdfPageLabelRange.maxPrefixLength)) {
+        throw ArgumentError('Invalid PDF page label rule');
+      }
+      previousIndex = rule.pageIndex;
+      final previous = result.lastOrNull;
+      if (previous != null &&
+          previous.style == rule.style &&
+          previous.prefix == rule.prefix &&
+          (rule.style == PdfPageLabelStyle.prefixOnly ||
+              previous.start + rule.pageIndex - previous.pageIndex ==
+                  rule.start)) {
+        continue;
+      }
+      result.add(
+        rule.style == PdfPageLabelStyle.prefixOnly
+            ? PdfPageLabelRange(
+                pageIndex: rule.pageIndex,
+                style: rule.style,
+                prefix: rule.prefix,
+              )
+            : rule,
+      );
+    }
+    return result.length == 1 &&
+            result.single == const PdfPageLabelRange(pageIndex: 0)
+        ? const []
+        : List.unmodifiable(result);
+  }
 
   /// pageAt API.
   PdfPageInfo pageAt(int index) =>
@@ -214,32 +593,83 @@ class PdfFile {
 
   /// isDirty API.
   bool get isDirty =>
-      treeDirty || infoDirty || _pages.any((PdfPageRec p) => p.dirty);
+      treeDirty ||
+      infoDirty ||
+      outlineDirty ||
+      pageLabelsDirty ||
+      form.fields.any((field) => field.isDirty) ||
+      _pages.any((PdfPageRec p) => p.dirty);
 
   /// annotsOn API.
-  List<PdfAnnot> annotsOn(int index) => _pages[index].annots;
+  List<PdfAnnot> annotsOn(int index) {
+    final annots = _pages[index].annots;
+    if (layers.isEmpty ||
+        !annots.any((annot) => annot.optionalContent != null)) {
+      return annots;
+    }
+    final states = {for (final layer in layers) ?layer.objectId: layer.visible};
+    return [
+      for (final annot in annots)
+        if (pdfOptionalContentVisible(store, annot.optionalContent, states))
+          annot,
+    ];
+  }
 
   /// displayList API.
-  PdfDisplayList displayList(int pageIndex) {
-    final PdfPageRec rec = _pages[pageIndex.clamp(0, _pages.length - 1)];
+  PdfDisplayList displayList(int pageIndex) =>
+      _displayList(pageIndex, printing: false);
+
+  /// Paint operations for a permitted print job. Applies printable
+  /// annotation flags and the default configuration's print usage rules.
+  PdfDisplayList printDisplayList(int pageIndex) {
+    if (printQuality == PdfPrintQuality.denied || redactions.isNotEmpty) {
+      throw UnsupportedError('This PDF does not permit printing');
+    }
+    RangeError.checkValidIndex(pageIndex, _pages, 'pageIndex');
+    return _displayList(pageIndex, printing: true);
+  }
+
+  PdfDisplayList _displayList(int pageIndex, {required bool printing}) {
+    final index = pageIndex.clamp(0, _pages.length - 1);
+    final PdfPageRec rec = _pages[index];
     final List<PdfHotspot> spots = <PdfHotspot>[
-      for (final PdfAnnot annot in rec.annots)
-        if (annot.uri != null || annot.goToPage != null)
+      for (final PdfAnnot annot
+          in printing ? const <PdfAnnot>[] : annotsOn(index))
+        if (annot.uri != null ||
+            annot.goToPage != null ||
+            annot.layerAction != null)
           PdfHotspot(
             rect: annot.rect,
             action: PdfLinkAction(
               uri: annot.uri,
               pageIndex: annot.goToPage,
               destY: annot.goToY,
-              kind: annot.uri != null ? PdfLinkKind.uri : PdfLinkKind.goTo,
+              destination: annot.destination,
+              layerAction: annot.layerAction,
+              kind: annot.layerAction != null
+                  ? PdfLinkKind.layer
+                  : annot.uri != null
+                  ? PdfLinkKind.uri
+                  : PdfLinkKind.goTo,
             ),
             annotId: annot.id,
           ),
     ];
     try {
+      final preview = form.fields.any((field) => field.isDirty)
+          ? PdfFormPreview.forPage(
+              store,
+              form,
+              index,
+              nextObjectId,
+              appearanceFont,
+            )
+          : store;
       return PdfInterpreter(
-        store,
+        preview,
         layers: layers,
+        printing: printing,
+        layerStates: printing ? _printLayerStates() : null,
       ).interpret(page: rec.info, pageDict: rec.dict, hotspots: spots);
     } on Exception catch (error) {
       return PdfDisplayList(
@@ -253,6 +683,41 @@ class PdfFile {
             : const {PdfPageRenderIssue.interpreterFailure},
       );
     }
+  }
+
+  Map<int, bool> _printLayerStates() {
+    final states = {for (final layer in layers) ?layer.objectId: layer.visible};
+    if (states.isEmpty) return states;
+    final catalog = store.asDict(store.xref.trailer['Root']);
+    final properties = store.asDict(catalog?['OCProperties']);
+    final config = store.asDict(properties?['D']);
+    final applications = store.asArray(config?['AS'])?.items ?? const [];
+    for (final item in applications) {
+      final application = store.asDict(item);
+      if (pdfCosName(store.deref(application?['Event'])) != 'Print' ||
+          !(store
+                  .asArray(application?['Category'])
+                  ?.items
+                  .any((value) => pdfCosName(store.deref(value)) == 'Print') ??
+              false)) {
+        continue;
+      }
+      final configured = application?['OCGs'];
+      final groups =
+          store.asArray(configured)?.items ??
+          (configured == null
+              ? store.asArray(properties?['OCGs'])?.items ?? const <PdfCos>[]
+              : const <PdfCos>[]);
+      for (final group in groups) {
+        if (group is! PdfCosRef || !states.containsKey(group.id)) continue;
+        final dictionary = store.asDict(group);
+        final usage = store.asDict(dictionary?['Usage']);
+        final print = store.asDict(usage?['Print']);
+        final state = pdfCosName(store.deref(print?['PrintState']));
+        if (state == 'ON' || state == 'OFF') states[group.id] = state == 'ON';
+      }
+    }
+    return states;
   }
 
   /// displayLists API.
@@ -273,6 +738,7 @@ class PdfFile {
       uri: annot.uri,
       goToPage: annot.goToPage,
       goToY: annot.goToY,
+      destination: annot.destination,
       ink: annot.ink,
       fieldName: annot.fieldName,
     );
@@ -316,7 +782,13 @@ class PdfFile {
     double width = 595.28,
     double height = 841.89,
   }) {
+    if (redactions.isNotEmpty) {
+      throw UnsupportedError(
+        'Page insertion requires clearing pending redactions',
+      );
+    }
     final int at = index.clamp(0, _pages.length);
+    final oldCount = pageCount;
     final PdfPageInfo info = PdfPageInfo(
       index: at,
       mediaBox: PdfBox(llx: 0, lly: 0, urx: width, ury: height),
@@ -334,19 +806,154 @@ class PdfFile {
     );
     treeDirty = true;
     _reindex();
+    _refreshStructTree();
+    if (canEditNavigation) {
+      final before = _pageLabelRanges;
+      if (before.isNotEmpty) {
+        _setPageLabelsAfterPageEdit([
+          for (final rule in before)
+            if (rule.pageIndex < at) rule,
+          PdfPageLabelRange(pageIndex: at, start: at + 1),
+          if (at < oldCount)
+            _rebasePageLabel(_pageLabelRuleAt(before, at), at + 1),
+          for (final rule in before)
+            if (rule.pageIndex > at) _rebasePageLabel(rule, rule.pageIndex + 1),
+        ]);
+      }
+      _setOutlineAfterPageEdit((page) => page < at ? page : page + 1);
+    }
   }
 
   /// deletePage API.
   void deletePage(int index) {
+    if (redactions.isNotEmpty) {
+      throw UnsupportedError(
+        'Page deletion requires clearing pending redactions',
+      );
+    }
     if (_pages.length <= 1) {
       return;
     }
-    _pages.removeAt(index.clamp(0, _pages.length - 1));
+    final at = index.clamp(0, _pages.length - 1);
+    _pages.removeAt(at);
     treeDirty = true;
     _reindex();
+    _refreshStructTree();
+    if (canEditNavigation) {
+      final before = _pageLabelRanges;
+      if (before.isNotEmpty) {
+        _setPageLabelsAfterPageEdit([
+          for (final rule in before)
+            if (rule.pageIndex < at) rule,
+          if (at < pageCount)
+            _rebasePageLabel(_pageLabelRuleAt(before, at + 1), at),
+          for (final rule in before)
+            if (rule.pageIndex > at + 1)
+              _rebasePageLabel(rule, rule.pageIndex - 1),
+        ]);
+      }
+      _setOutlineAfterPageEdit(
+        (page) => page == at ? null : (page < at ? page : page - 1),
+      );
+    }
     if (_pages.isNotEmpty) {
       _pages.first.dirty = true;
     }
+  }
+
+  void _refreshStructTree() {
+    if (structTree == null) return;
+    final catalog = store.asDict(store.xref.trailer['Root']);
+    if (catalog != null) {
+      structTree = _PdfStructTreeReader.read(
+        store,
+        catalog,
+        _pages,
+        language: info.language,
+      );
+    }
+  }
+
+  static PdfPageLabelRange _rebasePageLabel(
+    PdfPageLabelRange rule,
+    int newIndex,
+  ) {
+    final isPhysical =
+        rule.style == PdfPageLabelStyle.decimal &&
+        rule.prefix.isEmpty &&
+        rule.start == rule.pageIndex + 1;
+    return PdfPageLabelRange(
+      pageIndex: newIndex,
+      style: rule.style,
+      prefix: rule.prefix,
+      start: isPhysical ? newIndex + 1 : rule.start,
+    );
+  }
+
+  void _setPageLabelsAfterPageEdit(List<PdfPageLabelRange> rules) {
+    final replacement = _canonicalPageLabels(rules, pageCount, validate: false);
+    _pageLabelRanges = _samePageLabels(replacement, _sourcePageLabelRanges)
+        ? _sourcePageLabelRanges
+        : replacement;
+    _applyPageLabels(_pages, _pageLabelRanges);
+  }
+
+  void _setOutlineAfterPageEdit(int? Function(int) pageMap) {
+    final root = outline;
+    if (root == null) return;
+    final shifted = _remapOutline(root, pageMap);
+    if (!_sameOutline(root, shifted)) {
+      outline = _sameOutline(_sourceOutline, shifted)
+          ? _sourceOutline
+          : shifted;
+    }
+  }
+
+  static PdfOutlineNode _remapOutline(
+    PdfOutlineNode node,
+    int? Function(int) pageMap, {
+    bool keepSource = true,
+  }) {
+    final children = [
+      for (final child in node.children)
+        _remapOutline(child, pageMap, keepSource: keepSource),
+    ];
+    final page = node.pageIndex;
+    final targetPage = page == null ? null : pageMap(page);
+    if (keepSource && page == targetPage) {
+      for (var index = 0; index < children.length; index++) {
+        if (!identical(children[index], node.children[index])) {
+          return node.copyWith(children: children);
+        }
+      }
+      return node;
+    }
+
+    final target = node.destination;
+    return PdfOutlineNode(
+      title: node.title,
+      uri: node.uri,
+      destination: targetPage == null
+          ? null
+          : PdfDestination(
+              pageIndex: targetPage,
+              mode:
+                  target?.mode ??
+                  (node.destY == null
+                      ? PdfDestinationMode.fit
+                      : PdfDestinationMode.xyz),
+              left: target?.left,
+              top: node.destY,
+              right: target?.right,
+              bottom: target?.bottom,
+              zoom: target?.zoom,
+            ),
+      sourceDictionary: keepSource && targetPage != null
+          ? node.sourceDictionary
+          : null,
+      isOpen: node.isOpen,
+      children: children,
+    );
   }
 
   /// rotatePage API.
@@ -365,20 +972,60 @@ class PdfFile {
     rec.dirty = true;
   }
 
-  /// setInfo API.
-  void setInfo({String? title, String? author, String? subject}) {
-    info = PdfDocInfo(
-      title: title ?? info.title,
-      author: author ?? info.author,
-      subject: subject ?? info.subject,
-      keywords: info.keywords,
-      creator: info.creator,
-      producer: info.producer,
-      xmp: info.xmp,
-      pdfAPart: info.pdfAPart,
-      pdfAConformance: info.pdfAConformance,
+  /// Updates the supplied editable properties. An empty value clears its field.
+  bool setInfo({
+    String? title,
+    String? author,
+    String? subject,
+    String? keywords,
+    String? creator,
+    String? language,
+  }) => replaceDocumentInfo(
+    info.copyWith(
+      title: title,
+      author: author,
+      subject: subject,
+      keywords: keywords,
+      creator: creator,
+      language: language,
+    ),
+  );
+
+  /// Replaces editable document properties, preserving the original producer,
+  /// dates and other source metadata. Returns false when no change can apply.
+  bool replaceDocumentInfo(PdfDocInfo next) {
+    if (!canEditMetadata) return false;
+    var changed = false;
+    for (final field in PdfMetadataField.values) {
+      final value = field.valueIn(next);
+      if (value == field.valueIn(info)) continue;
+      if (value != field.valueIn(_sourceInfo) &&
+          !PdfDocInfo.isValidText(value)) {
+        return false;
+      }
+      changed = true;
+    }
+    if (next.language != info.language) {
+      if (next.language != _sourceInfo.language &&
+          !PdfDocInfo.isValidLanguage(next.language)) {
+        return false;
+      }
+      changed = true;
+    }
+    if (!changed) return false;
+    final languageChanged = next.language != info.language;
+    info = _sourceInfo.copyWith(
+      title: next.title,
+      author: next.author,
+      subject: next.subject,
+      keywords: next.keywords,
+      creator: next.creator,
+      language: next.language,
     );
-    infoDirty = true;
+    infoDirty = _changedMetadataFields.isNotEmpty || documentLanguageChanged;
+    if (languageChanged) _refreshStructTree();
+    if (!infoDirty) info = _sourceInfo;
+    return true;
   }
 
   /// appendPages API. Grafts both files so fonts and images survive.
@@ -386,11 +1033,60 @@ class PdfFile {
     if (other.pageCount == 0) {
       return;
     }
+    final oldCount = pageCount;
+    final sourceInfo = info;
+    final left = outline;
+    final right = other.outline;
+    final keepNavigation = !encrypted && !other.encrypted;
+    final labels = [
+      ..._pageLabelRanges,
+      if (other._pageLabelRanges.isEmpty ||
+          other._pageLabelRanges.first.pageIndex > 0)
+        PdfPageLabelRange(pageIndex: oldCount, start: oldCount + 1),
+      for (final rule in other._pageLabelRanges)
+        _rebasePageLabel(rule, oldCount + rule.pageIndex),
+    ];
     final Uint8List bytes = PdfPageGraft.write(<PdfGraftSlot>[
       for (int i = 0; i < pageCount; i++) PdfGraftSlot.page(this, i),
       for (int i = 0; i < other.pageCount; i++) PdfGraftSlot.page(other, i),
     ]);
     _adopt(PdfFile.open(bytes));
+    // A graft is a new document. Carry draft properties from its first input
+    // without inheriting that input's conformance or historical metadata.
+    setInfo(
+      title: PdfDocInfo.isValidText(sourceInfo.title) ? sourceInfo.title : null,
+      author: PdfDocInfo.isValidText(sourceInfo.author)
+          ? sourceInfo.author
+          : null,
+      subject: PdfDocInfo.isValidText(sourceInfo.subject)
+          ? sourceInfo.subject
+          : null,
+      keywords: PdfDocInfo.isValidText(sourceInfo.keywords)
+          ? sourceInfo.keywords
+          : null,
+      creator: PdfDocInfo.isValidText(sourceInfo.creator)
+          ? sourceInfo.creator
+          : null,
+      language: PdfDocInfo.isValidLanguage(sourceInfo.language)
+          ? sourceInfo.language
+          : null,
+    );
+    if (keepNavigation) {
+      _setPageLabelsAfterPageEdit(labels);
+      final children = [
+        if (left != null)
+          ..._remapOutline(left, (page) => page, keepSource: false).children,
+        if (right != null)
+          ..._remapOutline(
+            right,
+            (page) => oldCount + page,
+            keepSource: false,
+          ).children,
+      ];
+      if (children.isNotEmpty) {
+        outline = PdfOutlineNode(title: '', children: children);
+      }
+    }
   }
 
   /// mergeFrom API. Same graft as [appendPages].
@@ -401,8 +1097,14 @@ class PdfFile {
     originalBytes = src.originalBytes;
     version = src.version;
     store = src.store;
+    _namedDestinations = src._namedDestinations;
     info = src.info;
+    _sourceInfo = src._sourceInfo;
+    _sourceXmp = src._sourceXmp;
     outline = src.outline;
+    _sourceOutline = src._sourceOutline;
+    _sourcePageLabelRanges = src._sourcePageLabelRanges;
+    _pageLabelRanges = src._pageLabelRanges;
     form = src.form;
     permissions = src.permissions;
     encrypted = src.encrypted;
@@ -427,84 +1129,154 @@ class PdfFile {
 
   /// extractPages API. Copies page resources; indices may repeat a page.
   Uint8List extractPages(List<int> indices) {
-    final List<PdfGraftSlot> slots = <PdfGraftSlot>[
-      for (final int i in indices)
-        if (i >= 0 && i < _pages.length) PdfGraftSlot.page(this, i),
-    ];
-    return PdfPageGraft.write(slots);
+    if (encrypted) {
+      throw UnsupportedError('Extraction from encrypted PDFs is unsupported');
+    }
+    return PdfPageGraft.write(_pageSlots(indices));
   }
+
+  /// Printing allowed by the document's security handler.
+  PdfPrintQuality get printQuality =>
+      permissions?.printQuality ??
+      (encrypted ? PdfPrintQuality.denied : PdfPrintQuality.full);
+
+  /// Prepares an in-memory PDF for a full-quality print job.
+  Uint8List printPages(List<int> indices) {
+    if (printQuality != PdfPrintQuality.full) {
+      throw UnsupportedError('PDF permissions forbid full-quality printing');
+    }
+    if (encrypted) {
+      PdfPageGraft.checkFormSource(this);
+      PdfPageGraft.checkOptionalContent(this);
+    }
+    return PdfPageGraft.write(
+      _pageSlots(indices),
+      organize: encrypted,
+      forPrinting: true,
+    );
+  }
+
+  List<PdfGraftSlot> _pageSlots(List<int> indices) => <PdfGraftSlot>[
+    for (final int i in indices)
+      if (i >= 0 && i < _pages.length) PdfGraftSlot.page(this, i),
+  ];
 
   /// Writes selected vector pages onto paper for printing or PDF export.
   Uint8List placePagesOnPaper(List<int> indices, PdfPaperPlacement placement) {
+    if (encrypted) {
+      throw UnsupportedError(
+        'Page placement from encrypted PDFs is unsupported',
+      );
+    }
     return PdfPageGraft.write([
       for (final index in indices)
         PdfGraftSlot.page(this, index, placement: placement),
     ]);
   }
 
-  /// setLayerVisible API.
-  void setLayerVisible(int objectId, bool visible) {
-    for (final PdfLayer layer in layers) {
-      if (layer.objectId == objectId) {
-        layer.visible = visible;
-      }
-    }
+  /// Updates a manually selectable layer and its radio peers.
+  bool setLayerVisible(int objectId, bool visible) {
+    final layer = layers
+        .where((layer) => layer.objectId == objectId)
+        .firstOrNull;
+    return layer != null && _changeLayer(layer, visible, manual: true);
   }
 
   /// Toggle a layer by list index. Re-interpret via [displayList].
-  void setLayerVisibleAt(int index, bool visible) {
-    if (index < 0 || index >= layers.length) {
-      return;
+  bool setLayerVisibleAt(int index, bool visible) =>
+      index >= 0 &&
+      index < layers.length &&
+      _changeLayer(layers[index], visible, manual: true);
+
+  /// Restore the default visibility of all optional content groups.
+  bool resetLayers() {
+    var changed = false;
+    for (final layer in layers) {
+      if (layer.visible != layer.visibleByDefault) {
+        layer.visible = layer.visibleByDefault;
+        changed = true;
+      }
     }
-    layers[index].visible = visible;
+    return changed;
   }
 
-  /// redactRect API.
+  /// Applies a local SetOCGState link without interpreting action chains.
+  bool applyLayerAction(PdfLayerAction action) {
+    final byId = {for (final layer in layers) ?layer.objectId: layer};
+    if (action.changes.any((change) => !byId.containsKey(change.objectId))) {
+      return false;
+    }
+    var changed = false;
+    for (final step in action.changes) {
+      final layer = byId[step.objectId]!;
+      final visible = switch (step.change) {
+        PdfLayerChange.on => true,
+        PdfLayerChange.off => false,
+        PdfLayerChange.toggle => !layer.visible,
+      };
+      final updated = _changeLayer(
+        layer,
+        visible,
+        manual: false,
+        preserveRadio: action.preserveRadioGroups,
+      );
+      changed = updated || changed;
+    }
+    return changed;
+  }
+
+  bool _changeLayer(
+    PdfLayer layer,
+    bool visible, {
+    required bool manual,
+    bool preserveRadio = true,
+  }) {
+    if (manual && layer.locked) return false;
+    final peers = visible && preserveRadio && layer.radioGroups.isNotEmpty
+        ? [
+            for (final peer in layers)
+              if (!identical(peer, layer) &&
+                  peer.visible &&
+                  peer.radioGroups.any(layer.radioGroups.contains))
+                peer,
+          ]
+        : const <PdfLayer>[];
+    if (manual && peers.any((peer) => peer.locked)) return false;
+    final changed = layer.visible != visible || peers.isNotEmpty;
+    for (final peer in peers) {
+      peer.visible = false;
+    }
+    layer.visible = visible;
+    return changed;
+  }
+
+  /// Records a redaction annotation and, when requested, a pending mask for
+  /// an isolated raster export. The source stream is left intact.
   void redactRect(
     int pageIndex,
     PdfRect rect, {
     PdfRedactMode mode = PdfRedactMode.visual,
   }) {
+    RangeError.checkValidIndex(pageIndex, _pages, 'pageIndex');
+    if (!rect.x.isFinite ||
+        !rect.y.isFinite ||
+        !rect.width.isFinite ||
+        !rect.height.isFinite ||
+        rect.width <= 0 ||
+        rect.height <= 0) {
+      throw ArgumentError.value(
+        rect,
+        'rect',
+        'Expected a finite nonempty region',
+      );
+    }
     addAnnot(
       pageIndex,
-      PdfAnnot(
-        id: 0,
-        subtype: 'Redact',
-        rect: rect,
-        color: 0xFF000000,
-        contents: mode == PdfRedactMode.removeContent ? 'remove' : '',
-      ),
+      PdfAnnot(id: 0, subtype: 'Redact', rect: rect, color: 0xFF000000),
     );
     if (mode == PdfRedactMode.removeContent) {
       redactions.add(PdfRedactRect(pageIndex: pageIndex, rect: rect));
-      final PdfPageRec rec = pageRec(pageIndex);
-      final String overlay =
-          'q 0 0 0 rg ${rect.x} ${rect.y} ${rect.width} ${rect.height} re f Q\n';
-      final String stripped = PdfStreamRedactor.strip(
-        utf8.decode(_pageStream(rec.dict), allowMalformed: true),
-        rect,
-      );
-      rec.pendingContent = Uint8List.fromList(
-        utf8.encode('$stripped\n$overlay'),
-      );
-      rec.dirty = true;
     }
-  }
-
-  Uint8List _pageStream(PdfCosDict dict) {
-    final PdfCos? contents = dict['Contents'];
-    if (contents is PdfCosArray) {
-      final BytesBuilder out = BytesBuilder(copy: false);
-      for (final PdfCos item in contents.items) {
-        final Uint8List? part = store.streamBytes(item);
-        if (part != null) {
-          out.add(part);
-          out.addByte(0x0A);
-        }
-      }
-      return out.takeBytes();
-    }
-    return store.streamBytes(contents) ?? Uint8List(0);
   }
 
   /// signatures API — ByteRange coverage plus CMS `messageDigest` when present.
@@ -529,6 +1301,193 @@ class PdfFile {
       );
     }
     return out;
+  }
+
+  /// Maximum number of signature fields inspected per document.
+  static const maxSignatureInputs = 16;
+
+  /// Largest PDF admitted to the in-memory signature verification path.
+  static const maxSignatureSourceBytes = 64 * 1024 * 1024;
+
+  /// Inputs for host verification of detached CMS signatures. A valid range
+  /// omits exactly the signature dictionary's direct hexadecimal Contents.
+  List<PdfSignatureInput> signatureInputs() {
+    final history = <int, _PdfSignatureSnapshot?>{};
+    return [
+      for (final field
+          in form.fields
+              .where((field) => field.type == 'Sig')
+              .take(maxSignatureInputs))
+        _signatureInput(field, history),
+    ];
+  }
+
+  PdfSignatureInput _signatureInput(
+    PdfFormField field,
+    Map<int, _PdfSignatureSnapshot?> history,
+  ) {
+    PdfSignatureInput result(PdfSignatureInputStatus status) =>
+        PdfSignatureInput(fieldName: field.name, status: status);
+    final malformed = result(PdfSignatureInputStatus.malformed);
+    final unsupported = result(PdfSignatureInputStatus.unsupported);
+    if (encrypted || originalBytes.length > maxSignatureSourceBytes) {
+      return unsupported;
+    }
+    try {
+      final fieldId = field.objectId;
+      final fieldEntry = fieldId == null ? null : store.xref.entries[fieldId];
+      if (fieldId == null || fieldEntry == null || !fieldEntry.inUse) {
+        return malformed;
+      }
+      final widget = store.asDict(PdfCosRef(fieldId, fieldEntry.gen));
+      final reference = widget?['V'];
+      if (reference is! PdfCosRef) return unsupported;
+      final entry = store.xref.entries[reference.id];
+      if (entry == null ||
+          !entry.inUse ||
+          entry.gen != reference.gen ||
+          entry.objectStreamId != null ||
+          entry.offset <= 0 ||
+          entry.offset >= originalBytes.length) {
+        return malformed;
+      }
+      final limit = (entry.offset + 2 * 1024 * 1024).clamp(
+        entry.offset,
+        originalBytes.length,
+      );
+      final reader = PdfCosReader(
+        Uint8List.sublistView(originalBytes, entry.offset, limit),
+        searchBudget: PdfSearchBudget(0),
+      );
+      final object = reader.readSignatureObject(reference);
+      if (object == null) return malformed;
+      final dict = object.dictionary;
+      final subfilter = pdfCosName(dict['SubFilter']);
+      if (subfilter != 'adbe.pkcs7.detached' &&
+          subfilter != 'ETSI.CAdES.detached') {
+        return unsupported;
+      }
+      final range = dict['ByteRange'];
+      if (range is! PdfCosArray ||
+          range.items.length != 4 ||
+          pdfCosInt(range.items[0]) != 0) {
+        return malformed;
+      }
+      final start = pdfCosInt(range.items[1]) ?? -1;
+      final end = pdfCosInt(range.items[2]) ?? -1;
+      final trailing = pdfCosInt(range.items[3]) ?? -1;
+      if (start <= entry.offset ||
+          end <= start ||
+          end > originalBytes.length ||
+          trailing <= 0 ||
+          trailing > originalBytes.length - end ||
+          end - entry.offset > 2 * 1024 * 1024) {
+        return malformed;
+      }
+      final signedEnd = end + trailing;
+      if (object.start + entry.offset != start ||
+          object.end + entry.offset != end ||
+          object.objectEnd + entry.offset > signedEnd) {
+        return malformed;
+      }
+      final contents = dict['Contents'];
+      final cms = contents is PdfCosString
+          ? PdfCms.unpad(contents.bytes)
+          : null;
+      if (cms == null) return unsupported;
+      final revisions = store.xref.revisions;
+      final historical = signedEnd != originalBytes.length;
+      final revision = revisions.indexWhere(
+        (section) => PdfXref.revisionEndsAt(originalBytes, section, signedEnd),
+      );
+      if (revisions.isEmpty ||
+          !PdfXref.revisionEndsAt(
+            originalBytes,
+            revisions.first,
+            originalBytes.length,
+          )) {
+        return historical
+            ? result(PdfSignatureInputStatus.earlierRevision)
+            : malformed;
+      }
+      var fieldName = field.name;
+      _PdfSignatureSnapshot? snapshot;
+      if (historical) {
+        if (revision < 1 ||
+            signedEnd > revisions[revision - 1].offset ||
+            entry.offset >= revisions[revision].offset) {
+          return result(PdfSignatureInputStatus.earlierRevision);
+        }
+        for (var index = 1; index <= revision; index++) {
+          if (revisions[index].sectionEnd <= revisions[index].offset ||
+              revisions[index].offset >= revisions[index - 1].offset) {
+            return result(PdfSignatureInputStatus.earlierRevision);
+          }
+        }
+        snapshot = history.putIfAbsent(
+          signedEnd,
+          () => _signatureRevision(signedEnd, revisions[revision].offset),
+        );
+        if (snapshot == null) {
+          return result(PdfSignatureInputStatus.earlierRevision);
+        }
+        final previousField = snapshot.store.xref.entries[fieldId];
+        final previousSignature = snapshot.store.xref.entries[reference.id];
+        final signedField = snapshot.form.fields
+            .where((item) => item.objectId == fieldId && item.type == 'Sig')
+            .firstOrNull;
+        if (signedField == null ||
+            previousField?.gen != fieldEntry.gen ||
+            previousField?.inUse != true ||
+            previousSignature?.offset != entry.offset ||
+            previousSignature?.gen != reference.gen ||
+            previousSignature?.inUse != true ||
+            snapshot.store.asDict(PdfCosRef(fieldId, fieldEntry.gen))?['V'] !=
+                reference) {
+          return result(PdfSignatureInputStatus.earlierRevision);
+        }
+        fieldName = signedField.name;
+      } else if (revision != 0 || entry.offset >= revisions.first.offset) {
+        return malformed;
+      }
+      return PdfSignatureInput(
+        fieldName: fieldName,
+        status: PdfSignatureInputStatus.ready,
+        cms: cms,
+        gapStart: start,
+        gapEnd: end,
+        signedEnd: signedEnd,
+        laterRevisions: revision,
+        modifications: _signatureModifications(
+          dict,
+          reference,
+          snapshot,
+          history,
+        ),
+      );
+    } on PdfOpenException {
+      return malformed;
+    }
+  }
+
+  _PdfSignatureSnapshot? _signatureRevision(int end, int xrefOffset) {
+    try {
+      final bytes = Uint8List.sublistView(originalBytes, 0, end);
+      final reader = PdfCosReader(bytes, searchBudget: PdfSearchBudget(0));
+      final xref = PdfXref.parse(bytes, reader);
+      if (xref.revisions.firstOrNull?.offset != xrefOffset ||
+          xref.trailer['Encrypt'] != null) {
+        return null;
+      }
+      final store = PdfCosStore(bytes: bytes, xref: xref, reader: reader);
+      final catalog = store.asDict(xref.trailer['Root']);
+      if (catalog == null || pdfCosName(catalog['Type']) != 'Catalog') {
+        return null;
+      }
+      return _PdfSignatureSnapshot(store, catalog);
+    } on PdfOpenException {
+      return null;
+    }
   }
 
   PdfSignatureStatus _signatureStatus(PdfCosDict? value) {
@@ -610,8 +1569,11 @@ class PdfFile {
     PdfCos? node,
     List<PdfPageRec> out,
     _Inherit inherit,
-    int depth,
-  ) {
+    int depth, {
+    PdfCos? resources,
+  }) {
+    final budget = store.reader.searchBudget;
+    budget?.steps();
     if (depth > 64 || out.length > 10000) {
       throw const PdfOpenException(PdfOpenError.limit);
     }
@@ -623,6 +1585,9 @@ class PdfFile {
     final String type = pdfCosName(dict['Type']) ?? '';
     if (type == 'Page' ||
         (type.isEmpty && dict['Kids'] == null && dict['MediaBox'] != null)) {
+      if (budget != null && out.length >= PdfSearchBudget.maxPages) {
+        budget.exceeded();
+      }
       final PdfBox media =
           next.media ?? const PdfBox(llx: 0, lly: 0, urx: 595.28, ury: 841.89);
       final PdfBox crop = next.crop ?? media;
@@ -637,7 +1602,11 @@ class PdfFile {
             artBox: next.art,
             rotate: next.rotate,
           ),
-          dict: dict,
+          dict: budget != null && dict['Resources'] == null && resources != null
+              ? (PdfCosDict()
+                  ..values.addAll(dict.values)
+                  ..['Resources'] = resources)
+              : dict,
           annots: <PdfAnnot>[],
           objectId: node is PdfCosRef ? node.id : null,
         ),
@@ -649,260 +1618,373 @@ class PdfFile {
       return;
     }
     for (final PdfCos kid in kids.items) {
-      _walkPages(store, kid, out, next, depth + 1);
+      _walkPages(
+        store,
+        kid,
+        out,
+        next,
+        depth + 1,
+        resources: budget == null ? null : dict['Resources'] ?? resources,
+      );
     }
   }
 
-  static void _applyLabels(
+  static List<PdfPageLabelRange> _readPageLabelRanges(
     PdfCosStore store,
     PdfCosDict catalog,
-    List<PdfPageRec> pages,
+    int pageCount,
   ) {
-    final PdfCosDict? nums = store.asDict(catalog['PageLabels']);
-    final PdfCosArray? arr = nums == null ? null : store.asArray(nums['Nums']);
-    if (arr == null) {
-      return;
+    final root = catalog['PageLabels'];
+    if (root == null || pageCount == 0) return const [];
+    final ranges = <int, PdfCosDict>{};
+    final visited = <PdfCosRef>{};
+    var remainingNodes = 32768;
+    var remainingEntries = 32768;
+    void collect(PdfCos node, int depth) {
+      if (depth > 32 || remainingNodes == 0 || remainingEntries == 0) return;
+      remainingNodes--;
+      if (node is PdfCosRef && !visited.add(node)) return;
+      final dict = store.asDict(node);
+      if (dict == null) return;
+      final entries = store.asArray(dict['Nums'])?.items ?? const <PdfCos>[];
+      for (var index = 0; index + 1 < entries.length; index += 2) {
+        if (remainingEntries == 0) break;
+        remainingEntries--;
+        final key = store.deref(entries[index]);
+        if (key is! PdfCosInt || key.value < 0 || key.value >= pageCount) {
+          continue;
+        }
+        final spec = store.asDict(entries[index + 1]);
+        if (spec != null) ranges[key.value] = spec;
+      }
+      if (depth == 32) return;
+      for (final child
+          in store.asArray(dict['Kids'])?.items ?? const <PdfCos>[]) {
+        if (remainingNodes == 0 || remainingEntries == 0) break;
+        collect(child, depth + 1);
+      }
     }
-    var style = 'D';
-    var prefix = '';
-    var start = 1;
-    var from = 0;
-    for (int i = 0; i + 1 < arr.items.length; i += 2) {
-      from = pdfCosInt(arr.items[i]) ?? 0;
-      final PdfCosDict? spec = store.asDict(arr.items[i + 1]);
-      if (spec != null) {
-        style = pdfCosName(spec['S']) ?? style;
-        prefix = pdfCosText(spec['P']) ?? prefix;
-        start = pdfCosInt(spec['St']) ?? 1;
+
+    collect(root, 0);
+    final starts = ranges.keys.toList()..sort();
+    final parsed = <PdfPageLabelRange>[];
+    for (final from in starts) {
+      final spec = ranges[from]!;
+      final style = switch (pdfCosName(store.deref(spec['S']))) {
+        null => PdfPageLabelStyle.prefixOnly,
+        'R' => PdfPageLabelStyle.upperRoman,
+        'r' => PdfPageLabelStyle.lowerRoman,
+        'A' => PdfPageLabelStyle.upperLetters,
+        'a' => PdfPageLabelStyle.lowerLetters,
+        _ => PdfPageLabelStyle.decimal,
+      };
+      final explicitStart = store.deref(spec['St']);
+      // PDF integer values within the signed 32-bit range are portable.
+      final start =
+          explicitStart is PdfCosInt &&
+              explicitStart.value >= 1 &&
+              explicitStart.value <= 0x7fffffff
+          ? explicitStart.value
+          : 1;
+      parsed.add(
+        PdfPageLabelRange(
+          pageIndex: from,
+          style: style,
+          prefix: pdfCosText(store.deref(spec['P'])) ?? '',
+          start: start,
+        ),
+      );
+    }
+    return List.unmodifiable(parsed);
+  }
+
+  static void _applyPageLabels(
+    List<PdfPageRec> pages,
+    List<PdfPageLabelRange> ranges,
+  ) {
+    var range = -1;
+    for (var index = 0; index < pages.length; index++) {
+      if (range + 1 < ranges.length && ranges[range + 1].pageIndex == index) {
+        range++;
       }
-      for (int p = from; p < pages.length; p++) {
-        final int n = start + (p - from);
-        pages[p].info = PdfPageInfo(
-          index: pages[p].info.index,
-          mediaBox: pages[p].info.mediaBox,
-          cropBox: pages[p].info.cropBox,
-          bleedBox: pages[p].info.bleedBox,
-          trimBox: pages[p].info.trimBox,
-          artBox: pages[p].info.artBox,
-          rotate: pages[p].info.rotate,
-          label: '$prefix$n',
-        );
-      }
+      final rule = range < 0 ? null : ranges[range];
+      final label = rule == null
+          ? ''
+          : '${rule.prefix}'
+                '${_pageLabelSuffix(rule.style, rule.start + index - rule.pageIndex)}';
+      final page = pages[index];
+      final info = page.info;
+      if (info.label == label) continue;
+      page.info = PdfPageInfo(
+        index: info.index,
+        mediaBox: info.mediaBox,
+        cropBox: info.cropBox,
+        bleedBox: info.bleedBox,
+        trimBox: info.trimBox,
+        artBox: info.artBox,
+        rotate: info.rotate,
+        label: label,
+      );
     }
   }
 
-  static PdfDocInfo _readInfo(PdfCosStore store, PdfCosDict trailer) {
-    final PdfCosDict? info = store.asDict(trailer['Info']);
-    String xmp = '';
-    String? part;
-    String? conf;
-    final PdfCosDict? catalog = store.asDict(trailer['Root']);
-    final Uint8List? meta = catalog == null
-        ? null
-        : store.streamBytes(catalog['Metadata']);
-    if (meta != null) {
-      xmp = utf8.decode(meta, allowMalformed: true);
-      final RegExpMatch? p = RegExp(
-        r'pdfaid:part[>\"]+\s*(\d+)',
-      ).firstMatch(xmp);
-      final RegExpMatch? c = RegExp(
-        r'pdfaid:conformance[>\"]+\s*([A-Z])',
-      ).firstMatch(xmp);
-      part = p?.group(1);
-      conf = c?.group(1);
+  static String _pageLabelSuffix(PdfPageLabelStyle style, int number) {
+    // Unusually large ordinals can otherwise expand to millions of letters.
+    if (style == PdfPageLabelStyle.upperLetters ||
+        style == PdfPageLabelStyle.lowerLetters) {
+      final index = number - 1;
+      final copies = index ~/ 26 + 1;
+      if (copies > 256) return '$number';
+      final first = style == PdfPageLabelStyle.upperLetters ? 65 : 97;
+      return String.fromCharCode(first + index % 26) * copies;
     }
-    return PdfDocInfo(
-      title: pdfCosText(info?['Title']) ?? '',
-      author: pdfCosText(info?['Author']) ?? '',
-      subject: pdfCosText(info?['Subject']) ?? '',
-      keywords: pdfCosText(info?['Keywords']) ?? '',
-      creator: pdfCosText(info?['Creator']) ?? '',
-      producer: pdfCosText(info?['Producer']) ?? '',
+    if (style == PdfPageLabelStyle.upperRoman ||
+        style == PdfPageLabelStyle.lowerRoman) {
+      if (number >= 250000) return '$number';
+      var remaining = number;
+      final roman = StringBuffer();
+      for (final (value, letter) in const [
+        (1000, 'M'),
+        (900, 'CM'),
+        (500, 'D'),
+        (400, 'CD'),
+        (100, 'C'),
+        (90, 'XC'),
+        (50, 'L'),
+        (40, 'XL'),
+        (10, 'X'),
+        (9, 'IX'),
+        (5, 'V'),
+        (4, 'IV'),
+        (1, 'I'),
+      ]) {
+        roman.write(letter * (remaining ~/ value));
+        remaining %= value;
+      }
+      final result = roman.toString();
+      return style == PdfPageLabelStyle.lowerRoman
+          ? result.toLowerCase()
+          : result;
+    }
+    return style == PdfPageLabelStyle.prefixOnly ? '' : '$number';
+  }
+
+  static ({PdfDocInfo info, PdfMetadataXmp? xmp}) _readInfo(
+    PdfCosStore store,
+    PdfCosDict trailer,
+    PdfCosDict catalog,
+  ) {
+    final dictionary = store.asDict(trailer['Info']);
+    final ref = catalog['Metadata'];
+    final metadata = ref == null
+        ? null
+        : store
+              .streamResult(ref, maxOutputBytes: PdfMetadataXmp.maxPacketLength)
+              .bytes;
+    var packet = '';
+    PdfMetadataXmp? xmp;
+    if (metadata != null && metadata.length <= PdfMetadataXmp.maxPacketLength) {
+      try {
+        packet = _decodeXmp(metadata);
+        xmp = PdfMetadataXmp.parse(packet);
+      } on FormatException {
+        packet = utf8.decode(metadata, allowMalformed: true);
+      }
+    }
+    final (part, conformance) = xmp?.pdfAIdentification ?? (null, null);
+    String? read(String key) => pdfCosText(store.deref(dictionary?[key]));
+    String value(PdfMetadataField field) =>
+        (part == '4' ? null : read(field.infoKey)) ?? xmp?.read(field) ?? '';
+    return (
+      info: PdfDocInfo(
+        title: value(PdfMetadataField.title),
+        author: value(PdfMetadataField.author),
+        subject: value(PdfMetadataField.subject),
+        keywords: value(PdfMetadataField.keywords),
+        creator: value(PdfMetadataField.creator),
+        producer: read('Producer') ?? xmp?.producer ?? '',
+        language: pdfCosText(store.deref(catalog['Lang'])) ?? '',
+        creationDate: read('CreationDate') ?? xmp?.creationDate ?? '',
+        modificationDate: read('ModDate') ?? xmp?.modificationDate ?? '',
+        xmp: packet,
+        pdfAPart: part,
+        pdfAConformance: conformance,
+      ),
       xmp: xmp,
-      pdfAPart: part,
-      pdfAConformance: conf,
     );
+  }
+
+  static String _decodeXmp(Uint8List bytes) {
+    if (bytes.length >= 2 &&
+        ((bytes[0] == 0xfe && bytes[1] == 0xff) ||
+            (bytes[0] == 0xff && bytes[1] == 0xfe))) {
+      if (bytes.length.isOdd) {
+        throw const FormatException('Odd XMP UTF-16 length');
+      }
+      final little = bytes[0] == 0xff;
+      final data = ByteData.sublistView(bytes, 2);
+      final units = <int>[];
+      var needsLowSurrogate = false;
+      for (var index = 0; index < data.lengthInBytes; index += 2) {
+        final unit = data.getUint16(index, little ? Endian.little : Endian.big);
+        if (needsLowSurrogate != (unit >= 0xdc00 && unit <= 0xdfff)) {
+          throw const FormatException('Unpaired XMP UTF-16 surrogate');
+        }
+        needsLowSurrogate = unit >= 0xd800 && unit <= 0xdbff;
+        units.add(unit);
+      }
+      if (needsLowSurrogate) {
+        throw const FormatException('Unpaired XMP UTF-16 surrogate');
+      }
+      return String.fromCharCodes(units);
+    }
+    return utf8.decode(bytes);
   }
 
   static PdfOutlineNode? _readOutline(
     PdfCosStore store,
-    PdfCosDict catalog,
+    _NamedPdfDestinations namedDestinations,
     PdfCos? outlines,
     List<PdfPageRec> pages,
   ) {
-    final PdfCosDict? dict = store.asDict(outlines);
-    if (dict == null) {
-      return null;
-    }
-    final PdfOutlineNode root = PdfOutlineNode(title: '');
-    _walkOutline(store, catalog, dict['First'], root, pages, 0);
-    return root.children.isEmpty ? null : root;
-  }
+    final dict = store.asDict(outlines);
+    if (dict == null) return null;
+    final seen = Set<PdfCosDict>.identity()..add(dict);
+    var remaining = 4096;
 
-  static void _walkOutline(
-    PdfCosStore store,
-    PdfCosDict catalog,
-    PdfCos? node,
-    PdfOutlineNode parent,
-    List<PdfPageRec> pages,
-    int depth,
-  ) {
-    if (depth > 64) {
-      return;
-    }
-    PdfCos? current = node;
-    var hops = 0;
-    while (current != null && hops < 4096) {
-      hops++;
-      final PdfCosDict? dict = store.asDict(current);
-      if (dict == null) {
-        break;
+    List<PdfOutlineNode> readLevel(PdfCos? first, int depth) {
+      if (depth > 64) return const [];
+      final nodes = <PdfOutlineNode>[];
+      var current = first;
+      while (current != null && remaining > 0) {
+        remaining--;
+        final entry = store.asDict(current);
+        if (entry == null || !seen.add(entry)) break;
+        final action = _dest(
+          store,
+          namedDestinations,
+          entry['Dest'] ?? entry['A'],
+          pages,
+        );
+        nodes.add(
+          PdfOutlineNode(
+            title: pdfCosText(store.deref(entry['Title'])) ?? '',
+            destination: action.destination,
+            isOpen: (pdfCosInt(store.deref(entry['Count'])) ?? 0) >= 0,
+            uri: action.uri,
+            sourceDictionary: entry,
+            children: readLevel(entry['First'], depth + 1),
+          ),
+        );
+        current = entry['Next'];
       }
-      final String title = pdfCosText(dict['Title']) ?? '';
-      final PdfLinkAction dest = _dest(
-        store,
-        catalog,
-        dict['Dest'] ?? dict['A'],
-        pages,
-      );
-      final PdfOutlineNode item = PdfOutlineNode(
-        title: title,
-        pageIndex: dest.pageIndex,
-        destY: dest.destY,
-        uri: dest.uri,
-      );
-      parent.children.add(item);
-      _walkOutline(store, catalog, dict['First'], item, pages, depth + 1);
-      current = dict['Next'];
+      return List.unmodifiable(nodes);
     }
+
+    final children = readLevel(dict['First'], 0);
+    return children.isEmpty
+        ? null
+        : PdfOutlineNode(title: '', children: children, sourceDictionary: dict);
   }
 
   static PdfLinkAction _dest(
     PdfCosStore store,
-    PdfCosDict catalog,
+    _NamedPdfDestinations namedDestinations,
     PdfCos? dest,
-    List<PdfPageRec> pages, {
-    int depth = 0,
-  }) {
-    if (depth > 8) {
-      return const PdfLinkAction(kind: PdfLinkKind.ignored);
-    }
-    PdfCos? value = store.deref(dest);
-    if (value is PdfCosDict) {
-      final String s = pdfCosName(value['S']) ?? '';
-      if (s == 'URI') {
+    List<PdfPageRec> pages,
+  ) {
+    var value = store.deref(dest);
+    Set<(String, bool)>? aliases;
+    for (var depth = 0; depth <= 16; depth++) {
+      if (value is PdfCosDict) {
+        final action = pdfCosName(store.deref(value['S']));
+        switch (action) {
+          case 'URI':
+            return PdfLinkAction(uri: pdfCosText(store.deref(value['URI'])));
+          case 'GoToR':
+            return PdfLinkAction(
+              remoteFile: pdfCosText(store.deref(value['F'])),
+              kind: PdfLinkKind.goToR,
+            );
+          case 'GoTo':
+          case null:
+            value = store.deref(value['D']);
+            continue;
+          default:
+            return const PdfLinkAction(kind: PdfLinkKind.ignored);
+        }
+      }
+      if (value is PdfCosName || value is PdfCosString) {
+        final name = pdfCosName(value) ?? pdfCosText(value)!;
+        final preferTree = value is PdfCosString;
+        aliases ??= {};
+        if (!aliases.add((name, preferTree))) break;
+        final named = namedDestinations.lookup(name, preferTree: preferTree);
+        if (named == null) return const PdfLinkAction(kind: PdfLinkKind.named);
+        value = store.deref(named);
+        continue;
+      }
+      if (value is PdfCosArray && value.items.isNotEmpty) {
+        final pageIndex = _pageIndex(store, value.items.first, pages);
+        if (pageIndex == null) break;
         return PdfLinkAction(
-          uri: pdfCosText(value['URI']),
-          kind: PdfLinkKind.uri,
+          destination: _readDestination(store, pageIndex, value.items),
+          kind: PdfLinkKind.goTo,
         );
       }
-      if (s == 'GoTo') {
-        value = store.deref(value['D']);
-      } else if (s == 'GoToR') {
-        return PdfLinkAction(
-          remoteFile: pdfCosText(value['F']),
-          kind: PdfLinkKind.goToR,
-        );
-      } else if (s == 'Launch' || s == 'JavaScript' || s == 'SubmitForm') {
-        return const PdfLinkAction(kind: PdfLinkKind.ignored);
-      } else if (value['D'] != null && s.isEmpty) {
-        // Destination dictionary (ISO 32000-1 §12.3.2.3).
-        value = store.deref(value['D']);
-      }
-    }
-    if (value is PdfCosName || value is PdfCosString) {
-      final String key = value is PdfCosName
-          ? value.value
-          : (value as PdfCosString).asText;
-      final PdfCos? named = _lookupNamedDest(store, catalog, key);
-      if (named != null) {
-        return _dest(store, catalog, named, pages, depth: depth + 1);
-      }
-      return const PdfLinkAction(kind: PdfLinkKind.named);
-    }
-    if (value is PdfCosArray && value.items.isNotEmpty) {
-      final int? page = _pageIndex(store, value.items.first, pages);
-      final double? y = value.items.length > 3
-          ? pdfCosNumber(value.items[3])
-          : null;
-      return PdfLinkAction(pageIndex: page, destY: y, kind: PdfLinkKind.goTo);
+      break;
     }
     return const PdfLinkAction(kind: PdfLinkKind.ignored);
   }
 
-  /// Resolves a named destination from `Catalog/Dests` or `Names/Dests`.
-  static PdfCos? _lookupNamedDest(
+  static PdfDestination _readDestination(
     PdfCosStore store,
-    PdfCosDict catalog,
-    String name,
+    int page,
+    List<PdfCos> items,
   ) {
-    if (name.isEmpty) {
-      return null;
+    double? coordinate(int index) {
+      if (index >= items.length) return null;
+      final value = pdfCosNumber(store.deref(items[index]));
+      return value != null && value.isFinite ? value : null;
     }
-    final PdfCosDict? legacy = store.asDict(catalog['Dests']);
-    if (legacy != null) {
-      final PdfCos? hit = legacy[name] ?? legacy['/$name'];
-      if (hit != null) {
-        return store.deref(hit);
-      }
-    }
-    final PdfCosDict? names = store.asDict(catalog['Names']);
-    final PdfCosDict? tree = names == null
-        ? null
-        : store.asDict(names['Dests']);
-    if (tree == null) {
-      return null;
-    }
-    return _nameTreeLookup(store, tree, name, 0);
-  }
 
-  static PdfCos? _nameTreeLookup(
-    PdfCosStore store,
-    PdfCosDict node,
-    String name,
-    int depth,
-  ) {
-    if (depth > 32) {
-      return null;
-    }
-    final PdfCosArray? entries = store.asArray(node['Names']);
-    if (entries != null) {
-      for (int i = 0; i + 1 < entries.items.length; i += 2) {
-        final String key =
-            pdfCosText(entries.items[i]) ?? pdfCosName(entries.items[i]) ?? '';
-        if (key == name) {
-          return store.deref(entries.items[i + 1]);
-        }
-      }
-    }
-    final PdfCosArray? kids = store.asArray(node['Kids']);
-    if (kids == null) {
-      return null;
-    }
-    for (final PdfCos kid in kids.items) {
-      final PdfCosDict? child = store.asDict(kid);
-      if (child == null) {
-        continue;
-      }
-      final PdfCosArray? limits = store.asArray(child['Limits']);
-      if (limits != null && limits.items.length >= 2) {
-        final String lo =
-            pdfCosText(limits.items[0]) ?? pdfCosName(limits.items[0]) ?? '';
-        final String hi =
-            pdfCosText(limits.items[1]) ?? pdfCosName(limits.items[1]) ?? '';
-        if (lo.isNotEmpty && name.compareTo(lo) < 0) {
-          continue;
-        }
-        if (hi.isNotEmpty && name.compareTo(hi) > 0) {
-          continue;
-        }
-      }
-      final PdfCos? hit = _nameTreeLookup(store, child, name, depth + 1);
-      if (hit != null) {
-        return hit;
-      }
-    }
-    return null;
+    final type = items.length > 1 ? pdfCosName(store.deref(items[1])) : null;
+    return switch (type) {
+      'XYZ' => PdfDestination(
+        pageIndex: page,
+        left: coordinate(2),
+        top: coordinate(3),
+        zoom: switch (coordinate(4)) {
+          final double zoom when zoom > 0 => zoom,
+          _ => null,
+        },
+      ),
+      'FitH' || 'FitBH' => PdfDestination(
+        pageIndex: page,
+        mode: type == 'FitH'
+            ? PdfDestinationMode.fitH
+            : PdfDestinationMode.fitBH,
+        top: coordinate(2),
+      ),
+      'FitV' || 'FitBV' => PdfDestination(
+        pageIndex: page,
+        mode: type == 'FitV'
+            ? PdfDestinationMode.fitV
+            : PdfDestinationMode.fitBV,
+        left: coordinate(2),
+      ),
+      'FitR' => PdfDestination(
+        pageIndex: page,
+        mode: PdfDestinationMode.fitR,
+        left: coordinate(2),
+        bottom: coordinate(3),
+        right: coordinate(4),
+        top: coordinate(5),
+      ),
+      'Fit' => PdfDestination(pageIndex: page, mode: PdfDestinationMode.fit),
+      'FitB' => PdfDestination(pageIndex: page, mode: PdfDestinationMode.fitB),
+      _ => PdfDestination(pageIndex: page),
+    };
   }
 
   static int? _pageIndex(
@@ -937,7 +2019,7 @@ class PdfFile {
     List<PdfPageRec> pages,
     PdfFile file,
     PdfBox crop,
-    PdfCosDict catalog,
+    _NamedPdfDestinations namedDestinations,
   ) {
     final PdfCosArray? arr = store.asArray(page['Annots']);
     if (arr == null) {
@@ -957,7 +2039,7 @@ class PdfFile {
       }
       final PdfLinkAction action = _dest(
         store,
-        catalog,
+        namedDestinations,
         dict['A'] ?? dict['Dest'],
         pages,
       );
@@ -979,13 +2061,52 @@ class PdfFile {
           contents: pdfCosText(dict['Contents']) ?? '',
           color: _annotRgb(store, dict) ?? 0xFFFFE066,
           uri: action.uri,
-          goToPage: action.pageIndex,
-          goToY: action.destY,
+          destination: action.destination,
+          layerAction: subtype == 'Link'
+              ? _readLayerAction(store, dict['A'])
+              : null,
+          optionalContent: dict['OC'],
           objectId: item is PdfCosRef ? item.id : null,
         ),
       );
     }
     return out;
+  }
+
+  static PdfLayerAction? _readLayerAction(PdfCosStore store, PdfCos? value) {
+    final action = store.asDict(value);
+    if (action == null ||
+        pdfCosName(store.deref(action['S'])) != 'SetOCGState') {
+      return null;
+    }
+    final items = store.asArray(action['State'])?.items;
+    if (items == null || items.isEmpty || items.length > 4096) return null;
+    PdfLayerChange? operation;
+    var hasTarget = false;
+    final changes = <({int objectId, PdfLayerChange change})>[];
+    for (final item in items) {
+      if (item is PdfCosRef) {
+        if (operation == null) return null;
+        changes.add((objectId: item.id, change: operation));
+        hasTarget = true;
+      } else {
+        if (operation != null && !hasTarget) return null;
+        operation = switch (pdfCosName(item)) {
+          'ON' => PdfLayerChange.on,
+          'OFF' => PdfLayerChange.off,
+          'Toggle' => PdfLayerChange.toggle,
+          _ => null,
+        };
+        if (operation == null) return null;
+        hasTarget = false;
+      }
+    }
+    if (!hasTarget) return null;
+    final preserveRadio = store.deref(action['PreserveRB']);
+    return PdfLayerAction(
+      changes,
+      preserveRadioGroups: preserveRadio is! PdfCosBool || preserveRadio.value,
+    );
   }
 
   /// `/C` RGB annotation color (ISO 32000-1 §12.5.3), else null.
@@ -1006,69 +2127,168 @@ class PdfFile {
   static PdfAcroForm _readForm(
     PdfCosStore store,
     PdfCos? acro,
-    List<PdfPageRec> pages,
-  ) {
-    final PdfCosDict? dict = store.asDict(acro);
-    if (dict == null) {
-      return PdfAcroForm();
-    }
-    final PdfAcroForm form = PdfAcroForm(
-      needAppearances: dict['NeedAppearances'] is PdfCosBool
-          ? (dict['NeedAppearances'] as PdfCosBool).value
-          : false,
-      hasXfa: dict['XFA'] != null,
+    List<PdfPageRec> pages, {
+    Map<String, _PdfPolicyField?>? signatureValues,
+  }) {
+    final dictionary = store.asDict(acro);
+    if (dictionary == null) return PdfAcroForm();
+    final form = PdfAcroForm(
+      needAppearances: _flag(store.deref(dictionary['NeedAppearances'])),
+      hasXfa: _formEntryPresent(store, dictionary['XFA']),
     );
-    _walkFields(store, store.asArray(dict['Fields']), form, '', pages);
+    final fields = store.asArray(dictionary['Fields']);
+    if (fields == null || fields.items.isEmpty) return form;
+    final pageByWidget = <PdfCos, int>{};
+    final pageById = <int, int>{};
+    for (final (index, page) in pages.indexed) {
+      if (page.objectId case final id?) pageById[id] = index;
+      for (final item
+          in store.asArray(page.dict['Annots'])?.items ?? const <PdfCos>[]) {
+        pageByWidget.putIfAbsent(item, () => index);
+      }
+    }
+
+    final seen = <PdfCosDict>{};
+    void walk(
+      List<PdfCos> nodes,
+      String prefix,
+      Map<String, PdfCos> inherited,
+      bool inheritedActions,
+      int depth,
+    ) {
+      if (depth > 64 || seen.length >= 20000) return;
+      for (final node in nodes) {
+        if (seen.length >= 20000) return;
+        final field = store.asDict(node);
+        if (field == null || !seen.add(field)) continue;
+        final partial = pdfCosText(store.deref(field['T']));
+        final name = [
+          if (prefix.isNotEmpty) prefix,
+          if (partial != null && partial.isNotEmpty) partial,
+        ].join('.');
+        final properties = <String, PdfCos>{
+          ...inherited,
+          for (final key in ['FT', 'Ff', 'V', 'Opt', 'MaxLen'])
+            if (store.deref(field[key]) case final PdfCos value
+                when value is! PdfCosNull)
+              key: value,
+        };
+        final children = <PdfCos>[];
+        final widgetNodes = <(PdfCos, PdfCosDict)>[
+          if (pdfCosName(store.deref(field['Subtype'])) == 'Widget')
+            (node, field),
+        ];
+        for (final child
+            in store.asArray(field['Kids'])?.items ?? const <PdfCos>[]) {
+          final widget = store.asDict(child);
+          if (widget != null &&
+              pdfCosName(store.deref(widget['Subtype'])) == 'Widget' &&
+              !_formEntryPresent(store, widget['T'])) {
+            widgetNodes.add((child, widget));
+          } else {
+            children.add(child);
+          }
+        }
+        final hasActions = inheritedActions || _fieldHasActions(store, field);
+        if (children.isNotEmpty) {
+          walk(children, name, properties, hasActions, depth + 1);
+          continue;
+        }
+        final type = pdfCosName(properties['FT']) ?? 'Tx';
+        final flags = pdfCosInt(properties['Ff']) ?? 0;
+        final widgets = <PdfFormWidget>[];
+        var hasWidgetActions = false;
+        for (final (object, widget) in widgetNodes) {
+          hasWidgetActions =
+              hasWidgetActions || _fieldHasActions(store, widget);
+          final pageRef = widget['P'];
+          final page =
+              pageByWidget[object] ??
+              (pageRef is PdfCosRef ? pageById[pageRef.id] : null);
+          if (page == null) continue;
+          final appearances = store.asDict(widget['AP']);
+          final normal = store.asDict(appearances?['N']);
+          widgets.add(
+            PdfFormWidget(
+              pageIndex: page,
+              objectId: object is PdfCosRef ? object.id : null,
+              onStates: [
+                for (final state in normal?.values.keys ?? const <String>[])
+                  if (state != 'Off') state,
+              ],
+            ),
+          );
+        }
+        final options = _formOptions(store, properties['Opt']);
+        final value = properties['V'];
+        if (signatureValues != null && name.isNotEmpty) {
+          signatureValues[name] = signatureValues.containsKey(name)
+              ? null
+              : (type: type, value: _policyValue(store, type, value));
+        }
+        final text =
+            pdfCosText(value) ??
+            pdfCosName(value) ??
+            (value is PdfCosArray
+                ? value.items
+                      .map((item) => pdfCosText(store.deref(item)))
+                      .nonNulls
+                      .join(', ')
+                : '');
+        form.fields.add(
+          PdfFormField(
+            name: name,
+            type: type,
+            value: text,
+            exportValue:
+                widgets.expand((widget) => widget.onStates).firstOrNull ?? '',
+            options: options
+                .map((option) => option.label)
+                .toList(growable: false),
+            optionValues: options
+                .map((option) => option.value)
+                .toList(growable: false),
+            fieldFlags: flags,
+            multiline: flags & 4096 != 0,
+            readOnly: flags & 1 != 0,
+            hasActions: hasActions || hasWidgetActions || form.hasXfa,
+            maxLength: pdfCosInt(properties['MaxLen']),
+            widgets: List.unmodifiable(widgets),
+            pageIndex: widgets.firstOrNull?.pageIndex ?? 0,
+            objectId: node is PdfCosRef ? node.id : null,
+          ),
+        );
+      }
+    }
+
+    walk(fields.items, '', const {}, false, 0);
     return form;
   }
 
-  static void _walkFields(
-    PdfCosStore store,
-    PdfCosArray? fields,
-    PdfAcroForm form,
-    String prefix,
-    List<PdfPageRec> pages,
-  ) {
-    if (fields == null) {
-      return;
-    }
-    for (final PdfCos item in fields.items) {
-      final PdfCosDict? dict = store.asDict(item);
-      if (dict == null) {
-        continue;
-      }
-      final String name = <String>[
-        if (prefix.isNotEmpty) prefix,
-        if (pdfCosText(dict['T']) != null) pdfCosText(dict['T'])!,
-      ].join('.');
-      final PdfCosArray? kids = store.asArray(dict['Kids']);
-      if (kids != null && dict['FT'] == null) {
-        _walkFields(store, kids, form, name, pages);
-        continue;
-      }
-      form.fields.add(
-        PdfFormField(
-          name: name,
-          type: pdfCosName(dict['FT']) ?? 'Tx',
-          value: pdfCosText(dict['V']) ?? pdfCosName(dict['V']) ?? '',
-          options: _opts(store.asArray(dict['Opt'])),
-          multiline: (pdfCosInt(dict['Ff']) ?? 0) & 4096 != 0,
-          readOnly: (pdfCosInt(dict['Ff']) ?? 0) & 1 != 0,
-          objectId: item is PdfCosRef ? item.id : null,
-        ),
-      );
-    }
+  static bool _formEntryPresent(PdfCosStore store, PdfCos? object) {
+    final value = store.deref(object);
+    return value != null && value is! PdfCosNull;
   }
 
-  static List<String> _opts(PdfCosArray? arr) {
-    if (arr == null) {
-      return const <String>[];
-    }
-    return <String>[
-      for (final PdfCos item in arr.items)
-        if (item is PdfCosString) item.asText,
-    ];
-  }
+  static bool _fieldHasActions(PdfCosStore store, PdfCosDict field) =>
+      ['A', 'AA', 'RV'].any((key) => _formEntryPresent(store, field[key]));
+
+  static List<({String value, String label})> _formOptions(
+    PdfCosStore store,
+    PdfCos? options,
+  ) => [
+    for (final raw in store.asArray(options)?.items ?? const <PdfCos>[])
+      if (pdfCosText(store.deref(raw)) case final String text)
+        (value: text, label: text)
+      else if (store.asArray(raw) case final PdfCosArray pair
+          when pair.items.length >= 2)
+        if ((
+              pdfCosText(store.deref(pair.items[0])),
+              pdfCosText(store.deref(pair.items[1])),
+            )
+            case (final String value, final String label))
+          (value: value, label: label),
+  ];
 
   static bool _flag(PdfCos? value) => value is PdfCosBool && value.value;
 
@@ -1098,15 +2318,19 @@ class PdfFile {
     }
     final PdfCosArray? occds = store.asArray(oc['OCGs']);
     final PdfCosDict? config = store.asDict(oc['D']);
-    final Set<int> off = <int>{};
-    final PdfCosArray? offArr = config == null
-        ? null
-        : store.asArray(config['OFF']);
-    if (offArr != null) {
-      for (final PdfCos item in offArr.items) {
-        if (item is PdfCosRef) {
-          off.add(item.id);
-        }
+    Set<int> ids(PdfCos? value) => {
+      for (final item in store.asArray(value)?.items ?? const [])
+        if (item is PdfCosRef) item.id,
+    };
+    final baseOn = pdfCosName(store.deref(config?['BaseState'])) != 'OFF';
+    final on = ids(config?['ON']);
+    final off = ids(config?['OFF']);
+    final locked = ids(config?['Locked']);
+    final radio = <int, Set<int>>{};
+    final groups = store.asArray(config?['RBGroups'])?.items ?? const [];
+    for (final (index, group) in groups.indexed) {
+      for (final id in ids(group)) {
+        (radio[id] ??= {}).add(index);
       }
     }
     final List<PdfLayer> out = <PdfLayer>[];
@@ -1121,9 +2345,11 @@ class PdfFile {
       final int? id = item is PdfCosRef ? item.id : null;
       out.add(
         PdfLayer(
-          name: pdfCosText(dict['Name']) ?? 'Layer',
-          visible: id == null || !off.contains(id),
+          name: pdfCosText(store.deref(dict['Name'])) ?? 'Layer',
+          visible: (baseOn || on.contains(id)) && !off.contains(id),
           objectId: id,
+          locked: locked.contains(id),
+          radioGroups: Set.unmodifiable(radio[id] ?? const <int>{}),
         ),
       );
     }
@@ -1154,96 +2380,57 @@ class PdfFile {
     }
     return out;
   }
+}
 
-  static PdfStructNode? _readStruct(
-    PdfCosStore store,
-    PdfCosDict catalog,
-    List<PdfPageRec> pages,
-  ) {
-    final PdfCosDict? root = store.asDict(catalog['StructTreeRoot']);
-    if (root == null) {
-      return null;
-    }
-    return _structNode(store, root, pages, 0);
+/// Indexed lazily because ordinary PDFs frequently lack named destinations.
+class _NamedPdfDestinations {
+  _NamedPdfDestinations(this.store, this.catalog);
+
+  final PdfCosStore store;
+  final PdfCosDict catalog;
+  late final PdfCosDict? _legacy = store.asDict(catalog['Dests']);
+  late final Map<String, PdfCos> _entries = _readNameTree();
+
+  PdfCos? lookup(String name, {required bool preferTree}) {
+    if (name.isEmpty) return null;
+    PdfCos? legacy() => _legacy?[name] ?? _legacy?['/$name'];
+    return preferTree ? _entries[name] ?? legacy() : legacy() ?? _entries[name];
   }
 
-  static PdfStructNode _structNode(
-    PdfCosStore store,
-    PdfCosDict dict,
-    List<PdfPageRec> pages,
-    int depth,
-  ) {
-    final String role =
-        pdfCosName(dict['S']) ??
-        (pdfCosName(dict['Type']) == 'StructTreeRoot'
-            ? 'StructTreeRoot'
-            : 'NonStruct');
-    if (depth > 32) {
-      return PdfStructNode(role: role);
-    }
-    final List<PdfStructNode> kids = <PdfStructNode>[];
-    final PdfCos? raw = store.deref(dict['K']);
-    if (raw is PdfCosArray) {
-      for (final PdfCos item in raw.items) {
-        _addStructKid(store, item, kids, pages, depth);
+  Map<String, PdfCos> _readNameTree() {
+    final names = store.asDict(catalog['Names']);
+    final entries = <String, PdfCos>{};
+    final visited = Set<PdfCosDict>.identity();
+    var remaining = 32768;
+
+    void walk(PdfCos? value, int depth) {
+      if (value == null || depth > 32 || remaining <= 0) return;
+      remaining--;
+      final dict = store.asDict(value);
+      if (dict == null || !visited.add(dict)) return;
+      final names = store.asArray(dict['Names'])?.items ?? const <PdfCos>[];
+      for (
+        var index = 0;
+        index + 1 < names.length && remaining > 0;
+        index += 2
+      ) {
+        remaining--;
+        final key = store.deref(names[index]);
+        final name = pdfCosText(key) ?? pdfCosName(key);
+        if (name != null && name.isNotEmpty) {
+          entries.putIfAbsent(name, () => names[index + 1]);
+        }
       }
-    } else if (raw != null) {
-      _addStructKid(store, raw, kids, pages, depth);
-    }
-    return PdfStructNode(
-      role: role,
-      alt: pdfCosText(dict['Alt']) ?? '',
-      actualText: pdfCosText(dict['ActualText']) ?? '',
-      kids: kids,
-      pageIndex: _structPage(store, dict['Pg'], pages),
-      mcid: pdfCosInt(dict['MCID']),
-    );
-  }
-
-  static void _addStructKid(
-    PdfCosStore store,
-    PdfCos item,
-    List<PdfStructNode> kids,
-    List<PdfPageRec> pages,
-    int depth,
-  ) {
-    if (item is PdfCosInt) {
-      kids.add(PdfStructNode(role: 'MCR', mcid: item.value));
-      return;
-    }
-    final PdfCosDict? dict = store.asDict(item);
-    if (dict == null) {
-      return;
-    }
-    if (pdfCosName(dict['Type']) == 'MCR') {
-      kids.add(
-        PdfStructNode(
-          role: 'MCR',
-          mcid: pdfCosInt(dict['MCID']),
-          pageIndex: _structPage(store, dict['Pg'], pages),
-        ),
-      );
-      return;
-    }
-    kids.add(_structNode(store, dict, pages, depth + 1));
-  }
-
-  static int? _structPage(
-    PdfCosStore store,
-    PdfCos? pg,
-    List<PdfPageRec> pages,
-  ) {
-    final PdfCos? ref = store.deref(pg);
-    if (ref == null) {
-      return null;
-    }
-    for (int i = 0; i < pages.length; i++) {
-      if (identical(pages[i].dict, ref) ||
-          (pg is PdfCosRef && pages[i].objectId == pg.id)) {
-        return i;
+      if (depth == 32) return;
+      for (final item
+          in store.asArray(dict['Kids'])?.items ?? const <PdfCos>[]) {
+        if (remaining <= 0) break;
+        walk(item, depth + 1);
       }
     }
-    return null;
+
+    walk(names?['Dests'], 0);
+    return entries;
   }
 }
 

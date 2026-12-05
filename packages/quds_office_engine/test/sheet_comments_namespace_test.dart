@@ -278,12 +278,83 @@ void main() {
     );
   }
 
+  test('unchanged native notes keep styled runs and shared ownership', () {
+    final package = _relocatedPackage();
+    final setup = SheetDeserializer().read(package);
+    setup.sheets.add(SmlWorksheet(name: 'Other', sheetId: 2));
+    SheetSerializer().write(setup);
+    const revision =
+        'http://schemas.microsoft.com/office/spreadsheetml/2014/revision';
+    const nativeNote =
+        '<comments xmlns="${OfficeNamespaces.x}" '
+        'xmlns:xr="$revision">'
+        '<authors><author>Original</author></authors>'
+        '<commentList><comment ref="A1" authorId="0" shapeId="0" '
+        'xr:uid="{01234567-89AB-CDEF-0123-456789ABCDEF}"><text>'
+        '<r><rPr><b/></rPr><t xml:space="preserve">Styled </t></r>'
+        '<r><rPr><i/></rPr><t>note</t></r>'
+        '</text></comment></commentList></comments>';
+    package.getPart(_relocatedComments)!.writeText(nativeNote);
+    package
+        .relationshipsFor('/xl/worksheets/sheet2.xml')
+        .add(
+          type: RelationshipTypes.comments,
+          target: '../annotations/note42.xml',
+        );
+    final book = SheetDeserializer().readBytes(package.save());
+    expect(book.sheets.map((sheet) => sheet.comments.single.text), [
+      'Styled note',
+      'Styled note',
+    ]);
+    book.firstSheet.cellA1('B2').value = 'unrelated cell edit';
+    final saved = SheetSerializer().write(book);
+    for (final sheet in book.sheets) {
+      final rels = saved.relationshipsFor(sheet.sourcePartUri!);
+      expect(
+        rels.resolve(rels.firstByType(RelationshipTypes.comments)!),
+        _relocatedComments,
+      );
+    }
+    expect(saved.getPart(_relocatedComments)!.readText(), nativeNote);
+
+    book.firstSheet.comments.single
+      ..ref = SmlCellRef.parse('B2')
+      ..text = 'Changed note'
+      ..author = 'Reviewer';
+    final edited = SheetSerializer().write(book);
+    expect(edited.getPart(_relocatedComments)!.readText(), nativeNote);
+    final rels = edited.relationshipsFor(book.firstSheet.sourcePartUri!);
+    expect(
+      rels.resolve(rels.firstByType(RelationshipTypes.comments)!),
+      isNot(_relocatedComments),
+    );
+    final reopened = SheetDeserializer().readBytes(edited.save());
+    final changed = reopened.firstSheet.comments.single;
+    expect(changed.ref.a1, 'B2');
+    expect(changed.text, 'Changed note');
+    expect(changed.author, 'Reviewer');
+    expect(reopened.sheets[1].comments.single.text, 'Styled note');
+  });
+
   test('legacy fixed-name comments remain readable without a relationship', () {
     final package = SheetSerializer().write(_workbook('legacy fallback'));
     final rels = package.relationshipsFor('/xl/worksheets/sheet1.xml');
     rels.removeById(rels.firstByType(RelationshipTypes.comments)!.id);
     final book = SheetDeserializer().readBytes(package.save());
     expect(book.firstSheet.comments.first.text, 'legacy fallback');
+    final saved = SheetSerializer().write(book);
+    final savedRels = saved.relationshipsFor(book.firstSheet.sourcePartUri!);
+    final noteLink = savedRels.firstByType(RelationshipTypes.comments)!;
+    expect(savedRels.resolve(noteLink), '/xl/comments1.xml');
+    expect(
+      SheetDeserializer()
+          .readBytes(saved.save())
+          .firstSheet
+          .comments
+          .first
+          .text,
+      'legacy fallback',
+    );
   });
 
   test('new comments resolve from a worksheet in a nested directory', () {

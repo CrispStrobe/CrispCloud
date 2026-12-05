@@ -4,6 +4,28 @@ import 'package:quds_office_engine/quds_office_engine.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('duplicate rules count distinct cells across overlapping targets', () {
+    final sheet = SmlWorksheet(name: 'Duplicates', sheetId: 1);
+    sheet.cellA1('A1').value = 'Only once';
+    sheet.cellA1('A2').value = 'Match';
+    sheet.cellA1('C3').value = 'MATCH';
+    sheet.cellA1('B2').value = 'Only once';
+    sheet.conditionalFormats.add(
+      SmlConditionalRule(
+        kind: SmlConditionalKind.duplicate,
+        range: SmlRange.parse('A1:A2'),
+        additionalRanges: [SmlRange.parse('A1'), SmlRange.parse('C3')],
+        fillRgb: 'FF0000',
+      ),
+    );
+    final resolver = SmlConditionalResolver(sheet: sheet, cacheLimit: 2);
+    String? fill(String ref) => resolver.resolve(SmlCellRef.parse(ref)).fillRgb;
+    expect(fill('A1'), isNull);
+    expect(fill('A2'), 'FF0000');
+    expect(fill('C3'), 'FF0000');
+    expect(fill('B2'), isNull);
+  });
+
   group('graphic thresholds use the numeric range distribution', () {
     for (final type in ['percent', 'percentile']) {
       test('icon sets resolve $type thresholds above the raw percentage', () {
@@ -517,6 +539,27 @@ void main() {
     expect(rule.matches(sheet.cellA1('A1'), sheet), isTrue);
   });
 
+  test('ordered Cell Value rules keep text after numeric values', () {
+    final sheet = SmlWorksheet(name: 'Data', sheetId: 1);
+    final rule = SmlConditionalRule(
+      range: SmlRange.parse('A1:A6'),
+      kind: SmlConditionalKind.greaterThan,
+      formula: '0',
+    );
+    final values = <Object?>['Required', '0/1', '0', 0, 1, null];
+    for (final (index, value) in values.indexed) {
+      final cell = sheet.cellA1('A${index + 1}')..value = value;
+      expect(rule.matches(cell, sheet), index < 3 || index == 4);
+    }
+
+    final reverse = SmlConditionalRule(
+      range: SmlRange.parse('A1'),
+      kind: SmlConditionalKind.lessThan,
+      formula: '"0"',
+    );
+    expect(reverse.matches(sheet.cellA1('A4'), sheet), isTrue);
+  });
+
   test('mixed references and ROW/COLUMN use the evaluated cell origin', () {
     final sheet = SmlWorksheet(name: 'Data', sheetId: 1);
     sheet.cellA1('A3').value = 5;
@@ -804,6 +847,39 @@ void main() {
       expect(sheet.allCells, hasLength(3));
     });
   }
+
+  test('duplicate formatting matches case variants within its range', () {
+    final book = SmlWorkbook();
+    final sheet = book.firstSheet;
+    sheet.cellA1('A1').value = 'Match';
+    sheet.cellA1('A2').value = 'mATCH';
+    sheet.cellA1('A3').value = 'Unique';
+    sheet.cellA1('B1').value = 'Match';
+    sheet.conditionalFormats.add(
+      SmlConditionalRule(
+        range: SmlRange.parse('A1:A1048576'),
+        kind: SmlConditionalKind.duplicate,
+        fillRgb: 'FFC7CE',
+        fontRgb: '9C0006',
+      ),
+    );
+    final package = SheetSerializer().write(book);
+    final xml = package.getPart('/xl/styles.xml')!.readText();
+    expect(xml, contains('<patternFill><bgColor rgb="FFFFC7CE"/>'));
+    final reopened = SheetDeserializer().read(package);
+    final resolver = SmlConditionalResolver(
+      sheet: reopened.firstSheet,
+      workbook: reopened,
+    );
+    for (final reference in ['A1', 'A2']) {
+      final style = resolver.resolve(SmlCellRef.parse(reference));
+      expect((style.fillRgb, style.fontRgb), ('FFC7CE', '9C0006'));
+    }
+    for (final reference in ['A3', 'B1']) {
+      final style = resolver.resolve(SmlCellRef.parse(reference));
+      expect((style.fillRgb, style.fontRgb), (null, null));
+    }
+  });
 
   test('worksheet PDF uses conditional fill and font colors', () {
     final book = SmlWorkbook();

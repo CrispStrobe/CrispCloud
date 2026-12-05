@@ -2,11 +2,15 @@ import 'dart:typed_data';
 
 import 'pdf_cos.dart';
 import 'pdf_open_error.dart';
+import 'pdf_search_budget.dart';
 
 /// Byte-offset COS tokenizer and object parser.
 class PdfCosReader {
   /// PdfCosReader API.
-  PdfCosReader(this.bytes);
+  PdfCosReader(this.bytes, {this.searchBudget});
+
+  final PdfSearchBudget? searchBudget;
+  int _searchDepth = 0;
 
   /// bytes API.
   final Uint8List bytes;
@@ -56,6 +60,20 @@ class PdfCosReader {
 
   /// parseValue API.
   PdfCos parseValue() {
+    final budget = searchBudget;
+    if (budget == null) return _parseValue();
+    if (_searchDepth >= PdfSearchBudget.maxDepth) budget.exceeded();
+    budget.steps();
+    final start = offset;
+    _searchDepth++;
+    try {
+      return _parseValue();
+    } finally {
+      if (--_searchDepth == 0) budget.input(offset - start);
+    }
+  }
+
+  PdfCos _parseValue() {
     skipWsAndComments();
     if (offset >= _len) {
       throw const PdfOpenException(PdfOpenError.badXref, 'Unexpected EOF');
@@ -125,7 +143,17 @@ class PdfCosReader {
         offset++;
       }
       final PdfCosDict dict = value is PdfCosDict ? value : PdfCosDict();
-      final int length = pdfCosInt(dict['Length']) ?? _scanEndstream() - offset;
+      final declared = pdfCosInt(dict['Length']);
+      final budget = searchBudget;
+      if (budget != null &&
+          declared != null &&
+          (declared < 0 || declared > _len - offset)) {
+        throw const PdfOpenException(
+          PdfOpenError.badXref,
+          'Invalid stream length',
+        );
+      }
+      final int length = declared ?? _scanEndstream() - offset;
       final int start = offset;
       final int end = (start + length).clamp(0, _len);
       offset = end;
@@ -153,6 +181,65 @@ class PdfCosReader {
     return _parseIndirectBody();
   }
 
+  /// Finds the physical token for a direct, top-level signature Contents.
+  /// The caller bounds this reader to the signed revision and object budget.
+  ({PdfCosDict dictionary, int start, int end, int objectEnd})?
+  readSignatureObject(PdfCosRef reference) {
+    if (_readIntToken() != reference.id || _readIntToken() != reference.gen) {
+      return null;
+    }
+    skipWsAndComments();
+    if (!_startsWith('obj')) return null;
+    offset += 3;
+    skipWsAndComments();
+    if (!_startsWith('<<')) return null;
+    offset += 2;
+    final values = <String, PdfCos>{};
+    ({int start, int end})? span;
+    while (hasMore) {
+      skipWsAndComments();
+      if (_startsWith('>>')) {
+        offset += 2;
+        skipWsAndComments();
+        if (!_startsWith('endobj') || span == null) return null;
+        return (
+          dictionary: PdfCosDict(values),
+          start: span.start,
+          end: span.end,
+          objectEnd: offset + 6,
+        );
+      }
+      final key = parseValue();
+      if (key is! PdfCosName || values.containsKey(key.value)) return null;
+      skipWsAndComments();
+      final start = offset;
+      final value = parseValue();
+      values[key.value] = value;
+      if (key.value == 'Contents') {
+        if (value is! PdfCosString || !value.hex || _byte(offset - 1) != 0x3e) {
+          return null;
+        }
+        var digits = 0;
+        for (var index = start + 1; index < offset - 1; index++) {
+          final byte = bytes[index];
+          if (_hexVal(byte) >= 0) {
+            digits++;
+          } else if (byte != 0 &&
+              byte != 9 &&
+              byte != 10 &&
+              byte != 12 &&
+              byte != 13 &&
+              byte != 32) {
+            return null;
+          }
+        }
+        if (digits.isOdd) return null;
+        span = (start: start, end: offset);
+      }
+    }
+    return null;
+  }
+
   void _skipObjectHeader() {
     skipWsAndComments();
     _readIntToken();
@@ -170,9 +257,7 @@ class PdfCosReader {
     while (offset < _len && bytes[offset] >= 0x30 && bytes[offset] <= 0x39) {
       offset++;
     }
-    return int.tryParse(
-          String.fromCharCodes(bytes.sublist(start, offset)),
-        ) ??
+    return int.tryParse(String.fromCharCodes(bytes.sublist(start, offset))) ??
         0;
   }
 
@@ -188,9 +273,11 @@ class PdfCosReader {
         }
       }
       if (ok) {
+        searchBudget?.input(i - start);
         return i;
       }
     }
+    searchBudget?.input(_len - start);
     return _len;
   }
 

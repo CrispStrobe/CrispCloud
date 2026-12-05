@@ -272,6 +272,24 @@ void main() {
       expect(second.top - endOfFirst.bottom, closeTo(gap, .001));
     });
 
+    test('adjacent text and the table use the authored paragraph spacing', () {
+      final table = doc.sections.single.blocks.whereType<WmlTable>().single;
+      final frames = layout.pages.single.frames.where(
+        (frame) =>
+            frame.kind == LaidOutBoxKind.tableCell &&
+            identical(frame.table, table),
+      );
+      expect(frames, hasLength(4));
+      final before = _linesOf(layout, 2).single;
+      final after = _linesOf(layout, 7).single;
+      final top = frames.map((frame) => frame.y).reduce(math.min);
+      final bottom = frames
+          .map((frame) => frame.y + frame.height)
+          .reduce(math.max);
+      expect(top, closeTo(before.y + before.height, .001));
+      expect(after.y, closeTo(bottom, .001));
+    });
+
     test('right-to-left paragraphs show the mark on the left', () {
       final line = _linesOf(layout, 1).single;
       final rects = CaretEngine.selectionBandOnLine(

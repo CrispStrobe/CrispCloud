@@ -152,6 +152,115 @@ void main() {
     });
   });
 
+  group('undeclared DOCX table margins', () {
+    const nativeDefaults =
+        '<w:tblCellMar><w:top w:w="0" w:type="dxa"/>'
+        '<w:left w:w="115" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/>'
+        '<w:right w:w="115" w:type="dxa"/></w:tblCellMar>';
+
+    for (final (label, properties, styles) in [
+      ('unstyled default', '', ''),
+      ('empty margin declaration', '<w:tblCellMar/>', ''),
+      (
+        'named style with no margins',
+        '<w:tblStyle w:val="Bare"/>',
+        _style('Bare'),
+      ),
+      (
+        'implicit default style with no margins',
+        '',
+        _style('Bare', isDefault: true),
+      ),
+    ]) {
+      test('$label matches the format defaults without adding padding XML', () {
+        var document = _import(properties, styles: styles);
+        final flattened = _import(
+          '$properties$nativeDefaults'.replaceFirst('<w:tblCellMar/>', ''),
+          styles: styles,
+        );
+        final source = _marginXml(document);
+        final expectedPage = WordLayoutEngine(
+          font: null,
+        ).layout(flattened).pages.single;
+        for (var cycle = 0; cycle <= 3; cycle++) {
+          final insets = _table(document).properties.cellInsets;
+          expect(
+            (insets.left, insets.top, insets.right, insets.bottom),
+            (5.75, 0, 5.75, 0),
+          );
+          final page = WordLayoutEngine(
+            font: null,
+          ).layout(document).pages.single;
+          final line = page.lines.single;
+          final expected = expectedPage.lines.single;
+          expect(
+            (line.boxX, line.y, line.boxWidth),
+            (expected.boxX, expected.y, expected.boxWidth),
+          );
+          expect(page.frames.single.height, expectedPage.frames.single.height);
+          expect(_marginXml(document), source);
+          document = _reopen(document);
+        }
+      });
+    }
+
+    test('implicit padding fits a cell narrower than the native insets', () {
+      final package = _package('');
+      final part = package.getPart('/word/document.xml')!;
+      part.writeText(part.readText().replaceFirst('w:w="2400"', 'w:w="200"'));
+      var document = WordDeserializer().read(package);
+      for (var cycle = 0; cycle <= 2; cycle++) {
+        final page = WordLayoutEngine(font: null).layout(document).pages.single;
+        expect(page.frames.single.width, 10);
+        expect(
+          page.lines.first.boxX - page.frames.single.x,
+          closeTo(2.5, 1e-6),
+        );
+        expect(page.lines.first.boxWidth, closeTo(5, 1e-6));
+        expect(_directMargins(document), isEmpty);
+        expect(_table(document).properties.cellInsets.left, 5.75);
+        document = _reopen(document);
+      }
+    });
+
+    test('an empty declaration inherits an authored style margin', () {
+      final document = _import(
+        '<w:tblStyle w:val="Padded"/><w:tblCellMar/>',
+        styles: _style('Padded', properties: _margins('120')),
+      );
+      final reopened = _reopen(document);
+      expect(_table(reopened).properties.cellInsets.left, 6);
+      expect(_table(reopened).properties.cellInsets.top, 6);
+      expect(_marginXml(reopened), _marginXml(document));
+    });
+
+    test('changing the style materializes the implicit insets', () {
+      final document = _import('');
+      final table = _table(document);
+      final reader = WordDeserializer();
+      const preset = WordTableStylePreset.ocean;
+      reader.editTableStructure(
+        document,
+        [table],
+        [table],
+        () => reader.setTableStylePreset(table, preset),
+        preset: preset,
+      );
+      final reopened = _reopen(document);
+      final insets = _table(reopened).properties.cellInsets;
+      expect(
+        (insets.left, insets.top, insets.right, insets.bottom),
+        (5.75, 0, 5.75, 0),
+      );
+      expect(
+        _directMargins(reopened).single.childElements.map(
+          (element) => element.getAttribute('w', namespaceUri: _w),
+        ),
+        ['0', '115', '0', '115'],
+      );
+    });
+  });
+
   group('direct uniform source margins', () {
     for (final width in ['0', '120', '32767', ' +00120 ']) {
       test('native width $width is projected and source remains sparse', () {
@@ -238,6 +347,343 @@ void main() {
     }
   });
 
+  group('row table margin exceptions', () {
+    const rowMargins =
+        '<m:tblCellMar><m:top m:w="60" m:type="dxa"/>'
+        '<m:start m:w="360" m:type="dxa"/><m:end m:w="0" m:type="dxa"/>'
+        '</m:tblCellMar>';
+    const cellMargins =
+        '<w:tcPr><w:tcMar><w:start w:w="40" w:type="dxa"/>'
+        '<w:bottom w:w="100" w:type="dxa"/></w:tcMar></w:tcPr>';
+
+    WmlDocument readRows(
+      String declaration, {
+      bool rtl = false,
+      bool local = false,
+    }) {
+      final package = _package(
+        '${rtl ? '<w:bidiVisual/>' : ''}<w:tblStyle w:val="Parent"/>',
+        styles: _style('Parent', properties: _margins('80')),
+      );
+      final part = package.getPart('/word/document.xml')!;
+      final xml = part.readText();
+      final row = xml.substring(xml.indexOf('<w:tr>'), xml.indexOf('</w:tbl>'));
+      final withException = row
+          .replaceFirst('<w:tr>', '<w:tr><w:tblPrEx>$declaration</w:tblPrEx>')
+          .replaceFirst('<w:tc>', '<w:tc>${local ? cellMargins : ''}');
+      part.writeText(xml.replaceFirst(row, '$row$withException'));
+      return WordDeserializer().read(package);
+    }
+
+    void expectLayoutInsets(
+      WmlDocument document,
+      List<(double, double, double, double)> expected,
+    ) {
+      final page = WordLayoutEngine(font: null).layout(document).pages.single;
+      expect(page.frames, hasLength(expected.length));
+      expect(page.lines, hasLength(expected.length));
+      for (final (index, cell) in page.frames.indexed) {
+        final line = page.lines[index];
+        final left = line.boxX - cell.x;
+        final top = line.y - cell.y;
+        final (expectedLeft, expectedTop, expectedRight, expectedBottom) =
+            expected[index];
+        expect(left, closeTo(expectedLeft, 1e-6));
+        expect(top, closeTo(expectedTop, 1e-6));
+        expect(cell.width - line.boxWidth - left, closeTo(expectedRight, 1e-6));
+        expect(cell.height - line.height - top, closeTo(expectedBottom, 1e-6));
+      }
+    }
+
+    String marginContent(WmlTableRow row) => row.tableMarginException!.xml
+        .replaceAll(RegExp(r' xmlns:[^=]+="[^"]*"'), '');
+
+    for (final rtl in [false, true]) {
+      test(
+        'style, row, and cell edges cascade through DOCX saves (RTL=$rtl)',
+        () {
+          const spacing = '<w:tblCellSpacing w:w="40" w:type="dxa"/>';
+          var document = readRows('$spacing$rowMargins', rtl: rtl, local: true);
+          for (var cycle = 0; cycle <= 3; cycle++) {
+            final row = _table(document).rows.last;
+            expect(row.tableSpacingExceptionTwips, 40);
+            expect(marginContent(row), rowMargins);
+            expectLayoutInsets(document, [
+              (4.0, 4.0, 4.0, 4.0),
+              (rtl ? 0.0 : 2.0, 3.0, rtl ? 2.0 : 0.0, 5.0),
+            ]);
+            document = _reopen(document);
+          }
+        },
+      );
+    }
+
+    test(
+      'row geometry feeds AutoFit, cloning, row insertion, and ODT export',
+      () async {
+        final document = readRows(rowMargins, local: false);
+        final table = _table(document);
+        final fitted = WordTable.contentFitGrid(
+          table,
+          contentWidth: 400,
+          measureBlock: (_) => 80.0,
+        );
+        expect(fitted.single, 98);
+        final expected = [(4.0, 4.0, 4.0, 4.0), (18.0, 3.0, 0.0, 4.0)];
+        expectLayoutInsets(document, expected);
+        table.properties.rightToLeft = true;
+        expectLayoutInsets(document, [
+          (4.0, 4.0, 4.0, 4.0),
+          (0.0, 3.0, 18.0, 4.0),
+        ]);
+        table.properties.rightToLeft = false;
+        final odt = await OdtDocumentReader.readBytes(
+          OdtDocumentWriter.writeBytes(document),
+        );
+        expectLayoutInsets(odt, expected);
+        final cloned = WmlClone.block(table) as WmlTable;
+        final margin = table.rows.last.tableMarginException;
+        expect(cloned.rows.last.tableMarginException, margin);
+        WordTable.insertRow(cloned, cloned.rows.length);
+        expect(cloned.rows.last.tableMarginException, margin);
+      },
+    );
+
+    test(
+      'duplicate or unsupported margins round-trip without changing layout',
+      () {
+        for (final declaration in [
+          '$rowMargins$rowMargins',
+          rowMargins.replaceFirst('m:type="dxa"', 'm:type="pct"'),
+        ]) {
+          final document = readRows(declaration);
+          final source = _table(document).rows.last.tableMarginException!;
+          expect(source.edges, isNull);
+          final reopened = _reopen(document);
+          expect(marginContent(_table(reopened).rows.last), declaration);
+          expectLayoutInsets(reopened, [
+            (4.0, 4.0, 4.0, 4.0),
+            (4.0, 4.0, 4.0, 4.0),
+          ]);
+        }
+      },
+    );
+  });
+
+  group('style cell margin overrides', () {
+    String override(String region, String edges) {
+      final properties = '<w:tcPr><w:tcMar>$edges</w:tcMar></w:tcPr>';
+      return region == 'base'
+          ? properties
+          : '<w:tblStylePr w:type="$region">$properties</w:tblStylePr>';
+    }
+
+    String edge(String name, int twips) =>
+        '<w:$name w:w="$twips" w:type="dxa"/>';
+
+    test(
+      'row-wide styles cascade by region, direction, and direct formatting',
+      () async {
+        final parent = _style(
+          'Parent',
+          properties: _margins('80'),
+          extra:
+              override('base', edge('bottom', 100)) +
+              override('firstCol', edge('left', 240) + edge('top', 100)) +
+              override('firstRow', edge('top', 120) + edge('bottom', 0)) +
+              override('band1Horz', edge('end', 160)) +
+              override('band2Horz', edge('end', 180)),
+        );
+        final child = _style(
+          'Child',
+          basedOn: '<w:basedOn w:val="Parent"/>',
+          extra:
+              override('firstRow', edge('top', 160)) +
+              override('nwCell', edge('start', 320)) +
+              override('wholeTable', edge('bottom', 1000)),
+        );
+        final package = _package(
+          '<w:tblStyle w:val="Child"/><w:tblLook w:firstColumn="1" w:firstRow="1" '
+          'w:noHBand="0" w:noVBand="1"/>',
+          styles: '$parent$child',
+        );
+        final part = package.getPart('/word/document.xml')!;
+        final xml = part.readText();
+        const cell = '<w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc>';
+        final direct = cell.replaceFirst(
+          '<w:tc>',
+          '<w:tc><w:tcPr><w:tcMar>${edge('top', 0)}</w:tcMar></w:tcPr>',
+        );
+        part.writeText(
+          xml
+              .replaceFirst(
+                '<w:gridCol w:w="2400"/>',
+                '<w:gridCol w:w="2400"/>' * 2,
+              )
+              .replaceFirst(
+                '<w:tr>$cell</w:tr>',
+                '<w:tr>$direct$cell</w:tr>'
+                    '<w:tr><w:tblPrEx><w:tblCellMar>${edge('top', 200)}'
+                    '</w:tblCellMar></w:tblPrEx>$cell$cell</w:tr>'
+                    '<w:tr>$cell$cell</w:tr>',
+              ),
+        );
+        var document = WordDeserializer().read(package);
+        final styles = _stylesXml(document);
+
+        List<(double, double, double, double)> rowInsets(WmlDocument doc) {
+          final table = _table(doc);
+          final padding = WordTableRowInsets(table);
+          return List.generate(table.rows.length, (index) {
+            final i = padding.at(index);
+            return (i.left, i.top, i.right, i.bottom);
+          });
+        }
+
+        const expected = [
+          (16.0, 8.0, 4.0, 0.0),
+          (12.0, 10.0, 8.0, 5.0),
+          (12.0, 5.0, 9.0, 5.0),
+        ];
+        expect(rowInsets(document), expected);
+        final table = _table(document);
+        expect(
+          WordTable.contentFitGrid(
+            table,
+            contentWidth: 400,
+            measureBlock: (_) => 80,
+          ),
+          [101, 101],
+        );
+
+        List<double> topPadding(WmlDocument doc) {
+          final page = WordLayoutEngine(font: null).layout(doc).pages.single;
+          return [
+            for (final (index, frame) in page.frames.indexed)
+              page.lines[index].y - frame.y,
+          ];
+        }
+
+        expect(topPadding(document), [0, 8, 10, 10, 5, 5]);
+        final odt = await OdtDocumentReader.readBytes(
+          OdtDocumentWriter.writeBytes(document),
+        );
+        expect(topPadding(odt), [0, 8, 10, 10, 5, 5]);
+        for (var cycle = 0; cycle < 3; cycle++) {
+          document = _reopen(document);
+          expect(_stylesXml(document), styles);
+          expect(rowInsets(document), expected);
+          expect(topPadding(document), [0, 8, 10, 10, 5, 5]);
+        }
+
+        final changed = _table(document).properties;
+        changed.rightToLeft = true;
+        // The first logical column is now physically right, so nwCell is inactive.
+        expect(rowInsets(document), [
+          (4.0, 8.0, 12.0, 0.0),
+          (8.0, 10.0, 12.0, 5.0),
+          (9.0, 5.0, 12.0, 5.0),
+        ]);
+        changed.styleLook = const WmlTableStyleLook(
+          firstRow: false,
+          firstColumn: false,
+          lastRow: false,
+          lastColumn: false,
+          bandedRows: true,
+          bandedColumns: false,
+        );
+        expect(rowInsets(_reopen(document)), [
+          (8.0, 4.0, 4.0, 5.0),
+          (9.0, 10.0, 4.0, 5.0),
+          (8.0, 4.0, 4.0, 5.0),
+        ]);
+      },
+    );
+
+    test(
+      'an implicit style updates when a different named style is applied',
+      () {
+        final document = _import(
+          '<w:tblLook w:firstRow="1"/>',
+          styles:
+              _style(
+                'Default',
+                properties: _margins('80'),
+                extra: override('firstRow', edge('top', 100)),
+                isDefault: true,
+              ) +
+              _style(
+                'Replacement',
+                extra: override('firstRow', edge('top', 240)),
+              ),
+        );
+        final table = _table(document);
+        expect(WordTableRowInsets(table).at(0).top, 5);
+        final reader = WordDeserializer();
+        final style = reader
+            .documentTableStyles(document)
+            .singleWhere((style) => style.id == 'Replacement');
+        reader.setDocumentTableStyle(table, style, document: document);
+        expect(WordTableRowInsets(table).at(0).top, 12);
+        expect(WordTableRowInsets(_table(_reopen(document))).at(0).top, 12);
+      },
+    );
+
+    test('a tall banded row keeps its original style when paginated', () {
+      WmlDocument fixture({required bool flattened}) {
+        final package = _package(
+          '<w:tblStyle w:val="Probe"/><w:tblLook w:firstRow="1" w:noHBand="0"/>',
+          styles: _style(
+            'Probe',
+            properties: _margins('80'),
+            extra: flattened
+                ? ''
+                : override('firstRow', edge('start', 520)) +
+                      override('band1Horz', edge('start', 340)),
+          ),
+        );
+        final part = package.getPart('/word/document.xml')!;
+        final xml = part.readText();
+        final row = xml.substring(
+          xml.indexOf('<w:tr>'),
+          xml.indexOf('</w:tbl>'),
+        );
+        String directRow(int width) => flattened
+            ? '<w:tblPrEx><w:tblCellMar>${edge('left', width)}</w:tblCellMar></w:tblPrEx>'
+            : '';
+        final header = row.replaceFirst('<w:tr>', '<w:tr>${directRow(520)}');
+        final body = row
+            .replaceFirst('<w:tr>', '<w:tr>${directRow(340)}')
+            .replaceFirst(
+              '>Cell<',
+              '>${List.filled(260, 'continuation').join(' ')}<',
+            );
+        part.writeText(xml.replaceFirst(row, '$header$body'));
+        final document = WordDeserializer().read(package);
+        document.sections.single
+          ..pageSize = const WmlPageSize(width: 310, height: 190)
+          ..margins = const WmlPageMargins(
+            top: 24,
+            bottom: 24,
+            left: 24,
+            right: 24,
+            header: 0,
+            footer: 0,
+          );
+        return document;
+      }
+
+      List<List<(double, double, double)>> position(WmlDocument doc) => [
+        for (final page in WordLayoutEngine(font: null).layout(doc).pages)
+          [for (final line in page.lines) (line.boxX, line.y, line.boxWidth)],
+      ];
+      final styled = position(fixture(flattened: false));
+      final flattened = position(fixture(flattened: true));
+      expect(styled.length, greaterThan(2));
+      expect(styled, flattened);
+    });
+  });
+
   group('table style margin inheritance', () {
     final parent = _style('Parent', properties: _margins('120'));
     final child = _style('Child', basedOn: '<w:basedOn w:val="Parent"/>');
@@ -276,14 +722,13 @@ void main() {
       expect(_table(_reopen(direct)).properties.cellMargin, 2);
     });
 
-    test('unsupported child margins block a guessed parent uniform value', () {
+    test('an opaque child declaration blocks a guessed parent margin', () {
       final styles =
-          '$parent${_style('Child', basedOn: '<w:basedOn w:val="Parent"/>', properties: '<w:tblCellMar><w:top w:w="0" w:type="dxa"/></w:tblCellMar>')}';
+          '$parent${_style('Child', basedOn: '<w:basedOn w:val="Parent"/>', properties: '<w:tblCellMar><x:top w:w="0" w:type="dxa"/></w:tblCellMar>')}';
       final document = _import('<w:tblStyle w:val="Child"/>', styles: styles);
       final sourceStyles = _stylesXml(document);
-      expect(_table(document).properties.cellMargin, 4);
       final reopened = _reopen(document);
-      expect(_table(reopened).properties.cellMargin, 4);
+      expect(_table(reopened).properties.cellInsets.vertical, 8);
       expect(_directMargins(reopened), isEmpty);
       expect(_stylesXml(reopened), sourceStyles);
     });
@@ -300,14 +745,211 @@ void main() {
       }
     });
 
-    test('ambiguous default styles do not invent a scalar', () {
+    const asymmetric =
+        '<w:tblCellMar><w:top w:w="40" w:type="dxa"/>'
+        '<w:left w:w="108" w:type="dxa"/>'
+        '<w:bottom w:w="80" w:type="dxa"/>'
+        '<w:right w:w="144" w:type="dxa"/></w:tblCellMar>';
+
+    (double, double, double, double) insets(WmlDocument document) {
+      final padding = _table(document).properties.cellInsets;
+      return (padding.left, padding.top, padding.right, padding.bottom);
+    }
+
+    test('each edge inherits through the parent, child and direct table', () {
+      const explicitBottom =
+          '<w:tblCellMar><w:bottom w:w="0" w:type="dxa"/></w:tblCellMar>';
+      var document = _import(
+        '<w:tblStyle w:val="Child"/>$explicitBottom',
+        styles:
+            '${_style('Parent', properties: asymmetric)}'
+            '${_style('Child', basedOn: '<w:basedOn w:val="Parent"/>', properties: '<w:tblCellMar><w:top w:w="60" w:type="dxa"/></w:tblCellMar>')}',
+      );
+      final sourceStyles = _stylesXml(document);
+      final sourceMargins = _marginXml(document);
+      for (var cycle = 0; cycle <= 3; cycle++) {
+        expect(insets(document), (5.4, 3, 7.2, 0));
+        final page = WordLayoutEngine(font: null).layout(document).pages.single;
+        expect(page.lines.single.y - page.frames.single.y, closeTo(3, .001));
+        expect(
+          page.frames.single.height - page.lines.single.height,
+          closeTo(3, .001),
+        );
+        expect(_marginXml(document), sourceMargins);
+        expect(_stylesXml(document), sourceStyles);
+        if (cycle < 3) document = _reopen(document);
+      }
+      final reader = WordDeserializer();
+      final table = _table(document);
+      const preset = WordTableStylePreset.ocean;
+      reader.editTableStructure(
+        document,
+        [table],
+        [table],
+        () => reader.setTableStylePreset(table, preset),
+        preset: preset,
+      );
+      expect(insets(document), (5.4, 3, 7.2, 0));
+      final reopened = _reopen(document);
+      expect(insets(reopened), (5.4, 3, 7.2, 0));
+      expect(_directMargins(reopened).single.childElements, hasLength(4));
+    });
+
+    test(
+      'a partial declaration fills unresolved physical edges with defaults',
+      () {
+        final document = _import(
+          '<w:tblCellMar><w:top w:w="60" w:type="dxa"/></w:tblCellMar>',
+        );
+        final reopened = _reopen(document);
+        expect(insets(reopened), (5.75, 3, 5.75, 0));
+        expect(_marginXml(reopened), _marginXml(document));
+      },
+    );
+
+    test('logical aliases obey cascade order and follow inherited direction', () {
+      const parentMargins =
+          '<w:bidiVisual/><w:tblCellMar><w:top w:w="40" w:type="dxa"/>'
+          '<w:start w:w="108" w:type="dxa"/><w:end w:w="144" w:type="dxa"/>'
+          '<w:bottom w:w="80" w:type="dxa"/></w:tblCellMar>';
+      const childMargins =
+          '<w:tblCellMar><w:left w:w="160" w:type="dxa"/></w:tblCellMar>';
+      const directMargins =
+          '<w:tblCellMar><w:right w:w="200" w:type="dxa"/>'
+          '<w:end w:w="60" w:type="dxa"/></w:tblCellMar>';
+      var document = _import(
+        '<w:tblStyle w:val="Child"/>$directMargins',
+        styles:
+            '${_style('Parent', properties: parentMargins)}'
+            '${_style('Child', basedOn: '<w:basedOn w:val="Parent"/>', properties: childMargins)}',
+      );
+      expect(_table(document).properties.rightToLeft, isTrue);
+      expect(insets(document), (3, 2, 8, 4));
+      final source = _marginXml(document);
+      final styles = _stylesXml(document);
+      for (final rtl in [true, false, true]) {
+        _table(document).properties.rightToLeft = rtl;
+        final expected = rtl ? (3.0, 2.0, 8.0, 4.0) : (8.0, 2.0, 3.0, 4.0);
+        expect(insets(document), expected);
+        final page = WordLayoutEngine(font: null).layout(document).pages.single;
+        expect(
+          page.lines.single.boxX,
+          closeTo(page.frames.single.x + expected.$1, .001),
+        );
+        document = _reopen(document);
+        expect(_table(document).properties.rightToLeft, rtl);
+        expect(insets(document), expected);
+        expect(_marginXml(document), source);
+        expect(_stylesXml(document), styles);
+      }
+
+      final reader = WordDeserializer();
+      final table = _table(document);
+      const preset = WordTableStylePreset.ocean;
+      reader.editTableStructure(
+        document,
+        [table],
+        [table],
+        () => reader.setTableStylePreset(table, preset),
+        preset: preset,
+      );
+      final reopened = _reopen(document);
+      expect(insets(reopened), (3, 2, 8, 4));
+      final margins = _directMargins(reopened).single;
+      expect(
+        margins
+            .firstChild('left', namespaceUri: _w)
+            ?.getAttribute('w', namespaceUri: _w),
+        '160',
+      );
+      expect(
+        margins
+            .firstChild('right', namespaceUri: _w)
+            ?.getAttribute('w', namespaceUri: _w),
+        '60',
+      );
+    });
+
+    test('a direct start margin wins over its legacy alias', () {
+      final document = _import(
+        '<w:tblCellMar><w:start w:w="0" w:type="dxa"/>'
+        '<w:left w:w="80" w:type="dxa"/><w:right w:w="140" w:type="dxa"/>'
+        '</w:tblCellMar>',
+      );
+      final reopened = _reopen(document);
+      expect(insets(reopened), (0, 0, 7, 0));
+      expect(_marginXml(reopened), _marginXml(document));
+    });
+
+    for (final named in [false, true]) {
+      test(
+        'asymmetric margins inherit from a ${named ? 'named parent' : 'default style'}',
+        () {
+          var document = _import(
+            named ? '<w:tblStyle w:val="Child"/>' : '',
+            styles:
+                '${_style('Parent', properties: asymmetric, isDefault: !named)}'
+                '${_style('Child', basedOn: '<w:basedOn w:val="Parent"/>')}',
+          );
+          final styles = _stylesXml(document);
+          for (var cycle = 0; cycle <= 3; cycle++) {
+            expect(insets(document), (5.4, 2, 7.2, 4));
+            final page = WordLayoutEngine(
+              font: null,
+            ).layout(document).pages.single;
+            final line = page.lines.single;
+            final cell = page.frames.single;
+            expect(line.boxX, closeTo(cell.x + 5.4, .001));
+            expect(line.boxWidth, closeTo(cell.width - 12.6, .001));
+            expect(line.y, closeTo(cell.y + 2, .001));
+            expect(cell.height, closeTo(line.height + 6, .001));
+            expect(_directMargins(document), isEmpty);
+            expect(_stylesXml(document), styles);
+            if (cycle < 3) {
+              _table(document).properties.alignment = WmlJustification.right;
+              document = _reopen(document);
+            }
+          }
+          _table(document).properties.cellMargin = 6;
+          expect(insets(_reopen(document)), (6, 6, 6, 6));
+        },
+      );
+    }
+
+    test('replacing a table style retains inherited physical margins', () {
+      final document = _import(
+        '',
+        styles: _style('Parent', properties: asymmetric, isDefault: true),
+      );
+      final reader = WordDeserializer();
+      final table = _table(document);
+      const preset = WordTableStylePreset.ocean;
+      reader.editTableStructure(
+        document,
+        [table],
+        [table],
+        () => reader.setTableStylePreset(table, preset),
+        preset: preset,
+      );
+      expect(insets(document), (5.4, 2, 7.2, 4));
+      final reopened = _reopen(document);
+      expect(insets(reopened), (5.4, 2, 7.2, 4));
+      expect(_directMargins(reopened), hasLength(1));
+      expect(_table(reopened).properties.styleId, preset.id);
+    });
+
+    test('ambiguous default styles use format defaults', () {
       final document = _import(
         '',
         styles:
             '${_style('One', properties: _margins('0'), isDefault: true)}'
             '${_style('Two', properties: _margins('120'), isDefault: true)}',
       );
-      expect(_table(document).properties.cellMargin, 4);
+      final insets = _table(document).properties.cellInsets;
+      expect(
+        (insets.left, insets.top, insets.right, insets.bottom),
+        (5.75, 0, 5.75, 0),
+      );
       expect(_directMargins(_reopen(document)), isEmpty);
     });
 
@@ -330,18 +972,13 @@ void main() {
   group('opaque source margin containers', () {
     final uniform = _margins('120');
     final invalid = <String, String>{
-      'asymmetric': uniform.replaceFirst('w:w="120"', 'w:w="0"'),
-      'incomplete': uniform.replaceFirst(
-        '<w:left w:w="120" w:type="dxa"/>',
-        '',
-      ),
       'duplicate edge': uniform.replaceFirst(
         '</w:tblCellMar>',
         '<w:left w:w="120" w:type="dxa"/></w:tblCellMar>',
       ),
-      'logical edges': uniform
+      'duplicate logical edge': uniform
           .replaceAll('w:left', 'w:start')
-          .replaceAll('w:right', 'w:end'),
+          .replaceAll('w:right', 'w:start'),
       'negative': _margins('-1'),
       'noninteger': _margins('120.0'),
       'nonfinite': _margins('NaN'),
@@ -423,9 +1060,14 @@ void main() {
           styles: '$zero${entry.value}',
         );
         final sourceStyles = _stylesXml(document);
-        expect(_table(document).properties.cellMargin, 4);
+        for (final version in [document, _reopen(document)]) {
+          final insets = _table(version).properties.cellInsets;
+          expect(
+            (insets.left, insets.top, insets.right, insets.bottom),
+            (5.75, 0, 5.75, 0),
+          );
+        }
         final reopened = _reopen(document);
-        expect(_table(reopened).properties.cellMargin, 4);
         expect(_directMargins(reopened), isEmpty);
         expect(_stylesXml(reopened), sourceStyles);
       });

@@ -61,6 +61,7 @@ class RenderPdfPageThumb extends RenderBox {
   final Map<int, ui.Image> _images = <int, ui.Image>{};
   final Set<int> _decoding = <int>{};
   bool _disposed = false;
+  var _imageEpoch = 0;
   late final VoidCallback _fontReadyListener = _onFontReady;
 
   /// list API.
@@ -68,6 +69,7 @@ class RenderPdfPageThumb extends RenderBox {
     if (identical(_list, value)) {
       return;
     }
+    if (!identical(_list.ops, value.ops)) _clearImages();
     _list = value;
     markNeedsLayout();
     markNeedsPaint();
@@ -111,6 +113,7 @@ class RenderPdfPageThumb extends RenderBox {
 
   @override
   void paint(PaintingContext context, Offset offset) {
+    final epoch = _imageEpoch;
     final fonts = Set<Uint8List>.identity();
     for (final PdfPaintOp op in _list.ops) {
       if (op is PdfDrawText &&
@@ -122,9 +125,13 @@ class RenderPdfPageThumb extends RenderBox {
         final int key = identityHashCode(op.bytes);
         if (!_images.containsKey(key) && _decoding.add(key)) {
           PdfRaster.decode(op, (ui.Image image) {
+            if (_disposed || epoch != _imageEpoch) {
+              image.dispose();
+              return;
+            }
             _images[key] = image;
             _decoding.remove(key);
-            markNeedsPaint();
+            if (attached) markNeedsPaint();
           });
         }
       }
@@ -170,6 +177,15 @@ class RenderPdfPageThumb extends RenderBox {
     );
   }
 
+  void _clearImages() {
+    _imageEpoch++;
+    for (final image in _images.values) {
+      image.dispose();
+    }
+    _images.clear();
+    _decoding.clear();
+  }
+
   void _onFontReady() {
     if (!_disposed && attached) markNeedsPaint();
   }
@@ -184,10 +200,7 @@ class RenderPdfPageThumb extends RenderBox {
   void dispose() {
     _disposed = true;
     PdfFontFaces.removeListener(_fontReadyListener);
-    for (final ui.Image image in _images.values) {
-      image.dispose();
-    }
-    _images.clear();
+    _clearImages();
     super.dispose();
   }
 }

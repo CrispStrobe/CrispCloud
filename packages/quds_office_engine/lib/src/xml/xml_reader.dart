@@ -318,6 +318,12 @@ class XmlPullReader {
   /// attributeValue API.
   String attributeValue(int index) => _attributeAt(index).decodedValue(_source);
 
+  /// Offsets of the attribute value in the source, excluding quotes.
+  ({int start, int end}) attributeValueRange(int index) {
+    final attr = _attributeAt(index);
+    return (start: attr.valueStart, end: attr.valueEnd);
+  }
+
   /// attributeNamespace API.
   String attributeNamespace(int index) {
     final _AttrSlice attr = _attributeAt(index);

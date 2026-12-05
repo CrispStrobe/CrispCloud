@@ -4,6 +4,7 @@ import '../decode/pdf_filters.dart';
 import 'pdf_cos.dart';
 import 'pdf_cos_reader.dart';
 import 'pdf_open_error.dart';
+import 'pdf_search_budget.dart';
 
 /// One xref slot (ISO 32000-1 §7.5.4).
 class PdfXrefEntry {
@@ -39,7 +40,12 @@ class PdfXrefEntry {
 /// Parsed cross-reference plus trailer dictionary.
 class PdfXrefTable {
   /// PdfXrefTable API.
-  PdfXrefTable({required this.entries, required this.trailer, required this.prev});
+  PdfXrefTable({
+    required this.entries,
+    required this.trailer,
+    required this.prev,
+    this.revisions = const [],
+  });
 
   /// Newest definition wins (incremental updates).
   final Map<int, PdfXrefEntry> entries;
@@ -49,23 +55,59 @@ class PdfXrefTable {
 
   /// Previous xref offset, if any.
   final int? prev;
+
+  /// Newest to oldest cross-reference sections in the parsed Prev chain.
+  /// A repaired table has no reliable revision boundaries.
+  final List<({int offset, int sectionEnd})> revisions;
 }
 
 /// Loads xref tables and streams, including incremental `/Prev` chains.
 abstract final class PdfXref {
   static const int _maxEntries = 1000000;
   static const int _maxRevisions = 128;
+  static final _revisionTrailer = RegExp(
+    r'^[\x00\t\n\f\r ]*startxref[\t\r\n ]+([0-9]{1,14})[\t\r\n ]+%%EOF[\x00\t\n\f\r ]*$',
+  );
+
+  /// Confirms that the section's own startxref/EOF tail ends at a signed
+  /// boundary. A matching marker elsewhere in the byte stream is insufficient.
+  static bool revisionEndsAt(
+    Uint8List bytes,
+    ({int offset, int sectionEnd}) revision,
+    int end,
+  ) {
+    final start = revision.sectionEnd;
+    if (start <= revision.offset ||
+        end <= start ||
+        end > bytes.length ||
+        end - start > 4096) {
+      return false;
+    }
+    final suffix = String.fromCharCodes(bytes, start, end);
+    final match = _revisionTrailer.firstMatch(suffix);
+    return match != null &&
+        match.end == suffix.length &&
+        int.tryParse(match.group(1)!) == revision.offset;
+  }
 
   /// parse API.
   static PdfXrefTable parse(Uint8List bytes, PdfCosReader reader) {
     final int start = reader.findLastStartXref();
     if (start < 0) {
+      if (reader.searchBudget != null) {
+        throw const PdfOpenException(
+          PdfOpenError.badXref,
+          'Missing cross-reference',
+        );
+      }
       return repair(bytes, reader);
     }
     try {
       return _parseFrom(bytes, reader, start, <int>{});
     } on PdfOpenException catch (error) {
-      if (error.error == PdfOpenError.limit) rethrow;
+      if (error.error == PdfOpenError.limit || reader.searchBudget != null) {
+        rethrow;
+      }
       return repair(bytes, reader);
     }
   }
@@ -76,8 +118,14 @@ abstract final class PdfXref {
     int offset,
     Set<int> seen,
   ) {
-    if (seen.length >= _maxRevisions) {
-      throw const PdfOpenException(PdfOpenError.limit, 'Too many xref revisions');
+    final maxRevisions = reader.searchBudget == null
+        ? _maxRevisions
+        : PdfSearchBudget.maxXrefRevisions;
+    if (seen.length >= maxRevisions) {
+      throw const PdfOpenException(
+        PdfOpenError.limit,
+        'Too many xref revisions',
+      );
     }
     if (!seen.add(offset) || offset < 0 || offset >= bytes.length) {
       throw const PdfOpenException(PdfOpenError.badXref, 'Cyclic xref');
@@ -89,7 +137,7 @@ abstract final class PdfXref {
         bytes[reader.offset + 1] == 0x72 &&
         bytes[reader.offset + 2] == 0x65 &&
         bytes[reader.offset + 3] == 0x66) {
-      return _parseTable(bytes, reader, seen);
+      return _parseTable(bytes, reader, offset, seen);
     }
     return _parseXrefStream(bytes, reader, offset, seen);
   }
@@ -97,6 +145,7 @@ abstract final class PdfXref {
   static PdfXrefTable _parseTable(
     Uint8List bytes,
     PdfCosReader reader,
+    int offset,
     Set<int> seen,
   ) {
     reader.offset += 4; // xref
@@ -111,11 +160,21 @@ abstract final class PdfXref {
       reader.skipWsAndComments();
       final int count = _readInt(reader);
       if (first < 0 || count <= 0) {
-        throw const PdfOpenException(PdfOpenError.badXref, 'Invalid xref range');
+        throw const PdfOpenException(
+          PdfOpenError.badXref,
+          'Invalid xref range',
+        );
       }
-      if (count > _maxEntries - entries.length || first > _maxEntries - count) {
-        throw const PdfOpenException(PdfOpenError.limit, 'Too many xref entries');
+      final maxEntries = reader.searchBudget == null
+          ? _maxEntries
+          : PdfSearchBudget.maxXrefEntries;
+      if (count > maxEntries - entries.length || first > maxEntries - count) {
+        throw const PdfOpenException(
+          PdfOpenError.limit,
+          'Too many xref entries',
+        );
       }
+      reader.searchBudget?.steps(count);
       for (int i = 0; i < count; i++) {
         reader.skipWsAndComments();
         final int off = _readInt(reader);
@@ -124,7 +183,10 @@ abstract final class PdfXref {
         reader.skipWsAndComments();
         final int flag = reader.offset < bytes.length ? bytes[reader.offset] : 0;
         if (flag != 0x6E && flag != 0x66) {
-          throw const PdfOpenException(PdfOpenError.badXref, 'Invalid xref flag');
+          throw const PdfOpenException(
+            PdfOpenError.badXref,
+            'Invalid xref flag',
+          );
         }
         reader.offset++;
         final int id = first + i;
@@ -142,19 +204,20 @@ abstract final class PdfXref {
     }
     final PdfCos trailerVal = reader.parseValue();
     if (trailerVal is! PdfCosDict) {
-      throw const PdfOpenException(PdfOpenError.badXref, 'Trailer is not a dict');
-    }
-    final int? prev = pdfCosInt(trailerVal['Prev']);
-    if (prev != null) {
-      final PdfXrefTable older = _parseFrom(bytes, reader, prev, seen);
-      older.entries.addAll(entries);
-      return PdfXrefTable(
-        entries: older.entries,
-        trailer: trailerVal,
-        prev: prev,
+      throw const PdfOpenException(
+        PdfOpenError.badXref,
+        'Trailer is not a dict',
       );
     }
-    return PdfXrefTable(entries: entries, trailer: trailerVal, prev: prev);
+    return _withPrevious(
+      bytes,
+      reader,
+      offset,
+      seen,
+      entries,
+      trailerVal,
+      sectionEnd: trailerVal['XRefStm'] == null ? null : -1,
+    );
   }
 
   static PdfXrefTable _parseXrefStream(
@@ -165,26 +228,54 @@ abstract final class PdfXref {
   ) {
     final PdfCos obj = reader.parseObjectAt(offset);
     if (obj is! PdfCosStream) {
-      throw const PdfOpenException(PdfOpenError.badXref, 'Expected xref stream');
+      throw const PdfOpenException(
+        PdfOpenError.badXref,
+        'Expected xref stream',
+      );
     }
+    final sectionEnd = reader.offset;
     final PdfCosDict dict = obj.dict;
-    final Uint8List decoded = PdfFilters.decode(obj.raw, dict);
+    final budget = reader.searchBudget;
+    final Uint8List? decoded = budget == null
+        ? PdfFilters.decode(obj.raw, dict)
+        : budget.decode(obj).bytes;
+    if (decoded == null) {
+      throw const PdfOpenException(
+        PdfOpenError.badXref,
+        'Unsupported cross-reference stream',
+      );
+    }
     final List<int> w = _w(dict['W']);
     final int stride = w[0] + w[1] + w[2];
     if (stride == 0 || w.any((width) => width < 0 || width > 8)) {
-      throw const PdfOpenException(PdfOpenError.badXref, 'Invalid xref field widths');
+      throw const PdfOpenException(
+        PdfOpenError.badXref,
+        'Invalid xref field widths',
+      );
     }
     final int size = pdfCosInt(dict['Size']) ?? 0;
     final List<(int, int)> index = _index(dict['Index'], size);
     final Map<int, PdfXrefEntry> entries = <int, PdfXrefEntry>{};
     var cursor = 0;
     for (final (int first, int count) in index) {
-      if (first < 0 || count < 0 || count > (decoded.length - cursor) ~/ stride) {
-        throw const PdfOpenException(PdfOpenError.badXref, 'Truncated xref range');
+      if (first < 0 ||
+          count < 0 ||
+          count > (decoded.length - cursor) ~/ stride) {
+        throw const PdfOpenException(
+          PdfOpenError.badXref,
+          'Truncated xref range',
+        );
       }
-      if (count > _maxEntries - entries.length || first > _maxEntries - count) {
-        throw const PdfOpenException(PdfOpenError.limit, 'Too many xref entries');
+      final maxEntries = reader.searchBudget == null
+          ? _maxEntries
+          : PdfSearchBudget.maxXrefEntries;
+      if (count > maxEntries - entries.length || first > maxEntries - count) {
+        throw const PdfOpenException(
+          PdfOpenError.limit,
+          'Too many xref entries',
+        );
       }
+      reader.searchBudget?.steps(count);
       for (int i = 0; i < count; i++) {
         final int type = _field(decoded, cursor, w[0], 1);
         cursor += w[0];
@@ -218,22 +309,49 @@ abstract final class PdfXref {
               objectStreamIndex: f3,
             );
           default:
-            entries[id] = PdfXrefEntry(
-              id: id,
-              offset: 0,
-              gen: 0,
-              inUse: false,
-            );
+            entries[id] = PdfXrefEntry(id: id, offset: 0, gen: 0, inUse: false);
         }
       }
     }
-    final int? prev = pdfCosInt(dict['Prev']);
-    if (prev != null) {
-      final PdfXrefTable older = _parseFrom(bytes, reader, prev, seen);
-      older.entries.addAll(entries);
-      return PdfXrefTable(entries: older.entries, trailer: dict, prev: prev);
-    }
-    return PdfXrefTable(entries: entries, trailer: dict, prev: prev);
+    final hasEndObj =
+        sectionEnd >= 6 &&
+        String.fromCharCodes(bytes, sectionEnd - 6, sectionEnd) == 'endobj';
+    reader.offset = sectionEnd;
+    return _withPrevious(
+      bytes,
+      reader,
+      offset,
+      seen,
+      entries,
+      dict,
+      sectionEnd: hasEndObj && pdfCosName(dict['Type']) == 'XRef'
+          ? sectionEnd
+          : -1,
+    );
+  }
+
+  static PdfXrefTable _withPrevious(
+    Uint8List bytes,
+    PdfCosReader reader,
+    int offset,
+    Set<int> seen,
+    Map<int, PdfXrefEntry> entries,
+    PdfCosDict trailer, {
+    int? sectionEnd,
+  }) {
+    final revision = (offset: offset, sectionEnd: sectionEnd ?? reader.offset);
+    final prev = pdfCosInt(trailer['Prev']);
+    final previous = prev == null
+        ? null
+        : _parseFrom(bytes, reader, prev, seen);
+    final combined = previous?.entries;
+    combined?.addAll(entries);
+    return PdfXrefTable(
+      entries: combined ?? entries,
+      trailer: trailer,
+      prev: prev,
+      revisions: List.unmodifiable([revision, ...?previous?.revisions]),
+    );
   }
 
   /// Rebuilds xref by scanning `id gen obj` markers.
@@ -282,7 +400,10 @@ abstract final class PdfXref {
       }
     }
     if (entries.isEmpty) {
-      throw const PdfOpenException(PdfOpenError.badXref, 'Repair found no objects');
+      throw const PdfOpenException(
+        PdfOpenError.badXref,
+        'Repair found no objects',
+      );
     }
     return PdfXrefTable(entries: entries, trailer: PdfCosDict(), prev: null);
   }
@@ -302,13 +423,19 @@ abstract final class PdfXref {
     }
     final length = reader.offset - start;
     if (length == 0 || length > 20) {
-      throw const PdfOpenException(PdfOpenError.badXref, 'Invalid xref integer');
+      throw const PdfOpenException(
+        PdfOpenError.badXref,
+        'Invalid xref integer',
+      );
     }
     final value = int.tryParse(
       String.fromCharCodes(reader.bytes.sublist(start, reader.offset)),
     );
     if (value == null) {
-      throw const PdfOpenException(PdfOpenError.badXref, 'Invalid xref integer');
+      throw const PdfOpenException(
+        PdfOpenError.badXref,
+        'Invalid xref integer',
+      );
     }
     return value;
   }

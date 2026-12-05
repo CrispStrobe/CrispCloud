@@ -212,8 +212,11 @@ abstract final class PaintRunText {
     LaidOutLine line,
     String paragraph, {
     String? themeFamily,
+    // If supplied, returns an already laid-out painter owned by the caller.
+    TextPainter Function(String text, LaidOutGlyph first)? reusePainter,
   }) {
-    if (line.glyphs.isEmpty) {
+    // Fitted lines already use the host shaper's advances at the cell scale.
+    if (line.glyphs.isEmpty || line.horizontalScale != 1) {
       return;
     }
     final double origin = line.x;
@@ -237,17 +240,16 @@ abstract final class PaintRunText {
         start = end;
         continue;
       }
-      final TextPainter painter = painterFor(
-        text: text,
-        first: first,
-        themeFamily: themeFamily,
-      );
+      final cached = reusePainter?.call(text, first);
+      final painter =
+          cached ??
+          painterFor(text: text, first: first, themeFamily: themeFamily);
       try {
-        painter.layout();
+        if (cached == null) painter.layout();
         _placeRun(run, painter, text, paragraph, x);
         x += painter.width;
       } finally {
-        painter.dispose();
+        if (cached == null) painter.dispose();
       }
       start = end;
     }
@@ -534,8 +536,9 @@ abstract final class PaintRunText {
     List<LaidOutGlyph> run,
     TextPainter painter,
     String text,
-    String paragraph,
-  ) {
+    String paragraph, {
+    double horizontalScale = 1,
+  }) {
     if (run.isEmpty) {
       return 0;
     }
@@ -558,9 +561,9 @@ abstract final class PaintRunText {
       for (final ui.TextBox box in boxes) {
         left = math.min(left, box.left);
       }
-      return first.x - left;
+      return first.x - left * horizontalScale;
     }
-    return first.x - caretDx(painter, offset);
+    return first.x - caretDx(painter, offset) * horizontalScale;
   }
 
   static void _placeRun(
@@ -771,8 +774,15 @@ abstract final class PaintRunText {
         final int offset = first.displayText != null
             ? (logicalIndex <= min && !emptyDisplay ? 0 : text.length)
             : (logicalIndex - base).clamp(0, text.length);
-        final double origin = runPaintOrigin(run, painter, text, paragraph);
-        return origin + caretDx(painter, offset);
+        final scale = line.horizontalScale;
+        final double origin = runPaintOrigin(
+          run,
+          painter,
+          text,
+          paragraph,
+          horizontalScale: scale,
+        );
+        return origin + caretDx(painter, offset) * scale;
       } finally {
         painter.dispose();
       }
@@ -820,16 +830,23 @@ abstract final class PaintRunText {
       );
       try {
         painter.layout();
-        final double left = runPaintOrigin(run, painter, text, paragraph);
-        final double right = left + painter.width;
+        final scale = line.horizontalScale;
+        final double left = runPaintOrigin(
+          run,
+          painter,
+          text,
+          paragraph,
+          horizontalScale: scale,
+        );
+        final double right = left + painter.width * scale;
         final bool contains = x >= left && x <= right;
         final double dist = contains ? 0 : (x < left ? left - x : x - right);
         if (!contains && dist >= bestDist) continue;
         final int index;
         if (first.glyph.isDiscretionaryHyphen || first.displayText != null) {
-          index = _displayHit(first, x <= left + painter.width / 2);
+          index = _displayHit(first, x <= (left + right) / 2);
         } else {
-          final double localX = (x - left).clamp(0.0, painter.width);
+          final double localX = ((x - left) / scale).clamp(0.0, painter.width);
           final int local = hitIndex(painter, Offset(localX, 0), text.length);
           final int base = _runTextBase(paragraph, run, text);
           index = (base + local).clamp(0, paragraph.length);

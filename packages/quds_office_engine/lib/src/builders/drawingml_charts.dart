@@ -322,7 +322,7 @@ abstract final class DrawingmlCharts {
     final String plot =
         '<c:$tag><c:varyColors val="0"/>$style$serXml'
         '<c:axId val="100"/><c:axId val="200"/></c:$tag>'
-        '${_axes(horizontal: false, showAxes: view.showAxes, showGridlines: view.showGridlines, categoryTitle: view.categoryTitle, valueTitle: view.valueTitle)}';
+        '${_axes(horizontal: false, display: view)}';
     return _wrap(
       title: title,
       rtl: rtl,
@@ -434,9 +434,7 @@ abstract final class DrawingmlCharts {
       final bool asLine =
           kind == ChartKind.combo && s < lines.length && lines[s];
       final bool sec = s < secondary.length && secondary[s];
-      final String ax = sec
-          ? '<c:axId val="100"/><c:axId val="400"/>'
-          : '';
+      final String ax = sec ? '<c:axId val="100"/><c:axId val="400"/>' : '';
       final String one =
           '<c:ser><c:idx val="$s"/><c:order val="$s"/>'
           '<c:tx><c:v>${OfficeMarkup.escape(row.name)}</c:v></c:tx>'
@@ -453,6 +451,7 @@ abstract final class DrawingmlCharts {
     final String lang = rtl ? 'ar-SA' : 'en-US';
     final String algn = rtl ? 'r' : 'l';
     final bool showTitle = view.showTitle && title.trim().isNotEmpty;
+    final String titleOverlay = _titleOverlayXml(view.titleOverlay);
     final String titleXml = showTitle
         ? '<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/>'
               '<a:p><a:pPr algn="$algn"${rtl ? ' rtl="1"' : ''}/><a:r>'
@@ -460,7 +459,7 @@ abstract final class DrawingmlCharts {
               '<a:solidFill><a:srgbClr val="${OfficeMarkup.srgb(titleColor)}"/></a:solidFill>'
               '<a:cs typeface="Arial"/></a:rPr>'
               '<a:t>${OfficeMarkup.escape(title)}</a:t></a:r></a:p>'
-              '</c:rich></c:tx><c:overlay val="0"/></c:title>'
+              '</c:rich></c:tx>$titleOverlay</c:title>'
         : '';
 
     final int showVal = view.showDataLabels && !view.showPercent ? 1 : 0;
@@ -470,21 +469,33 @@ abstract final class DrawingmlCharts {
                 (kind == ChartKind.pie || kind == ChartKind.donut))
         ? 1
         : 0;
+    final pieLabelSize = view.dataLabelSize;
+    final pieLabelFamily = view.dataLabelFamily;
+    final pieLabelColor = view.dataLabelColor;
+    final pieLabelProperties =
+        (kind == ChartKind.pie || kind == ChartKind.donut) &&
+            (pieLabelSize != null ||
+                pieLabelFamily != null ||
+                pieLabelColor != null ||
+                view.dataLabelBold)
+        ? '<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr>'
+              '<a:defRPr'
+              '${pieLabelSize == null ? '' : ' sz="${(pieLabelSize * 100).round()}"'}'
+              '${view.dataLabelBold ? ' b="1"' : ''}>'
+              '${pieLabelColor == null ? '' : '<a:solidFill><a:srgbClr val="${OfficeMarkup.srgb(pieLabelColor)}"/></a:solidFill>'}'
+              '${pieLabelFamily == null ? '' : '<a:latin typeface="${OfficeMarkup.escape(pieLabelFamily)}"/>'}'
+              '</a:defRPr></a:pPr></a:p></c:txPr>'
+        : '';
     final String dLbls =
-        '<c:dLbls><c:showLegendKey val="0"/><c:showVal val="$showVal"/>'
+        '<c:dLbls>$pieLabelProperties${view.spreadsheetPieLayout ? '<c:dLblPos val="bestFit"/>' : ''}'
+        '<c:showLegendKey val="0"/><c:showVal val="$showVal"/>'
         '<c:showCatName val="0"/><c:showSerName val="0"/>'
         '<c:showPercent val="$showPct"/><c:showBubbleSize val="0"/>'
         '<c:showLeaderLines val="1"/></c:dLbls>';
     final int hole = view.holeSize.clamp(10, 90);
     final int slice = view.firstSliceAng.clamp(0, 359);
     final int gap = view.gapWidth.clamp(0, 500);
-    final String axes = _axes(
-      horizontal: horizontal,
-      showAxes: view.showAxes,
-      showGridlines: view.showGridlines,
-      categoryTitle: view.categoryTitle,
-      valueTitle: view.valueTitle,
-    );
+    final String axes = _axes(horizontal: horizontal, display: view);
 
     final String barTag = view.view3d ? 'bar3DChart' : 'barChart';
     final String pieTag = view.view3d ? 'pie3DChart' : 'pieChart';
@@ -512,9 +523,7 @@ abstract final class DrawingmlCharts {
         '<c:doughnutChart><c:varyColors val="0"/>$serXml$dLbls'
             '<c:firstSliceAng val="$slice"/><c:holeSize val="$hole"/>'
             '</c:doughnutChart>',
-      ChartKind.bar ||
-      ChartKind.stackedBar ||
-      ChartKind.percentStackedBar =>
+      ChartKind.bar || ChartKind.stackedBar || ChartKind.percentStackedBar =>
         '<c:$barTag><c:barDir val="${horizontal ? 'bar' : 'col'}"/>'
             '<c:grouping val="$grouping"/>'
             '<c:varyColors val="0"/>$serXml$dLbls'
@@ -582,7 +591,7 @@ abstract final class DrawingmlCharts {
               '<a:solidFill><a:srgbClr val="${OfficeMarkup.srgb(titleColor)}"/></a:solidFill>'
               '<a:cs typeface="Arial"/></a:rPr>'
               '<a:t>${OfficeMarkup.escape(title)}</a:t></a:r></a:p>'
-              '</c:rich></c:tx><c:overlay val="0"/></c:title>'
+              '</c:rich></c:tx>${_titleOverlayXml(display.titleOverlay)}</c:title>'
         : '';
     final String pos = rtl && display.legendPos == ChartLegendPos.bottom
         ? 'l'
@@ -604,28 +613,31 @@ abstract final class DrawingmlCharts {
         '$legend<c:plotVisOnly val="1"/></c:chart></c:chartSpace>';
   }
 
-  static String _axisTitle(String text) {
+  static String _titleOverlayXml(bool? overlay) => switch (overlay) {
+    true => '<c:overlay val="1"/>',
+    false => '<c:overlay val="0"/>',
+    null => '',
+  };
+
+  static String _axisTitle(String text, bool? overlay) {
     if (text.trim().isEmpty) {
       return '';
     }
     return '<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/>'
         '<a:p><a:r><a:rPr sz="1000"/><a:t>${OfficeMarkup.escape(text)}</a:t>'
-        '</a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>';
+        '</a:r></a:p></c:rich></c:tx>${_titleOverlayXml(overlay)}</c:title>';
   }
 
   static String _axes({
     required bool horizontal,
-    required bool showAxes,
-    required bool showGridlines,
-    required String categoryTitle,
-    required String valueTitle,
+    required ChartDisplay display,
   }) {
-    final String hide = showAxes ? '0' : '1';
-    final String grid = showGridlines ? '<c:majorGridlines/>' : '';
+    final String hide = display.showAxes ? '0' : '1';
+    final String grid = display.showGridlines ? '<c:majorGridlines/>' : '';
     return '<c:catAx><c:axId val="100"/>'
         '<c:scaling><c:orientation val="minMax"/></c:scaling>'
         '<c:delete val="$hide"/><c:axPos val="${horizontal ? 'l' : 'b'}"/>'
-        '${_axisTitle(categoryTitle)}'
+        '${_axisTitle(display.categoryTitle, display.categoryTitleOverlay)}'
         '<c:majorTickMark val="out"/><c:minorTickMark val="none"/>'
         '<c:tickLblPos val="nextTo"/><c:crossAx val="200"/>'
         '<c:crosses val="autoZero"/><c:auto val="1"/>'
@@ -634,7 +646,7 @@ abstract final class DrawingmlCharts {
         '<c:valAx><c:axId val="200"/>'
         '<c:scaling><c:orientation val="minMax"/></c:scaling>'
         '<c:delete val="$hide"/><c:axPos val="${horizontal ? 'b' : 'l'}"/>'
-        '${_axisTitle(valueTitle)}$grid'
+        '${_axisTitle(display.valueTitle, display.valueTitleOverlay)}$grid'
         '<c:majorTickMark val="out"/>'
         '<c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/>'
         '<c:crossAx val="100"/><c:crosses val="autoZero"/>'

@@ -119,7 +119,11 @@ abstract final class WordImageImport {
 
   /// Creates a static PNG containing only decoded pixels. Oversized and
   /// malformed input is rejected before it can enter the document.
-  static Future<OfficeVisual?> normalize(Uint8List bytes) async {
+  /// [onDecoded] receives borrowed pixels until it returns.
+  static Future<OfficeVisual?> normalize(
+    Uint8List bytes, {
+    void Function(Uint8List encoded, ui.Image decoded)? onDecoded,
+  }) async {
     if (bytes.length > maxInputBytes || !_hasBitmapSignature(bytes)) {
       return null;
     }
@@ -151,12 +155,14 @@ abstract final class WordImageImport {
         .75,
         math.min(432 / image.width, 432 / image.height),
       );
+      final encoded = data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
+      );
+      onDecoded?.call(encoded, image);
       return OfficeVisual(
         kind: OfficeVisualKind.picture,
-        imageBytes: data.buffer.asUint8List(
-          data.offsetInBytes,
-          data.lengthInBytes,
-        ),
+        imageBytes: encoded,
         width: image.width * layout,
         height: image.height * layout,
       );

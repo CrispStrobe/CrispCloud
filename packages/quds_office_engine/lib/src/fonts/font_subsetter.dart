@@ -40,9 +40,11 @@ class FontSubsetter {
   /// ignored. Supplementary characters retain their mappings in a
   /// full-repertoire format 12 cmap. Invalid composite references or cycles
   /// throw [SfntException].
+  /// [allowSymbolByte] resolves legacy byte codes in a Windows Symbol font.
   FontSubset subset(
     Iterable<int> codePoints, {
     Iterable<int> extraGlyphIds = const <int>[],
+    bool allowSymbolByte = false,
   }) {
     final Set<int> wanted = <int>{0};
     final Map<int, int> unicodeToOld = <int, int>{};
@@ -55,7 +57,7 @@ class FontSubsetter {
       if (!_isUnicodeScalar(cp)) {
         continue;
       }
-      final int gid = font.glyphIdFor(cp);
+      final int gid = font.glyphIdFor(cp, allowSymbolByte: allowSymbolByte);
       if (gid <= 0 || gid >= font.numGlyphs) {
         continue;
       }

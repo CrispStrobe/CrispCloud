@@ -1145,6 +1145,7 @@ class _Collector {
               'height': row.height,
               'heightIsExact': row.heightIsExact,
               'keepTogether': row.cantSplit,
+              'repeatHeader': row.repeatHeader,
             },
           });
         }

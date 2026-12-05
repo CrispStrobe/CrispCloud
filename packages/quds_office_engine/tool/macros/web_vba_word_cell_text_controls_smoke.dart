@@ -5,6 +5,7 @@ import 'package:quds_office_engine/quds_office_automation.dart';
 import 'package:quds_office_engine/quds_office_engine.dart';
 
 import 'web_vba_word_table_cells_smoke.dart' as fixture;
+import 'word_part_fidelity.dart';
 
 const _example = String.fromEnvironment('WORD_CELL_TEXT_BAS_BASE64');
 const _w = OfficeNamespaces.w;
@@ -126,9 +127,10 @@ String wordCellTextControlUntouched(Uint8List bytes) {
     'parts': {
       for (final part in package.parts)
         if (part.uri != '/word/document.xml')
-          part.uri: part.uri == '/docProps/core.xml'
-              ? _coreMetadata(package.getPart(part.uri)!.readText())
-              : base64Encode(package.getPart(part.uri)!.readBytes()),
+          part.uri: wordPartFidelitySnapshot(
+            package.getPart(part.uri)!,
+            coreMetadata: _coreMetadata,
+          ),
     },
   });
 }

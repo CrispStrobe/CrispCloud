@@ -23,10 +23,14 @@ String _citation(String id, String text) {
       '${encodeXmlText(text)}<text:reference-mark-end text:name="$name"/>';
 }
 
-Uint8List _odt({bool hiddenContent = false}) {
+Uint8List _odt({bool hiddenContent = false, bool continuationContent = false}) {
   const covered = '<table:covered-table-cell/>';
   final coveredOrHidden = hiddenContent
       ? '<table:covered-table-cell><text:p>Hidden work</text:p>'
+            '</table:covered-table-cell>'
+      : covered;
+  final continuation = continuationContent
+      ? '<table:covered-table-cell><text:p>Stored in continuation</text:p>'
             '</table:covered-table-cell>'
       : covered;
   return (ZipWriter()
@@ -65,7 +69,7 @@ Uint8List _odt({bool hiddenContent = false}) {
             '</table:table-cell>$coveredOrHidden'
             '<table:table-cell><text:p>${_citation('second', '(Second)')}'
             '</text:p></table:table-cell></table:table-row>'
-            '<table:table-row>$covered$covered'
+            '<table:table-row>$continuation$covered'
             '<table:table-cell><text:p>Neighbor</text:p></table:table-cell>'
             '</table:table-row><table:table-row>'
             '<table:table-cell table:number-columns-spanned="3">'
@@ -89,7 +93,7 @@ WordEditorController _controller() {
   return controller;
 }
 
-WmlTable _expectTopology(WmlDocument document) {
+WmlTable _expectTopology(WmlDocument document, {String stored = ''}) {
   final table = document.sections.single.blocks.whereType<WmlTable>().single;
   expect(table.grid, [80.0, 100.0, 120.0]);
   expect(table.rows.map((row) => row.cells.map((cell) => cell.gridSpan)), [
@@ -105,7 +109,7 @@ WmlTable _expectTopology(WmlDocument document) {
   expect(table.rows.last.cells.single.width, 300);
   expect(
     WordTree.paragraphs(table.rows[1].cells.first.blocks).single.text,
-    isEmpty,
+    stored,
   );
   expect(WordTable.supportsGridAddressing(table), isTrue);
   for (var row = 0; row < 2; row++) {
@@ -193,7 +197,32 @@ void main() {
   );
 
   test(
-    'hidden covered content refuses before replacing current work',
+    'stored vertical content survives open, save, unmerge and undo',
+    () async {
+      const stored = 'Stored in continuation';
+      final controller = _controller();
+      await controller.loadBytesAsync(_odt(continuationContent: true));
+      _expectTopology(controller.document, stored: stored);
+
+      final reopened = _controller();
+      await reopened.loadBytesAsync(controller.saveBytes());
+      _expectTopology(reopened.document, stored: stored);
+      Iterable<String?> visibleText() => reopened.documentLaidOut.pages
+          .expand((page) => page.lines)
+          .map((line) => line.sourceText);
+      expect(visibleText(), isNot(contains(stored)));
+      expect(visibleText(), contains('Neighbor'));
+      expect(reopened.revealZoteroField(reopened.zoteroFields.first), isTrue);
+      reopened.unmergeTableCells();
+      expect(visibleText(), contains(stored));
+      reopened.undo();
+      _expectTopology(reopened.document, stored: stored);
+      expect(visibleText(), isNot(contains(stored)));
+    },
+  );
+
+  test(
+    'content in a horizontal covered slot refuses before replacing current work',
     () async {
       final controller = _controller()..insertText('Draft ');
       final original = controller.document;

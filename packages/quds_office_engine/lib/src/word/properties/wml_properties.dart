@@ -3,6 +3,9 @@
 
 import 'dart:collection';
 
+typedef WmlTableRegionBorders =
+    Map<String, Map<String, ({String style, String? color, double? width})>>;
+
 /// Enum WmlJustification.
 enum WmlJustification {
   left,
@@ -939,25 +942,69 @@ class WmlTableCellInsets {
   double get vertical => top + bottom;
 }
 
+/// Native table-style regions enabled by a table's look.
+class WmlTableStyleLook {
+  const WmlTableStyleLook({
+    this.firstRow = true,
+    this.lastRow = false,
+    this.firstColumn = false,
+    this.lastColumn = false,
+    this.bandedRows = true,
+    this.bandedColumns = false,
+  });
+
+  final bool firstRow;
+  final bool lastRow;
+  final bool firstColumn;
+  final bool lastColumn;
+  final bool bandedRows;
+  final bool bandedColumns;
+
+  /// The legacy DOCX mask uses inverted bits for row and column banding.
+  int get nativeMask =>
+      (firstRow ? 0x0020 : 0) |
+      (lastRow ? 0x0040 : 0) |
+      (firstColumn ? 0x0080 : 0) |
+      (lastColumn ? 0x0100 : 0) |
+      (bandedRows ? 0 : 0x0200) |
+      (bandedColumns ? 0 : 0x0400);
+
+  static const nativeRegionBits = 0x07E0;
+}
+
 /// Class WmlTableProps.
 class WmlTableProps {
   /// Original direct tblPr XML and effective import values, for sparse export.
   String? sourcePropertiesXml;
   Map<String, String>? importedValues;
 
-  /// Supported per-edge values from a direct DOCX margin declaration.
-  WmlTableCellInsets? importedCellInsets;
+  /// Resolved native margins in logical order, including inherited edges.
+  ({double start, double top, double end, double bottom})? importedCellMargins;
+
+  /// Retain the current geometry as direct margins when replacing a style.
+  bool writeCellMargins = false;
 
   /// WmlTableProps API.
   WmlTableProps({
     this.alignment = WmlJustification.left,
     this.floating = false,
     this.cellMargin = 4,
+    this.cellSpacingTwips,
     this.rightToLeft = false,
     this.borders = true,
+    this.separateCellBorders = false,
     this.borderColor,
     this.borderWidth = 0.5,
+    this.borderStyle = 'single',
+    this.fillColor,
     this.styleId,
+    this.preferredWidthPercent,
+    this.fixedLayout,
+    this.contentAutoFit = false,
+    this.keepTogether = false,
+    this.leadingIndent,
+    this.title,
+    this.description,
   });
 
   /// alignment API.
@@ -969,11 +1016,29 @@ class WmlTableProps {
   /// cellMargin API.
   double cellMargin;
 
-  WmlTableCellInsets get cellInsets =>
-      (importedValues?['tblCellMar'] == '$cellMargin'
-          ? importedCellInsets
-          : null) ??
-      WmlTableCellInsets.uniform(cellMargin);
+  /// Direct DOCX spacing inset per side, in twentieths of a point.
+  int? cellSpacingTwips;
+
+  /// Spacing inherited from the active native table style.
+  int? styleCellSpacingTwips;
+
+  /// Whether the original DOCX insets are active in the table layout.
+  bool get usesImportedCellMargins =>
+      importedCellMargins != null &&
+      importedValues?['tblCellMar'] == '$cellMargin';
+
+  WmlTableCellInsets get cellInsets {
+    final margins = importedCellMargins;
+    if (margins == null || !usesImportedCellMargins) {
+      return WmlTableCellInsets.uniform(cellMargin);
+    }
+    return WmlTableCellInsets(
+      left: rightToLeft ? margins.end : margins.start,
+      top: margins.top,
+      right: rightToLeft ? margins.start : margins.end,
+      bottom: margins.bottom,
+    );
+  }
 
   /// Word `w:bidiVisual` — first column is drawn on the right.
   bool rightToLeft;
@@ -982,11 +1047,51 @@ class WmlTableProps {
   /// with native nil borders; an unchanged imported absence stays absent.
   bool borders;
 
+  /// ODF separating borders are drawn inside each cell, even at zero spacing.
+  bool separateCellBorders;
+
   /// RRGGBB stroke for table borders.
   String? borderColor;
 
   /// Stroke width in points (Word `w:sz` is eighths of a point).
   double borderWidth;
+  String borderStyle;
+  String? fillColor;
+
+  WmlTableStyleLook styleLook = const WmlTableStyleLook();
+  int? styleRowBandSize;
+  int? styleColumnBandSize;
+
+  /// Resolved native style fills by OOXML conditional region name.
+  Map<String, String?> styleFills = const {};
+
+  /// Native style cell margins, grouped by the applicable region.
+  Map<String, Map<String, double>> styleCellMargins = const {};
+
+  /// Resolved native borders by conditional region and logical edge name.
+  WmlTableRegionBorders styleRegionBorders = const {};
+
+  /// Preferred width measured as percentage of the available story width.
+  double? preferredWidthPercent;
+
+  /// Native layout mode. Null leaves the declaration absent.
+  bool? fixedLayout;
+
+  /// Recompute the grid when this explicitly fitted table's content changes.
+  bool contentAutoFit;
+
+  /// Start in the next column or page when the whole table fits there.
+  bool keepTogether;
+
+  bool get reflowsToContents =>
+      contentAutoFit && fixedLayout != true && preferredWidthPercent == null;
+
+  /// Direct DOCX indent from the table's leading margin, in points.
+  double? leadingIndent;
+
+  /// Native DOCX table title and alternative description.
+  String? title;
+  String? description;
 
   /// `w:tblStyle` id (e.g. TableGrid).
   String? styleId;
@@ -997,14 +1102,33 @@ class WmlTableProps {
           alignment: alignment,
           floating: floating,
           cellMargin: cellMargin,
+          cellSpacingTwips: cellSpacingTwips,
           rightToLeft: rightToLeft,
           borders: borders,
+          separateCellBorders: separateCellBorders,
           borderColor: borderColor,
           borderWidth: borderWidth,
+          borderStyle: borderStyle,
+          fillColor: fillColor,
           styleId: styleId,
+          preferredWidthPercent: preferredWidthPercent,
+          fixedLayout: fixedLayout,
+          contentAutoFit: contentAutoFit,
+          keepTogether: keepTogether,
+          leadingIndent: leadingIndent,
+          title: title,
+          description: description,
         )
         ..sourcePropertiesXml = sourcePropertiesXml
-        ..importedCellInsets = importedCellInsets
+        ..styleLook = styleLook
+        ..styleRowBandSize = styleRowBandSize
+        ..styleColumnBandSize = styleColumnBandSize
+        ..styleFills = styleFills
+        ..styleCellMargins = styleCellMargins
+        ..styleRegionBorders = styleRegionBorders
+        ..styleCellSpacingTwips = styleCellSpacingTwips
+        ..importedCellMargins = importedCellMargins
+        ..writeCellMargins = writeCellMargins
         ..importedValues = importedValues == null
             ? null
             : Map<String, String>.of(importedValues!);

@@ -87,6 +87,66 @@ List<List<String>> _visibleGrid(XmlElement table) => [
 
 void main() {
   test(
+    'ODT preserves repeated omitted slots and their continuation offsets',
+    () async {
+      final source = _table(
+        [
+          [_cell('Wide', columns: 5)],
+          [_cell('Narrow', merge: WmlVMerge.restart)],
+          [_cell('', merge: WmlVMerge.cont)],
+        ],
+        grid: [30, 40, 50, 60, 70],
+      );
+      for (final row in source.rows.skip(1)) {
+        row
+          ..gridBefore = 2
+          ..gridAfter = 2;
+      }
+      final exported = _export(source);
+      final reopened = await OdtDocumentReader.readBytes(
+        exported.package.save(),
+      );
+      final restored = reopened.sections.single.blocks
+          .whereType<WmlTable>()
+          .single;
+      expect(restored.rows.map((row) => (row.gridBefore, row.gridAfter)), [
+        (0, 0),
+        (2, 2),
+        (2, 2),
+      ]);
+      expect(restored.rows.map((row) => row.cells.length), everyElement(1));
+      expect(restored.rows.last.cells.single.vMerge, WmlVMerge.cont);
+    },
+  );
+
+  test(
+    'ODT refuses omission metadata that would hide authored content',
+    () async {
+      final source = _table(
+        [
+          [_cell('Keep')],
+        ],
+        grid: [60, 60],
+      );
+      source.rows.single.gridBefore = 1;
+      final exported = _export(source);
+      final part = exported.package.getPart('/content.xml')!;
+      final xml = part.readText();
+      expect(xml, contains('crisp:grid-before="1"'));
+      final altered = xml.replaceFirst(
+        RegExp(r'<text:p ?/>|<text:p></text:p>'),
+        '<text:p>Must survive</text:p>',
+      );
+      expect(altered, isNot(xml));
+      part.writeText(altered);
+      await expectLater(
+        OdtDocumentReader.readBytes(exported.package.save()),
+        throwsUnsupportedError,
+      );
+    },
+  );
+
+  test(
     'infers missing column declarations and uses a relative table width',
     () {
       final output = _export(

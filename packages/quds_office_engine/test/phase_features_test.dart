@@ -36,25 +36,46 @@ void main() {
     expect(gsub.apply(<int>[3, 4, 1]), <int>[9, 1]);
   });
 
-  test('redaction empties a Tj whose origin is inside the rect', () {
-    final PdfDocument doc = PdfDocument(title: 'Redact');
-    final PdfCanvas canvas = PdfCanvas(200, 200);
-    canvas.showLatin(x: 20, y: 40, fontSize: 12, text: 'Secret', color: '000000');
-    canvas.endText();
-    doc.addPage(PdfPage(width: 200, height: 200, content: canvas.toStream()));
-    final PdfFile file = PdfFile.open(doc.save());
-    file.redactRect(
-      0,
-      const PdfRect(x: 10, y: 30, width: 80, height: 30),
-      mode: PdfRedactMode.removeContent,
-    );
-    final String stream = utf8.decode(
-      file.pageRec(0).pendingContent ?? Uint8List(0),
-      allowMalformed: true,
-    );
-    expect(stream.contains('Secret'), isFalse);
-    expect(stream, contains('()Tj'));
-  });
+  test(
+    'pending removal blocks ordinary writes and leaves source data for raster staging',
+    () {
+      final PdfDocument doc = PdfDocument(title: 'Redact');
+      final PdfCanvas canvas = PdfCanvas(200, 200);
+      canvas.showLatin(
+        x: 20,
+        y: 40,
+        fontSize: 12,
+        text: 'Secret',
+        color: '000000',
+      );
+      canvas.endText();
+      doc.addPage(PdfPage(width: 200, height: 200, content: canvas.toStream()));
+      final PdfFile file = PdfFile.open(doc.save());
+      final run = file.displayList(0).runs.single;
+      file.redactRect(
+        0,
+        PdfRect(x: run.x, y: run.y, width: run.width, height: run.height),
+        mode: PdfRedactMode.removeContent,
+      );
+      expect(file.pageRec(0).pendingContent, isNull);
+      expect(PdfExtract.pageText(file, 0), isEmpty);
+      expect(file.redactions, hasLength(1));
+      expect(
+        () => PdfIncrementalSave.write(
+          originalBytes: file.originalBytes,
+          file: file,
+        ),
+        throwsUnsupportedError,
+      );
+      expect(() => file.extractPages([0]), throwsUnsupportedError);
+      expect(() => file.printPages([0]), throwsUnsupportedError);
+      expect(() => file.insertBlankPage(0), throwsUnsupportedError);
+      expect(() => file.deletePage(0), throwsUnsupportedError);
+      final staged = PdfFile.open(PdfIncrementalSave.redactionSource(file));
+      expect(staged.displayList(0).plainText, 'Secret');
+      expect(staged.annotsOn(0).single.subtype, 'Redact');
+    },
+  );
 
   test('mail merge repeats the merge row and fills the letter once', () {
     final WmlDocument template = WmlDocument(

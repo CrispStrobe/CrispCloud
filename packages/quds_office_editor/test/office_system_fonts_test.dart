@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:quds_office_editor/src/embed/office_host_fonts.dart';
 import 'package:quds_office_editor/src/embed/office_system_font_validation.dart';
 import 'package:quds_office_editor/src/embed/office_system_fonts_io.dart'
     as installed;
@@ -40,6 +41,51 @@ void main() {
       expect(face.family, 'Carlito');
       expect(face.weight, 400);
       expect(face.italic, isFalse);
+    },
+  );
+
+  test(
+    'Segoe UI print fonts resolve individually by the authored family',
+    () async {
+      const specs = [
+        ('segoeui.ttf', 'Segoe UI', 400),
+        ('segoeuil.ttf', 'Segoe UI Light', 300),
+        ('segoeuisl.ttf', 'Segoe UI Semilight', 350),
+        ('seguisb.ttf', 'Segoe UI Semibold', 600),
+      ];
+      for (final (file, family, weight) in specs) {
+        final bytes = await installedFontFixture(
+          family,
+          typographicFamily: 'Segoe UI',
+          weight: weight,
+        );
+        await File('${primary.path}/$file').writeAsBytes(bytes);
+      }
+      final discovered = await installed.load(
+        searchDirectories: [primary.path],
+      );
+      expect(discovered.map((face) => (face.family, face.weight)), [
+        for (final (_, family, weight) in specs) (family, weight),
+      ]);
+      for (final face in discovered) {
+        await OfficeHostFonts.registerInstalledFamily(
+          family: face.family,
+          faces: [ByteData.sublistView(face.bytes)],
+        );
+      }
+      final fonts = OfficeFontSet(
+        faces: [
+          for (final (_, family, _) in specs)
+            ...OfficeHostFonts.pdfFacesForFamily(family),
+        ],
+      ).forWorksheetPrint();
+      for (final (_, family, weight) in specs) {
+        final face = fonts.resolve(0x41, family: family)!;
+        expect(face.family, family);
+        expect(face.font.familyName, 'Segoe UI');
+        expect(face.font.legacyFamilyName, family);
+        expect(face.weight, weight);
+      }
     },
   );
 

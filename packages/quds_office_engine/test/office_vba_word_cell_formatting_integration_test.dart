@@ -6,6 +6,7 @@ import 'package:quds_office_engine/quds_office_engine.dart';
 import 'package:test/test.dart';
 
 import '../tool/macros/web_vba_word_table_cells_smoke.dart' as table_fixture;
+import '../tool/macros/word_part_fidelity.dart';
 
 const _cell = 'ActiveDocument.Tables(1).Cell(1, 1).Range';
 const _w = OfficeNamespaces.w;
@@ -121,9 +122,10 @@ Map<String, Object?> _untouched(Uint8List bytes) {
     'parts': {
       for (final part in package.parts)
         if (part.uri != '/word/document.xml')
-          part.uri: part.uri == '/docProps/core.xml'
-              ? _coreMetadata(package.getPart(part.uri)!.readText())
-              : package.getPart(part.uri)!.readBytes(),
+          part.uri: wordPartFidelitySnapshot(
+            package.getPart(part.uri)!,
+            coreMetadata: _coreMetadata,
+          ),
     },
   };
 }

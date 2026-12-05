@@ -10,6 +10,8 @@ class PdfFindMark {
   const PdfFindMark({
     required this.page,
     required this.rects,
+    this.firstRun,
+    this.lastRun,
     this.preview = '',
   });
 
@@ -18,6 +20,10 @@ class PdfFindMark {
 
   /// Matching slices in unrotated crop top-left space.
   final List<Rect> rects;
+
+  /// Inclusive run bounds for conservative redaction review.
+  final int? firstRun;
+  final int? lastRun;
 
   /// Short excerpt around the match.
   final String preview;
@@ -52,6 +58,8 @@ abstract final class PdfFind {
             PdfFindMark(
               page: page,
               rects: rects,
+              firstRun: hay.map[at].run,
+              lastRun: hay.map[end - 1].run,
               preview: hay.excerpt(at, end),
             ),
           );

@@ -55,10 +55,23 @@ void main() {
                 ),
                 WmlTable(
                   grid: [160],
+                  properties: WmlTableProps(rightToLeft: true),
                   rows: [
                     WmlTableRow(
+                      tableMarginException: (
+                        xml:
+                            '<w:tblCellMar><w:start w:w="240" w:type="dxa"/>'
+                            '<w:end w:w="0" w:type="dxa"/></w:tblCellMar>',
+                        edges: null,
+                      ),
                       cells: [
                         WmlTableCell(
+                          padding: (
+                            left: null,
+                            top: 3,
+                            right: null,
+                            bottom: null,
+                          ),
                           blocks: [
                             WmlParagraph(
                               inlines: [WmlRun(text: 'Editable table')],
@@ -112,6 +125,15 @@ void main() {
       expect(
         (table.rows.single.cells.single.blocks.single as WmlParagraph).text,
         'Editable table',
+      );
+      final row = table.rows.single;
+      expect(row.tableMarginException, isNull);
+      final padding = row.cells.single.resolveInsets(
+        table.properties.cellInsets,
+      );
+      expect(
+        (padding.left, padding.top, padding.right, padding.bottom),
+        (0.0, 3.0, 12.0, 4.0),
       );
       expect(result.visuals.single.visual.imageBytes, isNotEmpty);
       expect(result.visuals.single.visual.width, 100);

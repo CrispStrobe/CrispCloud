@@ -84,6 +84,7 @@ class OfficeChrome {
     final Paragraph nameParagraph = name.build()
       ..layout(const ParagraphConstraints(width: nameW - 16));
     canvas.drawParagraph(nameParagraph, const Offset(8, 6));
+    nameParagraph.dispose();
     canvas.save();
     canvas.clipRect(Rect.fromLTWH(nameW, 0, size.width - nameW, 28));
     canvas.translate(nameW, 0);
@@ -124,6 +125,7 @@ class OfficeChrome {
     final Paragraph p = b.build()
       ..layout(ParagraphConstraints(width: size.width - nameW - 16));
     canvas.drawParagraph(p, const Offset(8, 6));
+    p.dispose();
     canvas.restore();
   }
 
@@ -135,6 +137,7 @@ class OfficeChrome {
     required OfficeTheme theme,
     String? fontFamily,
     bool selected = false,
+    Paragraph? preparedLabel,
   }) {
     canvas.drawRect(
       rect,
@@ -146,6 +149,20 @@ class OfficeChrome {
         ..color = theme.gridLine
         ..style = PaintingStyle.stroke,
     );
+    final paragraph =
+        preparedLabel ??
+        layoutSheetHeaderLabel(label, rect.width, theme.headerText, fontFamily);
+    canvas.drawParagraph(paragraph, Offset(rect.left, rect.top + 3));
+    if (preparedLabel == null) paragraph.dispose();
+  }
+
+  /// Lays out a row or column label once for reuse across scroll frames.
+  static Paragraph layoutSheetHeaderLabel(
+    String label,
+    double width,
+    Color foreground,
+    String? fontFamily,
+  ) {
     final ParagraphBuilder b = ParagraphBuilder(
       ParagraphStyle(
         fontSize: 10,
@@ -153,10 +170,8 @@ class OfficeChrome {
         textAlign: TextAlign.center,
       ),
     );
-    b.pushStyle(TextStyle(color: theme.headerText, fontSize: 10));
+    b.pushStyle(TextStyle(color: foreground, fontSize: 10));
     b.addText(label);
-    final Paragraph p = b.build()
-      ..layout(ParagraphConstraints(width: rect.width));
-    canvas.drawParagraph(p, Offset(rect.left, rect.top + 3));
+    return b.build()..layout(ParagraphConstraints(width: width));
   }
 }

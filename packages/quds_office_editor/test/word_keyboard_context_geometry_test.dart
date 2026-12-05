@@ -475,6 +475,49 @@ void main() {
     },
   );
 
+  testWidgets('a click on an intentional blank page targets its paragraph', (
+    tester,
+  ) async {
+    WmlParagraph hardBreak() =>
+        WmlParagraph(inlines: [WmlBreak(WmlBreakType.page)]);
+    final blank = _paragraph('');
+    final document = WmlDocument(
+      sections: [
+        _section([
+          _paragraph('Before'),
+          hardBreak(),
+          blank,
+          hardBreak(),
+          _paragraph('After'),
+        ]),
+      ],
+    );
+    final layout = _layout(document);
+    final caret = CaretEngine();
+    final canvas = await _mount(
+      tester,
+      document,
+      caret,
+      layout: layout,
+      viewport: VirtualViewport(
+        origin: Offset(0, layout.pageStackTop(1, 96 / 72)),
+      ),
+    );
+    expect(layout.pages, hasLength(3));
+    final line = layout.pages[1].lines.single;
+    await tester.tapAt(
+      canvas.localToGlobal(
+        canvas.windowForPagePoint(
+          1,
+          Offset(line.x + 15, line.y + line.height / 2),
+        ),
+      ),
+    );
+    expect(caret.paragraphIndex, 2);
+    expect(caret.logicalIndex, 0);
+    expect(canvas.contextHitForCaret()?.paragraph, same(blank));
+  });
+
   testWidgets('empty paragraphs need an identity-bound layout line for a hit', (
     tester,
   ) async {
@@ -485,24 +528,28 @@ void main() {
       ],
     );
     final canvas = await _mount(tester, document, CaretEngine());
-    // The current body layout omits blank paragraph lines. Do not invent an
-    // anchor from a different paragraph when that visual geometry is absent.
-    expect(canvas.contextHitForCaret(), isNull);
-    canvas.laidOut.pages.single.lines.add(
-      LaidOutLine(
-        glyphs: [],
-        x: 30,
-        y: 60,
-        width: 0,
-        height: 14,
-        pageIndex: 0,
-        justification: WmlJustification.left,
-        sourceParagraph: paragraph,
-      ),
-    );
+    final line = canvas.laidOut.pages.single.lines.single;
+    expect(line.sourceParagraph, same(paragraph));
+    expect(line.emptyCaretOffset, 0);
     final hit = canvas.contextHitForCaret()!;
     expect(hit.paragraph, same(paragraph));
     expect(hit.proofingOffset, 0);
+    canvas.laidOut.pages.single.lines
+      ..clear()
+      ..add(
+        LaidOutLine(
+          glyphs: [],
+          x: line.x,
+          y: line.y,
+          width: 0,
+          height: line.height,
+          pageIndex: 0,
+          justification: WmlJustification.left,
+          emptyCaretOffset: 0,
+          sourceParagraph: _paragraph(''),
+        ),
+      );
+    expect(canvas.contextHitForCaret(), isNull);
     canvas.laidOut = LaidOutDocument(
       pages: [],
       pageSize: document.sections.single.pageSize,

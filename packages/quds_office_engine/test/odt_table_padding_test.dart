@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:quds_office_engine/quds_office_engine.dart';
@@ -23,6 +24,7 @@ Uint8List _input({
   String covered = '',
   String rowAttributes = '',
   String columnAttributes = '',
+  bool styleSecond = true,
 }) {
   String cellStyle(String name, String properties, {String? parentName}) =>
       '<style:style style:name="$name" style:family="table-cell" '
@@ -61,7 +63,7 @@ Uint8List _input({
       '<table:table-cell table:style-name="Child" '
       '${merged ? 'table:number-columns-spanned="2"' : ''}>'
       '<text:p>First cell</text:p></table:table-cell>'
-      '${merged ? '<table:covered-table-cell table:style-name="Covered"/>' : '<table:table-cell table:style-name="Second"><text:p>Second cell</text:p></table:table-cell>'}'
+      '${merged ? '<table:covered-table-cell table:style-name="Covered"/>' : '<table:table-cell ${styleSecond ? 'table:style-name="Second"' : ''}><text:p>Second cell</text:p></table:table-cell>'}'
       '</table:table-row></table:table>'
       '</office:text></office:body></office:document-content>',
     ),
@@ -273,17 +275,133 @@ void main() {
     expect(table.properties.cellMargin, 6);
   });
 
+  test(
+    'cell styles retain asymmetric, uniform and absent local padding',
+    () async {
+      final inherited = await OdtDocumentReader.readBytes(
+        _input(
+          parent: 'fo:padding="3pt"',
+          child: 'fo:padding-left="6pt"',
+          second: 'fo:padding="0pt"',
+        ),
+      );
+      final table = _tables(inherited.sections.single.blocks).single;
+      expect(table.properties.cellMargin, 0);
+      final cells = table.rows.single.cells;
+      expect(cells.first.padding, (left: 6, top: 3, right: 3, bottom: 3));
+      expect(cells.last.padding, (left: 0, top: 0, right: 0, bottom: 0));
+      final distinct = await OdtDocumentReader.readBytes(
+        _input(child: 'fo:padding="3pt"', second: 'fo:padding="6pt"'),
+      );
+      final cellsWithUniformSides = _tables(
+        distinct.sections.single.blocks,
+      ).single.rows.single.cells;
+      expect(cellsWithUniformSides.map((cell) => cell.padding?.left), [3, 6]);
+    },
+  );
+
+  test(
+    'explicit cell styles and row defaults take precedence over column defaults',
+    () async {
+      for (final (row, expected) in [('', 6), ('Second', 9)]) {
+        final document = await OdtDocumentReader.readBytes(
+          _input(
+            child: 'fo:padding="3pt"',
+            parent: 'fo:padding="6pt"',
+            second: 'fo:padding="9pt"',
+            columnAttributes: 'table:default-cell-style-name="Parent"',
+            rowAttributes: row.isEmpty
+                ? ''
+                : 'table:default-cell-style-name="$row"',
+            styleSecond: false,
+          ),
+        );
+        final cells = _tables(
+          document.sections.single.blocks,
+        ).single.rows.single.cells;
+        expect(cells.map((cell) => cell.padding?.left), [3, expected]);
+      }
+    },
+  );
+
+  test(
+    'local padding and inherited sides survive ODT and DOCX round trips',
+    () async {
+      final document = WmlDocument();
+      document.sections.first.blocks.add(
+        WmlTable(
+          grid: [110, 110],
+          properties: WmlTableProps(
+            borders: false,
+            fixedLayout: true,
+            cellMargin: 4,
+          ),
+          rows: [
+            for (final (first, last, pad) in [
+              ('A', 'B', (left: 0.0, top: 0.0, right: 9.0, bottom: 5.0)),
+              ('C', 'D', (left: 20.0, top: 12.0, right: 2.0, bottom: 8.0)),
+            ])
+              WmlTableRow(
+                height: 48,
+                heightIsExact: true,
+                cells: [
+                  WmlTableCell(
+                    padding: pad,
+                    blocks: [
+                      WmlParagraph(inlines: [WmlRun(text: first)]),
+                    ],
+                  ),
+                  WmlTableCell(
+                    blocks: [
+                      WmlParagraph(inlines: [WmlRun(text: last)]),
+                    ],
+                  ),
+                ],
+              ),
+          ],
+        ),
+      );
+      final docx = WordSerializer().writeBytes(document);
+      final ordinary = OdtDocumentWriter.writeBytes(document);
+      for (final bytes in [
+        ordinary,
+        OdtDocumentWriter.writeEditableZoteroBytes(document),
+      ]) {
+        final imported = await OdtDocumentReader.readBytes(bytes);
+        _expectLocalPadding(imported);
+        _expectLocalPadding(
+          WordDeserializer().readBytes(WordSerializer().writeBytes(imported)),
+        );
+      }
+      if (Platform.environment['CRISP_WRITER_LOCAL_PADDING_DIR']
+          case final dir?) {
+        File('$dir/local-padding.odt').writeAsBytesSync(ordinary);
+        File('$dir/local-padding-docx.docx').writeAsBytesSync(docx);
+        File('$dir/crisp-local-padding.pdf').writeAsBytesSync(
+          OfficePdfExport.word(await OdtDocumentReader.readBytes(ordinary)),
+        );
+      }
+    },
+  );
+
+  if (Platform.environment['CRISP_WRITER_LOCAL_PADDING_RESAVED']
+      case final path?) {
+    test(
+      'LibreOffice resave retains local padding on all four sides',
+      () async {
+        _expectLocalPadding(
+          await OdtDocumentReader.readBytes(File(path).readAsBytesSync()),
+          tolerance: 0.04,
+        );
+      },
+    );
+  }
+
   final refusals = <String, Uint8List Function()>{
     'visible side beside inert border': () => _input(
       child:
           'fo:padding="6pt" fo:border="none" fo:border-left="1pt solid #000000"',
     ),
-    'asymmetric effective sides': () =>
-        _input(parent: 'fo:padding="3pt"', child: 'fo:padding-left="6pt"'),
-    'different visible cells': () =>
-        _input(child: 'fo:padding="3pt"', second: 'fo:padding="6pt"'),
-    'authored versus absent padding': () =>
-        _input(child: 'fo:padding="3pt"', second: ''),
     'mismatching covered override': () => _input(
       child: 'fo:padding="6pt"',
       merged: true,
@@ -296,10 +414,14 @@ void main() {
     ),
     'padding consumes the cell': () => _input(child: 'fo:padding="120pt"'),
     'padding exceeds Word storage': () => _input(child: 'fo:padding="2000pt"'),
-    'unmodeled row default': () =>
-        _input(rowAttributes: 'table:default-cell-style-name="Child"'),
-    'unmodeled column default': () =>
-        _input(columnAttributes: 'table:default-cell-style-name="Child"'),
+    'missing row default': () => _input(
+      rowAttributes: 'table:default-cell-style-name="Missing"',
+      styleSecond: false,
+    ),
+    'missing column default': () => _input(
+      columnAttributes: 'table:default-cell-style-name="Missing"',
+      styleSecond: false,
+    ),
     for (final invalid in [
       '-1pt',
       '5%',
@@ -455,5 +577,47 @@ void main() {
         expected,
       );
     });
+  }
+}
+
+void _expectLocalPadding(WmlDocument document, {double tolerance = 0.000001}) {
+  final table = _tables(document.sections.single.blocks).single;
+  final actual = [
+    for (final row in table.rows)
+      for (final cell in row.cells)
+        cell.resolveInsets(table.properties.cellInsets),
+  ];
+  final sides = [
+    for (final padding in actual) ...[
+      padding.left,
+      padding.top,
+      padding.right,
+      padding.bottom,
+    ],
+  ];
+  expect(sides, hasLength(16));
+  for (final (index, expected) in [
+    0,
+    0,
+    9,
+    5,
+    4,
+    4,
+    4,
+    4,
+    20,
+    12,
+    2,
+    8,
+    4,
+    4,
+    4,
+    4,
+  ].indexed) {
+    expect(
+      sides[index],
+      closeTo(expected, tolerance),
+      reason: 'padding side $index',
+    );
   }
 }

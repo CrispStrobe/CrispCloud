@@ -82,6 +82,62 @@ void main() {
     expect(saved.firstSheet.cellA1('B2').value, 'okokok');
   });
 
+  test('macro recalculation checks direct and named LAMBDA bodies', () async {
+    final book = SmlWorkbook();
+    book.formulaNames.add(
+      SmlFormulaName(name: 'RepeatMany', formula: 'LAMBDA(REPT("x",1000000))'),
+    );
+    final document = _formulaDocument(book);
+    document.apply('xlsx.cellFormula', {
+      'cell': 'B1',
+      'formula': '=LAMBDA(xx,xx+1)(2)',
+    });
+    final saved = SheetDeserializer().readBytes(
+      await document.save(recalculate: true),
+    );
+    expect(saved.firstSheet.cellA1('B1').value, 3);
+
+    for (final formula in [
+      '=LAMBDA(nn,REPT("x","NN"))(1000000)',
+      '=RepeatMany()',
+    ]) {
+      final unsafe = _formulaDocument(book);
+      unsafe.apply('xlsx.cellFormula', {'cell': 'B1', 'formula': formula});
+      await expectLater(
+        unsafe.save(recalculate: true),
+        throwsA(isA<OfficeOperationLimitException>()),
+        reason: formula,
+      );
+    }
+  });
+
+  test('whole-column SUM preflight charges the sparse scan', () async {
+    final book = SmlWorkbook();
+    final sheet = book.firstSheet;
+    sheet.cellA1('A1').value = 2;
+    sheet.cellA1('A1048576').value = 3;
+    for (var row = 1; row <= 100; row++) {
+      sheet.cellA1('B$row').value = 1;
+    }
+    OfficeOperationDocument withFormula(int maxCellVisits) {
+      final document = _formulaDocument(book, maxCellVisits: maxCellVisits);
+      document.apply('xlsx.cellFormula', {
+        'cell': 'C1',
+        'formula': '=SUM(A:A)',
+      });
+      return document;
+    }
+
+    await expectLater(
+      withFormula(120).save(recalculate: true),
+      throwsA(isA<OfficeOperationLimitException>()),
+    );
+    final saved = SheetDeserializer().readBytes(
+      await withFormula(1000).save(recalculate: true),
+    );
+    expect(saved.firstSheet.cellA1('C1').value, 5);
+  });
+
   test('LET bindings do not resolve shadowed enormous named ranges', () async {
     final book = SmlWorkbook();
     book.namedRanges.add(

@@ -5,6 +5,7 @@ import 'package:quds_office_engine/quds_office_automation.dart';
 import 'package:quds_office_engine/quds_office_engine.dart';
 
 import 'web_vba_word_table_cells_smoke.dart' as fixture;
+import 'word_part_fidelity.dart';
 
 const _example = String.fromEnvironment('WORD_CELL_PARAGRAPHS_BAS_BASE64');
 const _w = OfficeNamespaces.w;
@@ -157,7 +158,8 @@ Object _coreMetadata(String source) {
 }
 
 /// Independently snapshots unselected paragraphs, cells, table geometry,
-/// headers and opaque parts using expanded XML names, not serializer spacing.
+/// headers and opaque parts. Header and footer snapshots ignore repeated
+/// namespace declarations only when the inherited binding is identical.
 /// Only the first [selectedCellCount] cells may have their contents changed.
 String wordCellParagraphUntouched(
   Uint8List bytes, {
@@ -181,9 +183,10 @@ String wordCellParagraphUntouched(
     'parts': {
       for (final part in package.parts)
         if (part.uri != '/word/document.xml')
-          part.uri: part.uri == '/docProps/core.xml'
-              ? _coreMetadata(package.getPart(part.uri)!.readText())
-              : base64Encode(package.getPart(part.uri)!.readBytes()),
+          part.uri: wordPartFidelitySnapshot(
+            package.getPart(part.uri)!,
+            coreMetadata: _coreMetadata,
+          ),
     },
   });
 }

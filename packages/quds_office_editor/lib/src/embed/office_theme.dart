@@ -546,6 +546,20 @@ class OfficeStrings {
     this.deleteRow = 'Delete row',
     this.deleteColumn = 'Delete column',
     this.deleteTable = 'Delete table',
+    this.tableLayout = 'Table Layout…',
+    this.tableStyles = 'Table Styles…',
+    this.splitTable = 'Split Table',
+    this.sortTableRows = 'Sort Table Rows…',
+    this.joinPreviousTable = 'Join with Previous Table',
+    this.joinNextTable = 'Join with Next Table',
+    this.convertTableToText = 'Convert Table to Text…',
+    this.convertTextToTable = 'Convert Text to Table…',
+    this.tableCellLayout = 'Cell Layout…',
+    this.tableFormula = 'Table Formula…',
+    this.recalculateTableFormulas = 'Recalculate Formulas',
+    this.rulerTabStops = 'Tab Stops and Indents…',
+    this.splitCellIntoColumns = 'Split cell into two columns',
+    this.splitCell = 'Split Cell…',
     this.autoFitContents = 'AutoFit contents',
     this.autoFitWindow = 'AutoFit window',
     this.autoFitFixed = 'Fixed column width',
@@ -590,8 +604,12 @@ class OfficeStrings {
     this.insertPage = 'Insert blank page',
     this.deletePage = 'Delete page',
     this.pdfMenuSelection = 'Selection',
+    this.copyPdfReadingOrder = 'Copy in reading order',
+    this.redactPdfSelection = 'Redact selected text…',
     this.pdfMenuView = 'View',
     this.pdfMenuPage = 'Page',
+    this.previousPdfView = 'Previous view',
+    this.nextPdfView = 'Next view',
     this.pdfMenuMarkup = 'Markup',
   });
 
@@ -699,6 +717,20 @@ class OfficeStrings {
 
   /// deleteTable API.
   final String deleteTable;
+  final String tableLayout;
+  final String tableStyles;
+  final String splitTable;
+  final String sortTableRows;
+  final String joinPreviousTable;
+  final String joinNextTable;
+  final String convertTableToText;
+  final String convertTextToTable;
+  final String tableCellLayout;
+  final String tableFormula;
+  final String recalculateTableFormulas;
+  final String rulerTabStops;
+  final String splitCellIntoColumns;
+  final String splitCell;
 
   /// autoFitContents API.
   final String autoFitContents;
@@ -832,11 +864,23 @@ class OfficeStrings {
   /// pdfMenuSelection API.
   final String pdfMenuSelection;
 
+  /// Copy the visual PDF selection in tag order.
+  final String copyPdfReadingOrder;
+
+  /// Opens a review of PDF regions seeded by the current text selection.
+  final String redactPdfSelection;
+
   /// pdfMenuView API.
   final String pdfMenuView;
 
   /// pdfMenuPage API.
   final String pdfMenuPage;
+
+  /// History command for the previous viewport position in a PDF.
+  final String previousPdfView;
+
+  /// History command for the next viewport position in a PDF.
+  final String nextPdfView;
 
   /// pdfMenuMarkup API.
   final String pdfMenuMarkup;
@@ -960,6 +1004,20 @@ class OfficeStrings {
     reopenComment: 'إعادة فتح',
     deleteComment: 'حذف التعليق',
     insertRowAbove: 'إدراج صف أعلى',
+    tableLayout: 'تخطيط الجدول…',
+    tableStyles: 'أنماط الجدول…',
+    splitTable: 'تقسيم الجدول',
+    sortTableRows: 'فرز صفوف الجدول…',
+    joinPreviousTable: 'دمج مع الجدول السابق',
+    joinNextTable: 'دمج مع الجدول التالي',
+    convertTableToText: 'تحويل الجدول إلى نص…',
+    convertTextToTable: 'تحويل النص إلى جدول…',
+    tableCellLayout: 'تخطيط الخلية…',
+    tableFormula: 'صيغة الجدول…',
+    recalculateTableFormulas: 'إعادة حساب الصيغ',
+    rulerTabStops: 'علامات الجدولة والمسافات البادئة…',
+    splitCellIntoColumns: 'تقسيم الخلية إلى عمودين',
+    splitCell: 'تقسيم الخلية…',
     insertRowBelow: 'إدراج صف أسفل',
     insertColumnLeft: 'إدراج عمود يسار',
     insertColumnRight: 'إدراج عمود يمين',
@@ -1010,8 +1068,12 @@ class OfficeStrings {
     insertPage: 'إدراج صفحة فارغة',
     deletePage: 'حذف الصفحة',
     pdfMenuSelection: 'تحديد',
+    copyPdfReadingOrder: 'نسخ بترتيب القراءة',
+    redactPdfSelection: 'تنقيح النص المحدد…',
     pdfMenuView: 'عرض',
     pdfMenuPage: 'صفحة',
+    previousPdfView: 'العرض السابق',
+    nextPdfView: 'العرض التالي',
     pdfMenuMarkup: 'تمييز',
   );
 
@@ -1047,6 +1109,20 @@ class OfficeStrings {
     reopenComment: 'Erneut öffnen',
     deleteComment: 'Kommentar löschen',
     insertRowAbove: 'Zeile oberhalb einfügen',
+    tableLayout: 'Tabellenlayout…',
+    tableStyles: 'Tabellenformatvorlagen…',
+    splitTable: 'Tabelle teilen',
+    sortTableRows: 'Tabellenzeilen sortieren…',
+    joinPreviousTable: 'Mit vorheriger Tabelle verbinden',
+    joinNextTable: 'Mit nächster Tabelle verbinden',
+    convertTableToText: 'Tabelle in Text umwandeln…',
+    convertTextToTable: 'Text in Tabelle umwandeln…',
+    tableCellLayout: 'Zelllayout…',
+    tableFormula: 'Tabellenformel…',
+    recalculateTableFormulas: 'Formeln neu berechnen',
+    rulerTabStops: 'Tabstopps und Einzüge…',
+    splitCellIntoColumns: 'Zelle in zwei Spalten teilen',
+    splitCell: 'Zelle teilen…',
     insertRowBelow: 'Zeile unterhalb einfügen',
     insertColumnLeft: 'Spalte links einfügen',
     insertColumnRight: 'Spalte rechts einfügen',
@@ -1097,8 +1173,12 @@ class OfficeStrings {
     insertPage: 'Leere Seite einfügen',
     deletePage: 'Seite löschen',
     pdfMenuSelection: 'Auswahl',
+    copyPdfReadingOrder: 'In Lesereihenfolge kopieren',
+    redactPdfSelection: 'Ausgewählten Text schwärzen…',
     pdfMenuView: 'Ansicht',
     pdfMenuPage: 'Seite',
+    previousPdfView: 'Vorherige Ansicht',
+    nextPdfView: 'Nächste Ansicht',
     pdfMenuMarkup: 'Markierung',
   );
 }

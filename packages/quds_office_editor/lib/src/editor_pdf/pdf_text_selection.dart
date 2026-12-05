@@ -194,6 +194,26 @@ class PdfTextSelection {
     return out;
   }
 
+  /// Conservative regions for visual review. A partial selection marks its
+  /// entire run because the caret interpolation can cut through a glyph.
+  List<({int page, Rect rect})> redactionBoxes(List<PdfDisplayList> lists) {
+    final boxes = <({int page, Rect rect})>[];
+    _visit(lists, (page, run, from, to, _) {
+      if (to > from) {
+        boxes.add((
+          page: page,
+          rect: Rect.fromLTWH(
+            run.x,
+            run.y,
+            math.max(1, run.width),
+            math.max(1, run.height),
+          ),
+        ));
+      }
+    });
+    return boxes;
+  }
+
   /// True when the range starts at a run boundary and ends at a run end,
   /// so every run between the indices belongs in the highlight.
   static bool _coversRunSpan(List<PdfDisplayList> lists, PdfTextSelection n) {

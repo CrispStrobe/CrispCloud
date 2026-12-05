@@ -160,7 +160,11 @@ abstract final class Uax9Bidi {
     return (paragraphLevel, levels);
   }
 
-  static int _paragraphLevel(List<BidiClass> types) {
+  /// Base direction from the first strong character.
+  static int paragraphLevel(String text) =>
+      _paragraphLevel(text.runes.map(_classify));
+
+  static int _paragraphLevel(Iterable<BidiClass> types) {
     for (final BidiClass t in types) {
       if (t == BidiClass.l) {
         return 0;

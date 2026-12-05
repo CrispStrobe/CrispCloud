@@ -106,12 +106,7 @@ class _StyleCascade {
                     '000000';
         }
       }
-      colors.addAll({
-        'text1': colors['dk1'] ?? '000000',
-        'text2': colors['dk2'] ?? '000000',
-        'background1': colors['lt1'] ?? 'FFFFFF',
-        'background2': colors['lt2'] ?? 'FFFFFF',
-      });
+      _loadColorMapping(package, rels);
       for (final group
           in elements?.firstChild('fontScheme')?.childElements ??
               <XmlElement>[]) {
@@ -127,6 +122,60 @@ class _StyleCascade {
           if (script.localName == 'ea') fonts['${prefix}EastAsia'] = typeface;
         }
       }
+    }
+  }
+
+  void _loadColorMapping(OpcPackage package, RelationshipCollection rels) {
+    const nativeNames = {
+      'dark1': 'dk1',
+      'dark2': 'dk2',
+      'light1': 'lt1',
+      'light2': 'lt2',
+      'hyperlink': 'hlink',
+      'followedHyperlink': 'folHlink',
+    };
+    const roles = {
+      'text1': ('t1', 'dark1'),
+      'text2': ('t2', 'dark2'),
+      'background1': ('bg1', 'light1'),
+      'background2': ('bg2', 'light2'),
+      'hyperlink': ('hyperlink', 'hyperlink'),
+      'followedHyperlink': ('followedHyperlink', 'followedHyperlink'),
+    };
+    final settingsRel = rels.firstByType(RelationshipTypes.settings);
+    final settings = package.getPart(
+      settingsRel == null ? '/word/settings.xml' : rels.resolve(settingsRel),
+    );
+    final mapping = settings == null
+        ? null
+        : _wordChild(
+            XmlDocument.parse(settings.readText()).root,
+            'clrSchemeMapping',
+          );
+    final palette = Map<String, String>.of(colors);
+    for (final (role, (attribute, fallback)) in [
+      for (final entry in roles.entries) (entry.key, entry.value),
+      for (var index = 1; index <= 6; index++)
+        ('accent$index', ('accent$index', 'accent$index')),
+    ]) {
+      final key =
+          mapping?.getAttribute(attribute, namespaceUri: OfficeNamespaces.w) ??
+          fallback;
+      final color =
+          palette[nativeNames[key] ?? key] ??
+          palette[nativeNames[fallback] ?? fallback] ??
+          (role.startsWith('text')
+              ? '000000'
+              : role.startsWith('background')
+              ? 'FFFFFF'
+              : null);
+      if (color != null) colors[role] = color;
+    }
+    for (final entry in nativeNames.entries) {
+      if (entry.key == 'hyperlink' || entry.key == 'followedHyperlink') {
+        continue;
+      }
+      if (palette[entry.value] case final color?) colors[entry.key] = color;
     }
   }
 
@@ -378,10 +427,11 @@ class _StyleCascade {
           occurrences++;
         }
         if (block is WmlTable) {
-          for (var row = 0; row < block.rows.length; row++) {
-            final layers = _tableCellLayers(block, row);
-            for (final cell in block.rows[row].cells) {
-              locate(cell.blocks, layers);
+          final layersForRow = _tableLayers(block);
+          for (final (row, cells) in block.rows.indexed) {
+            final layers = layersForRow(row);
+            for (final (column, cell) in cells.cells.indexed) {
+              locate(cell.blocks, layers[column]);
             }
           }
         } else {
@@ -502,10 +552,11 @@ class _StyleCascade {
           occurrences++;
         }
         if (block is WmlTable) {
-          for (var row = 0; row < block.rows.length; row++) {
-            final layers = _tableCellLayers(block, row);
-            for (final cell in block.rows[row].cells) {
-              locate(cell.blocks, layers);
+          final layersForRow = _tableLayers(block);
+          for (final (row, cells) in block.rows.indexed) {
+            final layers = layersForRow(row);
+            for (final (column, cell) in cells.cells.indexed) {
+              locate(cell.blocks, layers[column]);
             }
           }
         } else {
@@ -640,36 +691,204 @@ class _StyleCascade {
     return properties..setAttribute('w', OfficeNamespaces.w, prefix: 'xmlns');
   }
 
-  List<XmlElement> _tableCellLayers(WmlTable table, int row) {
+  List<List<XmlElement>> Function(int row) _tableLayers(
+    WmlTable table, {
+    WmlTableStyleLook? look,
+    bool? rightToLeft,
+  }) {
     final layers = chain(table.properties.styleId);
-    final source = WordPropertyIo.parse(
-      table.properties.sourcePropertiesXml,
-      'tblPr',
-    );
-    final lookElement = source.firstChild(
-      'tblLook',
-      namespaceUri: OfficeNamespaces.w,
-    );
-    final look = lookElement == null
-        ? reader._tableLooks[table] ?? const _TableLook()
-        : _TableLook.element(lookElement);
-    final conditional = <String>{
-      'wholeTable',
-      if (look.bandedRows) row.isEven ? 'band1Horz' : 'band2Horz',
-      if (row == 0 && look.firstRow) 'firstRow',
-    };
-    return <XmlElement>[
-      if (layers.isEmpty) XmlElement(localName: 'tableDefaults'),
-      ...layers,
-      for (final style in layers)
-        for (final region in style.childElements.where(
-          (element) => _word(element, 'tblStylePr'),
-        ))
-          if (conditional.contains(
-            region.getAttribute('type', namespaceUri: OfficeNamespaces.w),
+    final conditional = <String, List<XmlElement>>{};
+    for (final style in layers) {
+      for (final element in style.childElements) {
+        if (!_word(element, 'tblStylePr') ||
+            (_wordChild(element, 'pPr') == null &&
+                _wordChild(element, 'rPr') == null)) {
+          continue;
+        }
+        final region = element.getAttribute(
+          'type',
+          namespaceUri: OfficeNamespaces.w,
+        );
+        if (region != null) (conditional[region] ??= []).add(element);
+      }
+    }
+    final base = layers.isEmpty
+        ? [XmlElement(localName: 'tableDefaults')]
+        : layers;
+    if (conditional.isEmpty) {
+      return (row) => List.filled(table.rows[row].cells.length, base);
+    }
+    final columns = WordTable.columnCount(table);
+    return (row) {
+      final cells = table.rows[row];
+      var grid = cells.gridBefore;
+      final result = <List<XmlElement>>[];
+      for (final cell in cells.cells) {
+        final span = WordTable.spanOf(cell);
+        result.add([
+          ...base,
+          for (final region in WordTable.styleRegions(
+            table,
+            row,
+            grid,
+            span,
+            columns,
+            styleLook: look,
+            rightToLeft: rightToLeft,
           ))
-            region,
-    ];
+            ...?conditional[region],
+        ]);
+        grid += span;
+      }
+      return result;
+    };
+  }
+
+  void refreshTableLook(
+    WmlTable table,
+    WmlTableStyleLook previousLook,
+    bool previousRightToLeft,
+  ) {
+    if (chain(table.properties.styleId).isEmpty) return;
+    final oldLayers = _tableLayers(
+      table,
+      look: previousLook,
+      rightToLeft: previousRightToLeft,
+    );
+    final newLayers = _tableLayers(table);
+    final columns = WordTable.columnCount(table);
+    for (final (rowIndex, row) in table.rows.indexed) {
+      final before = oldLayers(rowIndex);
+      final after = newLayers(rowIndex);
+      var grid = row.gridBefore;
+      for (final (col, cell) in row.cells.indexed) {
+        final span = WordTable.spanOf(cell);
+        cell.importedStyleFill = WordTable.conditionalFill(
+          table,
+          rowIndex,
+          grid,
+          span,
+          columns,
+        );
+        grid += span;
+        if (_sameTableLayers(before[col], after[col])) continue;
+        for (final block in _tableCellParagraphs(cell.blocks)) {
+          _refreshTableParagraph(block, after[col]);
+        }
+      }
+    }
+  }
+
+  void editTableStructure(
+    List<WmlTable> before,
+    List<WmlTable> after,
+    void Function() edit, {
+    bool reassignStyle = false,
+  }) {
+    final oldLayers = <WmlParagraph, List<XmlElement>>{};
+    for (final table in before) {
+      if (!reassignStyle && chain(table.properties.styleId).isEmpty) continue;
+      final layers = _tableLayers(table);
+      for (final (rowIndex, row) in table.rows.indexed) {
+        final rowLayers = layers(rowIndex);
+        for (final (col, cell) in row.cells.indexed) {
+          for (final block in _tableCellParagraphs(cell.blocks)) {
+            oldLayers[block] = rowLayers[col];
+          }
+        }
+      }
+    }
+    edit();
+    for (final table in after) {
+      if (!reassignStyle && chain(table.properties.styleId).isEmpty) continue;
+      final layers = _tableLayers(table);
+      final columns = WordTable.columnCount(table);
+      for (final (rowIndex, row) in table.rows.indexed) {
+        final rowLayers = layers(rowIndex);
+        var grid = row.gridBefore;
+        for (final (col, cell) in row.cells.indexed) {
+          final span = WordTable.spanOf(cell);
+          cell.importedStyleFill = WordTable.conditionalFill(
+            table,
+            rowIndex,
+            grid,
+            span,
+            columns,
+          );
+          grid += span;
+          for (final block in _tableCellParagraphs(cell.blocks)) {
+            final previous = oldLayers[block];
+            if (previous != null &&
+                _sameTableLayers(previous, rowLayers[col])) {
+              continue;
+            }
+            if (previous == null && block.text.isEmpty) {
+              _inheritNewTableBlank(block);
+            }
+            _refreshTableParagraph(block, rowLayers[col]);
+          }
+        }
+      }
+    }
+  }
+
+  static bool _sameTableLayers(List<XmlElement> a, List<XmlElement> b) =>
+      identical(a, b) ||
+      (a.length == b.length &&
+          a.indexed.every((layer) => identical(layer.$2, b[layer.$1])));
+
+  static Iterable<WmlParagraph> _tableCellParagraphs(
+    Iterable<WmlBlock> blocks,
+  ) sync* {
+    for (final block in blocks) {
+      switch (block) {
+        case WmlParagraph():
+          yield block;
+        case WmlContentControlBlock():
+          yield* _tableCellParagraphs(block.blocks);
+        case WmlFrame():
+          yield* _tableCellParagraphs(block.blocks);
+        default:
+          // Nested tables own their own conditional regions.
+          break;
+      }
+    }
+  }
+
+  static final _plainParagraph = WordPropertyIo.paragraphValues(
+    WmlParagraphProps(),
+  );
+  static final _plainRun = WordPropertyIo.runValues(WmlRunProps());
+
+  static bool _sameValues(Map<String, String> a, Map<String, String> b) =>
+      a.length == b.length &&
+      a.entries.every((entry) => b[entry.key] == entry.value);
+
+  static void _inheritNewTableBlank(WmlParagraph block) {
+    // Fresh empty cells use editor defaults as placeholders. Give them a
+    // sparse native source so the defaults do not override the table style.
+    final props = block.properties;
+    if (props.sourcePropertiesXml == null &&
+        _sameValues(_plainParagraph, WordPropertyIo.paragraphValues(props))) {
+      props.sourcePropertiesXml = '';
+    }
+    for (final run in block.inlines.whereType<WmlRun>()) {
+      final props = run.properties;
+      if (props.sourcePropertiesXml == null &&
+          props.explicitProperties.isEmpty &&
+          _sameValues(_plainRun, WordPropertyIo.runValues(props))) {
+        props.sourcePropertiesXml = '';
+      }
+    }
+  }
+
+  void _refreshTableParagraph(WmlParagraph block, List<XmlElement> layers) {
+    paragraph(
+      block,
+      layers,
+      preserveTableSpacing: false,
+      preserveAuthoredFormatting: true,
+    );
   }
 
   List<XmlElement> chain(String? id) {
@@ -1057,6 +1276,7 @@ class _StyleCascade {
     WmlParagraph p,
     List<XmlElement> tableLayers, {
     bool preserveTableSpacing = true,
+    bool preserveAuthoredFormatting = false,
   }) {
     final bool previouslyImported = p.properties.importedValues != null;
     // A fresh import can already contain native numId=0. Its source XML owns
@@ -1065,7 +1285,10 @@ class _StyleCascade {
     final authoredSuppression =
         p.properties.numberingSuppressed &&
         (p.properties.sourcePropertiesXml?.isEmpty ?? true);
-    if (previouslyImported || authoredSuppression) {
+    if (previouslyImported ||
+        authoredSuppression ||
+        (preserveAuthoredFormatting &&
+            p.properties.sourcePropertiesXml == null)) {
       p.properties.sourcePropertiesXml = WordSerializer()
           .paragraphPropertiesXml(p.properties);
     }
@@ -1191,7 +1414,8 @@ class _StyleCascade {
         _ => null,
       };
       if (props == null) continue;
-      if (props.hasImportedValues) {
+      if (props.hasImportedValues ||
+          (preserveAuthoredFormatting && props.sourcePropertiesXml == null)) {
         final xml = WordSerializer().runPropertiesXml(props);
         // A run imported without rPr keeps none: never invent <w:rPr/>.
         if (xml != '<w:rPr/>' ||
@@ -1374,10 +1598,11 @@ class _StyleCascade {
       } else if (block is WmlFrame) {
         walk(block.blocks, tableLayers);
       } else if (block is WmlTable) {
+        final layersForRow = _tableLayers(block);
         for (int row = 0; row < block.rows.length; row++) {
-          final cellLayers = _tableCellLayers(block, row);
+          final cellLayers = layersForRow(row);
           for (int col = 0; col < block.rows[row].cells.length; col++) {
-            walk(block.rows[row].cells[col].blocks, cellLayers);
+            walk(block.rows[row].cells[col].blocks, cellLayers[col]);
           }
         }
       }

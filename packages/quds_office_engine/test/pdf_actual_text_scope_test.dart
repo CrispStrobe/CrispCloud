@@ -31,6 +31,8 @@ BT /F1 12 Tf 1 0 0 1 30 100 Tm
 ''');
     expect(PdfExtract.pageText(file, 0), 'sourcez');
     expect(_painted(file), 'abz');
+    expect(PdfExtract.readingOrder(file), 'sourcez');
+    expect(file.displayList(0).runs.first.artifact, isFalse);
   });
 
   test('outer ActualText owns its complete nested replacement', () {

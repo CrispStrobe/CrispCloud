@@ -223,6 +223,42 @@ void main() {
         expect(properties.getAttribute('width', namespaceUri: _style), isNull);
       },
     );
+
+    test(
+      'fixed ${alignment.name} geometry survives ordinary ODT and DOCX',
+      () async {
+        var doc = _document(alignment);
+        WordTable.autoFit(
+          doc.sections.single.blocks.single as WmlTable,
+          WordTableAutoFit.fixed,
+        );
+        for (var cycle = 0; cycle < 2; cycle++) {
+          final bytes = OdtDocumentWriter.writeBytes(doc);
+          final properties = _elements(
+            _content(bytes),
+            'table-properties',
+          ).single;
+          expect(
+            properties.getAttribute('width', namespaceUri: _style),
+            '180.00pt',
+          );
+          expect(
+            properties.getAttribute('rel-width', namespaceUri: _style),
+            isNull,
+          );
+          expect(
+            properties.getAttribute('align', namespaceUri: _table),
+            alignment.name,
+          );
+          final odt = await OdtDocumentReader.readBytes(bytes);
+          doc = WordDeserializer().readBytes(WordSerializer().writeBytes(odt));
+          final table = doc.sections.single.blocks.single as WmlTable;
+          expect(table.properties.fixedLayout, isTrue);
+          expect(table.grid, [72, 108]);
+          expect(table.rows.first.cells.single.width, 180);
+        }
+      },
+    );
   }
 
   for (final alignment in [
@@ -267,16 +303,64 @@ void main() {
     );
   }
 
+  test(
+    'relative column widths preserve their ratio and merged cell width',
+    () async {
+      final document = await OdtDocumentReader.readBytes(
+        _independentOdt(relativeColumns: true),
+      );
+      final table = document.sections.single.blocks.single as WmlTable;
+      expect(table.grid, [closeTo(72, 0.001), closeTo(108, 0.001)]);
+      expect(table.rows.single.cells.single.width, closeTo(180, 0.001));
+      expect(table.properties.borders, isFalse);
+    },
+  );
+
+  test(
+    'borderless separating tables retain asymmetric merged padding',
+    () async {
+      final document = await OdtDocumentReader.readBytes(
+        _independentOdt(
+          borderModel: 'separating',
+          cellProperties: 'fo:padding-left="2pt"',
+        ),
+      );
+      final table = document.sections.single.blocks.single as WmlTable;
+      expect(table.properties.borders, isFalse);
+      final cell = table.rows.single.cells.single;
+      expect(cell.gridSpan, 2);
+      expect(cell.padding, (left: 2, top: 0, right: 0, bottom: 0));
+    },
+  );
+
+  for (final inherited in [false, true]) {
+    test(
+      'separating tables retain active cell borders, inherited=$inherited',
+      () async {
+        const border = 'fo:border="1pt solid #000000"';
+        final document = await OdtDocumentReader.readBytes(
+          _independentOdt(
+            defaultCellProperties: inherited ? border : '',
+            cellProperties: inherited ? '' : border,
+          ),
+        );
+        final table = document.sections.single.blocks.single as WmlTable;
+        expect(table.properties.separateCellBorders, isTrue);
+        expect(table.properties.borders, isTrue);
+        final copy = await OdtDocumentReader.readBytes(
+          OdtDocumentWriter.writeBytes(document),
+        );
+        final reopened = copy.sections.single.blocks.single as WmlTable;
+        expect(reopened.properties.separateCellBorders, isTrue);
+        expect(reopened.properties.borderWidth, 1);
+      },
+    );
+  }
+
   final activeStyles = <String, Uint8List Function()>{
-    'inherited cell border': () =>
-        _independentOdt(defaultCellProperties: 'fo:border="1pt solid #000000"'),
-    'cell border': () =>
-        _independentOdt(cellProperties: 'fo:border="1pt solid #000000"'),
     'covered cell border': () => _independentOdt(
       coveredCellProperties: 'fo:border-left="1pt solid #000000"',
     ),
-    'asymmetric cell padding': () =>
-        _independentOdt(cellProperties: 'fo:padding-left="2pt"'),
     'covered cell padding': () =>
         _independentOdt(coveredCellProperties: 'fo:padding="2pt"'),
     'table border': () =>
@@ -284,7 +368,6 @@ void main() {
     'row border': () =>
         _independentOdt(rowProperties: 'fo:border="1pt solid #000000"'),
     'unknown border model': () => _independentOdt(borderModel: 'custom'),
-    'relative column widths': () => _independentOdt(relativeColumns: true),
   };
   for (final entry in activeStyles.entries) {
     test('border-model compatibility does not flatten ${entry.key}', () async {

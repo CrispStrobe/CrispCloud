@@ -13,6 +13,7 @@ import '../../pdf_font.dart';
 import '../../pdf_stream.dart';
 import '../cos/pdf_cos.dart';
 import '../cos/pdf_cos_write.dart';
+import '../model/pdf_form.dart';
 
 /// One COS object body (no `n 0 obj` wrapper) for an appearance bundle.
 class PdfAppearanceObj {
@@ -65,7 +66,12 @@ abstract final class PdfAppearance {
     final double w = width < 1 ? 1 : width;
     final double h = height < 1 ? 1 : height;
     if (text.isEmpty) {
-      return _formOnly(startId, w, h, '${_pdfRgb(colorArgb)} 0 0 ${_n(w)} ${_n(h)} re f\n');
+      return _formOnly(
+        startId,
+        w,
+        h,
+        '${_pdfRgb(colorArgb)} 0 0 ${_n(w)} ${_n(h)} re f\n',
+      );
     }
     if (font != null) {
       final _ShapedAp? shaped = _shape(
@@ -149,6 +155,162 @@ abstract final class PdfAppearance {
     return _formOnly(startId, w, h, ops.toString());
   }
 
+  /// Draws the current value in a plain text or choice widget.
+  static PdfAppearanceBundle formWidget({
+    required int startId,
+    required double width,
+    required double height,
+    required PdfFormField field,
+    required int topIndex,
+    SfntFont? font,
+  }) {
+    final choice = field.optionValues.indexOf(field.value);
+    final displayValue = field.isPassword
+        ? '*' * field.value.runes.length
+        : field.type == 'Ch' && choice >= 0
+        ? field.options[choice]
+        : field.value;
+    if (field.type == 'Ch' && !field.isCombo) {
+      return choiceList(
+        startId: startId,
+        width: width,
+        height: height,
+        options: field.options,
+        selected: choice,
+        topIndex: topIndex,
+      );
+    }
+    return fieldText(
+      startId: startId,
+      width: width,
+      height: height,
+      text: displayValue,
+      multiline: field.multiline,
+      font: font,
+      rtl: displayValue.runes.any(
+        (code) =>
+            code >= 0x0590 && code <= 0x08ff ||
+            code >= 0xfb1d && code <= 0xfdff ||
+            code >= 0xfe70 && code <= 0xfeff,
+      ),
+    );
+  }
+
+  /// Draws a choice widget with all visible options and the selected row.
+  static PdfAppearanceBundle choiceList({
+    required int startId,
+    required double width,
+    required double height,
+    required List<String> options,
+    required int selected,
+    required int topIndex,
+  }) {
+    final rows = (height / 13).floor().clamp(1, 200);
+    final maximumTop = (options.length - rows).clamp(0, options.length);
+    final top = topIndex.clamp(0, maximumTop);
+    final start = selected >= top && selected < top + rows || selected < 0
+        ? top
+        : selected.clamp(0, maximumTop);
+    final visible = options.skip(start).take(rows).toList(growable: false);
+    return _fieldHelvetica(
+      startId: startId,
+      width: width,
+      height: height,
+      lines: visible,
+      selected: selected - start,
+    );
+  }
+
+  /// Generates an upright, clipped appearance for an edited text field.
+  static PdfAppearanceBundle fieldText({
+    required int startId,
+    required double width,
+    required double height,
+    required String text,
+    required bool multiline,
+    required bool rtl,
+    SfntFont? font,
+  }) {
+    if (!_winAnsiOnly(text)) {
+      return PdfAppearance.text(
+        startId: startId,
+        width: width,
+        height: height,
+        text: text,
+        colorArgb: 0xffffffff,
+        font: font,
+        rtl: rtl,
+      );
+    }
+    final lines = multiline
+        ? text.split(RegExp(r'\r\n|\r|\n'))
+        : [text.replaceAll(RegExp(r'[\r\n]'), ' ')];
+    return _fieldHelvetica(
+      startId: startId,
+      width: width,
+      height: height,
+      lines: lines,
+    );
+  }
+
+  static PdfAppearanceBundle _fieldHelvetica({
+    required int startId,
+    required double width,
+    required double height,
+    required List<String> lines,
+    int selected = -1,
+  }) {
+    final w = width < 1 ? 1.0 : width;
+    final h = height < 1 ? 1.0 : height;
+    final fontSize = (h - 3).clamp(4.0, 10.0);
+    final rowHeight = fontSize + 3;
+    final fontId = startId;
+    final formId = startId + 1;
+    final ops = StringBuffer(
+      'q 0 0 ${_n(w)} ${_n(h)} re W n 1 g 0 0 ${_n(w)} ${_n(h)} re f\n',
+    );
+    var needsViewer = false;
+    for (final (index, line) in lines.indexed) {
+      final baseline = h - rowHeight * (index + 1) + 2;
+      if (baseline < 0) break;
+      if (index == selected) {
+        ops.write(
+          '0.78 0.87 1 rg 0 ${_n(baseline - 2)} ${_n(w)} ${_n(rowHeight)} re f\n',
+        );
+      }
+      if (!_winAnsiOnly(line)) {
+        needsViewer = true;
+        continue;
+      }
+      final escaped = ascii.decode(
+        PdfCosWrite.encode(
+          PdfCosString(Uint8List.fromList(latin1.encode(line))),
+        ),
+      );
+      ops.write(
+        'BT /F2 ${_n(fontSize)} Tf 0 g 1 0 0 1 2 ${_n(baseline)} Tm $escaped Tj ET\n',
+      );
+    }
+    ops.write('Q\n');
+    return PdfAppearanceBundle(
+      formId: formId,
+      objects: [
+        PdfAppearanceObj(
+          fontId,
+          ascii.encode(
+            '<</Type /Font/Subtype /Type1/BaseFont /Helvetica/Encoding /WinAnsiEncoding>>',
+          ),
+        ),
+        PdfAppearanceObj(
+          formId,
+          _formStream(w, h, ops.toString(), fontId: fontId, fontName: 'F2'),
+        ),
+      ],
+      nextId: startId + 2,
+      needAppearances: needsViewer,
+    );
+  }
+
   static PdfAppearanceBundle _formOnly(
     int startId,
     double w,
@@ -187,9 +349,7 @@ abstract final class PdfAppearance {
       objects: <PdfAppearanceObj>[
         PdfAppearanceObj(
           fontId,
-          utf8.encode(
-            '<</Type /Font/Subtype /Type1/BaseFont /Helvetica>>',
-          ),
+          utf8.encode('<</Type /Font/Subtype /Type1/BaseFont /Helvetica>>'),
         ),
         PdfAppearanceObj(
           formId,

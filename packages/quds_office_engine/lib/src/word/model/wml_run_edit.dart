@@ -436,8 +436,9 @@ abstract final class WmlRunEdit {
   static void insertInlines(
     WmlParagraph paragraph,
     int index,
-    List<WmlInline> inlines,
-  ) {
+    List<WmlInline> inlines, {
+    bool takeOwnership = false,
+  }) {
     if (inlines.isEmpty) {
       return;
     }
@@ -465,7 +466,10 @@ abstract final class WmlRunEdit {
         insertAt = index <= span.start ? span.first : span.last + 1;
       }
     }
-    paragraph.inlines.insertAll(insertAt, WmlClone.inlines(inlines));
+    paragraph.inlines.insertAll(
+      insertAt,
+      takeOwnership ? inlines : WmlClone.inlines(inlines),
+    );
     coalesce(paragraph);
   }
 

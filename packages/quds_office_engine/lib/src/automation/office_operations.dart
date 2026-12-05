@@ -176,6 +176,7 @@ final class _OfficeFormulaPreflight {
 
   final SmlWorkbook _workbook;
   final void Function(int rows, int columns) _charge;
+  final _visitedLambdas = <(SmlFormulaName, SmlWorksheet)>{};
   static const _maxSource = 8192;
   static const _maxTokens = 512;
   static const _maxDepth = 64;
@@ -271,6 +272,11 @@ final class _OfficeFormulaPreflight {
         _visit(right, sheet, bindings, depth + 1);
       case UnaryNode(:final expr):
         _visit(expr, sheet, bindings, depth + 1);
+      case LambdaInvocationNode(:final callee, :final args):
+        _visit(callee, sheet, bindings, depth + 1);
+        for (final arg in args) {
+          _visit(arg, sheet, bindings, depth + 1);
+        }
       case NamedRangeNode():
         if (node.sheetName == null &&
             bindings.contains(node.name.toUpperCase())) {
@@ -297,6 +303,7 @@ final class _OfficeFormulaPreflight {
         try {
           final named = node.resolve(_workbook, sheet);
           if (named is SmlNamedRange) _range(named.range);
+          _visitDefinedLambda(named, sheet, depth);
         } on UnsupportedError {
           // Ambiguous and unmodeled names follow native cache preservation.
         }
@@ -309,12 +316,24 @@ final class _OfficeFormulaPreflight {
           for (final range in args.whereType<WholeAxisRangeNode>()) {
             final target = range.target(_workbook, sheet);
             if (target == null) continue;
-            for (final _ in range.storedCells(target, () => _charge(1, 1))) {
+            for (final _ in FormulaContext.scanStoredCells(
+              target,
+              range.range,
+              () => _charge(1, 1),
+            )) {
               _charge(1, 1);
             }
           }
         }
-        if (function == 'LET' && args.length >= 3 && args.length.isOdd) {
+        if (function == 'LAMBDA' && args.isNotEmpty) {
+          final locals = {
+            ...bindings,
+            for (final parameter in args.take(args.length - 1))
+              if (parameter is NamedRangeNode && parameter.sheetName == null)
+                parameter.name.toUpperCase(),
+          };
+          _visit(args.last, sheet, locals, depth + 1);
+        } else if (function == 'LET' && args.length >= 3 && args.length.isOdd) {
           final locals = Set<String>.of(bindings);
           for (var index = 0; index < args.length - 1; index += 2) {
             final binding = args[index];
@@ -338,11 +357,42 @@ final class _OfficeFormulaPreflight {
           }
           _visit(args.last, sheet, locals, depth + 1);
         } else {
+          final binding = FormulaFunctions.lambdaParameterName(function);
+          if (!bindings.contains(binding) &&
+              _workbook.formulaNames.any(
+                (name) =>
+                    name.name.toUpperCase() == binding &&
+                    FormulaFunctions.isLambdaDefinition(name.formula),
+              )) {
+            try {
+              _visitDefinedLambda(
+                _workbook.definedName(binding, onSheet: sheet),
+                sheet,
+                depth,
+              );
+            } on UnsupportedError {
+              // Ambiguous names follow native cache preservation.
+            }
+          }
           for (final arg in args) {
             _visit(arg, sheet, bindings, depth + 1);
           }
         }
     }
+  }
+
+  void _visitDefinedLambda(
+    SmlDefinedName? name,
+    SmlWorksheet sheet,
+    int depth,
+  ) {
+    if (name is! SmlFormulaName ||
+        !FormulaFunctions.isLambdaDefinition(name.formula) ||
+        !_visitedLambdas.add((name, sheet))) {
+      return;
+    }
+    final node = _parse(name.formula);
+    if (node != null) _visit(node, sheet, const {}, depth + 1);
   }
 
   void _validateRange(SmlRange range) {

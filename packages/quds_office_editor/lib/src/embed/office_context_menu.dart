@@ -13,6 +13,7 @@ import 'pdf_controller.dart';
 /// Enum OfficeContextKind.
 enum OfficeContextKind {
   document,
+  horizontalRuler,
   table,
   tableHandle,
   picture,
@@ -267,36 +268,116 @@ abstract final class OfficeContextMenu {
         separatorBefore: true,
       ),
     ];
+    if (hit.table case final table?) {
+      final editable = mutate && !WordTable.hasRowOmissions(table);
+      items.addAll([
+        OfficeContextAction(
+          id: 'tableLayout',
+          label: strings.tableLayout,
+          icon: Icons.table_chart_outlined,
+          enabled: editable,
+          separatorBefore: true,
+        ),
+        OfficeContextAction(
+          id: 'tableStyles',
+          label: strings.tableStyles,
+          icon: Icons.palette_outlined,
+          enabled: editable,
+        ),
+        if (hit.tableRow != null && hit.tableCol != null)
+          OfficeContextAction(
+            id: 'tableCellLayout',
+            label: strings.tableCellLayout,
+            icon: Icons.tune,
+            enabled: mutate,
+          ),
+        if ((hit.tableRow, hit.tableCol) case (final row?, final column?))
+          OfficeContextAction(
+            id: 'splitTableCell',
+            label: strings.splitCell,
+            icon: Icons.splitscreen,
+            enabled:
+                mutate && WordTable.canConfigureCellSplit(table, row, column),
+          ),
+        if ((hit.tableRow, hit.tableCol) case (final row?, final column?))
+          OfficeContextAction(
+            id: 'tableFormula',
+            label: strings.tableFormula,
+            icon: Icons.functions,
+            enabled: controller.canSetTableFormula(table, row, column),
+          ),
+        OfficeContextAction(
+          id: 'recalculateTableFormulas',
+          label: strings.recalculateTableFormulas,
+          icon: Icons.calculate_outlined,
+          shortcut: 'F9',
+          enabled: mutate,
+        ),
+        OfficeContextAction(
+          id: 'convertTableToText',
+          label: strings.convertTableToText,
+          icon: Icons.format_align_left,
+          enabled: controller.canConvertTableToText(table),
+        ),
+        if (hit.tableRow case final row?)
+          OfficeContextAction(
+            id: 'splitTable',
+            label: strings.splitTable,
+            icon: Icons.horizontal_split,
+            enabled: controller.canSplitTable(table, row),
+          ),
+        OfficeContextAction(
+          id: 'sortTableRows',
+          label: strings.sortTableRows,
+          icon: Icons.sort_by_alpha,
+          enabled: controller.canSortTableRows(table),
+        ),
+        if (controller.canJoinTable(table, previous: true))
+          OfficeContextAction(
+            id: 'joinPreviousTable',
+            label: strings.joinPreviousTable,
+            icon: Icons.vertical_align_top,
+          ),
+        if (controller.canJoinTable(table, previous: false))
+          OfficeContextAction(
+            id: 'joinNextTable',
+            label: strings.joinNextTable,
+            icon: Icons.vertical_align_bottom,
+          ),
+      ]);
+    }
     if ((hit.kind == OfficeContextKind.table ||
             hit.kind == OfficeContextKind.tableHandle) &&
         hit.table != null) {
-      final bool canDeleteRow = hit.table!.rows.length > 1;
-      final bool canDeleteCol = WordTable.columnCount(hit.table!) > 1;
+      final table = hit.table!;
+      final canEditRows = mutate && WordTable.canEditRows(table);
+      final canInsertColumn = mutate && WordTable.canInsertColumn(table);
+      final canAutoFit = mutate && !WordTable.hasRowOmissions(table);
       items.addAll(<OfficeContextAction>[
         OfficeContextAction(
           id: 'insertRowAbove',
           label: strings.insertRowAbove,
           icon: Icons.keyboard_arrow_up,
-          enabled: mutate,
+          enabled: canEditRows,
           separatorBefore: true,
         ),
         OfficeContextAction(
           id: 'insertRowBelow',
           label: strings.insertRowBelow,
           icon: Icons.keyboard_arrow_down,
-          enabled: mutate,
+          enabled: canEditRows,
         ),
         OfficeContextAction(
           id: 'insertColLeft',
           label: strings.insertColumnLeft,
           icon: Icons.keyboard_arrow_left,
-          enabled: mutate,
+          enabled: canInsertColumn,
         ),
         OfficeContextAction(
           id: 'insertColRight',
           label: strings.insertColumnRight,
           icon: Icons.keyboard_arrow_right,
-          enabled: mutate,
+          enabled: canInsertColumn,
         ),
         OfficeContextAction(
           id: 'mergeTableCells',
@@ -315,26 +396,26 @@ abstract final class OfficeContextMenu {
           id: 'autoFitContents',
           label: strings.autoFitContents,
           icon: Icons.fit_screen,
-          enabled: mutate,
+          enabled: canAutoFit,
           separatorBefore: true,
         ),
         OfficeContextAction(
           id: 'autoFitWindow',
           label: strings.autoFitWindow,
           icon: Icons.width_full,
-          enabled: mutate,
+          enabled: canAutoFit,
         ),
         OfficeContextAction(
           id: 'autoFitFixed',
           label: strings.autoFitFixed,
           icon: Icons.view_week_outlined,
-          enabled: mutate,
+          enabled: canAutoFit,
         ),
         OfficeContextAction(
           id: 'deleteRow',
           label: strings.deleteRow,
           icon: Icons.table_rows_outlined,
-          enabled: mutate && canDeleteRow,
+          enabled: canEditRows && table.rows.length > 1,
           danger: true,
           separatorBefore: true,
         ),
@@ -342,7 +423,11 @@ abstract final class OfficeContextMenu {
           id: 'deleteCol',
           label: strings.deleteColumn,
           icon: Icons.view_column_outlined,
-          enabled: mutate && canDeleteCol,
+          enabled: controller.canDeleteTableColumn(
+            table: table,
+            row: hit.tableRow,
+            col: hit.tableCol,
+          ),
           danger: true,
         ),
         if (hit.kind == OfficeContextKind.tableHandle)
@@ -423,17 +508,20 @@ abstract final class OfficeContextMenu {
   static List<OfficeContextAction> pdf({
     required PdfViewerController controller,
     required PdfContextHit hit,
+    bool showDocumentProperties = false,
+    bool showRedaction = false,
   }) {
     final OfficeStrings strings = controller.config.strings;
     final bool mutate =
-        controller.config.allowsMutation && controller is PdfEditorController;
+        controller is PdfEditorController && controller.canEditPdfDocument;
     final int page = hit.pageIndex;
     final bool hasText =
         page >= 0 &&
         page < controller.lists.length &&
         controller.lists[page].runs.isNotEmpty;
     final PdfTextSelection? selection = controller.selection;
-    final bool canCopy = selection != null && !selection.isCollapsed;
+    final bool canCopy =
+        controller.canCopyText && selection != null && !selection.isCollapsed;
     final PdfLinkAction? link = hit.link;
     final bool external = link?.uri != null && link!.uri!.isNotEmpty;
     final List<OfficeContextAction> items = <OfficeContextAction>[
@@ -445,6 +533,20 @@ abstract final class OfficeContextMenu {
         shortcut: 'Ctrl+C',
         enabled: canCopy,
       ),
+      if (controller.file?.structTree != null)
+        OfficeContextAction(
+          id: 'copyReadingOrder',
+          label: strings.copyPdfReadingOrder,
+          icon: Icons.menu_book_outlined,
+          enabled: canCopy,
+        ),
+      if (showRedaction)
+        OfficeContextAction(
+          id: 'redactPdfSelection',
+          label: strings.redactPdfSelection,
+          icon: Icons.hide_source_outlined,
+          enabled: selection != null && !selection.isCollapsed,
+        ),
       OfficeContextAction(
         id: 'selectAll',
         label: strings.selectAll,
@@ -498,6 +600,18 @@ abstract final class OfficeContextMenu {
       ),
       OfficeContextAction.caption(strings.pdfMenuPage, separatorBefore: true),
       OfficeContextAction(
+        id: 'previousPdfView',
+        label: strings.previousPdfView,
+        icon: Icons.arrow_back,
+        enabled: controller.canGoBack,
+      ),
+      OfficeContextAction(
+        id: 'nextPdfView',
+        label: strings.nextPdfView,
+        icon: Icons.arrow_forward,
+        enabled: controller.canGoForward,
+      ),
+      OfficeContextAction(
         id: 'previousPage',
         label: strings.previousPage,
         icon: Icons.keyboard_arrow_up,
@@ -509,6 +623,13 @@ abstract final class OfficeContextMenu {
         icon: Icons.keyboard_arrow_down,
         enabled: page + 1 < controller.pageCount,
       ),
+      if (showDocumentProperties && controller.file != null)
+        OfficeContextAction(
+          id: 'documentProperties',
+          label: strings.properties,
+          icon: Icons.info_outline,
+          separatorBefore: true,
+        ),
     ];
     if (!mutate) {
       return items;
@@ -1235,28 +1356,28 @@ class _OfficeContextOverlayState extends State<_OfficeContextOverlay> {
                             child: Stack(
                               children: <Widget>[
                                 Positioned.fill(
-                                  child: ClipRect(
-                                    child: Listener(
-                                      onPointerSignal: (PointerSignalEvent e) {
-                                        if (e is PointerScrollEvent) {
-                                          _nudge(e.scrollDelta.dy);
-                                        } else if (e
-                                            is PointerPanZoomUpdateEvent) {
-                                          _nudge(
-                                            (e as PointerPanZoomUpdateEvent)
-                                                .panDelta
-                                                .dy,
-                                          );
-                                        }
-                                      },
-                                      child: Transform.translate(
-                                        offset: Offset(0, -offset),
-                                        child: OverflowBox(
-                                          alignment: Alignment.topLeft,
-                                          minWidth: 0,
-                                          maxWidth: _width,
-                                          minHeight: 0,
-                                          maxHeight: double.infinity,
+                                  child: Listener(
+                                    behavior: HitTestBehavior.opaque,
+                                    onPointerSignal: (PointerSignalEvent e) {
+                                      if (e is PointerScrollEvent) {
+                                        _nudge(e.scrollDelta.dy);
+                                      } else if (e
+                                          is PointerPanZoomUpdateEvent) {
+                                        _nudge(
+                                          (e as PointerPanZoomUpdateEvent)
+                                              .panDelta
+                                              .dy,
+                                        );
+                                      }
+                                    },
+                                    // Keep the list's full hit-test bounds
+                                    // while the viewport clips its painting.
+                                    child: Stack(
+                                      children: [
+                                        Positioned(
+                                          left: 0,
+                                          right: 0,
+                                          top: -offset,
                                           child: Column(
                                             mainAxisSize: MainAxisSize.min,
                                             crossAxisAlignment:
@@ -1295,7 +1416,7 @@ class _OfficeContextOverlayState extends State<_OfficeContextOverlay> {
                                             ],
                                           ),
                                         ),
-                                      ),
+                                      ],
                                     ),
                                   ),
                                 ),

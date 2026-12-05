@@ -77,6 +77,66 @@ void _expectVisibleText(
 }
 
 void main() {
+  test(
+    'native save preserves table position and authored surrounding gaps',
+    () {
+      final nested = WmlTable(
+        grid: [140],
+        rows: [
+          WmlTableRow(
+            cells: [
+              WmlTableCell(blocks: [_paragraph('Nested')]),
+            ],
+          ),
+        ],
+      );
+      var document = _document([
+        _paragraph('Cell starts')..properties.spacingAfter = 3,
+        nested,
+        _paragraph('Cell ends')..properties.spacingBefore = 5,
+      ]);
+      final body = document.sections.single.blocks;
+      (body.first as WmlParagraph).properties.spacingAfter = 7;
+      (body.last as WmlParagraph).properties.spacingBefore = 9;
+
+      for (var cycle = 0; cycle <= 3; cycle++) {
+        final page = WordLayoutEngine(font: null).layout(document).pages.single;
+        final outer = document.sections.single.blocks
+            .whereType<WmlTable>()
+            .single;
+        final inner = outer.rows.single.cells.first.blocks
+            .whereType<WmlTable>()
+            .single;
+        final outerCell = page.frames.singleWhere(
+          (frame) => identical(frame.table, outer) && frame.tableCol == 0,
+        );
+        final innerCell = page.frames.singleWhere(
+          (frame) => identical(frame.table, inner),
+        );
+
+        LaidOutLine line(String text) => page.lines.singleWhere(
+          (line) => line.sourceParagraph?.text == text,
+        );
+
+        for (final (before, table, after, beforeGap, afterGap) in [
+          (line('Body before'), outerCell, line('Body after'), 7, 9),
+          (line('Cell starts'), innerCell, line('Cell ends'), 3, 5),
+        ]) {
+          expect(
+            table.y - (before.y + before.height),
+            closeTo(beforeGap, .001),
+          );
+          expect(after.y - (table.y + table.height), closeTo(afterGap, .001));
+        }
+        if (cycle < 3) {
+          document = WordDeserializer().readBytes(
+            WordSerializer().writeBytes(document),
+          );
+        }
+      }
+    },
+  );
+
   for (final reopen in [false, true]) {
     final mode = reopen ? 'native reopened' : 'live';
     test(

@@ -691,6 +691,7 @@ final class WordZoteroTransferPlan {
             proofingLanguage: _source.proofingLanguage,
             autoHyphenation: _source.autoHyphenation,
             defaultTabStop: _source.defaultTabStop,
+            fieldNumberSeparators: _source.fieldNumberSeparators,
             watermark: _source.watermark,
             sourceFileName: _source.sourceFileName,
             sourceByteLength: _source.sourceByteLength,

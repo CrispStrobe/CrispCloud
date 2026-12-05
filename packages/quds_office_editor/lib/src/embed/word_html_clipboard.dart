@@ -1,6 +1,10 @@
+import 'dart:convert';
+
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 import 'package:quds_office_engine/quds_office_engine.dart';
+
+part 'word_html_table_clipboard.dart';
 
 const wordClipboardLimit = 2 * 1024 * 1024;
 
@@ -13,6 +17,16 @@ List<WmlBlock> readWordClipboardHtml(String source) {
   final start = source.indexOf('<!--StartFragment-->');
   final end = source.indexOf('<!--EndFragment-->');
   final reader = _HtmlClipboard(document, fragment: start >= 0 && end > start);
+  if (reader._usesFragmentMarkers) {
+    // The HTML parser can place leading comments before the implicit <html>.
+    for (final node in document.nodes.takeWhile(
+      (node) => node is! dom.Element,
+    )) {
+      if (node is dom.Comment && node.data == 'StartFragment') {
+        reader._insideFragment = true;
+      }
+    }
+  }
   reader.walk(body, (WmlRunProps(), WmlParagraphProps(), null, false), 0);
   reader.flush();
   return reader.blocks;
@@ -22,7 +36,8 @@ typedef _Style = (WmlRunProps, WmlParagraphProps, WmlHyperlink?, bool);
 
 class _HtmlClipboard {
   _HtmlClipboard(dom.Document document, {required bool fragment})
-    : _insideFragment = !fragment {
+    : _usesFragmentMarkers = fragment,
+      _insideFragment = !fragment {
     // Word fragments sometimes place the actual styles in their HTML header.
     for (final style in document.querySelectorAll('style').take(8)) {
       final css = style.text.replaceAll(RegExp(r'/\*.*?\*/', dotAll: true), '');
@@ -95,6 +110,7 @@ class _HtmlClipboard {
   WmlParagraph? _paragraph;
   var _pendingSpace = false;
   var _lineStart = true;
+  final bool _usesFragmentMarkers;
   bool _insideFragment;
   var _nodes = 0;
 
@@ -145,15 +161,17 @@ class _HtmlClipboard {
     if (node is! dom.Element) return;
     final tag = node.localName!;
     if (_hidden.contains(tag) || node.attributes.containsKey('hidden')) return;
-    final css = <String, String>{
-      for (final (selector, declarations) in styles)
-        if (_matches(node, selector)) ...declarations,
-      ..._declarations(node.attributes['style'] ?? ''),
-    };
-    if (css['display'] == 'none' ||
-        css['visibility'] == 'hidden' ||
-        css['mso-hide'] == 'all') {
-      return;
+    final css = _cssFor(node);
+    if (_isHidden(css)) return;
+    if (tag == 'table' &&
+        _insideFragment &&
+        (!_usesFragmentMarkers || !_hasTableFragmentEnd(node))) {
+      final plan = _planHtmlTable(this, node);
+      if (plan != null) {
+        flush();
+        blocks.add(_readHtmlTable(this, node, parent, css, plan, depth));
+        return;
+      }
     }
     final style = _derive(node, parent, css);
     if (tag == 'br') {
@@ -203,6 +221,17 @@ class _HtmlClipboard {
     if (paragraph || container) flush(empty: preserveEmpty);
   }
 
+  Map<String, String> _cssFor(dom.Element node) => {
+    for (final (selector, declarations) in styles)
+      if (_matches(node, selector)) ...declarations,
+    ..._declarations(node.attributes['style'] ?? ''),
+  };
+
+  static bool _isHidden(Map<String, String> css) =>
+      css['display'] == 'none' ||
+      css['visibility'] == 'hidden' ||
+      css['mso-hide'] == 'all';
+
   bool _matches(dom.Element node, String selector) {
     final parts = selector.split('.');
     return (parts.first.isEmpty || parts.first == node.localName) &&
@@ -232,12 +261,8 @@ class _HtmlClipboard {
     }
     var link = parent.$3;
     if (tag == 'a') {
-      final href = node.attributes['href']?.trim();
-      final uri = href == null ? null : Uri.tryParse(href);
-      if (uri != null &&
-          ((const {'http', 'https'}.contains(uri.scheme) && uri.hasAuthority) ||
-              (uri.scheme == 'mailto' && uri.path.isNotEmpty)) &&
-          !href!.contains(RegExp(r'[\x00-\x1f\x7f]'))) {
+      final href = _safeHtmlHref(node.attributes['href']?.trim());
+      if (href != null) {
         link = WmlHyperlink(url: href);
         run.underline = WmlUnderline.single;
         run.color = '0563C1';

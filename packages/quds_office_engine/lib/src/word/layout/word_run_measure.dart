@@ -113,19 +113,14 @@ ShapedGlyph _withMeasuredAdvance(ShapedGlyph glyph, double advance) =>
 class _LayoutRunIndex {
   _LayoutRunIndex(WmlParagraph paragraph) {
     var offset = 0;
-    var breaks = 0;
-    for (final inline in paragraph.inlines) {
-      if (inline is WmlBreak) {
-        breaks++;
-      } else if (inline is WmlRun) {
-        if (inline.noteRefId case final id? when !inline.noteRefEndnote) {
-          (_noteReferences ??= []).add((offset + breaks, id));
-        }
-        offset += inline.text.length;
-        _ends.add(offset);
-        _runs.add(inline);
-        _lastLink = inline.hyperlink ?? _lastLink;
+    for (final inline in paragraph.inlines.whereType<WmlRun>()) {
+      if (inline.noteRefId case final id? when !inline.noteRefEndnote) {
+        (_noteReferences ??= []).add((offset, id));
       }
+      offset += inline.text.length;
+      _ends.add(offset);
+      _runs.add(inline);
+      _lastLink = inline.hyperlink ?? _lastLink;
     }
   }
 
@@ -161,7 +156,11 @@ class _LayoutRunIndex {
 
   WmlRunProps propsAt(int offset) => at(offset)?.properties ?? _fallback;
 
-  List<int> hyphenationOffsets(String text, String? fallbackLanguage) {
+  List<int> hyphenationOffsets(
+    String text,
+    String? fallbackLanguage, {
+    int sourceOffset = 0,
+  }) {
     final language =
         _runs.firstOrNull?.properties.proofingLanguage ?? fallbackLanguage;
     // In a uniform paragraph, every word has one language. Only mixed runs
@@ -174,7 +173,9 @@ class _LayoutRunIndex {
       text,
       language: mixed ? fallbackLanguage : language,
       languageAt: mixed
-          ? (offset) => propsAt(offset).proofingLanguage ?? fallbackLanguage
+          ? (offset) =>
+                propsAt(offset + sourceOffset).proofingLanguage ??
+                fallbackLanguage
           : null,
       // Word can use a later German syllable boundary beside an authored one.
       allowGermanSoftHyphenAlternatives: true,

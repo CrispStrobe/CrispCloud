@@ -7,8 +7,13 @@ import 'package:quds_office_editor/quds_office_editor.dart';
 
 const _boundary = ValueKey('normal-autofit-raster');
 
-PmlShape _shape({bool rich = false, bool blank = false, bool fixed = false}) {
-  final lines = blank ? ['MMMM', '', 'MMMM'] : ['MMMM', 'MMMM'];
+PmlShape _shape({
+  bool rich = false,
+  bool blank = false,
+  bool fixed = false,
+  bool singleLine = false,
+}) {
+  final lines = ['MMMM', if (blank) '', if (!singleLine) 'MMMM'];
   return PmlShape(
     id: 2,
     name: 'Fitted text',
@@ -110,7 +115,12 @@ void main() {
         expect(reduced.width, original.width);
         shape.lineSpacingReduction = 1;
         final collapsed = (await _paint(tester, shape))!;
-        expect(collapsed.height, closeTo(original.height / 2, 1));
+        final singleLine = (await _paint(
+          tester,
+          _shape(rich: rich, singleLine: true),
+        ))!;
+        expect(collapsed.height, singleLine.height);
+        expect(collapsed.width, singleLine.width);
       },
     );
   }

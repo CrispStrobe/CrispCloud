@@ -66,6 +66,138 @@ void main() {
       same(serif),
     );
   });
+  test('the browser default typeface resolves through Times New Roman', () {
+    final fonts = set();
+    expect(fonts.faceFor(0x57, family: '-webkit-standard'), same(serif));
+    expect(
+      fonts.faceFor(0x57, family: '-webkit-standard', italic: true),
+      same(serifItalic),
+    );
+    final withNativeSerif = OfficeFontSet(
+      faces: [
+        ...fonts.faces,
+        OfficeFontFace(font: bold, family: 'Times New Roman'),
+      ],
+    );
+    expect(
+      withNativeSerif.faceFor(0x57, family: '-webkit-standard'),
+      same(bold),
+    );
+  });
+  test('worksheet print handles literal quotes in pasted typeface names', () {
+    const pasted = '"Helvetica Neue"';
+    const w = 0x57;
+    final fonts = OfficeFontSet(
+      defaultFamily: 'Liberation Sans',
+      faces: [
+        ...set().faces,
+        OfficeFontFace(font: italic, family: 'Helvetica Neue'),
+        OfficeFontFace(font: bold, family: 'Helvetica', weight: 700),
+      ],
+    );
+    final printer = fonts.forWorksheetPrint();
+    expect(fonts.faceFor(w, family: pasted), same(sans));
+    expect(printer.faceFor(w, family: pasted), same(serif));
+    expect(printer.faceFor(w, family: pasted, weight: 700), same(bold));
+    expect(printer.faceFor(w, family: 'Helvetica Neue'), same(italic));
+
+    final workbook = SmlWorkbook();
+    workbook.firstSheet.pageSetup = SmlPageSetup();
+    workbook.firstSheet.cellA1('A1')
+      ..fontFamily = pasted
+      ..fontSize = 10
+      ..horizontalAlign = SmlHAlign.center
+      ..value = 'WW';
+    final imported = SheetDeserializer().readBytes(
+      SheetSerializer().writeBytes(workbook),
+    );
+    final pdf = PdfFile.open(OfficePrint.workbook(imported, fonts: fonts));
+    final glyphs = pdf.displayList(0).ops.whereType<PdfDrawText>().toList();
+    expect(glyphs.map((op) => op.text), ['W', 'W']);
+    expect(
+      glyphs[1].x - glyphs[0].x,
+      closeTo(
+        FontMetrics(font: serif, fontSizePoints: 10).characterWidth(w),
+        .001,
+      ),
+    );
+    expect(glyphs[0].x % 1, 0);
+  });
+  test('quoted worksheet caption advances through an unwrapped LF', () {
+    const pasted = '"Google Sans Text"';
+    const w = 0x57;
+    final fonts = OfficeFontSet(
+      defaultFamily: 'Liberation Sans',
+      faces: [
+        ...set().faces,
+        OfficeFontFace(font: serif, family: 'Helvetica', weight: 700),
+      ],
+    );
+    final printer = fonts.forWorksheetPrint();
+    expect(fonts.faceFor(w, family: pasted, weight: 700), same(bold));
+    expect(printer.faceFor(w, family: pasted, weight: 700), same(serif));
+    expect(printer.faceFor(w, family: pasted), same(sans));
+    expect(OfficeFontSet.worksheetPrintFallbackFamilies(pasted), ['Helvetica']);
+
+    final styles = SmlStyleSheet.parse(
+      '''<styleSheet xmlns="${OfficeNamespaces.x}">
+  <fonts count="2">
+    <font><sz val="10"/><name val="Arial"/></font>
+    <font><b/><sz val="10"/><name val="&quot;Google Sans Text&quot;"/></font>
+  </fonts>
+  <cellStyleXfs count="1"><xf fontId="0"/></cellStyleXfs>
+  <cellXfs count="2">
+    <xf fontId="0" xfId="0"/>
+    <xf fontId="1" xfId="0" applyFont="1" applyAlignment="1">
+      <alignment horizontal="center" vertical="center"/>
+    </xf>
+  </cellXfs>
+  <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>''',
+    );
+    final workbook = SmlWorkbook(styles: styles);
+    final sheet = workbook.firstSheet
+      ..pageSetup = SmlPageSetup(paperSize: 9)
+      ..setColumnWidth(0, 100);
+    sheet.cellA1('A1')
+      ..styleIndex = 1
+      ..fontSize = 10
+      ..fontBold = true
+      ..fontFamily = pasted
+      ..horizontalAlign = SmlHAlign.center
+      ..value = 'WW';
+    sheet.cellA1('A2')
+      ..styleIndex = 1
+      ..fontSize = 10
+      ..fontBold = true
+      ..fontFamily = pasted
+      ..horizontalAlign = SmlHAlign.center
+      ..value = 'W\nW';
+    final imported = SheetDeserializer().readBytes(
+      SheetSerializer().writeBytes(workbook),
+    );
+    final caption = imported.firstSheet.cellA1('A2');
+    expect(caption.value, 'W\nW');
+    expect(caption.fontBold, isTrue);
+    expect(imported.styles!.familyAt(caption.styleIndex), pasted);
+    expect(caption.horizontalAlign, SmlHAlign.center);
+    final pdf = PdfFile.open(OfficePrint.workbook(imported, fonts: fonts));
+    final glyphs = pdf.displayList(0).ops.whereType<PdfDrawText>().toList();
+    expect(glyphs.map((op) => op.text), ['W', 'W', 'W', 'W']);
+    expect(glyphs[0].x % 1, 0);
+    expect(glyphs[2].x % 1, 0);
+    final metrics = FontMetrics(font: serif, fontSizePoints: 10);
+    final space = metrics.characterWidth(0x20);
+    expect(glyphs[1].x - glyphs[0].x, closeTo(metrics.characterWidth(w), .001));
+    expect(
+      glyphs[3].x - glyphs[2].x,
+      closeTo(metrics.characterWidth(w) + space, .001),
+    );
+    expect(
+      glyphs[0].x - glyphs[2].x,
+      inInclusiveRange((space.round() / 2).floor(), (space.round() / 2).ceil()),
+    );
+  });
   test('Hebrew and Arabic use covering faces; absent Unicode is explicit', () {
     final fonts = set();
     expect(fonts.faceFor(0x05D0, family: 'Arial'), same(sans));

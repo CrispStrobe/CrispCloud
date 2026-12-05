@@ -6,6 +6,7 @@ import '../pdf/file/io/pdf_incremental_save.dart';
 import '../pdf/file/model/pdf_file.dart';
 import '../pdf/office_pdf_export.dart';
 import '../sheet/model/sml_workbook.dart';
+import '../sheet/serial/sheet_print_shapes.dart';
 import '../slide/model/pml_presentation.dart';
 import '../word/layout/word_layout.dart';
 import '../word/model/wml_document.dart';
@@ -56,7 +57,32 @@ abstract final class OfficePrint {
     );
   }
 
-  /// workbook API.
+  /// Faces a host may supply when printing native worksheet drawing text.
+  static Set<String> workbookDrawingFontFamilies(SmlWorkbook workbook) {
+    final styles = workbook.styles;
+    return {
+      for (final sheet in workbook.sheets)
+        if (!sheet.hidden)
+          for (final shape in SheetPrintShape.read(
+            sheet.sourceDrawingAttachment?.part,
+            styles?.themeColors ?? const [],
+            themeFonts: styles?.themeFontFamilies ?? const {},
+            loadPictures: false,
+          ))
+            if (shape.textbox case final textbox?)
+              for (final paragraph in textbox.paragraphs)
+                for (final run in paragraph.runs)
+                  if (run.text.isNotEmpty)
+                    run.fontFamily.isNotEmpty
+                        ? run.fontFamily
+                        : paragraph.defaultFontFamily.isNotEmpty
+                        ? paragraph.defaultFontFamily
+                        : textbox.family,
+    };
+  }
+
+  /// Prints a workbook, with an explicit [workbookDirectory] for the worksheet
+  /// path field when the caller wants that field in the output.
   static Uint8List workbook(
     SmlWorkbook workbook, {
     OfficePrintSettings settings = const OfficePrintSettings(),
@@ -64,6 +90,8 @@ abstract final class OfficePrint {
     OfficeFontSet? fonts,
     PdfSheetPrintOptions? options,
     String? workbookFileName,
+    String? workbookDirectory,
+    DateTime? printTime,
   }) {
     PdfSheetPrintOptions sheetOptions =
         options ??
@@ -85,6 +113,8 @@ abstract final class OfficePrint {
       title: settings.title.isEmpty ? 'Workbook' : settings.title,
       options: sheetOptions,
       workbookFileName: workbookFileName,
+      workbookDirectory: workbookDirectory,
+      printTime: printTime,
       sheetFrom: settings.pageFrom,
       sheetTo: settings.pageTo,
     );

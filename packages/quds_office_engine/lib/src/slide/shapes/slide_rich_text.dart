@@ -10,8 +10,13 @@ final _symbolSegments = RegExp(r'[\uF000-\uF0FF]+|[^\uF000-\uF0FF]+');
 List<PmlTextParagraph> parsePmlRichText(
   String xml,
   Map<String, String> colors,
+) => parseDrawingmlParagraphs(_readRoot(xml), colors);
+
+/// Reads DrawingML paragraphs shared by slide and worksheet shapes.
+List<PmlTextParagraph> parseDrawingmlParagraphs(
+  XmlElement root,
+  Map<String, String> colors,
 ) {
-  final XmlElement root = _readRoot(xml);
   XmlElement? drawing(XmlElement? parent, String tag) =>
       parent?.firstChild(tag, namespaceUri: OfficeNamespaces.a);
   final list = drawing(root, 'lstStyle');
@@ -153,6 +158,7 @@ List<PmlTextParagraph> parsePmlRichText(
           baseline:
               (int.tryParse(rPr?.getAttribute('baseline') ?? '') ?? 0) / 100000,
           letterSpacingPt: _letterSpacing(rPr?.getAttribute('spc')),
+          kerningMinSizePt: _letterSpacing(runAttr(rPr, 'kern')),
           color: ink(rPr),
           fontFamily: [
             face(rPr),

@@ -22,6 +22,10 @@ import '../properties/wml_properties.dart';
 
 /// Word inline pictures (`w:drawing` / `wp:inline` / `pic:pic`).
 abstract final class WordDrawingIo {
+  static const _outlineNamespace = 'urn:crispoffice:xmlns:word-picture:1.0';
+  static const _maskAttribute = 'wrapMask';
+  static const _outlineDigestAttribute = 'outlineDigest';
+
   /// emuPerPoint API.
   static const int emuPerPoint = 12700;
 
@@ -427,20 +431,12 @@ abstract final class WordDrawingIo {
         w.writeEmptyElement(
           'wrapSquare',
           prefix: 'wp',
-          attributes: <String, String>{'wrapText': 'bothSides'},
+          attributes: <String, String>{'wrapText': adj.wrapSide.name},
         );
       case PictureWrap.tight:
-        w.writeEmptyElement(
-          'wrapTight',
-          prefix: 'wp',
-          attributes: <String, String>{'wrapText': 'bothSides'},
-        );
+        _writeOutlineWrap(w, 'wrapTight', adj);
       case PictureWrap.through:
-        w.writeEmptyElement(
-          'wrapThrough',
-          prefix: 'wp',
-          attributes: <String, String>{'wrapText': 'bothSides'},
-        );
+        _writeOutlineWrap(w, 'wrapThrough', adj);
       case PictureWrap.topAndBottom:
         w.writeEmptyElement('wrapTopAndBottom', prefix: 'wp');
       case PictureWrap.behind:
@@ -448,6 +444,122 @@ abstract final class WordDrawingIo {
         w.writeEmptyElement('wrapNone', prefix: 'wp');
       case PictureWrap.inline:
         break;
+    }
+  }
+
+  static void _writeOutlineWrap(
+    XmlWriter writer,
+    String element,
+    PictureAdjust adjust,
+  ) {
+    final outline = adjust.wrapOutline;
+    const edge = PictureWrapOutline.extent;
+    final points = outline != null && outline.points.length >= 3
+        ? outline.points
+        : const <PictureWrapPoint>[
+            (x: 0, y: 0),
+            (x: 0, y: edge),
+            (x: edge, y: edge),
+            (x: edge, y: 0),
+            (x: 0, y: 0),
+          ];
+    writer.writeStartElement(element, prefix: 'wp');
+    writer.writeAttribute('wrapText', adjust.wrapSide.name);
+    writer.writeStartElement('wrapPolygon', prefix: 'wp');
+    final edited = outline?.edited;
+    if (edited != null) writer.writeAttribute('edited', edited ? '1' : '0');
+    final mask = outline?.sourceMask;
+    if (mask != null) {
+      writer.writeNamespace('crispPic', _outlineNamespace);
+      writer.writeNamespace('mc', OfficeNamespaces.mc);
+      writer.writeAttribute('mc:Ignorable', 'crispPic');
+      writer.writeAttribute(
+        'crispPic:$_maskAttribute',
+        base64Encode([mask.width, mask.height, ...mask.bits]),
+      );
+      writer.writeAttribute(
+        'crispPic:$_outlineDigestAttribute',
+        _outlineDigest(points),
+      );
+    }
+    for (var index = 0; index < points.length; index++) {
+      final point = points[index];
+      writer.writeEmptyElement(
+        index == 0 ? 'start' : 'lineTo',
+        prefix: 'wp',
+        attributes: {'x': '${point.x}', 'y': '${point.y}'},
+      );
+    }
+    writer.writeEndElement(); // wp:wrapPolygon
+    writer.writeEndElement(); // wp:wrapTight or wp:wrapThrough
+  }
+
+  static PictureWrapOutline? _readOutline(XmlPullReader reader) {
+    final element = XmlDocument.readElement(reader);
+    final start = element.firstChild(
+      'start',
+      namespaceUri: OfficeNamespaces.wp,
+    );
+    if (start == null) return null;
+    final points = <PictureWrapPoint>[];
+    for (final node in [
+      start,
+      ...element.childrenNamed('lineTo', namespaceUri: OfficeNamespaces.wp),
+    ]) {
+      final x = int.tryParse(node.getAttribute('x') ?? '');
+      final y = int.tryParse(node.getAttribute('y') ?? '');
+      if (x == null || y == null) return null;
+      points.add((x: x, y: y));
+    }
+    if (points.length < 3) return null;
+    return PictureWrapOutline(
+      points,
+      edited: switch (element.getAttribute('edited')) {
+        '1' || 'true' || 'on' => true,
+        '0' || 'false' || 'off' => false,
+        _ => null,
+      },
+      sourceMask: _readOutlineMask(element, points),
+    );
+  }
+
+  static String _outlineDigest(List<PictureWrapPoint> points) => sha256
+      .convert(utf8.encode(points.map((p) => '${p.x},${p.y}').join(';')))
+      .toString();
+
+  static PictureWrapMask? _readOutlineMask(
+    XmlElement element,
+    List<PictureWrapPoint> points,
+  ) {
+    final encoded = element.getAttribute(
+      _maskAttribute,
+      namespaceUri: _outlineNamespace,
+    );
+    // Two dimension bytes, up to 512 sample bytes, and Base64 padding.
+    const maxLength =
+        ((2 + PictureWrapMask.maxSide * PictureWrapMask.maxSide ~/ 8 + 2) ~/
+            3) *
+        4;
+    if (encoded == null ||
+        encoded.length > maxLength ||
+        points.length > 256 ||
+        element.getAttribute(
+              _outlineDigestAttribute,
+              namespaceUri: _outlineNamespace,
+            ) !=
+            _outlineDigest(points)) {
+      return null;
+    }
+    try {
+      final decoded = base64Decode(encoded);
+      if (decoded.length < 3) return null;
+      return PictureWrapMask.fromBits(
+        decoded[0],
+        decoded[1],
+        Uint8List.sublistView(decoded, 2),
+      );
+    } on FormatException {
+      return null;
     }
   }
 
@@ -598,15 +710,25 @@ abstract final class WordDrawingIo {
           behindDoc = reader.getAttribute('behindDoc') == '1';
           wrap = behindDoc ? PictureWrap.behind : PictureWrap.inFront;
           _readWrapDist(adj, reader);
-        } else if (reader.localName.startsWith('wrap')) {
+        } else if (reader.localName == 'wrapPolygon' &&
+            reader.namespaceUri == OfficeNamespaces.wp) {
+          adj.wrapOutline = _readOutline(reader);
+        } else if (reader.namespaceUri == OfficeNamespaces.wp &&
+            reader.localName.startsWith('wrap')) {
           wrap = DrawingmlVisualIo.wrapFromDrawing(
             localName: reader.localName,
             behindDoc: behindDoc,
           );
+          adj.wrapSide =
+              PictureWrapSide.values.asNameMap()[reader.getAttribute(
+                'wrapText',
+              )] ??
+              PictureWrapSide.bothSides;
           if (reader.localName == 'wrapTopAndBottom') {
             frameWrap = WmlFrameWrap.topBottom;
           } else if (reader.localName == 'wrapSquare' ||
-              reader.localName == 'wrapTight') {
+              reader.localName == 'wrapTight' ||
+              reader.localName == 'wrapThrough') {
             frameWrap = WmlFrameWrap.square;
           }
         } else if (reader.localName == 'positionH') {
