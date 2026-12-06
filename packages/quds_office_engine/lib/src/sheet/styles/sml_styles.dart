@@ -667,6 +667,13 @@ class SmlStyleSheet {
       final clock = _numberFormatCalendar(serial, uses1904Dates).date;
       return '$date ${DateFormat.Hm(verified).format(clock)}';
     }
+    // Excel's German built-in day/month format pads the day and uses a
+    // period and a space. An authored number format keeps its separators.
+    if (numFmtId == 16 &&
+        code == _builtIn[16] &&
+        (verified == 'de' || verified == 'de_DE')) {
+      return applyNumberFormat(value, 'dd. mmm', uses1904Dates: uses1904Dates);
+    }
     final symbols = NumberFormat.decimalPattern(verified).symbols;
     return applyNumberFormat(
       value,
@@ -1961,6 +1968,16 @@ List<String> _numberFormatSections(String code) {
 String _literalFree(String code) =>
     code.replaceAll(RegExp(r'\\.|"[^"]*"|\[[^\]]*\]'), '');
 
+const _literalGroupingSpacePattern = r'(?:\\[ \u00a0\u202f]|"[ \u00a0\u202f]")';
+final _literalGroupingSpace = RegExp(_literalGroupingSpacePattern);
+final _literalGroupingPattern = RegExp(
+  r'^#+(?:' +
+      _literalGroupingSpacePattern +
+      r'#{3})*' +
+      _literalGroupingSpacePattern +
+      r'#{2}0$',
+);
+
 /// Formats one numeric section: `0` / `#` / `?` digits, `,` grouping and
 /// thousands scaling, `.` decimals, `%`, and literal prefix / suffix text.
 String _formatNumberSection(
@@ -1972,6 +1989,33 @@ String _formatNumberSection(
   String displayGroupSeparator, {
   void Function(int offset, int count)? onBlankDigits,
 }) {
+  // Escaped or quoted spaces between integer digit groups are literal
+  // positions. Extra digits extend the first group without adding spaces.
+  if ((code.contains(r'\') || code.contains('"')) &&
+      _literalGroupingPattern.hasMatch(code) &&
+      n.abs() < 1e21) {
+    final whole = n.abs().toStringAsFixed(0);
+    final separators = [
+      for (final match in _literalGroupingSpace.allMatches(code))
+        code[match.start + 1],
+    ];
+    final parts = List<String>.filled(separators.length + 1, '');
+    var end = whole.length;
+    for (var group = parts.length - 1; group > 0; group--) {
+      final start = (end - 3).clamp(0, end);
+      parts[group] = whole.substring(start, end);
+      end = start;
+    }
+    parts[0] = whole.substring(0, end);
+    final sign = n < 0 && whole != '0' ? '-' : '';
+    final formatted = StringBuffer('$sign${parts[0]}');
+    for (final (index, separator) in separators.indexed) {
+      formatted
+        ..write(separator)
+        ..write(parts[index + 1]);
+    }
+    return formatted.toString();
+  }
   final StringBuffer literal = StringBuffer();
   final StringBuffer pattern = StringBuffer();
   var prefix = '';

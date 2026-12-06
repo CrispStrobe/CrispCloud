@@ -129,73 +129,84 @@ void main() {
     expect(_elements(content, 'soft-page-break'), isEmpty);
   });
 
-  test(
-    'imported middle column break retains exact runs, links and bookmark extent',
-    () {
-      final document = _import(
-        '<w:p><w:pPr><w:spacing w:before="120" w:after="160"/>'
-        '<w:ind w:left="400" w:firstLine="240"/></w:pPr>'
-        '<w:bookmarkStart w:id="1" w:name="Across"/>'
-        '<w:r><w:rPr><w:b/><w:color w:val="1234AB"/></w:rPr>'
-        '<w:t xml:space="preserve"> Left </w:t><w:tab/>'
-        '<w:br w:type="column"/><w:t xml:space="preserve"> Right </w:t></w:r>'
-        '<w:hyperlink w:anchor="Across"><w:r><w:t>Link</w:t></w:r></w:hyperlink>'
-        '<w:bookmarkEnd w:id="1"/></w:p>',
-      );
-      final source = document.paragraphs.single;
-      final content = _export(document);
-      final paragraphs = _elements(_body(content), 'p').toList();
-      expect(paragraphs.map(_visible), [' Left \t', ' Right Link']);
-      expect(paragraphs.map((p) => _breakBefore(content, p)), [null, 'column']);
-      final first = _properties(content, paragraphs.first);
-      final last = _properties(content, paragraphs.last);
-      expect(first.getAttribute('margin-top', namespaceUri: _foNs), '6.00pt');
-      expect(
-        first.getAttribute('margin-bottom', namespaceUri: _foNs),
-        '0.00pt',
-      );
-      expect(first.getAttribute('text-indent', namespaceUri: _foNs), '12.00pt');
-      expect(last.getAttribute('margin-top', namespaceUri: _foNs), '0.00pt');
-      expect(last.getAttribute('margin-bottom', namespaceUri: _foNs), '8.00pt');
-      expect(last.getAttribute('text-indent', namespaceUri: _foNs), isNull);
-      for (final paragraph in paragraphs) {
+  for (final breakType in ['column', 'page']) {
+    test(
+      'imported middle $breakType break retains exact runs, links and bookmark extent',
+      () {
+        final document = _import(
+          '<w:p><w:pPr><w:spacing w:before="120" w:after="160"/>'
+          '<w:ind w:left="400" w:firstLine="240"/></w:pPr>'
+          '<w:bookmarkStart w:id="1" w:name="Across"/>'
+          '<w:r><w:rPr><w:b/><w:color w:val="1234AB"/></w:rPr>'
+          '<w:t xml:space="preserve"> Left </w:t><w:tab/>'
+          '<w:br w:type="$breakType"/><w:t xml:space="preserve"> Right </w:t></w:r>'
+          '<w:hyperlink w:anchor="Across"><w:r><w:t>Link</w:t></w:r></w:hyperlink>'
+          '<w:bookmarkEnd w:id="1"/></w:p>',
+        );
+        final source = document.paragraphs.single;
+        final content = _export(document);
+        final paragraphs = _elements(_body(content), 'p').toList();
+        expect(paragraphs.map(_visible), [' Left \t', ' Right Link']);
+        expect(paragraphs.map((p) => _breakBefore(content, p)), [
+          null,
+          breakType,
+        ]);
+        final first = _properties(content, paragraphs.first);
+        final last = _properties(content, paragraphs.last);
+        expect(first.getAttribute('margin-top', namespaceUri: _foNs), '6.00pt');
         expect(
-          _properties(
+          first.getAttribute('margin-bottom', namespaceUri: _foNs),
+          '0.00pt',
+        );
+        expect(
+          first.getAttribute('text-indent', namespaceUri: _foNs),
+          '12.00pt',
+        );
+        expect(last.getAttribute('margin-top', namespaceUri: _foNs), '0.00pt');
+        expect(
+          last.getAttribute('margin-bottom', namespaceUri: _foNs),
+          '8.00pt',
+        );
+        expect(last.getAttribute('text-indent', namespaceUri: _foNs), isNull);
+        for (final paragraph in paragraphs) {
+          expect(
+            _properties(
+              content,
+              paragraph,
+            ).getAttribute('margin-left', namespaceUri: _foNs),
+            '20.00pt',
+          );
+          final span = _elements(paragraph, 'span').first;
+          final textProperties = _style(
             content,
-            paragraph,
-          ).getAttribute('margin-left', namespaceUri: _foNs),
-          '20.00pt',
-        );
-        final span = _elements(paragraph, 'span').first;
-        final textProperties = _style(
-          content,
-          span,
-        ).firstChild('text-properties')!;
+            span,
+          ).firstChild('text-properties')!;
+          expect(
+            textProperties.getAttribute('color', namespaceUri: _foNs),
+            '#1234ab',
+          );
+          expect(
+            textProperties.getAttribute('font-weight', namespaceUri: _foNs),
+            'bold',
+          );
+        }
+        expect(_elements(paragraphs.first, 'bookmark-start'), hasLength(1));
+        expect(_elements(paragraphs.first, 'bookmark-end'), isEmpty);
+        expect(_elements(paragraphs.last, 'bookmark-start'), isEmpty);
+        expect(_elements(paragraphs.last, 'bookmark-end'), hasLength(1));
         expect(
-          textProperties.getAttribute('color', namespaceUri: _foNs),
-          '#1234ab',
+          _elements(
+            paragraphs.last,
+            'a',
+          ).single.getAttribute('href', namespaceUri: _linkNs),
+          '#Across',
         );
-        expect(
-          textProperties.getAttribute('font-weight', namespaceUri: _foNs),
-          'bold',
-        );
-      }
-      expect(_elements(paragraphs.first, 'bookmark-start'), hasLength(1));
-      expect(_elements(paragraphs.first, 'bookmark-end'), isEmpty);
-      expect(_elements(paragraphs.last, 'bookmark-start'), isEmpty);
-      expect(_elements(paragraphs.last, 'bookmark-end'), hasLength(1));
-      expect(
-        _elements(
-          paragraphs.last,
-          'a',
-        ).single.getAttribute('href', namespaceUri: _linkNs),
-        '#Across',
-      );
-      expect(source.properties.spacingBefore, 6);
-      expect(source.properties.spacingAfter, 8);
-      expect(source.properties.indent.firstLine, 12);
-    },
-  );
+        expect(source.properties.spacingBefore, 6);
+        expect(source.properties.spacingAfter, 8);
+        expect(source.properties.indent.firstLine, 12);
+      },
+    );
+  }
 
   test(
     'authored whitespace before a column break remains before that break',
@@ -210,6 +221,37 @@ void main() {
       final paragraphs = _elements(_body(content), 'p').toList();
       expect(paragraphs.map(_visible), [' \t ', 'After whitespace']);
       expect(paragraphs.map((p) => _breakBefore(content, p)), [null, 'column']);
+    },
+  );
+
+  test(
+    'a hard page break within a heading produces one outline entry',
+    () async {
+      final paragraph = WmlParagraph(
+        properties: WmlParagraphProps(headingLevel: 2),
+        inlines: [
+          WmlRun(text: 'Heading'),
+          WmlBreak(WmlBreakType.page),
+          WmlRun(text: 'Continuation'),
+        ],
+      );
+      final doc = WmlDocument(
+        sections: [
+          WmlSection(blocks: [paragraph]),
+        ],
+      );
+      final content = _export(doc);
+      expect(_elements(_body(content), 'h').map(_visible), ['Heading']);
+      final continuation = _elements(_body(content), 'p').single;
+      expect(_visible(continuation), 'Continuation');
+      expect(_breakBefore(content, continuation), 'page');
+      final reopened = await OdtDocumentReader.readBytes(
+        OdtDocumentWriter.writeBytes(doc),
+      );
+      expect(reopened.paragraphs.map((p) => p.properties.headingLevel), [
+        2,
+        null,
+      ]);
     },
   );
 
@@ -317,12 +359,14 @@ void main() {
         ),
       );
       final paragraphs = _elements(_body(content), 'p').toList();
-      expect(paragraphs.map(_visible), ['One\nTwoThree', 'Four']);
+      expect(paragraphs.map(_visible), ['One\nTwo', 'Three', 'Four']);
       expect(_elements(paragraphs.first, 'line-break'), hasLength(1));
-      expect(_elements(paragraphs.first, 'soft-page-break'), hasLength(1));
-      expect(_elements(paragraphs.last, 'soft-page-break'), isEmpty);
-      expect(_breakBefore(content, paragraphs.first), isNull);
-      expect(_breakBefore(content, paragraphs.last), 'column');
+      expect(_elements(content, 'soft-page-break'), isEmpty);
+      expect(paragraphs.map((p) => _breakBefore(content, p)), [
+        null,
+        'page',
+        'column',
+      ]);
     },
   );
 

@@ -112,6 +112,138 @@ void main() {
     expect(lines.map((line) => line.x), everyElement(_origins[1]));
   });
 
+  test('widow control moves the opening line off the previous column', () {
+    for (final enabled in [true, false]) {
+      final paragraph = _p('Opening1\nOpening2\nOpening3\nOpening4');
+      paragraph.properties.widowControl = enabled;
+      final doc = _document([
+        for (var index = 0; index < 5; index++) _p('Intro'),
+        paragraph,
+      ]);
+      final lines = WordLayoutEngine(font: null)
+          .layout(doc)
+          .pages
+          .single
+          .lines
+          .where((line) => identical(line.sourceParagraph, paragraph));
+      expect(lines.map((line) => line.x), [
+        if (!enabled) _origins[0],
+        for (var i = 0; i < (enabled ? 4 : 3); i++) _origins[1],
+      ]);
+    }
+  });
+
+  test('opening and closing groups survive ODT and DOCX round trips', () async {
+    for (final enabled in [true, false]) {
+      final paragraph = _p('Closing1\nClosing2\nClosing3\nClosing4\nClosing5');
+      paragraph.properties.widowControl = enabled;
+      final doc = _document([
+        _p('Intro1'),
+        _p('Intro2'),
+        paragraph,
+      ], pageStyle: true);
+      final odt = OdtDocumentWriter.writeBytes(doc);
+      final docx = WordSerializer().writeBytes(doc);
+      for (final document in [
+        doc,
+        await OdtDocumentReader.readBytes(odt),
+        WordDeserializer().readBytes(docx),
+      ]) {
+        expect(document.paragraphs.last.properties.widowControl, enabled);
+        final pages = WordLayoutEngine(font: null).layout(document).pages;
+        final lines = pages.single.lines.where(
+          (line) => line.text.startsWith('Closing'),
+        );
+        expect(lines.map((line) => line.text), [
+          for (var index = 1; index <= 5; index++) 'Closing$index',
+        ]);
+        expect(lines.map((line) => line.x), [
+          for (var index = 0; index < (enabled ? 3 : 4); index++) _origins[0],
+          for (var index = 0; index < (enabled ? 2 : 1); index++) _origins[1],
+        ]);
+      }
+      if (Platform.environment['CRISP_WRITER_COLUMN_WIDOW_FIXTURE']
+          case final prefix?) {
+        final stem = '$prefix-${enabled ? 'on' : 'off'}';
+        final font = SfntFont.parse(
+          File(
+            '../quds_office_editor/fonts/LiberationSans-Regular.ttf',
+          ).readAsBytesSync(),
+        );
+        File('$stem.odt').writeAsBytesSync(odt);
+        File('$stem.docx').writeAsBytesSync(docx);
+        File(
+          '$stem-crisp.pdf',
+        ).writeAsBytesSync(OfficePdfExport.word(doc, font: font));
+      }
+    }
+  });
+
+  test('a wider destination may need more than one line moved', () {
+    final words = [for (var index = 1; index <= 8; index++) 'Word00$index'];
+    final paragraph = _p(words.join(' '));
+    final doc = _document([paragraph]);
+    doc.sections.single.textColumns = const [
+      (relativeWidth: 85, startIndent: 0.0, endIndent: 10.0),
+      (relativeWidth: 200, startIndent: 0.0, endIndent: 0.0),
+      (relativeWidth: 135, startIndent: 0.0, endIndent: 0.0),
+    ];
+    List<LaidOutLine> layout(bool enabled) {
+      paragraph.properties.widowControl = enabled;
+      return WordLayoutEngine(font: null).layout(doc).pages.single.lines;
+    }
+
+    final uncontrolled = layout(false);
+    expect(uncontrolled.where((line) => line.x == 30), hasLength(6));
+    expect(uncontrolled.where((line) => line.x == 115), hasLength(1));
+
+    final controlled = layout(true);
+    expect(
+      controlled.where((line) => line.x == 30),
+      hasLength(allOf(greaterThanOrEqualTo(2), lessThan(5))),
+    );
+    expect(controlled.where((line) => line.x == 115), hasLength(2));
+    expect(
+      controlled.expand((line) => line.text.trim().split(RegExp(r'\s+'))),
+      words,
+    );
+  });
+
+  test('a CRLF and final blank line stay with the next page fragment', () {
+    final paragraph = _p('Closing1\r\nClosing2\r\nClosing3\r\nClosing4\r\n');
+    paragraph.properties
+      ..widowControl = true
+      ..shadingFill = 'FFFF00';
+    final doc = _document([
+      _p('Start'),
+      _p('Middle', newColumn: true),
+      _p('Intro1', newColumn: true),
+      _p('Intro2'),
+      paragraph,
+    ]);
+    final pages = WordLayoutEngine(font: null).layout(doc).pages;
+    expect(pages, hasLength(2));
+    final lines = [
+      for (final page in pages)
+        page.lines.where((line) => identical(line.sourceParagraph, paragraph)),
+    ];
+    expect(lines[0].map((line) => line.text), [
+      'Closing1',
+      'Closing2',
+      'Closing3',
+    ]);
+    expect(lines[1].map((line) => line.text), ['Closing4', '']);
+    expect(lines[1].map((line) => line.x), everyElement(_origins[0]));
+    expect(lines[1].last.emptyCaretOffset, paragraph.text.length);
+    for (final (index, page) in pages.indexed) {
+      final fragment = page.frames.singleWhere(
+        (frame) => frame.kind == LaidOutBoxKind.paragraphShade,
+      );
+      expect(fragment.width, index == 0 ? 75 : 200);
+      expect(fragment.height, index == 0 ? 54 : 36);
+    }
+  });
+
   test(
     'a continued table fits the narrowest column and repeats headings',
     () async {

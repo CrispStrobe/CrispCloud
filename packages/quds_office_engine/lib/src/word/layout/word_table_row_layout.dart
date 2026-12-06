@@ -61,31 +61,33 @@ class _TallCellContent {
 
 typedef _TallCellSlice = ({_TallCellContent content, double start, double end});
 
-// Shape a row once even when it needs multiple columns or pages. Keep
-// complete lines and place notes on the page carrying their reference.
-({double y, int pageIndex}) _layoutSplitTableRow(
+typedef _ShapedSplitRow = ({
+  WmlTable table,
+  List<WmlParagraph> paragraphs,
+  List<_TallCellContent> cells,
+  _TallCellContent wholeRow,
+  _NoteStory story,
+  List<LaidOutBox> outerFrames,
+  double top,
+});
+
+typedef _SplitRowContinuation = ({
+  _ShapedSplitRow shaped,
+  List<double> offsets,
+  List<_TallCellContent>? independentCells,
+});
+
+_ShapedSplitRow _shapeSplitTableRow(
   WordLayoutEngine owner,
   WmlTable table,
   int rowIndex,
   List<double> columns,
   WmlSection section,
-  List<LaidOutPage> pages,
-  List<LaidOutLine> current,
-  List<LaidOutBox> currentFrames,
-  int pageIndex,
-  double y,
-  int paragraphIndex,
-  double x,
-  double width,
-  ({double y, int pageIndex, double x}) Function() advanceArea, {
-  required bool Function() areaHasContent,
-  required double Function() areaTop,
-  required double availableWidth,
+  double width, {
   required _TableSpacing spacing,
   required WmlTableCellInsets rowInsets,
   required WordTableBorderCascade borderCascade,
   required Set<int> hiddenCells,
-  required double Function(double top, double bodyHeight) repeatHeader,
 }) {
   final rowTable = WmlTable(
     grid: columns,
@@ -166,12 +168,79 @@ typedef _TallCellSlice = ({_TallCellContent content, double start, double end});
     deferredVisuals.entries.toList(),
     bottom,
   );
-  final outerFrames = frames.where((frame) => frame.table == rowTable).toList();
+  return (
+    table: rowTable,
+    paragraphs: paragraphs,
+    cells: cells,
+    wholeRow: wholeRow,
+    story: story,
+    outerFrames: frames.where((frame) => frame.table == rowTable).toList(),
+    top: top,
+  );
+}
+
+// Shape a row once even when it needs multiple columns or pages. Keep
+// complete lines and place notes on the page carrying their reference.
+({double y, int pageIndex, _SplitRowContinuation? continuation})
+_layoutSplitTableRow(
+  WordLayoutEngine owner,
+  WmlTable table,
+  int rowIndex,
+  List<double> columns,
+  WmlSection section,
+  List<LaidOutPage> pages,
+  List<LaidOutLine> current,
+  List<LaidOutBox> currentFrames,
+  int pageIndex,
+  double y,
+  int paragraphIndex,
+  double x,
+  double width,
+  ({double y, int pageIndex, double x}) Function() advanceArea, {
+  required bool Function() areaHasContent,
+  required double Function() areaTop,
+  required double availableWidth,
+  required _TableSpacing spacing,
+  required WmlTableCellInsets rowInsets,
+  required WordTableBorderCascade borderCascade,
+  required Set<int> hiddenCells,
+  required double Function(double top, double bodyHeight) repeatHeader,
+  required double Function(int page) areaBottom,
+  required bool trackContinuation,
+  _SplitRowContinuation? resume,
+  bool balancing = false,
+}) {
+  final shaped =
+      resume?.shaped ??
+      _shapeSplitTableRow(
+        owner,
+        table,
+        rowIndex,
+        columns,
+        section,
+        width,
+        spacing: spacing,
+        rowInsets: rowInsets,
+        borderCascade: borderCascade,
+        hiddenCells: hiddenCells,
+      );
+  final (
+    table: rowTable,
+    :paragraphs,
+    :cells,
+    :wholeRow,
+    :story,
+    :outerFrames,
+    :top,
+  ) = shaped;
+  final bottom = wholeRow.bottom;
+
   // Keep aligned line positions when all cells share a legal cut. When
   // staggered baselines make that impossible, each cell keeps its own offset.
-  var independent = false;
-  var sources = [wholeRow];
-  var starts = [top];
+  var independent = resume?.independentCells != null;
+  var sources = resume?.independentCells ?? [wholeRow];
+  var starts = resume?.offsets ?? [top];
+  _SplitRowContinuation? continuation;
   var cursor = y;
   var page = pageIndex;
   var tableX = x;
@@ -289,6 +358,14 @@ typedef _TallCellSlice = ({_TallCellContent content, double start, double end});
 
   void nextArea() {
     final next = advanceArea();
+    if (trackContinuation && next.pageIndex != page) {
+      // The next page can replay just this unpainted part of the shaped row.
+      continuation = (
+        shaped: shaped,
+        offsets: starts,
+        independentCells: independent ? sources : null,
+      );
+    }
     page = next.pageIndex;
     tableX = next.x;
     headerLineStart = current.length;
@@ -302,7 +379,7 @@ typedef _TallCellSlice = ({_TallCellContent content, double start, double end});
   ).any((i) => starts[i] < sources[i].bottom - 0.01);
 
   while (hasRemaining()) {
-    final available = owner._bodyBottom(section, page) - cursor;
+    final available = areaBottom(page) - cursor;
     final freshArea =
         !areaHasContent() &&
         owner._noteReserve(page) == 0 &&
@@ -333,6 +410,7 @@ typedef _TallCellSlice = ({_TallCellContent content, double start, double end});
     }
 
     if (height <= 0.01) {
+      if (balancing) throw const _ColumnTrialOverflow();
       if (repeated) {
         current.removeRange(headerLineStart, current.length);
         currentFrames.removeRange(headerFrameStart, currentFrames.length);
@@ -352,14 +430,14 @@ typedef _TallCellSlice = ({_TallCellContent content, double start, double end});
           if (cells[c].bottom > cells[tallest].bottom) tallest = c;
         }
         final cell = cells[tallest];
-        cells[tallest] = _TallCellContent(
+        sources = [...cells];
+        sources[tallest] = _TallCellContent(
           cell.lines,
           cell.frames,
           cell.frameAnchors,
           cell.visualAnchors,
           bottom,
         );
-        sources = cells;
         starts = [for (final cell in cells) math.min(start, cell.bottom)];
         independent = true;
         continue;
@@ -465,5 +543,5 @@ typedef _TallCellSlice = ({_TallCellContent content, double start, double end});
     starts = [for (final slice in slices) slice.end];
     if (hasRemaining()) nextArea();
   }
-  return (y: cursor, pageIndex: page);
+  return (y: cursor, pageIndex: page, continuation: continuation);
 }

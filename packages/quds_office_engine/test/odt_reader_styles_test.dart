@@ -688,11 +688,69 @@ ${_paragraphStyle('Child', '', parent: 'Parent', text: 'fo:font-style="italic"')
       expect(tab.leader, WmlTabLeader.dot);
     });
 
+    test('resolves symmetric widow and orphan control after inheritance', () {
+      final styles = OdtReaderStyles(
+        _content(
+          _paragraphStyle('P', 'fo:orphans="0"', parent: 'SingleLines') +
+              _paragraphStyle('Q', 'fo:orphans="2"'),
+        ),
+        styles: _styles(_paragraphStyle('SingleLines', 'fo:widows="1"')),
+      );
+      expect(styles.paragraphProperties('P').widowControl, isFalse);
+      expect(styles.paragraphProperties('Q').widowControl, isTrue);
+      expect(styles.paragraphProperties(null).widowControl, isNull);
+      expect(
+        () => OdtReaderStyles(
+          _content(_paragraphStyle('P', 'fo:widows="-1"')),
+        ).paragraphProperties('P'),
+        throwsFormatException,
+      );
+    });
+
+    test('inherits Keep with next and honors an explicit auto override', () {
+      final styles = OdtReaderStyles(
+        _content(
+          _paragraphStyle('Inherited', '', parent: 'Heading') +
+              _paragraphStyle(
+                'Override',
+                'fo:keep-with-next="auto"',
+                parent: 'Heading',
+              ),
+        ),
+        styles: _styles(
+          _paragraphStyle('Heading', 'fo:keep-with-next="always"'),
+        ),
+      );
+      expect(styles.paragraphProperties('Inherited').keepWithNext, isTrue);
+      expect(styles.paragraphProperties('Override').keepWithNext, isFalse);
+      expect(styles.paragraphProperties(null).keepWithNext, isFalse);
+    });
+
+    test('resolves inherited page breaks after paragraphs', () {
+      final styles = OdtReaderStyles(
+        _content(
+          _paragraphStyle('Inherited', '', parent: 'After') +
+              _paragraphStyle(
+                'Override',
+                'fo:break-after="auto"',
+                parent: 'After',
+              ),
+        ),
+        styles: _styles(_paragraphStyle('After', 'fo:break-after="page"')),
+      );
+      for (final name in ['Inherited', 'Override']) {
+        final properties = styles.paragraphProperties(name);
+        expect(properties.pageBreakBefore, isFalse);
+        expect(styles.paragraphPageBreakAfter(name), name == 'Inherited');
+      }
+    });
+
     test('rejects unmodeled active pagination controls', () {
       for (final attribute in [
-        'fo:keep-with-next="always"',
-        'fo:break-after="page"',
-        'fo:orphans="2"',
+        'fo:keep-with-next="never"',
+        'fo:break-after="column"',
+        'fo:orphans="3"',
+        'fo:orphans="2" fo:widows="1"',
         'style:writing-mode="tb-rl"',
       ]) {
         expect(

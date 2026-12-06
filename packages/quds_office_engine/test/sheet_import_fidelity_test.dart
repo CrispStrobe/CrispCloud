@@ -1196,6 +1196,23 @@ ${sharedPosition == null ? '' : '<c:dLbls><c:dLblPos val="$sharedPosition"/></c:
       expect(footer.y, closeTo(page.height - 36 - 15, .01));
       expect(footer.width, closeTo(72, .01));
 
+      final pageSetup = book.firstSheet.pageSetup!;
+      pageSetup.headerMarginIn += 0.6 / 72;
+      pageSetup.footerMarginIn += 0.6 / 72;
+      book.firstSheet.headerFooter!.scaleWithDocument = false;
+      final unscaled = PdfFile.open(OfficePrint.workbook(book));
+      final unscaledPictures = unscaled
+          .displayList(0)
+          .ops
+          .whereType<PdfDrawImage>();
+      expect(unscaledPictures.first.x, closeTo(page.width.floor() - 154, .01));
+      expect(unscaledPictures.first.y, closeTo(18, .01));
+      expect(unscaledPictures.first.width, closeTo(100, .01));
+      expect(unscaledPictures.last.y, closeTo(page.height.ceil() - 66, .01));
+      pageSetup.headerMarginIn -= 0.6 / 72;
+      pageSetup.footerMarginIn -= 0.6 / 72;
+      book.firstSheet.headerFooter!.scaleWithDocument = true;
+
       final sheet = book.firstSheet
         ..printArea = SmlRange.parse('A1:B1')
         ..printTitleCols = SmlRange.parse('A1:A1')

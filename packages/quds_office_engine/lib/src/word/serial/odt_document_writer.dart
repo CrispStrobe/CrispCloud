@@ -105,7 +105,13 @@ abstract final class OdtDocumentWriter {
           layout.sectionColumnsStyle(section),
         );
       }
-      _writeBlocks(body, section.blocks, layout, sectionStart: start);
+      _writeBlocks(
+        body,
+        section.blocks,
+        layout,
+        sectionStart: start,
+        pageFlow: true,
+      );
       // Empty and entirely unmodeled sections still own a page boundary. The
       // small empty anchor cannot consume a later section's first paragraph.
       if (!start.consumed) {
@@ -623,6 +629,7 @@ abstract final class OdtDocumentWriter {
     List<WmlBlock> blocks,
     _OdtLayout layout, {
     _OdtSectionStart? sectionStart,
+    bool pageFlow = false,
   }) {
     for (var index = 0; index < blocks.length; index++) {
       final block = blocks[index];
@@ -644,9 +651,9 @@ abstract final class OdtDocumentWriter {
           list.add(next);
           index++;
         }
-        _writeList(w, list, layout, sectionStart: start);
+        _writeList(w, list, layout, sectionStart: start, pageFlow: pageFlow);
       } else {
-        _writeBlock(w, block, layout, sectionStart: start);
+        _writeBlock(w, block, layout, sectionStart: start, pageFlow: pageFlow);
       }
       layout.zotero?.afterBlock(w, block);
     }
@@ -657,6 +664,7 @@ abstract final class OdtDocumentWriter {
     List<WmlParagraph> paragraphs,
     _OdtLayout layout, {
     _OdtSectionStart? sectionStart,
+    required bool pageFlow,
   }) {
     final roots = <_OdtListItem>[];
     final stack = <_OdtListItem>[];
@@ -692,7 +700,13 @@ abstract final class OdtDocumentWriter {
         }
         final start = first ? sectionStart : null;
         first = false;
-        _writeParagraph(w, item.paragraph, layout, sectionStart: start);
+        _writeParagraph(
+          w,
+          item.paragraph,
+          layout,
+          sectionStart: start,
+          pageFlow: pageFlow,
+        );
         if (item.children.isNotEmpty) writeItems(item.children);
         w.writeEndElement();
       }
@@ -707,10 +721,17 @@ abstract final class OdtDocumentWriter {
     WmlBlock block,
     _OdtLayout layout, {
     _OdtSectionStart? sectionStart,
+    required bool pageFlow,
   }) {
     switch (block) {
       case WmlParagraph():
-        _writeParagraph(w, block, layout, sectionStart: sectionStart);
+        _writeParagraph(
+          w,
+          block,
+          layout,
+          sectionStart: sectionStart,
+          pageFlow: pageFlow,
+        );
       case WmlTable():
         if (layout.inNoteBody) {
           _writeNoteTableText(w, block, layout);
@@ -746,9 +767,21 @@ abstract final class OdtDocumentWriter {
       case WmlEquation():
         break;
       case WmlContentControlBlock():
-        _writeBlocks(w, block.blocks, layout, sectionStart: sectionStart);
+        _writeBlocks(
+          w,
+          block.blocks,
+          layout,
+          sectionStart: sectionStart,
+          pageFlow: pageFlow,
+        );
       case WmlToc():
-        _writeToc(w, block, layout, sectionStart: sectionStart);
+        _writeToc(
+          w,
+          block,
+          layout,
+          sectionStart: sectionStart,
+          pageFlow: pageFlow,
+        );
       case WmlOpaqueBlock():
         break;
     }
@@ -757,8 +790,9 @@ abstract final class OdtDocumentWriter {
   static String? _sectionParagraphStyle(
     _OdtLayout layout,
     _OdtSectionStart? start,
-    WmlParagraphProps properties,
-  ) {
+    WmlParagraphProps properties, {
+    bool pageBreakAfter = false,
+  }) {
     if (start == null) return null;
     start.consumed = true;
     if (start.index == 0) return null;
@@ -766,6 +800,7 @@ abstract final class OdtDocumentWriter {
       properties,
       heading: properties.headingLevel,
       sectionStart: start,
+      pageBreakAfter: pageBreakAfter,
     );
   }
 
@@ -792,6 +827,7 @@ abstract final class OdtDocumentWriter {
     WmlToc toc,
     _OdtLayout layout, {
     _OdtSectionStart? sectionStart,
+    required bool pageFlow,
   }) {
     // A TOC can be the first visible block in a section. Its first emitted
     // paragraph owns the section layout; an empty TOC leaves it pending.
@@ -800,6 +836,7 @@ abstract final class OdtDocumentWriter {
       paragraph,
       layout,
       sectionStart: sectionStart?.consumed == false ? sectionStart : null,
+      pageFlow: pageFlow,
     );
 
     if (toc.title.isNotEmpty) {
@@ -830,27 +867,27 @@ abstract final class OdtDocumentWriter {
     WmlParagraph paragraph,
     _OdtLayout layout, {
     _OdtSectionStart? sectionStart,
+    required bool pageFlow,
   }) {
-    final heading = paragraph.properties.headingLevel;
-    // An annotation accepts paragraphs and lists, not heading elements. Keep
-    // its resolved heading style without emitting an illegal child element.
-    final tag = heading == null || layout.inCommentBody ? 'p' : 'h';
     final pageField =
         layout.fieldDepth == 0 && _isPageNumberParagraph(paragraph);
     final fieldPlan = _paragraphFieldPlan(
       paragraph.inlines,
       initialDepth: layout.fieldDepth,
     );
-    final parts = _columnParagraphParts(
+    final parts = _paragraphParts(
       paragraph,
       pageField: pageField,
       nativeFieldStarts: fieldPlan.fields.keys.toSet(),
-      retainLeadingFragment:
+      pageFlow: pageFlow,
+      moveTrailingMark: layout.document.sourceSplitPageBreakAndParagraphMark,
+      sectionStart: sectionStart,
+      multicolumnStart:
           sectionStart != null &&
           layout.sections[sectionStart.index].resolvedColumnCount > 1,
     );
     var partIndex = 0;
-    var leadingColumnBreak = parts.leadingColumnBreak;
+    var breakIndex = 0;
     String? openLink;
     void closeLink() {
       if (openLink != null) {
@@ -861,6 +898,12 @@ abstract final class OdtDocumentWriter {
 
     void startParagraph() {
       final properties = parts.properties[partIndex];
+      final heading = properties.headingLevel;
+      // An annotation accepts paragraphs and lists. Its heading style
+      // still applies when the heading is written as a paragraph.
+      final tag = heading == null || layout.inCommentBody ? 'p' : 'h';
+      final pageBreakAfter =
+          parts.pageBreakAfter && partIndex == parts.properties.length - 1;
       w.writeStartElement(tag, prefix: 'text');
       if (heading != null && !layout.inCommentBody) {
         w.writeAttribute('text:outline-level', '${heading.clamp(1, 9)}');
@@ -868,8 +911,17 @@ abstract final class OdtDocumentWriter {
       final start = partIndex == 0 ? sectionStart : null;
       w.writeAttribute(
         'text:style-name',
-        _sectionParagraphStyle(layout, start, properties) ??
-            layout.paragraphStyle(properties, heading: heading),
+        _sectionParagraphStyle(
+              layout,
+              start,
+              properties,
+              pageBreakAfter: pageBreakAfter,
+            ) ??
+            layout.paragraphStyle(
+              properties,
+              heading: heading,
+              pageBreakAfter: pageBreakAfter,
+            ),
       );
     }
 
@@ -906,10 +958,8 @@ abstract final class OdtDocumentWriter {
           openLink = target;
         }
       }
-      if (inline is WmlBreak && inline.type == WmlBreakType.column) {
-        if (leadingColumnBreak) {
-          leadingColumnBreak = false;
-        } else {
+      if (inline is WmlBreak && _isHardBreak(inline.type, pageFlow)) {
+        if (parts.startsPart[breakIndex++]) {
           w.writeEndElement();
           partIndex++;
           startParagraph();
@@ -950,21 +1000,61 @@ abstract final class OdtDocumentWriter {
     w.writeEndElement();
   }
 
-  static ({List<WmlParagraphProps> properties, bool leadingColumnBreak})
-  _columnParagraphParts(
+  static bool _isHardBreak(WmlBreakType type, bool pageFlow) =>
+      type == WmlBreakType.column || (pageFlow && type == WmlBreakType.page);
+
+  static ({
+    List<WmlParagraphProps> properties,
+    List<bool> startsPart,
+    bool pageBreakAfter,
+  })
+  _paragraphParts(
     WmlParagraph paragraph, {
     required bool pageField,
     required Set<int> nativeFieldStarts,
-    required bool retainLeadingFragment,
+    required bool pageFlow,
+    required bool moveTrailingMark,
+    required _OdtSectionStart? sectionStart,
+    required bool multicolumnStart,
   }) {
     final hasRun = paragraph.inlines.any((inline) => inline is WmlRun);
+    final startsPart = <bool>[];
+    final transitions = <WmlBreakType>[];
+    WmlBreakType? leadingBreak;
+    WmlBreakType? previousBreak;
     var atStart = true;
-    var leadingColumnBreak = false;
-    var columnBreaks = 0;
+    var hasPayload = false;
+    var retainedLeadingPage = false;
+    var endsWithPageBreak = false;
+    var lastTransition = 0;
     for (final (index, inline) in paragraph.inlines.indexed) {
-      if (inline is WmlBreak && inline.type == WmlBreakType.column) {
-        if (atStart && !retainLeadingFragment) leadingColumnBreak = true;
-        columnBreaks++;
+      if (inline is WmlBreak && _isHardBreak(inline.type, pageFlow)) {
+        final type = inline.type;
+        // The layout treats adjoining inline page markers at the same text
+        // offset as one authored break. Consecutive column breaks stay distinct.
+        if (type == WmlBreakType.page && previousBreak == type) {
+          startsPart.add(false);
+          continue;
+        }
+        final retainLeadingFragment = switch (type) {
+          WmlBreakType.column => multicolumnStart,
+          WmlBreakType.page =>
+            sectionStart != null ||
+                paragraph.properties.pageBreakBefore ||
+                paragraph.properties.columnBreakBefore,
+          _ => false,
+        };
+        final split = !atStart || retainLeadingFragment;
+        if (split) {
+          retainedLeadingPage |= atStart && type == WmlBreakType.page;
+          lastTransition = startsPart.length;
+          transitions.add(type);
+        } else {
+          leadingBreak = type;
+        }
+        startsPart.add(split);
+        previousBreak = type;
+        endsWithPageBreak = type == WmlBreakType.page;
         atStart = false;
       } else {
         final hasContent = switch (inline) {
@@ -980,37 +1070,79 @@ abstract final class OdtDocumentWriter {
           WmlContentControlBoundary() || WmlNoteMarker() => false,
           _ => true,
         };
-        if (hasContent) atStart = false;
+        if (hasContent) {
+          atStart = false;
+          hasPayload = true;
+          endsWithPageBreak = false;
+          previousBreak = null;
+        }
       }
     }
-    if (columnBreaks == 0) {
-      return (properties: [paragraph.properties], leadingColumnBreak: false);
+    if (startsPart.isEmpty) {
+      return (
+        properties: [paragraph.properties],
+        startsPart: startsPart,
+        pageBreakAfter: false,
+      );
     }
 
-    // ODF represents hard column breaks on paragraphs, not as inline soft
-    // page markers. Split only at the authored boundary, inside the same list
-    // item/story. At the start of a multi-column section, retain the empty
-    // source fragment: the section boundary owns that paragraph and must not
-    // consume the following column break.
-    // Other leading breaks can use the paragraph's break-before directly.
-    // Do not trim whitespace or relocate zero-width bookmark/field endpoints.
-    final count = columnBreaks + (leadingColumnBreak ? 0 : 1);
+    // ODF represents hard breaks on paragraphs. An unpainted terminal
+    // break can stay on the preceding paragraph as break-after. ODF forbids
+    // combining break-before and break-after, so that case needs a new part.
+    final hasBreakBefore =
+        (leadingBreak != null && transitions.isNotEmpty) ||
+        paragraph.properties.pageBreakBefore ||
+        paragraph.properties.columnBreakBefore ||
+        sectionStart?.breakBefore == true;
+    final pageBreakAfter =
+        endsWithPageBreak &&
+        !moveTrailingMark &&
+        transitions.length <= 1 &&
+        !hasBreakBefore;
+    if (pageBreakAfter) {
+      if (transitions.isNotEmpty) {
+        transitions.removeLast();
+        startsPart[lastTransition] = false;
+      }
+    }
+
     final properties = <WmlParagraphProps>[];
-    for (var index = 0; index < count; index++) {
+    var pageContinuation = false;
+    for (var index = 0; index <= transitions.length; index++) {
       final part = paragraph.properties.copy();
       if (index == 0) {
-        if (leadingColumnBreak) part.columnBreakBefore = true;
+        if (!pageBreakAfter) {
+          if (leadingBreak == WmlBreakType.page) part.pageBreakBefore = true;
+          if (leadingBreak == WmlBreakType.column) {
+            part.columnBreakBefore = true;
+          }
+        }
+        if (retainedLeadingPage && hasPayload && transitions.isNotEmpty) {
+          part.headingLevel = null;
+        }
       } else {
+        final type = transitions[index - 1];
         part
-          ..pageBreakBefore = false
-          ..columnBreakBefore = true
-          ..spacingBefore = 0
-          ..indent = part.indent.copyWith(firstLine: 0, hanging: 0);
+          ..pageBreakBefore = type == WmlBreakType.page
+          ..columnBreakBefore = type == WmlBreakType.column;
+        // An empty section anchor before a leading page break has not
+        // consumed the source paragraph's first-line indent or spacing.
+        if (index != 1 || !retainedLeadingPage || !hasPayload) {
+          pageContinuation |= type == WmlBreakType.page;
+          part
+            ..spacingBefore = 0
+            ..indent = part.indent.copyWith(firstLine: 0, hanging: 0);
+        }
+        if (pageContinuation) part.headingLevel = null;
       }
-      if (index + 1 < count) part.spacingAfter = 0;
+      if (index < transitions.length) part.spacingAfter = 0;
       properties.add(part);
     }
-    return (properties: properties, leadingColumnBreak: leadingColumnBreak);
+    return (
+      properties: properties,
+      startsPart: startsPart,
+      pageBreakAfter: pageBreakAfter,
+    );
   }
 
   static ({Map<int, _OdtNativeField> fields, int depth}) _paragraphFieldPlan(
@@ -3421,6 +3553,7 @@ class _OdtLayout {
     int? heading,
     _OdtSectionStart? sectionStart,
     bool emptyAnchor = false,
+    bool pageBreakAfter = false,
   }) {
     final shading = _rgbColor(props.shadingFill);
     final border = _rgbColor(props.borderColor);
@@ -3436,7 +3569,7 @@ class _OdtLayout {
         [tab.position, tab.stop.alignment.index, tab.stop.leader.index],
     ]);
     final key =
-        '${heading == null ? 'body' : heading.clamp(1, 9)}|${props.justification.index}|${props.rightToLeft}|${props.lineSpacingRule.index}|${props.lineSpacing}|${props.spacingBefore}|${props.spacingAfter}|${props.indent.left}|${props.indent.right}|${props.indent.firstLine}|${props.indent.hanging}|${props.pageBreakBefore}|${props.columnBreakBefore}|${props.keepTogether}|${sectionStart?.index}|$emptyAnchor|$shading|$border|$tabKey';
+        '${heading == null ? 'body' : heading.clamp(1, 9)}|${props.justification.index}|${props.rightToLeft}|${props.lineSpacingRule.index}|${props.lineSpacing}|${props.spacingBefore}|${props.spacingAfter}|${props.indent.left}|${props.indent.right}|${props.indent.firstLine}|${props.indent.hanging}|${props.pageBreakBefore}|${props.columnBreakBefore}|${props.keepTogether}|${props.keepWithNext}|${props.widowControl}|${sectionStart?.index}|$emptyAnchor|$pageBreakAfter|$shading|$border|$tabKey';
     return _paragraphStyles.putIfAbsent(key, () {
       final name = sectionStart == null
           ? 'P${_paragraphStyles.length + 1}'
@@ -3498,9 +3631,20 @@ class _OdtLayout {
           buffer.write(' fo:break-before="page"');
         } else if (props.columnBreakBefore) {
           buffer.write(' fo:break-before="column"');
+        } else if (pageBreakAfter) {
+          buffer.write(' fo:break-after="page"');
         }
         if (props.keepTogether) {
           buffer.write(' fo:keep-together="always"');
+        }
+        if (props.keepWithNext || heading != null) {
+          buffer.write(
+            ' fo:keep-with-next="${props.keepWithNext ? 'always' : 'auto'}"',
+          );
+        }
+        if (props.widowControl case final enabled?) {
+          final minimum = enabled ? 2 : 1;
+          buffer.write(' fo:widows="$minimum" fo:orphans="$minimum"');
         }
         if (sectionStart?.index case final index? when index > 0) {
           buffer.write(' style:page-number="auto"');
@@ -3835,12 +3979,16 @@ class _OdtLayout {
 
   String sectionColumnsStyle(WmlSection section) {
     final columns = columnsXml(section);
-    return _sectionColumnStyles.putIfAbsent(columns, () {
+    final balance = section.balanceColumns;
+    final properties = balance == null
+        ? '<style:section-properties>$columns</style:section-properties>'
+        : '<style:section-properties text:dont-balance-text-columns="${!balance}">'
+              '$columns</style:section-properties>';
+    return _sectionColumnStyles.putIfAbsent(properties, () {
       final name = 'Sect${_sectionColumnStyles.length + 1}';
       _styleBuffers.add(
         '<style:style style:name="$name" style:family="section">'
-        '<style:section-properties>$columns</style:section-properties>'
-        '</style:style>',
+        '$properties</style:style>',
       );
       return name;
     });

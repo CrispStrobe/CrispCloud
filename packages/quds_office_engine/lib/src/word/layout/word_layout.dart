@@ -1044,6 +1044,36 @@ class _BodyParagraphLines {
   }
 }
 
+typedef _InlineFlowBreak = ({int offset, WmlBreakType type});
+typedef _ColumnContinuation = ({int line, int offset, int nextBreak});
+typedef _ColumnRowFragment = ({
+  double bottom,
+  List<LaidOutLine> lines,
+  List<LaidOutBox> frames,
+});
+typedef _MergedCellOwner = ({
+  String? fillColor,
+  int? paragraphIndex,
+  int? paragraphEnd,
+});
+typedef _ColumnTableContinuation = ({
+  WmlTable table,
+  int row,
+  int paragraphIndex,
+  double headerHeight,
+  double headerX,
+  double headerTop,
+  List<LaidOutLine> headerLines,
+  List<LaidOutBox> headerFrames,
+  _ColumnRowFragment? fragment,
+  _SplitRowContinuation? splitRow,
+  Map<WmlTableCell, _MergedCellOwner> continuedMerges,
+});
+
+class _ColumnTrialOverflow implements Exception {
+  const _ColumnTrialOverflow();
+}
+
 class _Flow {
   _Flow(
     this.section,
@@ -1051,10 +1081,15 @@ class _Flow {
     this.makePage,
     this.sectionIndex,
     this.noteReserve,
-    this.headerBodyTop,
-  ) : pageIndex = pages.length,
-      y = section.margins.top,
-      columnTop = section.margins.top;
+    this.headerBodyTop, {
+    this.columnLimit,
+    this.trialTableRowHeights,
+    this.forcedTableBreakRow,
+  }) : trialColumnStarts = columnLimit == null ? null : <int>{},
+       trialAuthoredColumnStarts = columnLimit == null ? null : <int>{},
+       pageIndex = pages.length,
+       y = section.margins.top,
+       columnTop = section.margins.top;
 
   /// section API.
   final WmlSection section;
@@ -1080,6 +1115,28 @@ class _Flow {
   final double Function(int) noteReserve;
   final double Function(int pageIndex, {required bool firstInSection})
   headerBodyTop;
+
+  /// A balancing trial may use less than the available page height.
+  final double? columnLimit;
+  final Set<int>? trialColumnStarts;
+  final Set<int>? trialAuthoredColumnStarts;
+  final Map<WmlTable, Map<int, double>>? trialTableRowHeights;
+  final int? forcedTableBreakRow;
+  int? earlierTableBreakRow;
+  bool balancedColumns = false;
+
+  /// Resume the first paragraph on the current page if it began earlier.
+  _ColumnContinuation? columnContinuation;
+
+  /// The paragraph whose authored break already opened this page.
+  WmlParagraph? openingAuthoredBreak;
+
+  /// A paragraph mark moved here by an inline break at the end of its text.
+  WmlParagraph? openingParagraphMark;
+
+  /// Resume a continued table on the current page.
+  _ColumnTableContinuation? tableContinuation;
+  bool trackContinuedTables = false;
 
   /// current API.
   final List<LaidOutLine> current = <LaidOutLine>[];
@@ -1107,26 +1164,36 @@ class _Flow {
 
   /// bottom API.
   double get bottom =>
-      section.pageSize.height - section.margins.bottom - noteReserve(pageIndex);
+      columnLimit ??
+      (section.pageSize.height -
+          section.margins.bottom -
+          noteReserve(pageIndex));
 
   /// hasContent API.
   bool get hasContent => current.isNotEmpty || currentFrames.isNotEmpty;
 
   /// flushPage API.
   void flushPage() {
+    if (columnLimit != null) throw const _ColumnTrialOverflow();
     pages.add(_make());
     current.clear();
     currentFrames.clear();
     pageIndex++;
     columnIndex = 0;
+    columnContinuation = null;
+    openingAuthoredBreak = null;
+    openingParagraphMark = null;
+    tableContinuation = null;
     y = headerBodyTop(pageIndex, firstInSection: false);
     columnTop = y;
   }
 
   /// nextColumn API.
-  void nextColumn() {
+  void nextColumn({bool authored = false}) {
     if (columnIndex + 1 < section.resolvedColumnCount) {
       columnIndex++;
+      trialColumnStarts?.add(current.length);
+      if (authored) trialAuthoredColumnStarts?.add(current.length);
       y = columnTop;
     } else {
       flushPage();
@@ -1196,7 +1263,7 @@ class _Flow {
   }
 
   LaidOutPage _make({bool limitSeparatorToContent = false}) {
-    _addSeparators(limitToContent: limitSeparatorToContent);
+    _addSeparators(limitToContent: limitSeparatorToContent || balancedColumns);
     final bool first = pages.every(
       (LaidOutPage page) => page.sectionIndex != sectionIndex,
     );
@@ -2209,6 +2276,12 @@ class WordLayoutEngine {
       lastCandidate = n - suffix;
       lastOffset = n - m;
     }
+    // Edits at or before a balanced section can change its earlier line
+    // positions. Checkpoints after the last such section remain reusable.
+    if (firstSection >= 0 &&
+        firstSection <= document.sections.lastIndexWhere(_hasColumnBalancing)) {
+      return null;
+    }
     _prepareLayout(document, updateFields: false, retainContentMetrics: true);
     for (final paragraph in dirtyParagraphs) {
       _contentWidths[paragraph] = null;
@@ -2579,6 +2652,18 @@ class WordLayoutEngine {
     final List<WmlBlock> blocks = WordTree.visibleBlocks(
       section.blocks,
     ).toList();
+    final canBalance =
+        _hasColumnBalancing(section) &&
+        _footnotesById.isEmpty &&
+        !flow.currentFrames.any(_excludesWordText) &&
+        blocks.every(
+          (block) => _canBalanceColumnBlock(block, allowAuthoredBreaks: true),
+        );
+    flow.trackContinuedTables = canBalance;
+    final startPage = flow.pageIndex;
+    final startLine = flow.current.length;
+    final startFrame = flow.currentFrames.length;
+    final startParagraph = paragraphIndex;
     var keepGroupEnd = -1;
     for (int bi = resume?.block ?? 0; bi < blocks.length; bi++) {
       final WmlBlock block = blocks[bi];
@@ -2631,14 +2716,16 @@ class WordLayoutEngine {
         case WmlParagraph():
           final pageBreakBefore = block.properties.pageBreakBefore;
           final columnBreakBefore =
-              !pageBreakBefore &&
-              (block.properties.columnBreakBefore ||
-                  _hasBreak(block, WmlBreakType.column));
+              !pageBreakBefore && _hasColumnBreakBefore(block);
           if (pageBreakBefore) {
             flow.breakPage();
             adjacentParagraph = null;
           } else if (columnBreakBefore) {
-            flow.nextColumn();
+            final previousPage = flow.pageIndex;
+            flow.nextColumn(authored: true);
+            if (canBalance && flow.pageIndex != previousPage) {
+              flow.openingAuthoredBreak = block;
+            }
             adjacentParagraph = null;
           }
           if (_hasBreak(block, WmlBreakType.page)) {
@@ -2670,33 +2757,15 @@ class WordLayoutEngine {
             }
           }
           if (block.properties.keepWithNext && bi > keepGroupEnd) {
-            keepGroupEnd = bi;
-            while (keepGroupEnd + 1 < blocks.length &&
-                (blocks[keepGroupEnd] as WmlParagraph)
-                    .properties
-                    .keepWithNext &&
-                _canMeasureKeepParagraph(blocks[keepGroupEnd + 1])) {
-              keepGroupEnd++;
-            }
-            if (keepGroupEnd > bi &&
-                flow.y > flow.columnTop &&
-                !flow.currentFrames.any(
-                  (box) =>
-                      box.frame != null && box.frame!.wrap != WmlFrameWrap.none,
-                )) {
-              final height = _measureKeepGroup(blocks, bi, keepGroupEnd, flow);
-              final overlap = adjacentParagraph == null
-                  ? 0.0
-                  : _paragraphGapOverlap(adjacentParagraph, block.properties);
-              final nextCapacity =
-                  flow.columnIndex + 1 < section.resolvedColumnCount
-                  ? flow.bottom - flow.columnTop
-                  : section.contentHeight;
-              if (flow.y - overlap + height > flow.bottom &&
-                  height <= nextCapacity) {
-                flow.nextColumn();
-                adjacentParagraph = null;
-              }
+            keepGroupEnd = _endOfKeepGroup(blocks, bi);
+            if (_advanceForKeepGroup(
+              blocks,
+              bi,
+              keepGroupEnd,
+              flow,
+              adjacentParagraph,
+            )) {
+              adjacentParagraph = null;
             }
           }
           if (adjacentParagraph != null) {
@@ -2813,6 +2882,62 @@ class WordLayoutEngine {
             pages.length > 1 || (pages.length == 1 && flow.hasContent),
       );
     }
+    if (canBalance && flow.current.isNotEmpty) {
+      final onStartingPage = flow.pageIndex == startPage;
+      final line = onStartingPage ? startLine : 0;
+      final frame = onStartingPage ? startFrame : 0;
+      // Earlier pages already filled their columns. Start the final page
+      // at its exact paragraph and source break, including continuations.
+      final first = flow.current.elementAtOrNull(line);
+      final continuation = flow.columnContinuation;
+      final tableContinuation = flow.tableContinuation;
+      final openingMark = flow.openingParagraphMark;
+      if (first != null &&
+          (first.isParagraphStart ||
+              continuation != null ||
+              tableContinuation != null ||
+              (openingMark != null &&
+                  identical(openingMark, first.sourceParagraph))) &&
+          flow.current.length > line + 1) {
+        final paragraph = first.paragraphIndex;
+        final firstBlock = _columnBalanceStart(
+          blocks,
+          startParagraph,
+          first,
+          pages.lastOrNull,
+          tableContinuation,
+        );
+        final tableResume =
+            firstBlock != null &&
+                identical(tableContinuation?.table, blocks[firstBlock])
+            ? tableContinuation
+            : null;
+        final balanced = firstBlock == null
+            ? null
+            : _balanceColumnPage(
+                flow,
+                blocks.sublist(firstBlock),
+                tableResume?.paragraphIndex ?? paragraph,
+                line,
+                frame,
+                continuation,
+                tableResume,
+              );
+        if (balanced != null) {
+          flow.current.replaceRange(
+            line,
+            flow.current.length,
+            balanced.current,
+          );
+          flow.currentFrames.replaceRange(
+            frame,
+            flow.currentFrames.length,
+            balanced.currentFrames,
+          );
+        }
+        flow.balancedColumns = firstBlock != null;
+      }
+    }
     final sections = _layoutDoc?.sections;
     final nextIndex = sectionIndex + 1;
     flow.finish(
@@ -2824,24 +2949,418 @@ class WordLayoutEngine {
     yield (paragraphIndex: paragraphIndex, firstPageSealed: pages.length > 1);
   }
 
-  static bool _canMeasureKeepParagraph(WmlBlock block) =>
+  static bool _hasColumnBalancing(WmlSection section) =>
+      section.balanceColumns == true &&
+      !section.columnsFromPageStyle &&
+      section.resolvedColumnCount > 1;
+
+  static bool _canBalanceColumnBlock(
+    WmlBlock block, {
+    bool allowAuthoredBreaks = false,
+  }) {
+    if (block is! WmlTable) {
+      return _canMeasureKeepParagraph(
+        block,
+        allowAuthoredBreaks: allowAuthoredBreaks,
+      );
+    }
+    return block.rows.isNotEmpty &&
+        block.rows.every(
+          (row) =>
+              row.cells.isNotEmpty &&
+              row.cells.every(
+                (cell) =>
+                    (cell.blocks.isNotEmpty || cell.vMerge == WmlVMerge.cont) &&
+                    cell.blocks.every(_canBalanceColumnBlock),
+              ),
+        );
+  }
+
+  static int? _columnBalanceStart(
+    List<WmlBlock> blocks,
+    int startParagraph,
+    LaidOutLine first,
+    LaidOutPage? previousPage,
+    _ColumnTableContinuation? tableContinuation,
+  ) {
+    var paragraph = startParagraph;
+    for (final (index, block) in blocks.indexed) {
+      final count = block is WmlTable ? _tableParagraphCount(block) : 1;
+      if (first.paragraphIndex < paragraph + count) {
+        // A table that has already started needs a continuation checkpoint.
+        if (block is WmlTable &&
+            !identical(tableContinuation?.table, block) &&
+            (first.paragraphIndex != paragraph ||
+                first.isRepeatedTableHeader ||
+                previousPage?.frames.any(
+                      (frame) => identical(frame.table, block),
+                    ) ==
+                    true)) {
+          return null;
+        }
+        return index;
+      }
+      paragraph += count;
+    }
+    return null;
+  }
+
+  _Flow? _balanceColumnPage(
+    _Flow source,
+    List<WmlBlock> blocks,
+    int firstParagraph,
+    int firstLine,
+    int firstFrame,
+    _ColumnContinuation? continuation,
+    _ColumnTableContinuation? tableContinuation,
+  ) {
+    final section = source.section;
+    final top = source.columnTop;
+    final lines = source.current.skip(firstLine);
+    final equalWidths = section.explicitColumns.isEmpty;
+    var low = top;
+    var high = top;
+    var total = 0.0;
+    for (final line in lines) {
+      total += line.height;
+      high = math.max(high, line.y + line.height);
+    }
+    for (final frame in source.currentFrames.skip(firstFrame)) {
+      high = math.max(high, frame.y + frame.height);
+    }
+    high = math.min(high, source.bottom);
+    final textOnly = !blocks.any((block) => block is WmlTable);
+    if (equalWidths && textOnly) {
+      // Equal-width columns retain their existing breaks. Try the average
+      // occupied height first, which often fits without any further passes.
+      low += total / section.resolvedColumnCount;
+    }
+    var tryLowerBound = equalWidths && textOnly && low <= high;
+    // The text and shaping context are constant across trial heights.
+    final trialBreakers = equalWidths
+        ? null
+        : <WmlParagraph, PreparedLineBreaker>{};
+    final keepHeights = <(int, int, double), double>{};
+    final tableHeights = <WmlTable, double>{};
+    // The grid width is fixed across the candidate columns, so their
+    // complete rows have the same measured heights in every trial.
+    final rowHeights = textOnly ? null : <WmlTable, Map<int, double>>{};
+    _Flow? runTrial(double limit, {int? breakBeforeRow}) {
+      final trial =
+          _Flow(
+              section,
+              [],
+              _makePage,
+              source.sectionIndex,
+              _noteReserve,
+              source.headerBodyTop,
+              columnLimit: limit,
+              trialTableRowHeights: rowHeights,
+              forcedTableBreakRow: breakBeforeRow,
+            )
+            ..pageIndex = source.pageIndex
+            ..columnTop = top
+            ..y = top;
+      try {
+        _AdjacentWordParagraph? previous;
+        var keepGroupEnd = -1;
+        var paragraphIndex = firstParagraph;
+        for (final (index, block) in blocks.indexed) {
+          if (block is WmlTable) {
+            final resume = index == 0 ? tableContinuation : null;
+            _placeBalancedTable(
+              block,
+              trial,
+              paragraphIndex,
+              tableHeights,
+              resume: resume,
+            );
+            paragraphIndex += _tableParagraphCount(
+              block,
+              startRow: resume?.row ?? 0,
+            );
+            previous = null;
+            continue;
+          }
+          final paragraph = block as WmlParagraph;
+          final props = paragraph.properties;
+          final opensPage = index == 0;
+          final movedParagraphMark =
+              opensPage && identical(source.openingParagraphMark, paragraph);
+          if (props.pageBreakBefore) {
+            // A page break can only open the page this trial is replacing.
+            if (index != 0) throw const _ColumnTrialOverflow();
+          } else if (_hasColumnBreakBefore(paragraph) &&
+              !(opensPage &&
+                  (continuation != null ||
+                      movedParagraphMark ||
+                      identical(source.openingAuthoredBreak, paragraph)))) {
+            trial.nextColumn(authored: true);
+            previous = null;
+          }
+          if (props.keepWithNext && index > keepGroupEnd) {
+            keepGroupEnd = _endOfKeepGroup(blocks, index);
+            if (_advanceForKeepGroup(
+              blocks,
+              index,
+              keepGroupEnd,
+              trial,
+              previous,
+              measuredHeights: keepHeights,
+            )) {
+              previous = null;
+            }
+          }
+          if (previous != null) {
+            trial.y -= _paragraphGapOverlap(previous, props);
+          }
+          final layout = _layoutParagraph(
+            paragraph,
+            section,
+            trial.pages,
+            trial.current,
+            trial.currentFrames,
+            trial.pageIndex,
+            trial.y,
+            paragraphIndex,
+            originX: trial.originX,
+            maxWidthOverride: trial.colWidth,
+            flow: trial,
+            movedParagraphMark: movedParagraphMark,
+            columnContinuation: opensPage ? continuation : null,
+            inlinePageBreakAlreadyApplied: opensPage,
+            trialBreakers: trialBreakers,
+          );
+          trial.y = layout.y;
+          paragraphIndex++;
+          if (trial.y > limit && index + 1 < blocks.length) {
+            trial.nextColumn();
+            previous = null;
+          } else {
+            previous = _afterParagraph(props);
+          }
+        }
+      } on _ColumnTrialOverflow {
+        return null;
+      }
+      // The layout keeps a line taller than an empty column visible.
+      // Such a trial does not fit the requested height.
+      if (_occupiedBodyBottom(top, trial.current, trial.currentFrames) >
+              limit ||
+          !_keepsColumnParagraphGroups(
+            trial.current,
+            trial.trialColumnStarts!,
+            trial.trialAuthoredColumnStarts!,
+          )) {
+        return null;
+      }
+      return trial;
+    }
+
+    _Flow? best;
+    final saveCacheReadable = _breakCacheReadable;
+    _breakCacheReadable = true;
+    try {
+      // A sub-point precision keeps the search bounded while preserving
+      // the actual painted line positions from the winning trial.
+      while (tryLowerBound || high - low > .1) {
+        final limit = tryLowerBound ? low : (low + high) / 2;
+        tryLowerBound = false;
+        final trial = runTrial(limit);
+        if (trial == null) {
+          low = limit;
+          continue;
+        }
+        if (limit == low) return trial;
+        best = trial;
+        high = limit;
+      }
+      final earlierBreak = best?.earlierTableBreakRow;
+      if (equalWidths &&
+          section.resolvedColumnCount == 2 &&
+          earlierBreak != null) {
+        // Both breaks can reach the same maximum height. Prefer the earlier
+        // row boundary only if another trial fits the winning painted height.
+        final bottom = _occupiedBodyBottom(
+          top,
+          best!.current,
+          best.currentFrames,
+        );
+        best = runTrial(bottom + .01, breakBeforeRow: earlierBreak) ?? best;
+      }
+    } finally {
+      _breakCacheReadable = saveCacheReadable;
+    }
+    return best;
+  }
+
+  void _placeBalancedTable(
+    WmlTable table,
+    _Flow flow,
+    int paragraphIndex,
+    Map<WmlTable, double> heights, {
+    _ColumnTableContinuation? resume,
+  }) {
+    double place({bool allowBreak = false}) => _layoutTable(
+      table,
+      flow.section,
+      flow.pages,
+      flow.current,
+      flow.currentFrames,
+      flow.pageIndex,
+      flow.y,
+      paragraphIndex,
+      originX: flow.originX,
+      maxWidthOverride: flow.colWidth,
+      flow: flow,
+      allowBreak: allowBreak,
+      resume: resume,
+    ).y;
+
+    if (!WordTable.keepsTogether(table)) {
+      flow.y = place(allowBreak: true);
+      return;
+    }
+
+    final knownHeight = heights[table];
+    if (knownHeight != null && flow.y + knownHeight > flow.bottom + .01) {
+      if (flow.columnTop + knownHeight > flow.bottom + .01) {
+        throw const _ColumnTrialOverflow();
+      }
+      flow.nextColumn();
+    }
+    final lineStart = flow.current.length;
+    final frameStart = flow.currentFrames.length;
+    var bottom = place();
+    heights[table] = bottom - flow.y;
+    if (bottom > flow.bottom + .01 && flow.y > flow.columnTop) {
+      flow.current.removeRange(lineStart, flow.current.length);
+      flow.currentFrames.removeRange(frameStart, flow.currentFrames.length);
+      flow.nextColumn();
+      bottom = place();
+    }
+    if (bottom > flow.bottom + .01) throw const _ColumnTrialOverflow();
+    flow.y = bottom;
+  }
+
+  static bool _keepsColumnParagraphGroups(
+    List<LaidOutLine> lines,
+    Set<int> columnStarts,
+    Set<int> authoredStarts,
+  ) {
+    LaidOutLine? previous;
+    var linesInColumn = 0;
+    var split = false;
+    bool validClosingGroup() =>
+        !split ||
+        linesInColumn > 1 ||
+        previous?.sourceParagraph?.properties.widowControl == false;
+    for (final (index, line) in lines.indexed) {
+      final startsColumn = columnStarts.contains(index);
+      final authored = authoredStarts.contains(index);
+      if (authored || line.paragraphIndex != previous?.paragraphIndex) {
+        if (!validClosingGroup() ||
+            startsColumn &&
+                !authored &&
+                previous?.sourceParagraph?.properties.keepWithNext == true) {
+          return false;
+        }
+        linesInColumn = 0;
+        split = false;
+      } else if (startsColumn) {
+        final props = line.sourceParagraph!.properties;
+        if (props.keepTogether ||
+            (props.widowControl != false && linesInColumn < 2)) {
+          return false;
+        }
+        linesInColumn = 0;
+        split = true;
+      }
+      linesInColumn++;
+      previous = line;
+    }
+    return validClosingGroup();
+  }
+
+  static bool _canMeasureKeepParagraph(
+    WmlBlock block, {
+    bool allowAuthoredBreaks = false,
+  }) =>
       block is WmlParagraph &&
-      !block.properties.pageBreakBefore &&
-      !block.properties.columnBreakBefore &&
+      (allowAuthoredBreaks ||
+          (!block.properties.pageBreakBefore &&
+              !block.properties.columnBreakBefore)) &&
       block.properties.dropCapLines == 0 &&
-      !_hasBreak(block, WmlBreakType.page) &&
-      !_hasBreak(block, WmlBreakType.column) &&
+      (allowAuthoredBreaks || !_hasBreak(block, WmlBreakType.page)) &&
+      (allowAuthoredBreaks || !_hasBreak(block, WmlBreakType.column)) &&
       !block.inlines.whereType<WmlRun>().any(
         (run) => run.noteRefId != null || run.inlineVisual != null,
       );
+
+  static int _endOfKeepGroup(List<WmlBlock> blocks, int first) {
+    var end = first;
+    while (end + 1 < blocks.length &&
+        (blocks[end] as WmlParagraph).properties.keepWithNext &&
+        _canMeasureKeepParagraph(blocks[end + 1])) {
+      end++;
+    }
+    return end;
+  }
+
+  bool _advanceForKeepGroup(
+    List<WmlBlock> blocks,
+    int first,
+    int last,
+    _Flow flow,
+    _AdjacentWordParagraph? previous, {
+    Map<(int, int, double), double>? measuredHeights,
+  }) {
+    if (last == first ||
+        flow.y <= flow.columnTop ||
+        !_canMeasureKeepParagraph(blocks[first]) ||
+        flow.currentFrames.any(
+          (box) => box.frame != null && box.frame!.wrap != WmlFrameWrap.none,
+        )) {
+      return false;
+    }
+
+    final section = flow.section;
+    final props = (blocks[first] as WmlParagraph).properties;
+    final overlap = previous == null
+        ? 0.0
+        : _paragraphGapOverlap(previous, props);
+    double groupHeight(double width) {
+      double measure() => _measureKeepGroup(blocks, first, last, flow, width);
+      return measuredHeights?.putIfAbsent((first, last, width), measure) ??
+          measure();
+    }
+
+    final height = groupHeight(flow.colWidth);
+    if (flow.y - overlap + height <= flow.bottom) return false;
+
+    final nextColumn = flow.columnIndex + 1;
+    final onSamePage = nextColumn < section.resolvedColumnCount;
+    if (!onSamePage && flow.columnLimit != null) return false;
+    final nextWidth = section.columnWidthAt(onSamePage ? nextColumn : 0);
+    final nextCapacity = onSamePage
+        ? flow.bottom - flow.columnTop
+        : _bodyBottom(section, flow.pageIndex + 1) -
+              flow.headerBodyTop(flow.pageIndex + 1, firstInSection: false);
+    final nextHeight = nextWidth == flow.colWidth
+        ? height
+        : groupHeight(nextWidth);
+    if (nextHeight > nextCapacity) return false;
+    flow.nextColumn();
+    return true;
+  }
 
   double _measureKeepGroup(
     List<WmlBlock> blocks,
     int first,
     int last,
     _Flow flow,
+    double width,
   ) {
-    if (!_canMeasureKeepParagraph(blocks[first])) return double.infinity;
     var height = 0.0;
     _AdjacentWordParagraph? previous;
     for (var i = first; i <= last; i++) {
@@ -2858,7 +3377,7 @@ class WordLayoutEngine {
         flow.pageIndex,
         0,
         0,
-        maxWidthOverride: flow.colWidth,
+        maxWidthOverride: width,
         allowBreak: false,
         measureBody: true,
       );
@@ -2880,6 +3399,20 @@ class WordLayoutEngine {
     return height;
   }
 
+  static bool _hasColumnBreakBefore(WmlParagraph paragraph) =>
+      paragraph.properties.columnBreakBefore ||
+      _hasLeadingInlineColumnBreak(paragraph);
+
+  static bool _hasLeadingInlineColumnBreak(WmlParagraph paragraph) {
+    for (final inline in paragraph.inlines) {
+      if (inline is WmlBreak) return inline.type == WmlBreakType.column;
+      if (inline is WmlRun && (inline.text.isNotEmpty || inline.isAtomic)) {
+        return false;
+      }
+    }
+    return false;
+  }
+
   static bool _hasBreak(WmlParagraph paragraph, WmlBreakType type) {
     for (final WmlInline inline in paragraph.inlines) {
       if (inline is WmlBreak && inline.type == type) {
@@ -2896,7 +3429,9 @@ class WordLayoutEngine {
   int _layoutParagraphCountIn(List<WmlBlock> blocks) =>
       WordTree.paragraphs(blocks).length;
 
-  static int _tableParagraphCount(WmlTable table) => table.rows
+  static int _tableParagraphCount(WmlTable table, {int startRow = 0}) => table
+      .rows
+      .skip(startRow)
       .expand((row) => row.cells)
       .map((cell) => WordTree.paragraphs(cell.blocks).length)
       .fold(0, (count, length) => count + length);
@@ -3032,7 +3567,7 @@ class WordLayoutEngine {
     if (_layoutDoc?.sourceSplitPageBreakAndParagraphMark != true) {
       return (y: flow.y, pageIndex: flow.pageIndex);
     }
-    return _layoutParagraph(
+    final mark = _layoutParagraph(
       paragraph,
       flow.section,
       flow.pages,
@@ -3046,6 +3581,10 @@ class WordLayoutEngine {
       flow: flow,
       movedParagraphMark: true,
     );
+    if (_hasColumnBalancing(flow.section)) {
+      flow.openingParagraphMark = paragraph;
+    }
+    return mark;
   }
 
   ({double y, int pageIndex}) _layoutParagraph(
@@ -3070,7 +3609,12 @@ class WordLayoutEngine {
     bool fitText = false,
     bool movedParagraphMark = false,
     void Function(double)? onIntrinsicWidth,
+    _ColumnContinuation? columnContinuation,
+    bool inlinePageBreakAlreadyApplied = false,
+    Map<WmlParagraph, PreparedLineBreaker>? trialBreakers,
   }) {
+    double bodyBottom(int page) =>
+        flow?.columnLimit ?? _bodyBottom(section, page);
     wrapText = wrapText && !fitText;
     if (!movedParagraphMark && !measureBody && !_breakCacheReadable) {
       // Dirty blocks and full layouts cannot retain breaks from an earlier
@@ -3147,11 +3691,15 @@ class WordLayoutEngine {
     }
 
     // Empty paragraphs are a full blank line in Word. A tab is content.
+    // Several flow breaks can give a textless paragraph multiple fragments.
     if (movedParagraphMark ||
         (text.isEmpty &&
             listLabel == null &&
             !paragraph.properties.pageNumberField &&
-            paragraph.properties.noteId == null)) {
+            paragraph.properties.noteId == null &&
+            !(allowBreak &&
+                flow != null &&
+                paragraph.inlines.whereType<WmlBreak>().take(2).length > 1))) {
       if (onIntrinsicWidth != null) {
         onIntrinsicWidth(0);
         return (y: y, pageIndex: pageIndex);
@@ -3217,16 +3765,18 @@ class WordLayoutEngine {
     Map<int, OfficeVisual>? pictures;
     Map<int, ({String text, int end, double scale, bool note})>? labels;
     var hasCapitalizedRuns = false;
-    List<int>? inlinePageBreaks;
+    List<_InlineFlowBreak>? inlineFlowBreaks;
     {
       var offset = 0;
       for (final WmlInline inline in paragraph.inlines) {
-        if (inline is WmlBreak &&
-            allowBreak &&
-            flow != null &&
-            inline.type == WmlBreakType.page &&
-            inlinePageBreaks?.lastOrNull != offset) {
-          (inlinePageBreaks ??= []).add(offset);
+        if (inline is WmlBreak && allowBreak && flow != null) {
+          final type = inline.type;
+          final last = inlineFlowBreaks?.lastOrNull;
+          if (type == WmlBreakType.column ||
+              type == WmlBreakType.page &&
+                  last != (offset: offset, type: type)) {
+            (inlineFlowBreaks ??= []).add((offset: offset, type: type));
+          }
         }
         if (inline is! WmlRun) continue;
         final WmlVisual? picture = inline.inlineVisual;
@@ -3247,24 +3797,42 @@ class WordLayoutEngine {
         offset += inline.text.length;
       }
     }
-    final pageBreaks = inlinePageBreaks ?? const <int>[];
-    final trailingPageBreak = pageBreaks.lastOrNull == text.length;
+    final flowBreaks = inlineFlowBreaks ?? const <_InlineFlowBreak>[];
+    final trailingPageBreak =
+        flowBreaks.lastOrNull == (offset: text.length, type: WmlBreakType.page);
     final movesMark =
         trailingPageBreak &&
         _layoutDoc?.sourceSplitPageBreakAndParagraphMark == true;
-    var nextPageBreak = 0;
-    if (pageBreaks.firstOrNull == 0) {
+    final breakCount = flowBreaks.length - (trailingPageBreak ? 1 : 0);
+    // Outer paragraph flow handles its first leading column break, including
+    // precedence when both paragraph-start page and column breaks are set.
+    final firstBreak =
+        flowBreaks.firstOrNull == (offset: 0, type: WmlBreakType.column) &&
+            _hasLeadingInlineColumnBreak(paragraph)
+        ? 1
+        : 0;
+    final startsAfterPageBreak =
+        firstBreak < breakCount &&
+        flowBreaks[firstBreak] == (offset: 0, type: WmlBreakType.page);
+    final firstTextBreak = firstBreak + (startsAfterPageBreak ? 1 : 0);
+    if (startsAfterPageBreak &&
+        columnContinuation == null &&
+        !inlinePageBreakAlreadyApplied) {
       flow!.flushPage();
+      if (_hasColumnBalancing(section)) flow.openingAuthoredBreak = paragraph;
       updateColumnWidth();
-      nextPageBreak++;
       y = flow.y;
       pageIndex = flow.pageIndex;
       originX = flow.originX;
     }
-    var fragmentEnd = nextPageBreak < pageBreaks.length
-        ? pageBreaks[nextPageBreak]
+    var nextFlowBreak = columnContinuation?.nextBreak ?? firstTextBreak;
+    var fragmentStart = nextFlowBreak == 0
+        ? 0
+        : flowBreaks[nextFlowBreak - 1].offset;
+    var fragmentEnd = nextFlowBreak < breakCount
+        ? flowBreaks[nextFlowBreak].offset
         : text.length;
-    final splitsAcrossPages = fragmentEnd < text.length;
+    final splitsAcrossFlow = breakCount > firstTextBreak;
     final inlinePictures = pictures;
     List<int> notesOn(BrokenLine line) =>
         runIndex.footnoteIds(line.glyphs.map((glyph) => glyph.logicalIndex));
@@ -3511,7 +4079,7 @@ class WordLayoutEngine {
         measureBody ||
             wrapsFrames ||
             followsColumnWidth ||
-            splitsAcrossPages ||
+            splitsAcrossFlow ||
             !wrapText ||
             !_breakCacheReadable
         ? null
@@ -3548,7 +4116,7 @@ class WordLayoutEngine {
         paragraph.properties.justification == WmlJustification.distributed;
     late final fragmentBaseLevel =
         paragraph.properties.bidiBaseLevel ??
-        (splitsAcrossPages ? Uax9Bidi.paragraphLevel(text) : null);
+        (splitsAcrossFlow ? Uax9Bidi.paragraphLevel(text) : null);
     PreparedLineBreaker prepareFragment(int start, int end) {
       final fragment = start == 0 && end == text.length
           ? text
@@ -3573,8 +4141,14 @@ class WordLayoutEngine {
       );
     }
 
-    var wrapBreaker = wrapsFrames || followsColumnWidth || splitsAcrossPages
-        ? prepareFragment(0, fragmentEnd)
+    final needsPreparedBreaker =
+        wrapsFrames || followsColumnWidth || splitsAcrossFlow;
+    var wrapBreaker = needsPreparedBreaker
+        ? trialBreakers?.putIfAbsent(
+                paragraph,
+                () => prepareFragment(fragmentStart, fragmentEnd),
+              ) ??
+              prepareFragment(fragmentStart, fragmentEnd)
         : null;
     final List<BrokenLine> broken = wrapBreaker != null
         ? const []
@@ -3630,7 +4204,9 @@ class WordLayoutEngine {
         document: _layoutDoc,
       );
     }
-    var cursorY = y + paragraph.properties.spacingBefore;
+    var cursorY =
+        y +
+        (columnContinuation == null ? paragraph.properties.spacingBefore : 0);
     var idx = pageIndex;
     var lineOrigin = originX ?? section.margins.left;
     final int dropLines = paragraph.properties.dropCapLines;
@@ -3755,7 +4331,7 @@ class WordLayoutEngine {
         !hasFootnotes();
     double nextCapacity(_Flow currentFlow) =>
         currentFlow.columnIndex + 1 < section.resolvedColumnCount
-        ? _bodyBottom(section, idx) - currentFlow.columnTop
+        ? bodyBottom(idx) - currentFlow.columnTop
         : section.contentHeight;
     if (flow != null &&
         canPlanBreaks &&
@@ -3766,56 +4342,127 @@ class WordLayoutEngine {
         (total, line) => total + heightOfLine(line),
       );
       // An oversized paragraph can still flow across page boundaries.
-      if (cursorY + height > _bodyBottom(section, idx) &&
-          height <= nextCapacity(flow)) {
+      if (cursorY + height > bodyBottom(idx) && height <= nextCapacity(flow)) {
         flow.nextColumn();
         cursorY = flow.y;
         idx = flow.pageIndex;
         lineOrigin = flow.originX;
       }
     }
-    if (followsColumnWidth &&
-        wrapBreaker != null &&
+    final widowControl =
+        paragraph.properties.widowControl != false && dropLines == 0;
+    final planUnequalColumns =
+        followsColumnWidth &&
         !wrapsFrames &&
-        !splitsAcrossPages &&
-        paragraph.properties.keepTogether &&
-        y > flow.columnTop &&
+        !splitsAcrossFlow &&
+        (widowControl || paragraph.properties.keepTogether) &&
         (inlinePictures?.isEmpty ?? true) &&
-        !hasFootnotes()) {
-      final breaker = wrapBreaker;
-      double heightAt(double width, double capacity) {
-        var offset = 0;
+        !hasFootnotes();
+    // Discard the probe's shaped lines after this column. The painter can use
+    // the same lines measured here, including exact metrics and trailing breaks.
+    final plannedLines = planUnequalColumns
+        ? <int, ({BrokenLine line, int nextOffset})>{}
+        : null;
+
+    final hasTrailingEmptyLine = text.endsWith('\n') || text.endsWith('\r');
+    int? planColumn(_Flow currentFlow, int offset, int lineNumber) {
+      final breaker = wrapBreaker!;
+      ({List<int> offsets, bool complete}) scan(
+        int start,
+        double width,
+        double capacity, {
+        required bool lookahead,
+        int? maxLines,
+      }) {
+        final ends = <int>[];
         var height = 0.0;
-        while (offset < text.length && height <= capacity) {
-          final next = breaker.breakNext(
-            start: offset,
-            maxWidth: offset == 0 ? firstWidth(width) : width,
+        var lineStart = start;
+        while (true) {
+          final first = lineNumber == 0 && lineStart == 0;
+          final candidate = breaker.breakNext(
+            start: lineStart,
+            maxWidth: first ? firstWidth(width) : width,
+            lookahead: lookahead,
           );
-          height += heightOfLine(next.line);
-          if (next.nextOffset <= offset) break;
-          offset = next.nextOffset;
+          height += heightOfLine(candidate.line);
+          if (height > capacity) return (offsets: ends, complete: false);
+          if (!lookahead) plannedLines![lineStart] = candidate;
+          ends.add(candidate.nextOffset);
+          if (candidate.nextOffset == lineStart ||
+              candidate.nextOffset == text.length && !hasTrailingEmptyLine) {
+            return (offsets: ends, complete: true);
+          }
+          if (ends.length == maxLines) return (offsets: ends, complete: false);
+          lineStart = candidate.nextOffset;
         }
-        if (text.endsWith('\n') || text.endsWith('\r')) height += lineHeight;
-        return height;
       }
 
-      final remaining = _bodyBottom(section, idx) - cursorY;
-      if (heightAt(maxWidth, remaining) > remaining) {
-        final nextIndex = (flow.columnIndex + 1) % section.resolvedColumnCount;
-        final capacity = nextCapacity(flow);
-        if (heightAt(usableWidth(section.columnWidthAt(nextIndex)), capacity) <=
-            capacity) {
-          flow.nextColumn();
-          updateColumnWidth();
-          cursorY = flow.y;
-          idx = flow.pageIndex;
-          lineOrigin = flow.originX;
-        }
+      plannedLines!.clear();
+      final here = scan(
+        offset,
+        maxWidth,
+        bodyBottom(idx) - cursorY,
+        lookahead: false,
+      );
+      if (here.complete || here.offsets.isEmpty) return null;
+
+      final nextIndex =
+          (currentFlow.columnIndex + 1) % section.resolvedColumnCount;
+      final nextWidth = usableWidth(section.columnWidthAt(nextIndex));
+      final capacity = nextIndex != 0
+          ? bodyBottom(idx) - currentFlow.columnTop
+          : bodyBottom(idx + 1) -
+                currentFlow.headerBodyTop(idx + 1, firstInSection: false);
+      if (capacity <= 0) return null;
+      final canMoveWhole =
+          lineNumber == 0 &&
+          y > currentFlow.columnTop &&
+          cursorY > currentFlow.columnTop;
+      if (canMoveWhole &&
+          paragraph.properties.keepTogether &&
+          scan(offset, nextWidth, capacity, lookahead: true).complete) {
+        return offset;
       }
+      if (!widowControl) return null;
+
+      // A wide destination can absorb several short lines into one. Work
+      // backwards from the last fitting line until the tail forms two lines
+      // at its destination. Leave at least two lines in this column too.
+      for (var index = here.offsets.length - 1; index >= 1; index--) {
+        final end = here.offsets[index];
+        final tail = scan(
+          end,
+          nextWidth,
+          capacity,
+          lookahead: true,
+          maxLines: 2,
+        );
+        if (tail.offsets.length == 2) {
+          return index == here.offsets.length - 1 ? null : end;
+        }
+        if (!tail.complete) break;
+      }
+      if (!canMoveWhole) return null;
+      final beginning = scan(
+        offset,
+        nextWidth,
+        capacity,
+        lookahead: true,
+        maxLines: here.offsets.length == 1 ? 2 : null,
+      );
+      return beginning.complete ||
+              here.offsets.length == 1 && beginning.offsets.length >= 2
+          ? offset
+          : null;
     }
+
     var lineStart = current.length;
     var paraTop = cursorY;
-    var isFirstFragment = true;
+    var isFirstFragment = columnContinuation == null;
+    final trackColumnFragments =
+        splitsAcrossFlow ||
+        followsColumnWidth ||
+        flow != null && _hasColumnBalancing(section);
     final shade = paragraph.properties.shadingFill;
     final border = paragraph.properties.borderColor;
 
@@ -3860,20 +4507,43 @@ class WordLayoutEngine {
       }
     }
 
-    var lineNumber = 0;
-    var segmentStartLine = 0;
-    var wrappedOffset = 0;
-    var wrappedFinalEmptyLine = text.endsWith('\n') || text.endsWith('\r');
+    var lineNumber = columnContinuation?.line ?? 0;
+    var segmentStartLine = lineNumber;
+    var wrappedOffset = columnContinuation?.offset ?? 0;
+    bool fragmentEndsWithBlankLine() {
+      if (fragmentStart == fragmentEnd) {
+        // Consecutive and trailing column breaks leave an editable blank
+        // fragment, as they do when exchanged as ODT paragraphs.
+        return nextFlowBreak > 0 &&
+            flowBreaks[nextFlowBreak - 1].type == WmlBreakType.column;
+      }
+      if (fragmentEnd == text.length) return hasTrailingEmptyLine;
+      if (flowBreaks[nextFlowBreak].type != WmlBreakType.column) return false;
+      final last = text.codeUnitAt(fragmentEnd - 1);
+      return last == 0x0A || last == 0x0D;
+    }
+
+    var wrappedFinalEmptyLine = fragmentEndsWithBlankLine();
+    var columnBreakOffset = planUnequalColumns
+        ? planColumn(flow, wrappedOffset, lineNumber)
+        : null;
     while (wrapBreaker == null
         ? lineNumber < broken.length
         : wrappedOffset < text.length ||
               lineNumber == 0 ||
-              wrappedFinalEmptyLine) {
-      if (wrappedOffset == text.length) {
-        wrappedFinalEmptyLine = false;
-      } else if (wrapBreaker != null && wrappedOffset == fragmentEnd) {
-        finishFragment();
-        flow!.flushPage();
+              wrappedFinalEmptyLine ||
+              nextFlowBreak < breakCount) {
+      while (wrapBreaker != null &&
+          !wrappedFinalEmptyLine &&
+          nextFlowBreak < breakCount &&
+          wrappedOffset == fragmentEnd) {
+        if (current.length > lineStart) finishFragment();
+        final authoredBreak = flowBreaks[nextFlowBreak++];
+        if (authoredBreak.type == WmlBreakType.column) {
+          flow!.nextColumn(authored: true);
+        } else {
+          flow!.flushPage();
+        }
         updateColumnWidth();
         idx = flow.pageIndex;
         lineOrigin = flow.originX;
@@ -3881,12 +4551,14 @@ class WordLayoutEngine {
         lineStart = current.length;
         isFirstFragment = false;
         segmentStartLine = lineNumber;
-        nextPageBreak++;
-        fragmentEnd = nextPageBreak < pageBreaks.length
-            ? pageBreaks[nextPageBreak]
+        fragmentStart = wrappedOffset;
+        fragmentEnd = nextFlowBreak < breakCount
+            ? flowBreaks[nextFlowBreak].offset
             : text.length;
-        wrapBreaker = prepareFragment(wrappedOffset, fragmentEnd);
+        wrapBreaker = prepareFragment(fragmentStart, fragmentEnd);
+        wrappedFinalEmptyLine = fragmentEndsWithBlankLine();
       }
+      if (wrappedOffset == fragmentEnd) wrappedFinalEmptyLine = false;
       var line = wrapBreaker == null
           ? broken[lineNumber]
           : BrokenLine(
@@ -3916,10 +4588,9 @@ class WordLayoutEngine {
                 rightToLeft: rtl,
               )
             : (left: left, width: available, y: cursorY);
-        var candidate = breaker.breakNext(
-          start: wrappedOffset,
-          maxWidth: band.width,
-        );
+        var candidate =
+            plannedLines?.remove(wrappedOffset) ??
+            breaker.breakNext(start: wrappedOffset, maxWidth: band.width);
         // An unbreakable word must clear the frame before using the ordinary
         // oversized-word behavior; it must not paint through a narrow band.
         if (candidate.line.width > band.width + 0.001 &&
@@ -3949,8 +4620,7 @@ class WordLayoutEngine {
       var lineH = heightOfLine(line);
       if (flow != null &&
           canPlanBreaks &&
-          paragraph.properties.widowControl != false &&
-          dropLines == 0 &&
+          widowControl &&
           (lineNumber > 0 || y > flow.columnTop) &&
           cursorY > flow.columnTop) {
         final remaining = broken.length - lineNumber;
@@ -3966,13 +4636,21 @@ class WordLayoutEngine {
               groupHeight += thirdHeight;
             }
           }
-          if (cursorY + groupHeight > _bodyBottom(section, idx) &&
+          if (cursorY + groupHeight > bodyBottom(idx) &&
               groupHeight <= capacity) {
+            if (trackColumnFragments && current.length > lineStart) {
+              finishFragment();
+              isFirstFragment = false;
+            }
             flow.nextColumn();
             cursorY = flow.y;
             idx = flow.pageIndex;
             lineOrigin = flow.originX;
             segmentStartLine = lineNumber;
+            if (trackColumnFragments) {
+              lineStart = current.length;
+              paraTop = cursorY;
+            }
           }
         }
       }
@@ -3981,10 +4659,11 @@ class WordLayoutEngine {
           _occupiedBodyBottom(cursorY + lineH, current, currentFrames);
 
       while (allowBreak &&
-          (cursorY + lineH > _bodyBottom(section, idx) ||
+          (wrappedOffset == columnBreakOffset ||
+              cursorY + lineH > bodyBottom(idx) ||
               (_minimumNotes(noteIds, section, idx) > 0 &&
                   occupiedBottom() + _minimumNotes(noteIds, section, idx) >
-                      _bodyBottom(section, idx)))) {
+                      bodyBottom(idx)))) {
         if (current.isEmpty &&
             currentFrames.isEmpty &&
             _noteReserve(idx) == 0 &&
@@ -4000,7 +4679,6 @@ class WordLayoutEngine {
         // reserving its first line would overlap earlier column content.
         final bool noteBreak = _minimumNotes(noteIds, section, idx) > 0;
         if (flow != null) {
-          final trackColumnFragments = splitsAcrossPages || followsColumnWidth;
           final decoratesSplitFragment =
               trackColumnFragments && current.length > lineStart;
           if (decoratesSplitFragment) finishFragment();
@@ -4036,6 +4714,9 @@ class WordLayoutEngine {
           cursorY = section.margins.top;
         }
         segmentStartLine = lineNumber;
+        columnBreakOffset = planUnequalColumns
+            ? planColumn(flow, wrappedOffset, lineNumber)
+            : null;
         rebreakLine();
         lineH = heightOfLine(line);
         noteIds = notesOn(line);
@@ -4180,6 +4861,19 @@ class WordLayoutEngine {
         boxWidth: wrapsFrames ? lineWidth : contentBox,
       );
       laid.applyJustification(targetWidth: lineWidth);
+      if (lineNumber > 0 &&
+          current.isEmpty &&
+          flow != null &&
+          flow.columnLimit == null &&
+          _hasColumnBalancing(section)) {
+        // The prepared breaker consumes UTF-16 source offsets, including
+        // invisible controls and hard breaks. Equal widths reuse line indexes.
+        flow.columnContinuation = (
+          line: lineNumber,
+          offset: wrappedOffset,
+          nextBreak: nextFlowBreak,
+        );
+      }
       if (wrapBreaker == null) {
         laid._baseline = (leading: baselineLeading, ascent: baselineAscent);
       }
@@ -4315,6 +5009,7 @@ class WordLayoutEngine {
     double? maxWidthOverride,
     _Flow? flow,
     bool allowBreak = true,
+    _ColumnTableContinuation? resume,
   }) {
     final cellMargin = table.properties.cellMargin;
     if (!cellMargin.isFinite || cellMargin < 0) {
@@ -4351,6 +5046,7 @@ class WordLayoutEngine {
         insets: insets,
         flow: flow,
         allowBreak: allowBreak,
+        resume: resume,
       );
     } finally {
       _containedTableDepth--;
@@ -4378,6 +5074,7 @@ class WordLayoutEngine {
     required WmlTableCellInsets insets,
     _Flow? flow,
     bool allowBreak = true,
+    _ColumnTableContinuation? resume,
   }) {
     final storyWidth = maxWidthOverride ?? section.contentWidth;
     // A row's lines and border grid can continue into a narrower column.
@@ -4422,6 +5119,26 @@ class WordLayoutEngine {
     var tableX = (originX ?? section.margins.left) + offsetFor(storyWidth);
     final areaFrames = <Iterable<LaidOutBox>>[];
     var tableFrameStart = currentFrames.length;
+    List<LaidOutBox> copyFrames(Iterable<LaidOutBox> frames) => [
+      for (final frame in frames)
+        _noteBox(
+          frame,
+          0,
+          0,
+          double.negativeInfinity,
+          double.infinity,
+          isNoteContent: false,
+          isRepeatedTableHeader: frame.isRepeatedTableHeader,
+        ),
+    ];
+    if (resume?.fragment case final fragment?) {
+      if (fragment.bottom > flow!.bottom + .01) {
+        throw const _ColumnTrialOverflow();
+      }
+      current.addAll(fragment.lines);
+      currentFrames.addAll(copyFrames(fragment.frames));
+      cursorY = fragment.bottom;
+    }
     var area = 0;
     var areaLineStart = 0;
     var areaFrameStart = 0;
@@ -4514,20 +5231,40 @@ class WordLayoutEngine {
       );
     }
 
-    final headerCount = allowBreak ? WordTable.headerRowCount(table) : 0;
-    final hasBody = headerCount > 0 && headerCount < table.rows.length;
-    var headerTop = cursorY;
-    var headerArea = area;
-    var headerX = tableX;
-    var headerLineStart = current.length;
-    var headerFrameStart = currentFrames.length;
-    double headerHeight = 0;
-    List<LaidOutLine> headerLines = const [];
-    List<LaidOutBox> headerFrames = const [];
-
+    // A balancing pass may reflow complete rows and repeated headers, but
+    // must not invent cell continuations just to fit a shorter trial column.
+    final balanceRows = allowBreak && flow?.columnLimit != null;
     final keepTableTogether =
         allowBreak && flow != null && WordTable.keepsTogether(table);
-    final measuredRows = keepTableTogether ? <int, double>{} : null;
+    final trackContinuation =
+        flow?.trackContinuedTables == true && !keepTableTogether;
+    // Any live vertical merge closes the boundary before its continuation.
+    // Overlapping merges therefore keep their entire chain of rows together.
+    final joinedRows =
+        (balanceRows || trackContinuation) && mergeOrigins.isNotEmpty
+        ? {
+            for (final entry in mergeOrigins.entries)
+              if (entry.key.$1 != entry.value.row) entry.key.$1,
+          }
+        : const <int>{};
+    double areaBottom(int page) =>
+        flow?.columnLimit ?? _bodyBottom(section, page);
+    final headerCount = allowBreak ? WordTable.headerRowCount(table) : 0;
+    final hasBody = headerCount > 0 && headerCount < table.rows.length;
+    var headerTop = resume?.headerTop ?? cursorY;
+    var headerArea = resume == null ? area : -1;
+    var headerX = resume?.headerX ?? tableX;
+    var headerLineStart = current.length;
+    var headerFrameStart = currentFrames.length;
+    var headerHeight = resume?.headerHeight ?? 0.0;
+    var headerLines = resume?.headerLines ?? const <LaidOutLine>[];
+    var headerFrames = resume?.headerFrames ?? const <LaidOutBox>[];
+
+    final measuredRows = balanceRows
+        ? flow?.trialTableRowHeights?.putIfAbsent(table, () => <int, double>{})
+        : keepTableTogether
+        ? <int, double>{}
+        : null;
     double rowHeight(int index, {bool firstBlockOnly = false}) {
       final measure = firstBlockOnly ? null : measuredRows?[index];
       if (measure != null) return measure;
@@ -4545,6 +5282,14 @@ class WordLayoutEngine {
         firstBlockOnly: firstBlockOnly,
       );
       if (!firstBlockOnly) measuredRows?[index] = height;
+      return height;
+    }
+
+    double rowGroupHeight(int firstRow) {
+      var height = rowHeight(firstRow);
+      for (var row = firstRow + 1; joinedRows.contains(row); row++) {
+        height += rowHeight(row);
+      }
       return height;
     }
 
@@ -4611,11 +5356,13 @@ class WordLayoutEngine {
       }
     }
 
-    if (hasBody) {
-      var requiredHeight = rowHeight(
-        headerCount,
-        firstBlockOnly: !table.rows[headerCount].cantSplit,
-      );
+    if (hasBody && resume == null) {
+      var requiredHeight = balanceRows
+          ? rowGroupHeight(headerCount)
+          : rowHeight(
+              headerCount,
+              firstBlockOnly: !table.rows[headerCount].cantSplit,
+            );
       for (var index = 0; index < headerCount; index++) {
         requiredHeight += rowHeight(index);
       }
@@ -4623,8 +5370,11 @@ class WordLayoutEngine {
       final top = hasNextColumn()
           ? areaTop()
           : _tablePageTop(section, nextPage);
-      if (cursorY + requiredHeight > _bodyBottom(section, idx) &&
-          top + requiredHeight <= _bodyBottom(section, nextPage) &&
+      if (balanceRows && areaTop() + requiredHeight > areaBottom(idx) + .01) {
+        throw const _ColumnTrialOverflow();
+      }
+      if (cursorY + requiredHeight > areaBottom(idx) &&
+          top + requiredHeight <= areaBottom(nextPage) &&
           (areaHasContent() || _noteReserve(idx) > 0)) {
         advanceArea();
       }
@@ -4634,7 +5384,8 @@ class WordLayoutEngine {
       if (headerHeight <= 0 ||
           area <= headerArea ||
           areaHasContent() ||
-          top + headerHeight + bodyHeight > _bodyBottom(section, idx)) {
+          top + headerHeight + bodyHeight >
+              areaBottom(idx) + (balanceRows ? .01 : 0)) {
         return top;
       }
       final dx = tableX - headerX;
@@ -4668,7 +5419,112 @@ class WordLayoutEngine {
       return top + headerHeight;
     }
 
-    for (final (rowIndex, row) in table.rows.indexed) {
+    void rememberContinuation(
+      int row,
+      int entryPage,
+      int nextParagraph, {
+      _SplitRowContinuation? splitPosition,
+    }) {
+      if (!trackContinuation || idx == entryPage || row < headerCount) {
+        return;
+      }
+      var sawTable = false;
+      var splitRow = false;
+      for (final frame in pages.last.frames) {
+        if (!identical(frame.table, table) || frame.isRepeatedTableHeader) {
+          continue;
+        }
+        sawTable = true;
+        if (frame.tableRow == row) splitRow = true;
+      }
+      if (!sawTable || (!splitRow && row == 0)) return;
+      final resumeFlow = flow!;
+      final continuedMerges = <WmlTableCell, _MergedCellOwner>{};
+      if (joinedRows.contains(row)) {
+        if (splitRow || resumeFlow.columnIndex != 0) return;
+        final origins = {
+          for (var col = 0; col < table.rows[row].cells.length; col++)
+            if (mergeOrigins[(row, col)] case final origin?
+                when origin.row < row)
+              (origin.row, origin.col): origin.cell,
+        };
+        // The owner may be several columns or pages back. Read its raw
+        // metadata before the vertical merge pass compacts the cell boxes.
+        captureOwners:
+        for (final frames in areaFrames) {
+          for (final frame in frames) {
+            if (!identical(frame.table, table) ||
+                frame.kind != LaidOutBoxKind.tableCell ||
+                frame.height <= 0 ||
+                frame.isRepeatedTableHeader) {
+              continue;
+            }
+            final owner = origins.remove((frame.tableRow, frame.tableCol));
+            if (owner == null) continue;
+            continuedMerges[owner] = (
+              fillColor: frame.fillColor,
+              paragraphIndex: frame.paragraphIndex,
+              paragraphEnd: frame.paragraphEnd,
+            );
+            if (origins.isEmpty) break captureOwners;
+          }
+        }
+        if (origins.isNotEmpty) return;
+      }
+      if (splitRow &&
+          table.rows[row].cells.any((cell) => cell.vMerge != WmlVMerge.none)) {
+        return;
+      }
+      // A fragment that fits in the first column keeps its original cut.
+      // A taller fragment needs to start again at the saved cell offsets.
+      final replaySplitRow = splitRow && resumeFlow.columnIndex != 0;
+      if (replaySplitRow && splitPosition == null) return;
+      final keepFragment = splitRow && !replaySplitRow;
+      resumeFlow.tableContinuation = (
+        table: table,
+        row: keepFragment ? row + 1 : row,
+        paragraphIndex: keepFragment ? nextParagraph : para,
+        headerHeight: headerHeight,
+        headerX: headerX,
+        headerTop: headerTop,
+        headerLines: headerLines,
+        // Snapshot before shared-border resolution mutates either area.
+        headerFrames: copyFrames(headerFrames),
+        fragment: keepFragment
+            ? (
+                bottom: cursorY,
+                lines: current.toList(),
+                frames: copyFrames(currentFrames),
+              )
+            : null,
+        splitRow: replaySplitRow ? splitPosition : null,
+        continuedMerges: continuedMerges,
+      );
+    }
+
+    // Keep a carried merge together whenever it fits a full column. If
+    // it already needs more space, the remaining rows may use the same
+    // complete-row cuts that ordinary pagination allows.
+    int? spanningMergeEnd;
+    if (balanceRows &&
+        resume != null &&
+        resume.continuedMerges.isNotEmpty &&
+        cursorY + headerHeight + rowGroupHeight(resume.row) >
+            _bodyBottom(section, idx) + .01) {
+      var end = resume.row + 1;
+      while (joinedRows.contains(end)) {
+        end++;
+      }
+      spanningMergeEnd = end;
+    }
+
+    for (
+      var rowIndex = resume?.row ?? 0;
+      rowIndex < table.rows.length;
+      rowIndex++
+    ) {
+      final row = table.rows[rowIndex];
+      final entryPage = idx;
       if (hasBody &&
           rowIndex == headerCount &&
           area == headerArea &&
@@ -4708,9 +5564,95 @@ class WordLayoutEngine {
       }
       final spacing = spacingOf(rowIndex);
       final rowSpacing = spacing.vertical;
-      final double fullRowHeight = rowHeight(rowIndex);
+      // Contained tables lay out each row in place. Measuring first would
+      // recursively lay out the same descendants with scratch buffers.
+      final fullRowHeight = allowBreak ? rowHeight(rowIndex) : 0.0;
       final exactHeight = row.exactHeight;
-      final canSplitRow = !row.cantSplit && exactHeight == null;
+      final canSplitRow = !balanceRows && !row.cantSplit && exactHeight == null;
+      ({double y, int pageIndex, _SplitRowContinuation? continuation})
+      placeSplitRow({_SplitRowContinuation? splitPosition}) {
+        return _layoutSplitTableRow(
+          this,
+          table,
+          rowIndex,
+          cols,
+          section,
+          pages,
+          current,
+          currentFrames,
+          idx,
+          cursorY,
+          para,
+          tableX,
+          tableWidth,
+          advanceArea,
+          areaHasContent: areaHasContent,
+          areaTop: areaTop,
+          availableWidth: availableWidth,
+          spacing: spacing,
+          rowInsets: rowInsets,
+          borderCascade: borderCascade,
+          hiddenCells: hiddenCells,
+          repeatHeader: (top, bodyHeight) {
+            final bottom = repeatHeader(top, bodyHeight);
+            if (balanceRows && headerHeight > 0 && bottom == top) {
+              throw const _ColumnTrialOverflow();
+            }
+            return bottom;
+          },
+          areaBottom: areaBottom,
+          trackContinuation: trackContinuation,
+          resume: splitPosition,
+          balancing: balanceRows,
+        );
+      }
+
+      if (rowIndex == resume?.row && resume?.splitRow != null) {
+        final laid = placeSplitRow(splitPosition: resume!.splitRow);
+        cursorY = laid.y;
+        idx = laid.pageIndex;
+        para = rowParagraphEnd;
+        continue;
+      }
+
+      final startsInsideMerge =
+          rowIndex == resume?.row && resume!.continuedMerges.isNotEmpty;
+      final splitsCarriedMerge =
+          spanningMergeEnd != null && rowIndex < spanningMergeEnd;
+      if (balanceRows &&
+          rowIndex >= headerCount &&
+          (startsInsideMerge ||
+              splitsCarriedMerge ||
+              !joinedRows.contains(rowIndex))) {
+        final groupHeight = splitsCarriedMerge
+            ? fullRowHeight
+            : rowGroupHeight(rowIndex);
+        final repeatsHere = area > headerArea && !areaHasContent();
+        final requiredHere = groupHeight + (repeatsHere ? headerHeight : 0);
+        final firstContinuedColumn =
+            (resume?.fragment != null || splitsCarriedMerge) &&
+            flow!.columnIndex == 0;
+        final earlierBreak =
+            firstContinuedColumn && rowIndex == flow.forcedTableBreakRow;
+        if (earlierBreak || cursorY + requiredHere > areaBottom(idx) + .01) {
+          // The carried merge must start in this column, even when some
+          // of its rows can move to the next column.
+          if (startsInsideMerge ||
+              areaTop() + headerHeight + groupHeight > areaBottom(idx) + .01) {
+            throw const _ColumnTrialOverflow();
+          }
+          if (firstContinuedColumn && flow.forcedTableBreakRow == null) {
+            var previousRow = rowIndex - 1;
+            while (!splitsCarriedMerge && joinedRows.contains(previousRow)) {
+              previousRow--;
+            }
+            if (previousRow >= resume!.row) {
+              flow.earlierTableBreakRow = previousRow;
+            }
+          }
+          advanceArea();
+        }
+      }
       final rowNotes = _containedFootnoteIds(
         rowBlocks.expand((blocks) => blocks),
       );
@@ -4735,33 +5677,19 @@ class WordLayoutEngine {
               rowIndex >= headerCount &&
               (fullRowHeight + minimumNotes > availableHeight + 0.01 ||
                   previousContentBlocksNotes);
-      if (allowBreak && exactHeight == null && needsContinuation) {
-        final laid = _layoutSplitTableRow(
-          this,
-          table,
-          rowIndex,
-          cols,
-          section,
-          pages,
-          current,
-          currentFrames,
-          idx,
-          cursorY,
-          para,
-          tableX,
-          tableWidth,
-          advanceArea,
-          areaHasContent: areaHasContent,
-          areaTop: areaTop,
-          availableWidth: availableWidth,
-          spacing: spacing,
-          rowInsets: rowInsets,
-          borderCascade: borderCascade,
-          hiddenCells: hiddenCells,
-          repeatHeader: repeatHeader,
-        );
+      if (allowBreak &&
+          !balanceRows &&
+          exactHeight == null &&
+          needsContinuation) {
+        final laid = placeSplitRow();
         cursorY = laid.y;
         idx = laid.pageIndex;
+        rememberContinuation(
+          rowIndex,
+          entryPage,
+          rowParagraphEnd,
+          splitPosition: laid.continuation,
+        );
         para = rowParagraphEnd;
         continue;
       }
@@ -4817,6 +5745,7 @@ class WordLayoutEngine {
         // If the cursor is already past the usable area, advance the flow
         // before opening a new row slice.
         while (allowBreak &&
+            !balanceRows &&
             (areaHasContent() || _noteReserve(idx) > 0) &&
             cursorY + (exactHeight ?? rowInsets.top + 12) + rowSpacing >
                 pageBottom) {
@@ -4827,7 +5756,11 @@ class WordLayoutEngine {
         // When cantSplit is set, move the whole remaining row to the next
         // column or page if it will not fit. Otherwise start placing cells and allow
         // mid-row continuation (Word default for Table Grid).
-        if (allowBreak && sliceStart && !canSplitRow && areaHasContent()) {
+        if (allowBreak &&
+            !balanceRows &&
+            sliceStart &&
+            !canSplitRow &&
+            areaHasContent()) {
           final double estimated = _measureTableRowHeightFrom(
             row,
             cols,
@@ -4946,44 +5879,37 @@ class WordLayoutEngine {
             final blockY = bi == firstBlock
                 ? cellY
                 : cellY - _cellParagraphOverlap(blocks[bi - 1], block);
-            final double blockH = _estimateCellBlockHeight(
-              block,
-              section,
-              maxWidth: contentWidth,
-              wrapText: cell.noWrap != true,
-              fitText: identical(block, fittedParagraph),
-            );
-            if (allowBreak &&
-                canSplitRow &&
-                blockY + blockH > pageBottom &&
-                cellY > cellTop + 0.5) {
-              needsContinue = true;
-              break;
-            }
-            // Word-like orphan control for consecutive list items: if this
-            // block fits but the next list sibling does not, break before
-            // this block so the pair moves together (e.g. UN OCHA + CEPs).
-            if (allowBreak &&
-                canSplitRow &&
-                bi + 1 < blocks.length &&
-                cellY > cellTop + 0.5 &&
-                blockY + blockH <= pageBottom) {
-              final WmlBlock nextBlock = blocks[bi + 1];
-              if (_listOrphanPair(block, nextBlock)) {
-                final double nextH = _estimateCellBlockHeight(
-                  nextBlock,
-                  section,
-                  maxWidth: contentWidth,
-                  wrapText: cell.noWrap != true,
-                  fitText: identical(nextBlock, fittedParagraph),
-                );
-                if (blockY +
-                        blockH +
-                        nextH -
-                        _cellParagraphOverlap(block, nextBlock) >
-                    pageBottom) {
-                  needsContinue = true;
-                  break;
+            if (allowBreak && canSplitRow && cellY > cellTop + 0.5) {
+              final blockHeight = _estimateCellBlockHeight(
+                block,
+                section,
+                maxWidth: contentWidth,
+                wrapText: cell.noWrap != true,
+                fitText: identical(block, fittedParagraph),
+              );
+              final blockBottom = blockY + blockHeight;
+              if (blockBottom > pageBottom) {
+                needsContinue = true;
+                break;
+              }
+              // Keep consecutive list siblings together at the cell break.
+              if (bi + 1 < blocks.length) {
+                final nextBlock = blocks[bi + 1];
+                if (_listOrphanPair(block, nextBlock)) {
+                  final nextHeight = _estimateCellBlockHeight(
+                    nextBlock,
+                    section,
+                    maxWidth: contentWidth,
+                    wrapText: cell.noWrap != true,
+                    fitText: identical(nextBlock, fittedParagraph),
+                  );
+                  if (blockBottom +
+                          nextHeight -
+                          _cellParagraphOverlap(block, nextBlock) >
+                      pageBottom) {
+                    needsContinue = true;
+                    break;
+                  }
                 }
               }
             }
@@ -5205,13 +6131,20 @@ class WordLayoutEngine {
           pageBottom = _bodyBottom(section, idx);
         }
       }
+      rememberContinuation(rowIndex, entryPage, rowParagraphEnd);
       para = rowParagraphEnd;
     }
     if (capture == null) {
       // Compact vertical merges independently in each physical lane. Two
       // fragments of the same cell may be side by side on one page.
       areaFrames.add(currentFrames.skip(tableFrameStart));
-      _applyVerticalMerges(table, areaFrames, borderCascade, mergeOrigins);
+      _applyVerticalMerges(
+        table,
+        areaFrames,
+        borderCascade,
+        mergeOrigins,
+        continuedMerges: resume?.continuedMerges ?? const {},
+      );
       _resolveSharedCellBorders(table, areaFrames, borderCascade, cols);
     }
     return (y: cursorY, pageIndex: idx);
@@ -5581,8 +6514,9 @@ class WordLayoutEngine {
     WmlTable table,
     List<Iterable<LaidOutBox>> pageFrames,
     WordTableBorderCascade borderCascade,
-    Map<(int, int), _VerticalMergeOrigin> origins,
-  ) {
+    Map<(int, int), _VerticalMergeOrigin> origins, {
+    required Map<WmlTableCell, _MergedCellOwner> continuedMerges,
+  }) {
     if (origins.isEmpty) return;
     final finalRows = {
       for (final entry in origins.entries) entry.value.cell: entry.key.$1,
@@ -5598,22 +6532,29 @@ class WordLayoutEngine {
               box,
         ],
     ];
-    final masters = <WmlTableCell, LaidOutBox>{};
+    final masters = <WmlTableCell, _MergedCellOwner>{...continuedMerges};
     final firstSlices = <(int, int), LaidOutBox>{};
     final lastSlices = <(int, int), LaidOutBox>{};
     for (final frames in pages) {
       for (final box in frames) {
-        if (box.isRepeatedTableHeader) continue;
         final origin = origins[(box.tableRow, box.tableCol)];
-        if (origin != null) {
+        if (origin == null) continue;
+        if (!box.isRepeatedTableHeader) {
           final position = (box.tableRow!, box.tableCol!);
           firstSlices.putIfAbsent(position, () => box);
           lastSlices[position] = box;
         }
-        if (origin != null &&
-            box.tableRow == origin.row &&
-            box.tableCol == origin.col) {
-          masters.putIfAbsent(origin.cell, () => box);
+        if (box.tableRow == origin.row && box.tableCol == origin.col) {
+          // A resumed table only has copies of its original header, but
+          // each copy still contains the complete merge and its owner.
+          masters.putIfAbsent(
+            origin.cell,
+            () => (
+              fillColor: box.fillColor,
+              paragraphIndex: box.paragraphIndex,
+              paragraphEnd: box.paragraphEnd,
+            ),
+          );
         }
       }
     }

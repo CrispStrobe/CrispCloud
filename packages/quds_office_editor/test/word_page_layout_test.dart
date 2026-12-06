@@ -186,7 +186,9 @@ void main() {
         margins: const WmlPageMargins(left: 500, right: 500),
       ),
       target.settings.copyWith(margins: const WmlPageMargins(header: 900)),
-      target.settings.copyWith(columnCount: 5),
+      target.settings.copyWith(
+        columnCount: WordPageLayoutSettings.maxColumns + 1,
+      ),
       target.settings.copyWith(columnSpace: -1),
       target.settings.copyWith(columnCount: 4, columnSpace: 200),
     ];
@@ -203,6 +205,45 @@ void main() {
         isTrue,
       );
     }
+  });
+
+  test('custom widths and gaps fill the page body and apply atomically', () {
+    final section = _section('Custom columns')
+      ..pageSize = const WmlPageSize(width: 480)
+      ..margins = const WmlPageMargins(left: 30, right: 30);
+    final controller = _controller([section]);
+    final before = controller.capturePageLayout();
+    final sizes = before.settings.copyWith(columnCount: 3);
+    expect(sizes.withCustomColumnWidths([180, 90], [18, -1]), isNull);
+    expect(sizes.withCustomColumnWidths([180, 210], [18, 8]), isNull);
+    expect(sizes.withCustomColumnWidths([0, 130], [18, 8]), isNull);
+    expect(sizes.withCustomColumnWidths([180, 210], [18]), isNull);
+    final draft = sizes.withCustomColumnWidths([180, 90], [18, 12])!;
+    expect(draft.validationIssue, isNull);
+    expect(draft.columnDimensions, [
+      (width: 180.0, gapAfter: 18.0),
+      (width: 90.0, gapAfter: 12.0),
+      (width: 120.0, gapAfter: 0.0),
+    ]);
+    expect(controller.applyPageLayout(draft, target: before), isTrue);
+    expect(section.columnOriginX(1), closeTo(228, 1e-8));
+    expect(section.columnOriginX(2), closeTo(330, 1e-8));
+    controller.undo();
+    expect(section.explicitColumns, isEmpty);
+    expect(controller.canUndo, isFalse);
+    controller.redo();
+    expect(WordPageLayoutSettings.fromSection(section).matches(draft), isTrue);
+
+    final minimum = sizes.withCustomColumnWidths([12, 12], [18, 12])!;
+    expect(minimum.validationIssue, isNull);
+    final metricPaper = sizes.copyWith(pageSize: WmlPageSize.a4());
+    final minimumOnA4 = metricPaper.withCustomColumnWidths([12, 12], [18, 12])!;
+    expect(minimumOnA4.validationIssue, isNull);
+    expect(
+      minimumOnA4.columnDimensions.first.width,
+      inInclusiveRange(12, 12.01),
+    );
+    expect(sizes.copyWith(columnCount: 6).validationIssue, isNull);
   });
 
   test('shared geometry rejects a change that cannot fit a sibling column', () {

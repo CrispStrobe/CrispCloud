@@ -73,6 +73,25 @@ List<XmlElement> _elements(XmlElement root, String name) => [
 ];
 
 void main() {
+  test('an inline page break can separate two editable citations', () async {
+    final paragraph = WmlParagraph(
+      inlines: [
+        ..._simple('first', '(First)').inlines,
+        WmlBreak(WmlBreakType.page),
+        ..._simple('second', '(Second)').inlines,
+      ],
+    );
+    final doc = _document([paragraph]);
+    final bytes = OdtDocumentWriter.writeEditableZoteroBytes(doc);
+    final reopened = await OdtDocumentReader.readBytes(bytes);
+    expect(reopened.paragraphs, hasLength(2));
+    expect(reopened.paragraphs.last.properties.pageBreakBefore, isTrue);
+    expect(WordZotero.fields(reopened).map((field) => field.cachedText), [
+      '(First)',
+      '(Second)',
+    ]);
+  });
+
   test(
     'explicit export preserves native field codes, identities and rich caches',
     () async {

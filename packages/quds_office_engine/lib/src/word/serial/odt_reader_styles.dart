@@ -36,12 +36,19 @@ final class OdtReaderNoteConfiguration {
 
 /// Native ODT columns used in a section or page layout.
 final class OdtSectionColumns {
-  OdtSectionColumns._(this.count, this._gap, this._explicit, this.separator);
+  OdtSectionColumns._(
+    this.count,
+    this._gap,
+    this._explicit,
+    this.separator, {
+    this.balance,
+  });
 
   final int count;
   final double _gap;
   final List<WmlTextColumn> _explicit;
   final WmlColumnSeparator? separator;
+  final bool? balance;
 
   ({double gap, List<WmlTextColumn> columns}) geometryFor(double width) {
     if (_explicit.isEmpty) {
@@ -766,10 +773,21 @@ final class OdtReaderStyles {
     }
     final keep = take(_fo, 'keep-together');
     if (keep != null) result.keepTogether = _autoAlways(keep);
-    final next = take(_fo, 'keep-with-next');
-    if (next != null && next != 'auto') {
-      throw UnsupportedError('ODT keep-with-next.');
+    final widows = take(_fo, 'widows');
+    final orphans = take(_fo, 'orphans');
+    if (widows != null || orphans != null) {
+      final top = int.tryParse(widows ?? '2');
+      final bottom = int.tryParse(orphans ?? '2');
+      if (top == null || top < 0 || bottom == null || bottom < 0) {
+        throw const FormatException('Invalid ODT widow or orphan count.');
+      }
+      if (top > 2 || bottom > 2 || (top == 2) != (bottom == 2)) {
+        throw UnsupportedError('ODT widow and orphan counts: $top, $bottom.');
+      }
+      result.widowControl = top == 2;
     }
+    final next = take(_fo, 'keep-with-next');
+    if (next != null) result.keepWithNext = _autoAlways(next);
     final breakBefore = take(_fo, 'break-before');
     if (breakBefore != null) {
       switch (breakBefore) {
@@ -784,8 +802,12 @@ final class OdtReaderStyles {
       }
     }
     final breakAfter = take(_fo, 'break-after');
-    if (breakAfter != null && breakAfter != 'auto') {
-      throw UnsupportedError('ODT break-after.');
+    if (breakAfter != null &&
+        breakAfter != 'auto' &&
+        (breakAfter != 'page' ||
+            result.pageBreakBefore ||
+            result.columnBreakBefore)) {
+      throw UnsupportedError('Unsupported ODT break-after: $breakAfter.');
     }
     final background = take(_fo, 'background-color');
     if (background != null && background != 'transparent') {
@@ -862,6 +884,7 @@ final class OdtReaderStyles {
           lineBreak != null,
       requiresKnownBreakLocale: punctuation == 'hanging' || lineBreak != null,
       defaultTabDistance: tabPoints,
+      pageBreakAfter: breakAfter == 'page',
     );
     _requireEmpty(values, 'paragraph');
     if (tabs != null) result.tabs = _tabs(tabs);
@@ -871,6 +894,10 @@ final class OdtReaderStyles {
     result.proofingLanguage = mark.proofingLanguage;
     return result;
   }
+
+  /// The trailing page break from a resolved paragraph style.
+  bool paragraphPageBreakAfter(String? styleName) =>
+      _paragraphContexts[styleName ?? '']?.pageBreakAfter == true;
 
   /// Qualifies conditional defaults against this paragraph's actual text.
   /// Asian typography and nonstandard implicit tabs are not represented by the
@@ -922,7 +949,7 @@ final class OdtReaderStyles {
     }
   }
 
-  XmlElement? _sectionColumnsElement(
+  ({XmlElement? columns, bool? balance}) _sectionColumnsProperties(
     String? styleName, {
     required bool bibliography,
   }) {
@@ -965,11 +992,13 @@ final class OdtReaderStyles {
     if (background != null && background != 'transparent') {
       throw UnsupportedError('ODT section backgrounds are not supported.');
     }
+    bool? balance;
     if (!bibliography) {
-      // Layout may reflow the final column. Validate the ODF Boolean even
-      // though Word's continuous-section model does not carry the option.
-      final balance = take(odfTextNamespace, 'dont-balance-text-columns');
-      if (balance != null) _boolean(balance);
+      final fillSequentially = take(
+        odfTextNamespace,
+        'dont-balance-text-columns',
+      );
+      balance = fillSequentially == null || !_boolean(fillSequentially);
       final writingMode = take(_style, 'writing-mode');
       if (writingMode != null &&
           !{'lr-tb', 'lr', 'page'}.contains(writingMode)) {
@@ -977,23 +1006,26 @@ final class OdtReaderStyles {
       }
     }
     _requireEmpty(values, 'section');
-    return columns;
+    return (columns: columns, balance: balance);
   }
 
   /// Resolves column geometry for an ordinary, unprotected body section.
   OdtSectionColumns sectionColumns(String? styleName) {
-    final columns = _sectionColumnsElement(styleName, bibliography: false);
+    final (:columns, :balance) = _sectionColumnsProperties(
+      styleName,
+      bibliography: false,
+    );
     if (columns == null) {
       throw UnsupportedError('ODT text section has no column layout.');
     }
-    final layout = _parseColumns(columns);
+    final layout = _parseColumns(columns, balance: balance);
     if (layout.count < 2) {
       throw UnsupportedError('ODT text sections require multiple columns.');
     }
     return layout;
   }
 
-  static OdtSectionColumns _parseColumns(XmlElement columns) {
+  static OdtSectionColumns _parseColumns(XmlElement columns, {bool? balance}) {
     _checkAttributes(columns, {
       _fo: {'column-count', 'column-gap'},
     });
@@ -1042,6 +1074,7 @@ final class OdtReaderStyles {
       gap,
       explicit,
       separator == null ? null : _columnSeparator(separator),
+      balance: balance,
     );
   }
 
@@ -1094,7 +1127,10 @@ final class OdtReaderStyles {
   /// protection effect are admitted. Page geometry is not a substitute for
   /// section-local margins, columns, background or note configuration.
   void validateBibliographySection(String? styleName) {
-    final columns = _sectionColumnsElement(styleName, bibliography: true);
+    final columns = _sectionColumnsProperties(
+      styleName,
+      bibliography: true,
+    ).columns;
 
     if (columns == null) return;
     _checkAttributes(columns, {
@@ -2294,9 +2330,11 @@ final class _OdtParagraphContext {
     required this.asianTypography,
     required this.requiresKnownBreakLocale,
     required this.defaultTabDistance,
+    required this.pageBreakAfter,
   });
 
   final bool asianTypography;
   final bool requiresKnownBreakLocale;
   final double? defaultTabDistance;
+  final bool pageBreakAfter;
 }

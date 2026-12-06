@@ -51,6 +51,10 @@ final class OdtWriterZoteroPlan {
       }
     }
     final fields = WordZotero.fields(document);
+    final bodyParagraphs = {
+      for (final section in document.sections)
+        ...section.blocks.whereType<WmlParagraph>(),
+    };
     if (fields.length > 10000) {
       throw const FormatException('Too many Zotero fields for editable ODT.');
     }
@@ -94,10 +98,16 @@ final class OdtWriterZoteroPlan {
       for (final paragraph in field.paragraphs) {
         if (owners.notes[paragraph] case final note?) _fieldNotes.add(note);
         if (paragraph.inlines.any(
-          (inline) => inline is WmlBreak && inline.type == WmlBreakType.column,
+          (inline) =>
+              inline is WmlBreak &&
+              (inline.type == WmlBreakType.column ||
+                  inline.type == WmlBreakType.page &&
+                      bodyParagraphs.contains(paragraph) &&
+                      (field.wholeParagraph ||
+                          field.kind == ZoteroFieldKind.bibliography)),
         )) {
           throw UnsupportedError(
-            'A Zotero field paragraph with a column break cannot be exported as one ODT range.',
+            'A Zotero field paragraph with a hard page or column break cannot be exported as one ODT range.',
           );
         }
       }
@@ -139,6 +149,13 @@ final class OdtWriterZoteroPlan {
         final packet = _packet(field);
         for (var i = packet.first; i <= packet.last; i++) {
           final inline = field.paragraph.inlines[i];
+          if (inline is WmlBreak &&
+              inline.type == WmlBreakType.page &&
+              bodyParagraphs.contains(field.paragraph)) {
+            throw UnsupportedError(
+              'A hard page break within a Zotero field cannot be exported as one ODT range.',
+            );
+          }
           if (!claimedInlines.add(inline)) _overlap();
           if (inline is WmlFieldBoundary) claimedInstructions.add(inline);
         }

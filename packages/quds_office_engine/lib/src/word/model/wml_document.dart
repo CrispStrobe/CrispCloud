@@ -1197,6 +1197,7 @@ class WmlSection {
     this.columnSep = false,
     this.columnSeparatorStyle,
     this.columnsFromPageStyle = false,
+    this.balanceColumns,
     this.breakKind = WmlSectionBreakKind.nextPage,
     this.differentFirstPage = false,
     this.differentOddEven = false,
@@ -1261,6 +1262,10 @@ class WmlSection {
   /// ODT page-layout columns use the page body rather than the height of
   /// a text section and export as part of the page style.
   bool columnsFromPageStyle;
+
+  /// Whether a text section should distribute its final text across columns.
+  /// Null leaves the setting unspecified by the source.
+  bool? balanceColumns;
 
   static const WmlColumnSeparator defaultColumnSeparator = (
     width: 0.7,

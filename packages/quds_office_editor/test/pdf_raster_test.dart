@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -65,17 +64,25 @@ void main() {
   testWidgets('encoded images are decoded within the raster pixel budget', (
     tester,
   ) async {
-    final bytes = File(
-      '../../assets/images/app_icon.png',
-    ).readAsBytesSync();
     await tester.runAsync(() async {
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
+      canvas.drawRect(
+        ui.Rect.fromLTWH(0, 0, 100, 100),
+        ui.Paint()..color = const ui.Color(0xff336699),
+      );
+      final picture = recorder.endRecording();
+      final source = await picture.toImage(100, 100);
+      final png = await source.toByteData(format: ui.ImageByteFormat.png);
+      source.dispose();
+      picture.dispose();
       final image = await PdfRaster.decodeAsync(
         PdfDrawImage(
           x: 0,
           y: 0,
           width: 40,
           height: 40,
-          bytes: bytes,
+          bytes: png!.buffer.asUint8List(),
         ),
         maxPixels: 200 * 200,
       );

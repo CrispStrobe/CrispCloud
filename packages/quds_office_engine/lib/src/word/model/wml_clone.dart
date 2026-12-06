@@ -18,6 +18,7 @@ abstract final class WmlClone {
     columnSep: source.columnSep,
     columnSeparatorStyle: source.columnSeparatorStyle,
     columnsFromPageStyle: source.columnsFromPageStyle,
+    balanceColumns: source.balanceColumns,
     breakKind: source.breakKind,
     differentFirstPage: source.differentFirstPage,
     differentOddEven: source.differentOddEven,

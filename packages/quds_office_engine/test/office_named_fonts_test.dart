@@ -84,6 +84,28 @@ void main() {
       same(bold),
     );
   });
+  test('worksheet print substitutes Times for missing legacy typefaces', () {
+    const glyph = 0x57;
+    final fonts = set();
+    for (final family in ['MS Sans Serif', 'MetaNormalLF-Roman']) {
+      expect(fonts.faceFor(glyph, family: family), same(sans));
+      expect(
+        fonts.forWorksheetPrint().faceFor(glyph, family: family),
+        same(serif),
+      );
+      final installed = OfficeFontSet(
+        faces: [
+          ...fonts.faces,
+          OfficeFontFace(font: bold, family: family),
+        ],
+      );
+      expect(
+        installed.forWorksheetPrint().faceFor(glyph, family: family),
+        same(bold),
+      );
+    }
+  });
+
   test('worksheet print handles literal quotes in pasted typeface names', () {
     const pasted = '"Helvetica Neue"';
     const w = 0x57;

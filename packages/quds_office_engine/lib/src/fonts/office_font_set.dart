@@ -131,7 +131,9 @@ class OfficeFontSet {
   /// Optional faces the host should supply for native worksheet printing.
   static List<String> worksheetPrintFallbackFamilies(String family) =>
       switch (family.trim().toLowerCase()) {
-        '-webkit-standard' => const ['Times New Roman'],
+        '-webkit-standard' ||
+        'ms sans serif' ||
+        'metanormallf-roman' => const ['Times New Roman'],
         _quotedHelveticaNeue => const ['Times New Roman', 'Helvetica'],
         _quotedGoogleSansText => const ['Helvetica'],
         _ => const [],
@@ -239,6 +241,8 @@ class OfficeFontSet {
       if (selected == null) {
         final replacement = switch (requested) {
           '-webkit-standard' => 'times new roman',
+          'ms sans serif' ||
+          'metanormallf-roman' when _worksheetPrint => 'times new roman',
           // Pasted browser styles can leave the quotes in the font name.
           // The native worksheet printer substitutes different faces by weight.
           _quotedHelveticaNeue when _worksheetPrint && !italic =>

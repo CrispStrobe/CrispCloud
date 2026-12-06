@@ -416,6 +416,7 @@ final class _OdtReader {
               ? page.columnSeparatorStyle
               : columns.separator,
           columnsFromPageStyle: columns == null && page.columnsFromPageStyle,
+          balanceColumns: columns?.balance,
           columnSpace: geometry?.gap ?? page.columnSpace,
           textColumns: geometry?.columns ?? page.textColumns,
         ),
@@ -634,6 +635,10 @@ final class _OdtReader {
     );
     buffer.finish();
     styles.validateParagraphContent(styleName, paragraph);
+    if (styles.paragraphPageBreakAfter(styleName)) {
+      if (inNote || inTable) _unsupported(element);
+      paragraph.inlines.add(WmlBreak(WmlBreakType.page));
+    }
     return paragraph;
   }
 

@@ -14,6 +14,23 @@ void main() {
     },
   );
 
+  test(
+    'German built-in day and month format keeps its regional separators',
+    () {
+      final styles = SmlStyleSheet.parse("""
+<styleSheet xmlns="${OfficeNamespaces.x}">
+  <numFmts count="1"><numFmt numFmtId="164" formatCode="d-mmm"/></numFmts>
+  <cellXfs count="2">
+    <xf numFmtId="16" applyNumberFormat="1"/>
+    <xf numFmtId="164" applyNumberFormat="1"/>
+  </cellXfs>
+</styleSheet>""");
+      expect(styles.format(date, 0, locale: 'de_DE'), '02. Jan');
+      expect(styles.format(date, 0, locale: 'en_US'), '2-Jan');
+      expect(styles.format(date, 1, locale: 'de_DE'), '2-Jan');
+    },
+  );
+
   test('clock formats retain hours, minutes, seconds and AM/PM', () {
     expect(applyNumberFormat(time, 'h:mm'), '13:07');
     expect(applyNumberFormat(time, 'HH:MM:SS'), '13:07:09');

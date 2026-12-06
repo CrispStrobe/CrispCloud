@@ -43,6 +43,7 @@ abstract final class OfficePdfVisuals {
     PdfChartText? drawChartText,
     String? axisLocale,
     ({double x, double y})? worksheetPageOrigin,
+    bool interpolatePictureAlpha = false,
   }) {
     switch (visual.kind) {
       case OfficeVisualKind.picture:
@@ -56,6 +57,7 @@ abstract final class OfficePdfVisuals {
           images,
           drawText,
           nextImageName,
+          interpolatePictureAlpha,
         );
       case OfficeVisualKind.chartColumn:
         _column(canvas, x, y, width, height, visual, drawText);
@@ -210,6 +212,7 @@ abstract final class OfficePdfVisuals {
     List<PdfEmbeddedImage> images,
     void Function(String, double, double, double, String) drawText,
     String Function()? nextImageName,
+    bool interpolateAlpha,
   ) {
     final Uint8List? bytes = visual.imageBytes;
     if (bytes == null) {
@@ -246,6 +249,7 @@ abstract final class OfficePdfVisuals {
         bytes: raster.jpegBytes ?? raster.rgb,
         jpeg: raster.isJpeg,
         maskBytes: raster.alpha,
+        interpolate: interpolateAlpha && raster.alpha != null,
       ),
     );
     final PictureAdjust adj = visual.picture;

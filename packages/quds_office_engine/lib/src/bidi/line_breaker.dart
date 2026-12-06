@@ -1405,6 +1405,11 @@ class _LineMeasurements {
   }
 }
 
+class _PreparedBreakPlan {
+  double? width;
+  final offsets = <int, int>{};
+}
+
 /// A paragraph whose shaping is stable while available line widths vary.
 ///
 /// [breakNext] is side-effect free: pagination can retry the same source offset
@@ -1446,16 +1451,18 @@ class PreparedLineBreaker {
     _markAttach,
     _measureLine,
   );
-  double? _plannedWidth;
-  final Map<int, int> _plannedBreaks = {};
+  var _plan = _PreparedBreakPlan();
+  _PreparedBreakPlan? _lookaheadPlan;
   int _scannedFrom = 0;
   int _scannedHardEnd = -1;
 
   /// Return one line and the exact UTF-16 offset consumed, including a hard
   /// break or soft trailing spaces. A CRLF is one hard break; blank lines remain.
+  /// Use [lookahead] to probe another width without evicting the active plan.
   ({BrokenLine line, int nextOffset}) breakNext({
     required int start,
     required double maxWidth,
+    bool lookahead = false,
   }) {
     RangeError.checkValueInInterval(
       start,
@@ -1511,11 +1518,24 @@ class PreparedLineBreaker {
       );
     }
     final chunkLength = hard - from;
-    if (_plannedWidth != maxWidth) {
-      _plannedWidth = maxWidth;
-      _plannedBreaks.clear();
+    final preview = _lookaheadPlan;
+    if (!lookahead &&
+        _plan.width != maxWidth &&
+        preview != null &&
+        preview.width == maxWidth &&
+        preview.offsets.containsKey(from)) {
+      // The selected boundary already has a plan at the new column width.
+      _lookaheadPlan = _plan;
+      _plan = preview;
     }
-    if (!_plannedBreaks.containsKey(from)) {
+    final plan = lookahead && _plan.width != maxWidth
+        ? _lookaheadPlan ??= _PreparedBreakPlan()
+        : _plan;
+    if (plan.width != maxWidth) {
+      plan.width = maxWidth;
+      plan.offsets.clear();
+    }
+    if (!plan.offsets.containsKey(from)) {
       final chunk = _logical.sublist(from, hard);
       var points = _balanceLines
           ? LineBreaker._knuthPlass(
@@ -1561,10 +1581,10 @@ class PreparedLineBreaker {
       // The optimal suffix remains valid until the available width changes.
       // Reuse it instead of recomputing a whole paragraph for every line.
       for (var i = 0; i + 1 < points.length; i++) {
-        _plannedBreaks[from + points[i]] = from + points[i + 1];
+        plan.offsets[from + points[i]] = from + points[i + 1];
       }
     }
-    final consumed = _plannedBreaks[from]! - from;
+    final consumed = plan.offsets[from]! - from;
     final measured = _measurements.at(from, from + consumed);
     final painted = measured.paintedTo - from;
     final glyphs = measured.glyphs;
