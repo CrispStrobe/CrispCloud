@@ -6,8 +6,10 @@ import 'package:crisp_cloud/l10n/app_localizations.dart';
 import 'package:crisp_cloud/models/file_item.dart';
 import 'package:crisp_cloud/models/panel_side.dart';
 import 'package:crisp_cloud/providers/providers.dart';
+import 'package:crisp_cloud/services/crisp_office_launcher.dart';
 import 'package:crisp_cloud/services/local_file_service.dart';
 import 'package:crisp_cloud/widgets/file_editor_dialog.dart';
+import 'package:crisp_cloud/widgets/office_editor_dialog.dart';
 import 'package:crisp_cloud/widgets/code_editor_find_panel.dart';
 import 'package:crisp_cloud/widgets/csv_spreadsheet_import_dialog.dart';
 import 'package:crisp_cloud/widgets/hex_editor_dialog.dart';
@@ -164,11 +166,13 @@ Future<_Fixture> _open(
   String filename = 'note.txt',
   bool waitForReady = true,
   _Cloud? cloud,
+  List<Override> extraOverrides = const <Override>[],
 }) async {
   SharedPreferences.setMockInitialValues({});
   final client = cloud ?? (_Cloud()..put('/$filename', utf8.encode('one')));
   final container = ProviderContainer(
     overrides: [
+      ...extraOverrides,
       authProvider.overrideWith((_) => WorkspaceTestAuth(client)),
       localFileServiceProvider.overrideWithValue(_Local()),
     ],
@@ -469,6 +473,37 @@ void main() {
     expect(find.byType(CodeEditor), findsOneWidget);
     expect(find.byType(HexEditor), findsNothing);
     expect(_textController(tester).text, 'one');
+    expect(fixture.cloud.writes, isEmpty);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('F4 opens a plain ASCII .doc in the code editor', (tester) async {
+    var launcherCalls = 0;
+    final cloud = _Cloud()
+      ..put('/notes.doc', utf8.encode('ASCII notes\nSecond line\n'));
+    final fixture = await _open(
+      tester,
+      filename: 'notes.doc',
+      cloud: cloud,
+      extraOverrides: [
+        crispOfficeLauncherProvider.overrideWithValue(
+          CrispOfficeLauncher(
+            supported: true,
+            run: (_, __) async {
+              launcherCalls++;
+              return ProcessResult(0, 0, '', '');
+            },
+          ),
+        ),
+      ],
+    );
+    expect(find.byType(CodeEditor), findsOneWidget);
+    expect(find.byType(OfficeEditorDialog), findsNothing);
+    expect(launcherCalls, 0);
+    expect(_textController(tester).text, contains('ASCII notes'));
     expect(fixture.cloud.writes, isEmpty);
 
     await tester.pumpWidget(const SizedBox());

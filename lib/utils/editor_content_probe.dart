@@ -1,6 +1,6 @@
 import 'dart:typed_data';
 
-import '../services/internal_viewer_service.dart';
+import '../services/file_content_detector.dart';
 import 'file_editability.dart';
 
 /// Bytes read from the start of an unknown file before choosing an editor.
@@ -17,12 +17,20 @@ bool shouldEditAsText(String name, Uint8List? header) {
   if (header == null) return false;
   // An empty unknown file holds no binary evidence; a text editor can save it.
   if (header.isEmpty) return true;
-  final mode = const InternalViewerService().detectMode(name, header: header);
-  return const <ViewerMode>{
-    ViewerMode.text,
-    ViewerMode.markdown,
-    ViewerMode.html,
-    ViewerMode.xml,
-    ViewerMode.lyrics,
-  }.contains(mode);
+  final detection = FileContentDetector.detect(filename: name, header: header);
+  if (!detection.isTextual) return false;
+  // Office suffixes are overridden by text content. Explicit binary/container
+  // suffixes keep the hex editor even when the prefix happens to be ASCII.
+  return detection.hasOfficeExtension || !detection.hasBinaryExtension;
+}
+
+/// Decides whether an Office-looking name is actually plain text.
+///
+/// Extensions such as `.doc`, `.docx`, `.xls` or `.ppt` are only hints. When
+/// the bounded header resolves to a text format, the caller must use the text
+/// viewer/editor instead of a binary Office parser. RTF, OLE compound
+/// documents and ZIP-based OOXML containers keep their Office route.
+bool shouldOpenOfficeAsText(String name, Uint8List? header) {
+  if (header == null || header.isEmpty) return false;
+  return FileContentDetector.detect(filename: name, header: header).isTextual;
 }

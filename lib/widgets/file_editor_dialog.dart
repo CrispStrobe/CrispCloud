@@ -79,6 +79,17 @@ Future<void> showFileEditorDialog(
 }) async {
   if (file.isFolder) return;
   try {
+    // Office extensions are hints, not proof. Probe a bounded prefix before
+    // handing a mislabeled ASCII .doc/.docx/.xls to a binary Office reader.
+    var officeContentIsText = false;
+    if (!forceText &&
+        (isLegacyWordFileName(file.name) || isOfficeFileName(file.name))) {
+      officeContentIsText = shouldOpenOfficeAsText(
+        file.name,
+        await _probeEditorHeader(ref, file, side),
+      );
+    }
+    if (!context.mounted) return;
     if (!forceText) {
       if (isEbookFileName(file.name)) {
         await showEbookEditorDialog(context, ref, file, side);
@@ -88,7 +99,7 @@ Future<void> showFileEditorDialog(
         await showKeePassEditorDialog(context, ref, file, side);
         return;
       }
-      if (isLegacyWordFileName(file.name)) {
+      if (isLegacyWordFileName(file.name) && !officeContentIsText) {
         // Legacy Word belongs to the installed CrispOffice app. Do not convert
         // merely because the file was opened; conversion is an explicit
         // context-menu/menu action.
@@ -145,7 +156,7 @@ Future<void> showFileEditorDialog(
       }
       // Office documents get the rich Word/Sheet/Slides editor instead of the
       // plain-text editor.
-      if (isOfficeFileName(file.name)) {
+      if (isOfficeFileName(file.name) && !officeContentIsText) {
         final ext = file.name.split('.').last.toLowerCase();
         // Legacy Excel opens as an in-memory XLSX import; Save writes a copy.
         final saveAsName = (ext == 'xls' || ext == 'xlt' || ext == 'ods')
@@ -304,6 +315,28 @@ Future<void> showTextHexEditorSession(
     try {
       await panel.refresh();
     } catch (_) {}
+  }
+}
+
+/// Read a bounded prefix for Office/text routing before an editor is chosen.
+/// A null result keeps the extension-based Office route.
+Future<Uint8List?> _probeEditorHeader(
+  WidgetRef ref,
+  FileItem file,
+  PanelSide side,
+) async {
+  try {
+    final panel = ref.read(panelProvider(side));
+    final origin = panel.originForOperation(file);
+    if (origin == null || !origin.isCurrent) return null;
+    final backend = fileOperationBackend(
+      source: origin.source,
+      local: ref.read(localFileServiceProvider),
+      isCurrent: () => origin.isCurrent,
+    );
+    return await _readEditorHeader(backend, file);
+  } catch (_) {
+    return null;
   }
 }
 

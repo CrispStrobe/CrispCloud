@@ -23,7 +23,10 @@ void main() {
         isTrue,
       );
       expect(
-        shouldEditAsText('saved.markup', _utf8('<html><body>Hello</body></html>')),
+        shouldEditAsText(
+          'saved.markup',
+          _utf8('<html><body>Hello</body></html>'),
+        ),
         isTrue,
       );
       expect(
@@ -75,6 +78,65 @@ void main() {
 
     test('an empty unknown file opens as text', () {
       expect(shouldEditAsText('capture.recipe', Uint8List(0)), isTrue);
+    });
+  });
+
+  group('shouldOpenOfficeAsText', () {
+    test('plain text mislabeled as Word opens as text', () {
+      final header = _utf8('Project notes\nSecond line\n');
+      for (final name in ['notes.doc', 'notes.DOT', 'notes.docx']) {
+        expect(shouldOpenOfficeAsText(name, header), isTrue, reason: name);
+      }
+    });
+
+    test('real containers and RTF stay on the Office route', () {
+      final ole = Uint8List.fromList(<int>[
+        0xD0,
+        0xCF,
+        0x11,
+        0xE0,
+        0xA1,
+        0xB1,
+        0x1A,
+        0xE1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+      ]);
+      final zip = Uint8List.fromList(<int>[
+        0x50,
+        0x4B,
+        0x03,
+        0x04,
+        0x14,
+        0x00,
+        0x00,
+        0x00,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+      ]);
+      expect(shouldOpenOfficeAsText('notes.doc', ole), isFalse);
+      expect(shouldOpenOfficeAsText('notes.docx', zip), isFalse);
+      expect(
+        shouldOpenOfficeAsText('notes.doc', _utf8(r'{\rtf1\ansi Hi}')),
+        isFalse,
+      );
+    });
+
+    test('a missing or empty probe keeps the Office route', () {
+      expect(shouldOpenOfficeAsText('notes.doc', null), isFalse);
+      expect(shouldOpenOfficeAsText('notes.doc', Uint8List(0)), isFalse);
     });
   });
 }

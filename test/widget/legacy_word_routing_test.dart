@@ -144,6 +144,39 @@ void main() {
     },
   );
 
+  testWidgets('F3 renders a plain ASCII .doc as text', (tester) async {
+    final harness = await WorkspaceTestHarness.create();
+    addTearDown(harness.dispose);
+    harness.cloud.put('/notes.doc', utf8.encode('ASCII notes\nSecond line\n'));
+    final panel = harness.container.read(panelProvider(_side));
+    await panel.refresh();
+    final file = panel.displayedFiles!.singleWhere(
+      (item) => item.name == 'notes.doc',
+    );
+    await _mount(
+      tester,
+      harness,
+      (context, _) => TextButton(
+        onPressed: () => showInternalViewer(context, file: file, side: _side),
+        child: const Text('F3'),
+      ),
+    );
+    await tester.runAsync(() async {
+      await tester.tap(find.text('F3'));
+      await _until(
+        tester,
+        () => find
+            .textContaining('ASCII notes', findRichText: true)
+            .evaluate()
+            .isNotEmpty,
+      );
+    });
+    expect(find.byTooltip('Convert to DOCX'), findsNothing);
+    expect(find.byType(InternalViewerDialog), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'a detached legacy attachment cannot create a source-bound copy',
     (tester) async {

@@ -32,6 +32,7 @@ import '../services/file_bytes_loader.dart';
 import '../services/internal_viewer_service.dart';
 import '../services/email_message_service.dart';
 import '../services/office_document_service.dart';
+import '../utils/editor_content_probe.dart';
 import '../services/document_fonts.dart';
 import '../services/document_font_catalog.dart';
 import '../l10n/office_preview_strings.dart';
@@ -413,6 +414,22 @@ class _PreviewPaneState extends ConsumerState<PreviewPane> {
       } else if (type == PreviewType.email) {
         _emailMessage = parseEmailMessage(bytes, file.name);
       } else if (type == PreviewType.office) {
+        final header = bytes.length > 4096
+            ? Uint8List.sublistView(bytes, 0, 4096)
+            : bytes;
+        if (shouldOpenOfficeAsText(file.name, header)) {
+          if (!_sameRequest(file, token)) return;
+          if (!origin.isCurrent) {
+            throw const FileBytesLoadException(
+              'The original preview source is unavailable.',
+            );
+          }
+          _textContent = InternalViewerService.decodeTextForView(bytes).text;
+          _portableOffice = null;
+          _officeFontFallback = false;
+          setState(() => _loading = false);
+          return;
+        }
         if (!mounted) return;
         final locale = Localizations.localeOf(context);
         final strings = OfficePreviewStrings(locale);

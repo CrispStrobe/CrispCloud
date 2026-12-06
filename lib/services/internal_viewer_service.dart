@@ -7,9 +7,11 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'legacy_text_encoding.dart';
+import '../utils/text_content_heuristic.dart';
 import '../widgets/code_highlighting.dart' show highlightLanguageForContent;
 import 'archive_format_registry.dart';
+import 'file_content_detector.dart';
+import 'legacy_text_encoding.dart';
 
 // ---------------------------------------------------------------------------
 // ViewerMode enum
@@ -545,20 +547,40 @@ class InternalViewerService {
         : _modeForName(lower, header);
     // Content sniffing for extension-less / generic markup files. The magic
     // check above runs first; here we only refine text/binary guesses so
-    // e.g. .svg keeps its image mapping.
-    if (header != null &&
-        header.isNotEmpty &&
-        (mode == ViewerMode.text || mode == ViewerMode.binary)) {
-      final snippet = decodeTextForView(
-        Uint8List.sublistView(header, 0, header.length.clamp(0, 32768)),
-      ).text.replaceFirst('\uFEFF', '').trimLeft().toLowerCase();
-      if (highlightLanguageForContent(snippet) == 'xml' &&
-          !snippet.startsWith('<!doctype html') &&
-          !snippet.startsWith('<html')) {
-        return ViewerMode.xml;
+    // e.g. .svg keeps its image mapping. Office extensions are included when
+    // the bytes are plain text: archives and authors sometimes label ASCII
+    // notes as .doc/.docx/.xls, and those must not be handed to a binary
+    // Office reader. RTF and real OLE/ZIP containers keep the Office route.
+    if (header != null && header.isNotEmpty) {
+      if (mode == ViewerMode.office) {
+        final detected = FileContentDetector.detect(
+          filename: lower,
+          header: header,
+        );
+        // Only override names that claim a binary Office container. Text-based
+        // document formats such as PostScript/RTF keep their dedicated path.
+        if (detected.isTextual && detected.hasOfficeExtension) {
+          return switch (detected.kind) {
+            FileContentKind.html => ViewerMode.html,
+            FileContentKind.xml => ViewerMode.xml,
+            FileContentKind.markdown => ViewerMode.markdown,
+            _ => ViewerMode.text,
+          };
+        }
       }
-      if (snippet.startsWith('<!doctype html') || snippet.startsWith('<html')) {
-        return ViewerMode.html;
+      if (mode == ViewerMode.text || mode == ViewerMode.binary) {
+        final snippet = decodeTextForView(
+          Uint8List.sublistView(header, 0, header.length.clamp(0, 32768)),
+        ).text.replaceFirst('\uFEFF', '').trimLeft().toLowerCase();
+        if (highlightLanguageForContent(snippet) == 'xml' &&
+            !snippet.startsWith('<!doctype html') &&
+            !snippet.startsWith('<html')) {
+          return ViewerMode.xml;
+        }
+        if (snippet.startsWith('<!doctype html') ||
+            snippet.startsWith('<html')) {
+          return ViewerMode.html;
+        }
       }
     }
     return mode;
@@ -626,45 +648,7 @@ class InternalViewerService {
   /// Data is considered text when it contains no NUL bytes, its control
   /// character ratio is tiny (<2%) and at most half the bytes are high bytes
   /// (UTF-8 prose vs. compressed/encrypted streams). BOMs are strong signals.
-  static bool looksLikeText(Uint8List header) {
-    if (header.isEmpty) return true;
-
-    // UTF-8 BOM.
-    if (header.length >= 3 &&
-        header[0] == 0xEF &&
-        header[1] == 0xBB &&
-        header[2] == 0xBF) {
-      return true;
-    }
-    // UTF-16 BOMs.
-    if (header.length >= 2 &&
-        ((header[0] == 0xFF && header[1] == 0xFE) ||
-            (header[0] == 0xFE && header[1] == 0xFF))) {
-      return true;
-    }
-
-    // Skip a UTF-8 BOM for the statistics if present.
-    int start = 0;
-    if (header.length >= 3 &&
-        header[0] == 0xEF &&
-        header[1] == 0xBB &&
-        header[2] == 0xBF) {
-      start = 3;
-    }
-
-    var controls = 0;
-    var highBytes = 0;
-    for (var i = start; i < header.length; i++) {
-      final b = header[i];
-      if (b == 0) return false; // NUL byte → almost never text
-      if (b < 0x20 && b != 0x09 && b != 0x0A && b != 0x0D) controls++;
-      if (b >= 0x80) highBytes++;
-    }
-    final n = header.length - start;
-    if (n == 0) return true;
-    if (controls / n > 0.02) return false;
-    return highBytes / n < 0.5;
-  }
+  static bool looksLikeText(Uint8List header) => looksLikeTextBytes(header);
 
   // ---- Load content ---------------------------------------------------------
 

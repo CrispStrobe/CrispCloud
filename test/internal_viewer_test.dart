@@ -948,6 +948,101 @@ void main() {
       }
     });
 
+    test('plain text behind an Office suffix opens as text', () {
+      final header = _utf8('Plain ASCII notes\nSecond line\n');
+      for (final name in [
+        'notes.doc',
+        'notes.DOT',
+        'notes.docx',
+        'notes.xls',
+        'notes.ppt',
+        'notes.odt',
+      ]) {
+        expect(
+          _svc.detectMode(name, header: header),
+          ViewerMode.text,
+          reason: name,
+        );
+      }
+    });
+
+    test('text Office content still detects HTML and XML', () {
+      expect(
+        _svc.detectMode(
+          'notes.doc',
+          header: _utf8('<!doctype html><html><body>Hello</body></html>'),
+        ),
+        ViewerMode.html,
+      );
+      expect(
+        _svc.detectMode(
+          'notes.doc',
+          header: _utf8('<?xml version="1.0"?><root/>'),
+        ),
+        ViewerMode.xml,
+      );
+    });
+
+    test('text-based document formats keep their Office/document route', () {
+      expect(
+        _svc.detectMode(
+          'page.ps',
+          header: _utf8('%!PS-Adobe-3.0\n%%Pages: 1\n'),
+        ),
+        ViewerMode.office,
+      );
+      expect(
+        _svc.detectMode(
+          'page.eps',
+          header: _utf8('%!PS-Adobe-3.0 EPSF-3.0\n'),
+        ),
+        ViewerMode.office,
+      );
+    });
+
+    test('real OLE, OOXML and RTF content keep the Office route', () {
+      final ole = _bytes(<int>[
+        0xD0,
+        0xCF,
+        0x11,
+        0xE0,
+        0xA1,
+        0xB1,
+        0x1A,
+        0xE1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+      ]);
+      final zip = _bytes(<int>[
+        0x50,
+        0x4B,
+        0x03,
+        0x04,
+        0x14,
+        0x00,
+        0x00,
+        0x00,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+      ]);
+      final rtf = _utf8(r'{\rtf1\ansi Hello}');
+      expect(_svc.detectMode('notes.doc', header: ole), ViewerMode.office);
+      expect(_svc.detectMode('notes.docx', header: zip), ViewerMode.office);
+      expect(_svc.detectMode('notes.doc', header: rtf), ViewerMode.office);
+    });
+
     test('saved messages route to email and Autodesk keymaps to XML', () {
       expect(_svc.detectMode('saved.eml'), ViewerMode.email);
       expect(_svc.detectMode('OUTLOOK.MSG'), ViewerMode.email);

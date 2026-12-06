@@ -3694,7 +3694,8 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
                                   : Icons.vertical_align_bottom,
                             ),
                           ),
-                        if (isLegacyWordFileName(_viewName) &&
+                        if (_mode == ViewerMode.office &&
+                            isLegacyWordFileName(_viewName) &&
                             widget.bytesOverride == null &&
                             _origin?.isCurrent == true)
                           IconButton(
