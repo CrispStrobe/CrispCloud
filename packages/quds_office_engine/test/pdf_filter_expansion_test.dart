@@ -309,6 +309,28 @@ void main() {
       isTrue);
   });
 
+  test('large but plausible JPEGs remain encoded for host downsampling', () {
+    final valid = base64Decode(_grayJpeg);
+    final large = Uint8List.fromList(valid);
+    for (var i = 0; i < large.length - 8; i++) {
+      if (large[i] == 0xff && large[i + 1] == 0xc0) {
+        large[i + 5] = 0x10; // height 4097
+        large[i + 6] = 0x01;
+        large[i + 7] = 0x10; // width 4096
+        large[i + 8] = 0x00;
+        break;
+      }
+    }
+    final result = PdfFilters.decodeResult(
+      large,
+      _dct('DeviceGray', width: 4096, height: 4097),
+      decodeDct: true,
+    );
+    expect(result.unsupported, isNull);
+    expect(result.jpegEncoded, isTrue);
+    expect(result.bytes, isNotNull);
+  });
+
   test('DCT CMYK applies PDF Decode to the original four samples', () {
     // libjpeg decodes this Adobe CMYK fixture to inks (30, 60, 90, 20).
     // The actual codestream samples are (225, 195, 165, 235).

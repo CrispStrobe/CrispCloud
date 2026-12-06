@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -8,6 +9,7 @@ import 'package:quds_office_engine/pdf_file.dart';
 /// Decodes PDF image XObjects for [ui.Canvas] (JPEG, PNG, or raw RGB).
 abstract final class PdfRaster {
   static const _maxImagePixels = 32 * 1024 * 1024;
+  static const _hardMaxImagePixels = 128 * 1024 * 1024;
   static const _workerPixelThreshold = 512 * 512;
   static Future<void> _rawPixelWorker = Future<void>.value();
 
@@ -45,7 +47,7 @@ abstract final class PdfRaster {
 
     final width = op.pixelWidth;
     final height = op.pixelHeight;
-    _checkDimensions(width, height, maxPixels);
+    _checkDimensions(width, height);
     final count = width * height;
     if (op.bytes.length < count * (op.hasAlpha ? 4 : 3)) {
       throw const FormatException('Incomplete PDF image pixels');
@@ -95,8 +97,12 @@ abstract final class PdfRaster {
     return rgba;
   }
 
-  static void _checkDimensions(int width, int height, int maxPixels) {
-    if (width <= 0 || height <= 0 || width > maxPixels ~/ height) {
+  static void _checkDimensions(int width, int height) {
+    // The decoder downsamples encoded images to [maxPixels], but still reject
+    // hostile dimensions that would overflow the target-size arithmetic.
+    if (width <= 0 ||
+        height <= 0 ||
+        width > _hardMaxImagePixels ~/ height) {
       throw const FormatException('PDF image dimensions are out of range');
     }
   }
@@ -106,8 +112,17 @@ abstract final class PdfRaster {
     try {
       final descriptor = await ui.ImageDescriptor.encoded(buffer);
       try {
-        _checkDimensions(descriptor.width, descriptor.height, maxPixels);
-        return await _decodeFrame(descriptor);
+        _checkDimensions(descriptor.width, descriptor.height);
+        final (int targetWidth, int targetHeight) = _targetSize(
+          descriptor.width,
+          descriptor.height,
+          maxPixels,
+        );
+        return await _decodeFrame(
+          descriptor,
+          targetWidth: targetWidth,
+          targetHeight: targetHeight,
+        );
       } finally {
         descriptor.dispose();
       }
@@ -139,13 +154,35 @@ abstract final class PdfRaster {
     }
   }
 
-  static Future<ui.Image> _decodeFrame(ui.ImageDescriptor descriptor) async {
-    final codec = await descriptor.instantiateCodec();
+  static Future<ui.Image> _decodeFrame(
+    ui.ImageDescriptor descriptor, {
+    int targetWidth = 0,
+    int targetHeight = 0,
+  }) async {
+    final codec = targetWidth > 0 && targetHeight > 0
+        ? await descriptor.instantiateCodec(
+            targetWidth: targetWidth,
+            targetHeight: targetHeight,
+          )
+        : await descriptor.instantiateCodec();
     try {
       return (await codec.getNextFrame()).image;
     } finally {
       codec.dispose();
     }
+  }
+
+  /// A JPEG/PNG page scan can be far larger than the display needs. Decode
+  /// encoded images at a bounded size instead of rejecting the whole page or
+  /// allocating a full-resolution RGBA image.
+  static (int, int) _targetSize(int width, int height, int maxPixels) {
+    final total = width * height;
+    if (total <= maxPixels) return (0, 0);
+    final scale = math.sqrt(maxPixels / total);
+    return (
+      (width * scale).floor().clamp(1, width),
+      (height * scale).floor().clamp(1, height),
+    );
   }
 
   static Future<ui.Image> _composeJpegSoftMask(

@@ -24,8 +24,10 @@ typedef _PageContentStream = ({int end, PdfCosRef? ref});
 
 /// Interprets a page content stream into a [PdfDisplayList].
 class PdfInterpreter {
-  /// Maximum source pixels for one image XObject or inline image.
-  static const int maxImagePixels = 32 * 1024 * 1024;
+  /// Hard ceiling for an image XObject. Encoded JPEG/PNG scans above the
+  /// host raster budget are decoded at a reduced size; raw samples still obey
+  /// [PdfFilters.maxDecodedBytes].
+  static const int maxImagePixels = 64 * 1024 * 1024;
 
   /// PdfInterpreter API.
   PdfInterpreter(

@@ -13,10 +13,17 @@ final class PdfDctImage {
   final bool isGray;
 }
 
+/// A valid JPEG whose dimensions exceed the in-engine decoder budget.
+final class _PdfDctTooLarge implements Exception {
+  const _PdfDctTooLarge();
+}
+
 /// Bounded PDF JPEG adapter for device color spaces.
 abstract final class PdfDct {
   static const int maxPixels = 16 * 1024 * 1024;
   static const int maxDimension = 8192;
+  static const int _hostMaxPixels = 128 * 1024 * 1024;
+  static const int _hostMaxDimension = 16384;
   static const int _maxBytes = 32 * 1024 * 1024;
 
   static Never _unsupported() =>
@@ -29,6 +36,8 @@ abstract final class PdfDct {
         : data;
     try {
       return _read(bounded, prefixOnly: true).consumed;
+    } on _PdfDctTooLarge {
+      return null;
     } on PdfFilterUnsupported {
       return null;
     }
@@ -40,7 +49,21 @@ abstract final class PdfDct {
     PdfCosDict parms, {
     required PdfCos? Function(PdfCos?) resolve,
   }) {
-    final header = _read(data);
+    final ({
+      int width,
+      int height,
+      int components,
+      int? adobe,
+      Uint8List? body,
+      int consumed,
+    })
+    header;
+    try {
+      header = _read(data);
+    } on _PdfDctTooLarge {
+      // The host can decode the original JPEG at a reduced size.
+      return null;
+    }
     final width = resolve(dict['Width']);
     final height = resolve(dict['Height']);
     final bits = resolve(dict['BitsPerComponent']);
@@ -284,10 +307,20 @@ abstract final class PdfDct {
         height = (data[payload + 1] << 8) | data[payload + 2];
         width = (data[payload + 3] << 8) | data[payload + 4];
         components = data[payload + 5];
-        if (width < 1 || height < 1 ||
-            width > maxDimension || height > maxDimension ||
-            width * height > maxPixels ||
-            (components != 1 && components != 3 && components != 4) ||
+        if (width < 1 || height < 1) {
+          _unsupported();
+        }
+        if (width > _hostMaxDimension ||
+            height > _hostMaxDimension ||
+            width * height > _hostMaxPixels) {
+          _unsupported();
+        }
+        if (width > maxDimension ||
+            height > maxDimension ||
+            width * height > maxPixels) {
+          throw const _PdfDctTooLarge();
+        }
+        if ((components != 1 && components != 3 && components != 4) ||
             length != 8 + 3 * components) {
           _unsupported();
         }

@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -60,6 +61,33 @@ void main() {
       });
     });
   }
+
+  testWidgets('encoded images are decoded within the raster pixel budget', (
+    tester,
+  ) async {
+    final bytes = File(
+      '../../assets/images/app_icon.png',
+    ).readAsBytesSync();
+    await tester.runAsync(() async {
+      final image = await PdfRaster.decodeAsync(
+        PdfDrawImage(
+          x: 0,
+          y: 0,
+          width: 40,
+          height: 40,
+          bytes: bytes,
+        ),
+        maxPixels: 200 * 200,
+      );
+      try {
+        expect(image.width * image.height, lessThanOrEqualTo(200 * 200));
+        expect(image.width, greaterThan(0));
+        expect(image.height, greaterThan(0));
+      } finally {
+        image.dispose();
+      }
+    });
+  });
 
   testWidgets('a queued scan can be skipped and decoded on a later visit', (
     tester,
