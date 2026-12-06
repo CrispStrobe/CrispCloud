@@ -32,6 +32,19 @@ explains the file-level boundary and executable-distribution requirements.
 Fonts and data have their own grants, such as OFL, GUST/LPPL or CC0, and are
 listed separately from software licenses.
 
+## Content detection boundary
+
+Viewer/editor routing uses a bounded, pure-Dart detector in
+[`lib/services/file_content_detector.dart`](../lib/services/file_content_detector.dart).
+It reads the supplied prefix only, combines conservative magic signatures with
+OLE and ZIP local-header hints, and reports an explicit confidence plus any
+extension/content mismatch. It does **not** link libmagic, a third-party
+signature database, or the restricted `libmagic` Dart wrapper. Native libmagic
+remains a possible future optional backend, subject to a separate license,
+notice and database-provenance review. The detector is intentionally
+standalone-ready; extracting it to a reusable Dart package does not change the
+shipped licensing boundary.
+
 ## What this adds to CrispCloud
 
 CrispCloud now implements F3 routes for **WordPerfect, CHM, legacy Excel/XLSB,
