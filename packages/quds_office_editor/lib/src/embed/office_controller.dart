@@ -4425,7 +4425,7 @@ class WordEditorController extends OfficeController {
     }
     final table = WordTable.fromText(
       selected,
-      width: source.section.columnWidth,
+      width: source.section.narrowestColumnWidth,
       separator: separator,
     );
     if (table == null) return false;
@@ -8207,6 +8207,7 @@ class WordEditorController extends OfficeController {
             : null,
         columnCount: selectedSection ? settings.columnCount : null,
         columnSpace: selectedSection ? settings.columnSpace : null,
+        textColumns: selectedSection ? settings.textColumns : null,
         columnSeparator: selectedSection ? settings.columnSeparator : null,
         sectionStart: !wholeDocument && index == selected
             ? settings.sectionStart
@@ -8531,16 +8532,19 @@ class WordEditorController extends OfficeController {
     final int before = section.columnCount;
     final double beforeSpace = section.columnSpace;
     final bool beforeSep = section.columnSep;
+    final beforeWidths = section.textColumns;
     commands.commit(
       _CallbackCommand(
         executeFn: () {
           section.columnCount = count.clamp(1, 4);
           section.columnSpace = space;
+          section.textColumns = const [];
           section.columnSep = sep;
         },
         undoFn: () {
           section.columnCount = before;
           section.columnSpace = beforeSpace;
+          section.textColumns = beforeWidths;
           section.columnSep = beforeSep;
         },
       ),
@@ -10500,7 +10504,7 @@ class WordEditorController extends OfficeController {
       return;
     }
     final widths = fitPage
-        ? List<double>.filled(cols, sectionAtCaret.columnWidth / cols)
+        ? List<double>.filled(cols, sectionAtCaret.narrowestColumnWidth / cols)
         : columnWidths;
     final table = WmlTable(
       grid: widths == null

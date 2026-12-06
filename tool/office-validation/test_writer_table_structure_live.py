@@ -392,6 +392,47 @@ def verify_remaining_row(prefix, soffice):
             verify_row_split_pdf(out / f"{kept.stem}.pdf", kept=True)
 
 
+def verify_column_row_pdf(pdf, first_column_words):
+    markup = subprocess.check_output(["pdftotext", "-bbox", str(pdf), "-"], timeout=60)
+    root = ET.fromstring(markup)
+    page, = root.findall(".//{*}page")
+    center = float(page.attrib["width"]) / 2
+    columns = [[], []]
+    for word in page.findall(".//{*}word"):
+        columns[float(word.attrib["xMin"]) >= center].append(
+            (float(word.attrib["yMin"]), (word.text or "").strip())
+        )
+    words = [[text for _, text in sorted(column)] for column in columns]
+    lines = [word for column in words for word in column if word.startswith("BreakLine")]
+    assert lines == [f"BreakLine{index}" for index in range(1, 8)], (pdf, words)
+    assert sum(word.startswith("BreakLine") for word in words[0]) == first_column_words, words
+    assert all(column.count("Invoice") == 1 for column in words), words
+    assert words[1][-1] == "InvoiceAfter", words
+    print(f"{pdf.name}: checks both columns, repeated headings, and following text.")
+
+
+def verify_column_row(prefix, soffice):
+    verify_column_row_pdf(Path(f"{prefix}-crisp.pdf"), 3)
+    verify_column_row_pdf(Path(f"{prefix}-control-crisp.pdf"), 3)
+    with tempfile.TemporaryDirectory(prefix="crisp-writer-column-row-") as directory:
+        work = Path(directory)
+        for extension, first_column_words in (("docx", 3), ("odt", 2)):
+            out = work / extension
+            out.mkdir()
+            source = Path(f"{prefix}-control.{extension}").resolve(strict=True)
+            subprocess.run(
+                [
+                    soffice,
+                    f"-env:UserInstallation={(work / 'profile').as_uri()}",
+                    "--headless", "--convert-to", "pdf",
+                    "--outdir", str(out), str(source),
+                ],
+                check=True,
+                timeout=120,
+            )
+            verify_column_row_pdf(out / f"{source.stem}.pdf", first_column_words)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--soffice", default="soffice")
@@ -428,7 +469,13 @@ def main():
     mode.add_argument(
         "--remaining-row", action="store_true", help="validate partial-page row continuation"
     )
+    mode.add_argument(
+        "--column-row", action="store_true", help="validate same-page column continuation"
+    )
     args = parser.parse_args()
+    if args.column_row:
+        verify_column_row(args.prefix, args.soffice)
+        return
     if args.remaining_row:
         verify_remaining_row(args.prefix, args.soffice)
         if args.word_row_pdfs:

@@ -116,7 +116,8 @@ abstract final class WordSectionIo {
         '${pointsToTwips(section.margins.footer)}',
     'cols':
         '${section.resolvedColumnCount}|'
-        '${pointsToTwips(section.columnSpace)}|${section.columnSep}',
+        '${pointsToTwips(section.columnSpace)}|${section.columnSep}'
+        '${section.explicitColumns.isEmpty ? '' : '|${section.contentWidth}|${section.explicitColumns}'}',
     'lnNumType': '${section.lineNumbers}',
     'titlePg': '${section.differentFirstPage}',
   };
@@ -245,13 +246,23 @@ abstract final class WordSectionIo {
             node.namespaceUri == OfficeNamespaces.w &&
             node.localName == 'col',
       );
-      if (original.getAttribute('equalWidth') != null) {
+      final equalWidth = replacement.getAttribute(
+        'equalWidth',
+        namespaceUri: OfficeNamespaces.w,
+      );
+      if (equalWidth != null || original.getAttribute('equalWidth') != null) {
         original.setAttribute(
           'equalWidth',
-          '1',
+          equalWidth ?? '1',
           prefix: prefix,
           namespaceUri: OfficeNamespaces.w,
         );
+      }
+      for (final column in replacement.childrenNamed(
+        'col',
+        namespaceUri: OfficeNamespaces.w,
+      )) {
+        original.addChild(_selfContained(column));
       }
     }
   }

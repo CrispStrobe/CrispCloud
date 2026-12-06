@@ -775,6 +775,7 @@ class SmlWorksheet {
             rule.kind.name,
             rewrite?.call(rule.formula) ?? rule.formula,
             rewrite?.call(rule.formula2) ?? rule.formula2,
+            rule.importedTextCriterion,
             rule.rank,
             rule.priority,
             rule.stopIfTrue,

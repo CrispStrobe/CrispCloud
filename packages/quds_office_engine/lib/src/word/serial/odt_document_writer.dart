@@ -96,12 +96,13 @@ abstract final class OdtDocumentWriter {
       final section = layout.sections[index];
       final start = layout.sectionStarts[index];
       final columns = section.resolvedColumnCount;
-      if (columns > 1) {
+      final wrapColumns = columns > 1 && !section.columnsFromPageStyle;
+      if (wrapColumns) {
         body.writeStartElement('section', prefix: 'text');
         body.writeAttribute('text:name', 'Section$index');
         body.writeAttribute(
           'text:style-name',
-          layout.sectionColumnsStyle(columns, section.columnSpace),
+          layout.sectionColumnsStyle(section),
         );
       }
       _writeBlocks(body, section.blocks, layout, sectionStart: start);
@@ -111,7 +112,7 @@ abstract final class OdtDocumentWriter {
         start.empty = true;
         _writeSectionAnchor(body, layout, start);
       }
-      if (columns > 1) body.writeEndElement();
+      if (wrapColumns) body.writeEndElement();
       parts.add((xml: body.toXml(), start: start));
     }
     return parts;
@@ -376,6 +377,9 @@ abstract final class OdtDocumentWriter {
         w.writeAttribute('style:name', name);
         if (usage != null) w.writeAttribute('style:page-usage', usage);
         w.writeStartElement('page-layout-properties', prefix: 'style');
+        if (page.isLandscape) {
+          w.writeAttribute('style:print-orientation', 'landscape');
+        }
         w.writeAttribute('fo:page-width', '${page.width.toStringAsFixed(2)}pt');
         w.writeAttribute(
           'fo:page-height',
@@ -397,6 +401,9 @@ abstract final class OdtDocumentWriter {
           'fo:margin-right',
           '${margins.right.toStringAsFixed(2)}pt',
         );
+        if (section.columnsFromPageStyle && section.resolvedColumnCount > 1) {
+          w.writeRaw(_OdtLayout.columnsXml(section));
+        }
         final separator = document.footnoteSeparator;
         if (separator != null) {
           // Both gaps are meaningful when the line is hidden. Emit explicit
@@ -456,14 +463,19 @@ abstract final class OdtDocumentWriter {
     return w.toXml();
   }
 
-  static String _pageLayoutKey(WmlSection section) => <double>[
-    section.pageSize.width,
-    section.pageSize.height,
-    section.margins.top,
-    section.margins.bottom,
-    section.margins.left,
-    section.margins.right,
-  ].map((value) => value.toStringAsFixed(2)).join('|');
+  static String _pageLayoutKey(WmlSection section) => [
+    for (final dimension in [
+      section.pageSize.width,
+      section.pageSize.height,
+      section.margins.top,
+      section.margins.bottom,
+      section.margins.left,
+      section.margins.right,
+    ])
+      dimension.toStringAsFixed(2),
+    if (section.columnsFromPageStyle && section.resolvedColumnCount > 1)
+      _OdtLayout.columnsXml(section),
+  ].join('|');
 
   static XmlElement _storyRoot(String xml) {
     final envelope = XmlWriter();
@@ -3821,30 +3833,73 @@ class _OdtLayout {
     return _OdtListMarker.number(prefix, suffix, value);
   }
 
-  String sectionColumnsStyle(int columns, double gap) {
-    // Keep invalid imported lengths out of ODF without changing the model.
-    // Omission leaves the gap unspecified; zero, including negative zero,
-    // remains an explicit zero-length gap. Cache the emitted representation.
+  String sectionColumnsStyle(WmlSection section) {
+    final columns = columnsXml(section);
+    return _sectionColumnStyles.putIfAbsent(columns, () {
+      final name = 'Sect${_sectionColumnStyles.length + 1}';
+      _styleBuffers.add(
+        '<style:style style:name="$name" style:family="section">'
+        '<style:section-properties>$columns</style:section-properties>'
+        '</style:style>',
+      );
+      return name;
+    });
+  }
+
+  static String columnsXml(WmlSection section) {
+    // Omit invalid imported gaps without changing the model. Zero, including
+    // negative zero, remains an explicit zero-length gap.
+    final gap = section.columnSpace;
     final normalizedGap = gap < 0
         ? null
         : _paragraphDecimal(gap == 0 ? 0 : gap);
-    final key = '$columns|$normalizedGap';
-    return _sectionColumnStyles.putIfAbsent(key, () {
-      final name = 'Sect${_sectionColumnStyles.length + 1}';
-      // ODF 1.3 sections 17.11 and 17.12 put column attributes on a
-      // style:columns child, not on style:section-properties itself.
-      final buffer = StringBuffer(
-        '<style:style style:name="$name" style:family="section">'
-        '<style:section-properties>'
-        '<style:columns fo:column-count="$columns"',
-      );
-      if (normalizedGap != null) {
-        buffer.write(' fo:column-gap="${normalizedGap}pt"');
+    final separator = section.columnSep
+        ? section.columnSeparatorStyle ?? WmlSection.defaultColumnSeparator
+        : null;
+    final buffer = StringBuffer(
+      '<style:columns fo:column-count="${section.resolvedColumnCount}"',
+    );
+    final explicit = section.explicitColumns;
+    if (normalizedGap != null && explicit.isEmpty) {
+      buffer.write(' fo:column-gap="${normalizedGap}pt"');
+    }
+    if (separator == null && explicit.isEmpty) return '$buffer/>';
+    buffer.write('>');
+    if (separator != null) {
+      final width = _paragraphDecimal(separator.width);
+      final height = _paragraphDecimal(separator.heightPercent);
+      if (width == null ||
+          separator.width <= 0 ||
+          height == null ||
+          separator.heightPercent <= 0 ||
+          separator.heightPercent > 100 ||
+          !RegExp(r'^[0-9A-Fa-f]{6}$').hasMatch(separator.color)) {
+        throw const FormatException('Invalid ODT column separator.');
       }
-      buffer.write('/></style:section-properties></style:style>');
-      _styleBuffers.add(buffer.toString());
-      return name;
-    });
+      buffer.write(
+        '<style:column-sep style:width="${width}pt" '
+        'style:height="$height%" style:color="#${separator.color}" '
+        'style:style="${separator.stroke.odfValue}" '
+        'style:vertical-align="${separator.alignment.name}"/>',
+      );
+    }
+    for (final column in explicit) {
+      final start = _paragraphDecimal(column.startIndent);
+      final end = _paragraphDecimal(column.endIndent);
+      if (column.relativeWidth <= 0 ||
+          start == null ||
+          column.startIndent < 0 ||
+          end == null ||
+          column.endIndent < 0) {
+        throw const FormatException('Invalid ODT explicit column.');
+      }
+      buffer.write(
+        '<style:column style:rel-width="${column.relativeWidth}*" '
+        'fo:start-indent="${start}pt" fo:end-indent="${end}pt"/>',
+      );
+    }
+    buffer.write('</style:columns>');
+    return buffer.toString();
   }
 
   final Map<String, String> _sectionColumnStyles = <String, String>{};

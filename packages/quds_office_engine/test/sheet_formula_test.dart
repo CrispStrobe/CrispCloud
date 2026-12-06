@@ -165,6 +165,7 @@ void main() {
     expect(SmlStyleSheet.applyTint('196B24', lighter80), 'C1F0C8');
     expect(SmlStyleSheet.applyTint('A02B93', lighter80), 'F2CEEF');
     expect(SmlStyleSheet.applyTint('196B24', lighter60), '83E28E');
+    expect(SmlStyleSheet.applyTint('4EA72E', lighter60), 'B5E6A2');
     expect(SmlStyleSheet.applyTint('A02B93', lighter60), 'E49EDD');
     expect(SmlStyleSheet.applyTint('808080', -0.25), '606060');
     expect(SmlStyleSheet.applyTint('196B24', -1), '000000');

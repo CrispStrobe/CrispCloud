@@ -112,9 +112,11 @@ void main() {
       'a',
       'bookmark-end',
       'a',
-      'line-break',
+      'span',
       'a',
     ]);
+    final breakRun = paragraph.childElements.elementAt(5);
+    expect(breakRun.childElements.single.localName, 'line-break');
   });
 
   test(

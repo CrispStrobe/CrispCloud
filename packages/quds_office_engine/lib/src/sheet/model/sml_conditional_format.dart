@@ -235,10 +235,20 @@ class SmlConditionalResolver {
       );
     }
 
-    if (rule.kind == SmlConditionalKind.expression || rule.isBlankTest) {
-      final value = formula(
-        rule.isBlankTest ? rule.blankTestFormula : rule.formula,
-      );
+    final importedTextPredicate =
+        rule.isTextTest && rule.importedTextCriterion == rule.formula;
+    if (importedTextPredicate ||
+        rule.kind == SmlConditionalKind.expression ||
+        rule.isBlankTest) {
+      // Excel retains the text attribute on an incomplete native rule
+      // but never applies the style without its worksheet predicate.
+      final source = importedTextPredicate
+          ? rule.formula2
+          : rule.isBlankTest
+          ? rule.blankTestFormula
+          : rule.formula;
+      if (source.trim().isEmpty) return false;
+      final value = formula(source);
       if (value is FormulaErrorValue) {
         // Excel considers a native error to be nonblank. Unsupported
         // formulas still provide no style.

@@ -880,6 +880,9 @@ void applyStep(
       );
       sec.pageSize = WmlPageSize(width: width, height: height);
       sec.margins = margins;
+      if (sec.columnCount != columns || sec.columnSpace != gap) {
+        sec.textColumns = const [];
+      }
       sec.columnCount = columns;
       sec.columnSpace = gap;
       sec.columnSep = separator;

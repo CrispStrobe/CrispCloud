@@ -115,7 +115,7 @@ class PdfSecurity {
     final int keyLen = (lengthBits / 8).round().clamp(5, 16);
     final Uint8List o = _stringBytes(encrypt['O']);
     final Uint8List u = _stringBytes(encrypt['U']);
-    final int p = pdfCosInt(encrypt['P']) ?? -1;
+    final int p = _signedPermissions(encrypt) ?? -1;
     final bool encryptMetadata = encrypt['EncryptMetadata'] is! PdfCosBool
         ? true
         : (encrypt['EncryptMetadata'] as PdfCosBool).value;
@@ -153,7 +153,7 @@ class PdfSecurity {
     final o = _stringBytes(encrypt['O']);
     final oe = _stringBytes(encrypt['OE']);
     final perms = _stringBytes(encrypt['Perms']);
-    final declaredPermissions = pdfCosInt(encrypt['P']);
+    final declaredPermissions = _signedPermissions(encrypt);
     final metadataEntry = encrypt['EncryptMetadata'];
     final encryptMetadata = metadataEntry is! PdfCosBool || metadataEntry.value;
     if (revision == 6 &&
@@ -566,6 +566,16 @@ class PdfSecurity {
       difference |= a[i] ^ b[i];
     }
     return difference == 0;
+  }
+
+  /// `/P` is a signed 32-bit bit mask, but some writers serialize it as an
+  /// unsigned value (for example 4294967292 for -4).
+  static int? _signedPermissions(PdfCosDict encrypt) {
+    var value = pdfCosInt(encrypt['P']);
+    if (value != null && value > 0x7fffffff && value <= 0xffffffff) {
+      value -= 0x100000000;
+    }
+    return value;
   }
 
   static Uint8List _stringBytes(PdfCos? value) {

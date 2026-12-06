@@ -192,6 +192,7 @@ abstract final class WordRuler {
     int columnCount = 1,
     int columnIndex = 0,
     double columnWidth = 0,
+    double? columnX,
     double columnSpace = 0,
     bool preferFrame = false,
   }) {
@@ -238,7 +239,7 @@ abstract final class WordRuler {
     }
     if (columnCount > 1 && columnWidth > 0) {
       final double left =
-          margins.left + columnIndex * (columnWidth + columnSpace);
+          columnX ?? margins.left + columnIndex * (columnWidth + columnSpace);
       return (left: left, right: left + columnWidth);
     }
     return (left: margins.left, right: pageWidth - margins.right);
@@ -1604,7 +1605,9 @@ abstract final class WordRuler {
     int fractionDigits = 2,
   }) {
     final value = unit.fromPoints(points).toStringAsFixed(fractionDigits);
-    return unit == OfficeLengthUnit.inches ? '$value"' : '$value ${unit.suffix}';
+    return unit == OfficeLengthUnit.inches
+        ? '$value"'
+        : '$value ${unit.suffix}';
   }
 
   /// Inches label for a page-X drag.

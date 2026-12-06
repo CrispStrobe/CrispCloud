@@ -782,6 +782,35 @@ ${_paragraphStyle('Child', '', parent: 'Parent', text: 'fo:font-style="italic"')
       expect(section.pageSize, same(before));
     });
 
+    test('page rules participate in applied master compatibility', () {
+      String masterLayout(String name, String color) =>
+          '''
+<style:page-layout style:name="$name">
+  <style:page-layout-properties>
+    <style:columns fo:column-count="2" fo:column-gap="24pt">
+      <style:column-sep style:width="1pt" style:color="#$color"/>
+    </style:columns>
+  </style:page-layout-properties>
+</style:page-layout>''';
+      final styles = OdtReaderStyles(
+        _content(
+          '${_paragraphStyle('A', '', extra: 'style:master-page-name="M1"')}${_paragraphStyle('B', '', extra: 'style:master-page-name="M2"')}',
+        ),
+        styles: _styles(
+          '',
+          automatic:
+              '${masterLayout('P1', '112233')}${masterLayout('P2', '445566')}',
+          masters: '${_master('M1', 'P1')}${_master('M2', 'P2')}',
+        ),
+      );
+      styles.paragraphProperties('A');
+      styles.paragraphProperties('B');
+      final section = WmlSection();
+      expect(() => styles.applyPageLayout(section), throwsUnsupportedError);
+      expect(section.columnsFromPageStyle, isFalse);
+      expect(section.columnSeparatorStyle, isNull);
+    });
+
     test('rejects used header content and missing masters', () {
       final header = OdtReaderStyles(
         _content(''),

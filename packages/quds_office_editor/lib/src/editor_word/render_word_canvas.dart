@@ -2071,7 +2071,8 @@ class RenderWordCanvas extends RenderBox
       frameInsetRight: frame?.insetRight ?? LaidOutLine.framePad,
       columnCount: section.resolvedColumnCount,
       columnIndex: columnIndex,
-      columnWidth: section.columnWidth,
+      columnWidth: section.columnWidthAt(columnIndex),
+      columnX: section.columnOriginX(columnIndex),
       columnSpace: section.columnSpace,
       preferFrame: selectedOnPage != null,
     );
@@ -5438,7 +5439,31 @@ class RenderWordCanvas extends RenderBox
       if (box.kind == LaidOutBoxKind.frame ||
           box.kind == LaidOutBoxKind.columnSep) {
         if (box.fillColor != null && box.fillColor!.isNotEmpty) {
-          canvas.drawRect(rect, Paint()..color = _colorFromHex(box.fillColor!));
+          final paint = Paint()..color = _colorFromHex(box.fillColor!);
+          final dash = box.columnSeparatorDash;
+          if (dash.isEmpty) {
+            canvas.drawRect(rect, paint);
+          } else {
+            final ink = rect.intersect(canvas.getLocalClipBounds());
+            if (!ink.isEmpty) {
+              final path = Path();
+              final period = dash.fold(0.0, (total, length) => total + length);
+              // Floor to a whole cycle so clipping a scrolled page does not
+              // shift the phase. One path keeps the paint submission bounded.
+              var y =
+                  rect.top + ((ink.top - rect.top) / period).floor() * period;
+              while (y < ink.bottom) {
+                for (var index = 0; index < dash.length; index += 2) {
+                  final end = math.min(y + dash[index], ink.bottom);
+                  if (end > y) {
+                    path.addRect(Rect.fromLTRB(rect.left, y, rect.right, end));
+                  }
+                  y += dash[index] + dash[index + 1];
+                }
+              }
+              canvas.drawPath(path, paint);
+            }
+          }
         }
         final bool frameSelected =
             box.frame != null && identical(box.frame, selectedFrame);

@@ -1864,7 +1864,10 @@ Future<void> showWordDrawTableDialog(
   }
   final (widths, heights) = result;
   final total = widths.fold(0.0, (sum, value) => sum + value);
-  final scale = math.min(1.0, controller.sectionAtCaret.columnWidth / total);
+  final scale = math.min(
+    1.0,
+    controller.sectionAtCaret.narrowestColumnWidth / total,
+  );
   controller.insertTable(
     rows: heights.length,
     columns: widths.length,

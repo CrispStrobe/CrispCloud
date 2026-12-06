@@ -61,8 +61,8 @@ class _TallCellContent {
 
 typedef _TallCellSlice = ({_TallCellContent content, double start, double end});
 
-// Shape a row once when it needs multiple page slices. Keep complete text
-// lines on each page and place notes from the slice that owns the reference.
+// Shape a row once even when it needs multiple columns or pages. Keep
+// complete lines and place notes on the page carrying their reference.
 ({double y, int pageIndex}) _layoutSplitTableRow(
   WordLayoutEngine owner,
   WmlTable table,
@@ -77,14 +77,15 @@ typedef _TallCellSlice = ({_TallCellContent content, double start, double end});
   int paragraphIndex,
   double x,
   double width,
-  int sectionIndex, {
+  ({double y, int pageIndex, double x}) Function() advanceArea, {
+  required bool Function() areaHasContent,
+  required double Function() areaTop,
   required double availableWidth,
   required _TableSpacing spacing,
   required WmlTableCellInsets rowInsets,
   required WordTableBorderCascade borderCascade,
   required Set<int> hiddenCells,
-  required double Function(int page, double top, double bodyHeight)
-  repeatHeader,
+  required double Function(double top, double bodyHeight) repeatHeader,
 }) {
   final rowTable = WmlTable(
     grid: columns,
@@ -173,7 +174,10 @@ typedef _TallCellSlice = ({_TallCellContent content, double start, double end});
   var starts = [top];
   var cursor = y;
   var page = pageIndex;
-  cursor = repeatHeader(page, cursor, 12);
+  var tableX = x;
+  var headerLineStart = current.length;
+  var headerFrameStart = currentFrames.length;
+  cursor = repeatHeader(cursor, 12);
   var repeated = cursor > y;
   final emittedFrames = <WmlFrame>{};
   final emittedVisuals = <WmlVisual>{};
@@ -283,23 +287,14 @@ typedef _TallCellSlice = ({_TallCellContent content, double start, double end});
     currentFrames.add(copy);
   }
 
-  void nextPage() {
-    pages.add(
-      owner._makePage(
-        section,
-        page,
-        current,
-        currentFrames,
-        sectionIndex: sectionIndex,
-        firstInSection: false,
-      ),
-    );
-    current.clear();
-    currentFrames.clear();
-    page++;
-    final top = owner._tablePageTop(section, page);
-    cursor = repeatHeader(page, top, 12);
-    repeated = cursor > top;
+  void nextArea() {
+    final next = advanceArea();
+    page = next.pageIndex;
+    tableX = next.x;
+    headerLineStart = current.length;
+    headerFrameStart = currentFrames.length;
+    cursor = repeatHeader(next.y, 12);
+    repeated = cursor > next.y;
   }
 
   bool hasRemaining() => Iterable<int>.generate(
@@ -308,34 +303,44 @@ typedef _TallCellSlice = ({_TallCellContent content, double start, double end});
 
   while (hasRemaining()) {
     final available = owner._bodyBottom(section, page) - cursor;
-    final freshPage =
-        current.isEmpty &&
-        currentFrames.isEmpty &&
+    final freshArea =
+        !areaHasContent() &&
         owner._noteReserve(page) == 0 &&
-        cursor <= owner._tablePageTop(section, page) + 0.01;
-    var slices = slicesFor(available, allowParagraphFallback: freshPage);
+        cursor <= areaTop() + 0.01;
+    var budget = available;
+    var slices = slicesFor(budget, allowParagraphFallback: freshArea);
     var ids = notesThrough(slices);
     var height = sliceHeight(slices);
+    var occupiedBottom = cursor + height;
     while (height > 0.01) {
       final minimum = owner._minimumNotes(ids, section, page);
-      if (height + minimum <= available + 0.01) break;
-      slices = slicesFor(
-        available - minimum,
-        allowParagraphFallback: freshPage,
+      if (minimum == 0) break;
+      occupiedBottom = WordLayoutEngine._occupiedBodyBottom(
+        cursor + height,
+        current,
+        currentFrames,
       );
+      if (occupiedBottom + minimum <= cursor + available + .01) break;
+      // A late reference can need room already used by an earlier column.
+      // Cut before the reference so its note stays on the page carrying it.
+      budget = occupiedBottom > cursor + height + .01
+          ? math.min(height, budget) - minimum
+          : math.min(budget, available - minimum);
+      slices = slicesFor(budget, allowParagraphFallback: freshArea);
       ids = notesThrough(slices);
       height = sliceHeight(slices);
+      occupiedBottom = cursor + height;
     }
 
     if (height <= 0.01) {
       if (repeated) {
-        current.clear();
-        currentFrames.clear();
-        cursor = owner._tablePageTop(section, page);
+        current.removeRange(headerLineStart, current.length);
+        currentFrames.removeRange(headerFrameStart, currentFrames.length);
+        cursor = areaTop();
         repeated = false;
         continue;
       }
-      if (freshPage) {
+      if (freshArea && current.isEmpty && currentFrames.isEmpty) {
         if (independent || cells.isEmpty) {
           throw StateError('A table line and its note cannot fit the page');
         }
@@ -359,11 +364,11 @@ typedef _TallCellSlice = ({_TallCellContent content, double start, double end});
         independent = true;
         continue;
       }
-      nextPage();
+      nextArea();
       continue;
     }
 
-    owner._reserveNotes(ids, section, page, cursor + height);
+    owner._reserveNotes(ids, section, page, occupiedBottom);
     if (independent) {
       // Outer cell fills and borders share one physical row height even when
       // their text and nested table content use different offsets.
@@ -374,7 +379,7 @@ typedef _TallCellSlice = ({_TallCellContent content, double start, double end});
       for (final frame in outerFrames) {
         final copy = _noteBox(
           frame,
-          x,
+          tableX,
           cursor - top,
           top,
           bottom,
@@ -406,7 +411,7 @@ typedef _TallCellSlice = ({_TallCellContent content, double start, double end});
           current.add(
             _noteLine(
               line,
-              x,
+              tableX,
               dy,
               page,
               paragraphs[line.paragraphIndex].text,
@@ -419,7 +424,7 @@ typedef _TallCellSlice = ({_TallCellContent content, double start, double end});
           addBox(
             _noteBox(
               frame,
-              x,
+              tableX,
               dy,
               slice.start,
               slice.end,
@@ -458,7 +463,7 @@ typedef _TallCellSlice = ({_TallCellContent content, double start, double end});
     }
     cursor += height;
     starts = [for (final slice in slices) slice.end];
-    if (hasRemaining()) nextPage();
+    if (hasRemaining()) nextArea();
   }
   return (y: cursor, pageIndex: page);
 }

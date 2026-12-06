@@ -518,6 +518,39 @@ void main() {
     expect(canvas.contextHitForCaret()?.paragraph, same(blank));
   });
 
+  testWidgets('clicking between consecutive soft breaks reaches that line', (
+    tester,
+  ) async {
+    final paragraph = WmlParagraph(
+      inlines: [
+        WmlRun(text: 'Before'),
+        WmlBreak(WmlBreakType.textWrapping),
+        WmlBreak(WmlBreakType.textWrapping),
+        WmlRun(text: 'After'),
+      ],
+    );
+    final document = WmlDocument(
+      sections: [
+        _section([paragraph]),
+      ],
+    );
+    final caret = CaretEngine();
+    final canvas = await _mount(tester, document, caret);
+    final line = canvas.laidOut.pages.single.lines[1];
+    expect(line.glyphs, isEmpty);
+    await tester.tapAt(
+      canvas.localToGlobal(
+        canvas.windowForPagePoint(
+          0,
+          Offset(line.x + 15, line.y + line.height / 2),
+        ),
+      ),
+    );
+    expect(caret.paragraphIndex, 0);
+    expect(caret.logicalIndex, 7);
+    expect(canvas.contextHitForCaret()?.paragraph, same(paragraph));
+  });
+
   testWidgets('empty paragraphs need an identity-bound layout line for a hit', (
     tester,
   ) async {

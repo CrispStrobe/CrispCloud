@@ -2141,15 +2141,41 @@ class WordSerializer {
         attributes: <String, String>{'w:countBy': '1'},
       );
     }
-    w.writeEmptyElement(
-      'cols',
-      prefix: 'w',
-      attributes: <String, String>{
-        'w:num': '${section.resolvedColumnCount}',
-        'w:space': '${pointsToTwips(section.columnSpace)}',
-        if (section.columnSep) 'w:sep': '1',
-      },
-    );
+    w.writeStartElement('cols', prefix: 'w');
+    w.writeAttribute('w:num', '${section.resolvedColumnCount}');
+    w.writeAttribute('w:space', '${pointsToTwips(section.columnSpace)}');
+    if (section.columnSep) w.writeAttribute('w:sep', '1');
+    if (section.explicitColumns.isNotEmpty) {
+      w.writeAttribute('w:equalWidth', '0');
+      var edge = 0;
+      final count = section.resolvedColumnCount;
+      final left = section.margins.left;
+      // Round cumulative edges so the serialized widths and gutters add
+      // back up to the exact available width in twips.
+      for (var index = 0; index < count; index++) {
+        final last = index == count - 1;
+        final right = last
+            ? pointsToTwips(section.contentWidth)
+            : pointsToTwips(
+                section.columnOriginX(index) -
+                    left +
+                    section.columnWidthAt(index),
+              );
+        final next = last
+            ? right
+            : pointsToTwips(section.columnOriginX(index + 1) - left);
+        w.writeEmptyElement(
+          'col',
+          prefix: 'w',
+          attributes: {
+            'w:w': '${right - edge}',
+            if (!last) 'w:space': '${next - right}',
+          },
+        );
+        edge = next;
+      }
+    }
+    w.writeEndElement();
     if (section.differentFirstPage) {
       w.writeEmptyElement('titlePg', prefix: 'w');
     }
@@ -2203,7 +2229,7 @@ class WordSerializer {
   }
 
   int _blockColumnCount(WmlSection section, int index) {
-    if (section.columnCount < 2) {
+    if (section.columnCount < 2 || section.explicitColumns.isNotEmpty) {
       return section.columnCount;
     }
     final WmlBlock block = section.blocks[index];

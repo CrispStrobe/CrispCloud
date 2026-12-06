@@ -112,11 +112,12 @@ Offset _cellPoint(
 Future<List<int>> _samples(
   WidgetTester tester,
   Key key,
-  List<Offset> points,
-) async {
+  List<Offset> points, {
+  double pixelRatio = 1,
+}) async {
   final boundary = tester.renderObject<RenderRepaintBoundary>(find.byKey(key));
   return (await tester.runAsync(() async {
-    final image = await boundary.toImage();
+    final image = await boundary.toImage(pixelRatio: pixelRatio);
     try {
       final rgba = (await image.toByteData(
         format: ui.ImageByteFormat.rawRgba,
@@ -124,8 +125,9 @@ Future<List<int>> _samples(
       return [
         for (final point in points)
           rgba.getUint32(
-            (boundary.globalToLocal(point).dy.floor() * image.width +
-                    boundary.globalToLocal(point).dx.floor()) *
+            ((boundary.globalToLocal(point).dy * pixelRatio).floor() *
+                        image.width +
+                    (boundary.globalToLocal(point).dx * pixelRatio).floor()) *
                 4,
           ),
       ];
@@ -136,6 +138,109 @@ Future<List<int>> _samples(
 }
 
 void main() {
+  testWidgets('ODT column rule paints dashes inside its region', (
+    tester,
+  ) async {
+    WmlParagraph paragraph(String text, {bool columnBreak = false}) =>
+        WmlParagraph(
+          properties: WmlParagraphProps(columnBreakBefore: columnBreak),
+          inlines: [WmlRun(text: text)],
+        );
+    final source = WmlDocument(
+      sections: [
+        WmlSection(blocks: [paragraph('Before')]),
+        WmlSection(
+          breakKind: WmlSectionBreakKind.continuous,
+          columnCount: 2,
+          columnSep: true,
+          columnSeparatorStyle: (
+            width: 3,
+            color: 'C00000',
+            heightPercent: 50,
+            stroke: WmlColumnSeparatorStroke.dashed,
+            alignment: WmlColumnSeparatorAlignment.bottom,
+          ),
+          blocks: [paragraph('Left'), paragraph('Right', columnBreak: true)],
+        ),
+        WmlSection(
+          breakKind: WmlSectionBreakKind.continuous,
+          blocks: [paragraph('After')],
+        ),
+      ],
+    );
+    final controller = _invoice();
+    addTearDown(controller.dispose);
+    final bytes = OdtDocumentWriter.writeBytes(source);
+    await tester.runAsync(() => controller.loadBytesAsync(bytes));
+    final key = GlobalKey();
+    final canvas = await _mount(tester, controller, key);
+    final page = canvas.laidOut.pages.single;
+    final rule = page.frames.singleWhere(
+      (f) => f.kind == LaidOutBoxKind.columnSep,
+    );
+    final x = rule.x + rule.width / 2;
+    final taken = await _samples(tester, key, [
+      for (final y in [
+        rule.y - 2,
+        rule.y + .8,
+        rule.y + 1.85,
+        rule.y + 2.9,
+        rule.y + rule.height + 2,
+      ])
+        canvas.localToGlobal(canvas.windowForPagePoint(0, Offset(x, y))),
+    ], pixelRatio: 3);
+    expect(taken[0], isNot(0xC00000FF));
+    expect(taken[1], 0xC00000FF);
+    expect(taken[2], isNot(0xC00000FF));
+    expect(taken[3], 0xC00000FF);
+    expect(taken[4], isNot(0xC00000FF));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('an imported ODT table stays editable in the next column', (
+    tester,
+  ) async {
+    final controller = _invoice(rows: 5);
+    addTearDown(controller.dispose);
+    final section = controller.document.sections.single
+      ..columnCount = 2
+      ..columnSpace = 24
+      ..pageSize = const WmlPageSize(width: 472, height: 176);
+    final odt = OdtDocumentWriter.writeBytes(controller.document);
+    await tester.runAsync(() => controller.loadBytesAsync(odt));
+    expect(controller.document.sections.single.columnCount, 2);
+    final canvas = await _mount(tester, controller, GlobalKey());
+    final page = canvas.laidOut.pages.single;
+    final target = page.lines.singleWhere((line) => line.text == 'A4');
+    expect(target.x, greaterThanOrEqualTo(section.columnOriginX(1)));
+    final click = canvas.localToGlobal(
+      canvas.windowForPagePoint(
+        0,
+        Offset(target.x + 3, target.y + target.height / 2),
+      ),
+    );
+    await tester.tapAt(click);
+    await tester.pump();
+    expect(controller.caret.paragraphIndex, 12);
+    final paragraph =
+        _table(controller).rows[4].cells.first.blocks.single as WmlParagraph;
+    final offset = controller.caret.logicalIndex;
+    controller.insertText('!');
+    final edited = 'A4'.replaceRange(offset, offset, '!');
+    expect(paragraph.text, edited);
+    final reopened = WordDeserializer().readBytes(controller.saveBytes());
+    expect(reopened.sections.single.columnCount, 2);
+    expect(reopened.paragraphs.elementAt(12).text, edited);
+    controller.undo();
+    expect(
+      _table(
+        controller,
+      ).rows[4].cells.first.blocks.whereType<WmlParagraph>().single.text,
+      'A4',
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'a reverse pointer selection paints and copies only the chosen cells across pages',
     (tester) async {

@@ -468,6 +468,16 @@ class LaidOutBox {
     this.isRepeatedTableHeader = false,
   });
 
+  /// Nonempty for patterned column separators only. The pairs alternate
+  /// painted and empty lengths in layout points.
+  List<double> get columnSeparatorDash => kind == LaidOutBoxKind.columnSep
+      ? WmlColumnSeparatorStroke.values
+                .where((style) => style.odfValue == strokePattern)
+                .firstOrNull
+                ?.dash ??
+            const []
+      : const [];
+
   /// x API.
   double x;
 
@@ -1093,7 +1103,7 @@ class _Flow {
   double get originX => section.columnOriginX(columnIndex);
 
   /// colWidth API.
-  double get colWidth => section.columnWidth;
+  double get colWidth => section.columnWidthAt(columnIndex);
 
   /// bottom API.
   double get bottom =>
@@ -1137,29 +1147,56 @@ class _Flow {
     }
   }
 
-  /// addSeparators API.
-  void addSeparators() {
-    if (!section.columnSep || section.resolvedColumnCount < 2) {
-      return;
-    }
+  void _addSeparators({required bool limitToContent}) {
+    if (!section.columnSep || section.resolvedColumnCount < 2) return;
+    final style =
+        section.columnSeparatorStyle ?? WmlSection.defaultColumnSeparator;
+    final legacyPageRule =
+        section.columnSeparatorStyle == null &&
+        !section.columnsFromPageStyle &&
+        !limitToContent &&
+        section.breakKind != WmlSectionBreakKind.continuous;
+    final start = legacyPageRule ? section.margins.top : columnTop;
+    final extent =
+        limitToContent ||
+            section.columnSeparatorStyle != null &&
+                !section.columnsFromPageStyle
+        ? math.min(
+            bottom,
+            WordLayoutEngine._occupiedBodyBottom(start, current, currentFrames),
+          )
+        : legacyPageRule
+        ? section.pageSize.height - section.margins.bottom
+        : bottom;
+    final span = extent - start;
+    if (span <= 0) return;
+    final height = span * style.heightPercent / 100;
+    final top =
+        start +
+        switch (style.alignment) {
+          WmlColumnSeparatorAlignment.top => 0,
+          WmlColumnSeparatorAlignment.middle => (span - height) / 2,
+          WmlColumnSeparatorAlignment.bottom => span - height,
+        };
     for (int i = 1; i < section.resolvedColumnCount; i++) {
-      final double x = section.columnOriginX(i) - section.columnSpace / 2;
+      final center = section.columnOriginX(i) - section.columnGapBefore(i) / 2;
       currentFrames.add(
         LaidOutBox(
-          x: x,
-          y: section.margins.top,
-          width: 0.7,
-          height: section.contentHeight,
-          fillColor: 'B0B0B0',
-          strokeColor: 'B0B0B0',
+          x: legacyPageRule ? center : center - style.width / 2,
+          y: top,
+          width: style.width,
+          height: height,
+          fillColor: style.color,
+          strokeColor: legacyPageRule ? style.color : '',
+          strokePattern: style.stroke.odfValue,
           kind: LaidOutBoxKind.columnSep,
         ),
       );
     }
   }
 
-  LaidOutPage _make() {
-    addSeparators();
+  LaidOutPage _make({bool limitSeparatorToContent = false}) {
+    _addSeparators(limitToContent: limitSeparatorToContent);
     final bool first = pages.every(
       (LaidOutPage page) => page.sectionIndex != sectionIndex,
     );
@@ -1174,9 +1211,9 @@ class _Flow {
   }
 
   /// finish API.
-  void finish() {
+  void finish({required bool followedByContinuousSection}) {
     if (hasContent || pages.isEmpty) {
-      pages.add(_make());
+      pages.add(_make(limitSeparatorToContent: followedByContinuousSection));
       current.clear();
       currentFrames.clear();
     }
@@ -1454,6 +1491,22 @@ class WordLayoutEngine {
 
   double _bodyBottom(WmlSection section, int page) =>
       section.pageSize.height - section.margins.bottom - _noteReserve(page);
+
+  static double _occupiedBodyBottom(
+    double bottom,
+    Iterable<LaidOutLine> lines,
+    Iterable<LaidOutBox> frames,
+  ) {
+    for (final line in lines) {
+      bottom = math.max(bottom, line.y + line.height);
+    }
+    for (final frame in frames) {
+      if (!frame.isNoteContent && frame.kind != LaidOutBoxKind.columnSep) {
+        bottom = math.max(bottom, frame.y + frame.height);
+      }
+    }
+    return bottom;
+  }
 
   _NoteStory _story(WmlNote note, WmlSection section) => _noteStories
       .putIfAbsent(note, () => _NoteStory.shape(note, section, this));
@@ -2431,16 +2484,8 @@ class WordLayoutEngine {
       .take(page._origin?.bodyFrames ?? page.frames.length)
       .where((frame) => !frame.isNoteContent);
 
-  static double _contentBottom(LaidOutPage page, {required double fallback}) {
-    var bottom = fallback;
-    for (final LaidOutLine line in page.lines) {
-      bottom = math.max(bottom, line.y + line.height);
-    }
-    for (final LaidOutBox box in _bodyFrames(page)) {
-      bottom = math.max(bottom, box.y + box.height);
-    }
-    return bottom;
-  }
+  static double _contentBottom(LaidOutPage page, {required double fallback}) =>
+      _occupiedBodyBottom(fallback, page.lines, _bodyFrames(page));
 
   int _layoutSection(
     WmlSection section,
@@ -2768,7 +2813,14 @@ class WordLayoutEngine {
             pages.length > 1 || (pages.length == 1 && flow.hasContent),
       );
     }
-    flow.finish();
+    final sections = _layoutDoc?.sections;
+    final nextIndex = sectionIndex + 1;
+    flow.finish(
+      followedByContinuousSection:
+          sections != null &&
+          nextIndex < sections.length &&
+          sections[nextIndex].breakKind == WmlSectionBreakKind.continuous,
+    );
     yield (paragraphIndex: paragraphIndex, firstPageSealed: pages.length > 1);
   }
 
@@ -2951,7 +3003,10 @@ class WordLayoutEngine {
     if (grid.length < columns) {
       final missing = columns - grid.length;
       final double rest = relative == null && grid.isNotEmpty
-          ? ((available - used) / missing).clamp(36, available)
+          ? ((available - used) / missing).clamp(
+              math.min(36, available),
+              available,
+            )
           : grid.isEmpty
           ? available / columns
           : used / grid.length;
@@ -3071,17 +3126,26 @@ class WordLayoutEngine {
         : (listLabel == null ? 0 : markerSlot);
     // [maxWidthOverride] is the content box (e.g. cell inner width). Indents
     // still consume that box ? otherwise wrapped text overflows the right edge.
-    final double contentBox = maxWidthOverride ?? section.contentWidth;
+    var contentBox = maxWidthOverride ?? section.contentWidth;
     final minimumWidth = fitText ? math.min(0.05, contentBox) : 12.0;
-    final double maxWidth =
-        (contentBox - textLeft - paragraph.properties.indent.right).clamp(
+    double usableWidth(double box) =>
+        (box - textLeft - paragraph.properties.indent.right).clamp(
           minimumWidth,
           section.pageSize.width,
         );
-    final double firstLineWidth = (maxWidth - firstLineShift).clamp(
-      minimumWidth,
-      section.pageSize.width,
-    );
+    var maxWidth = usableWidth(contentBox);
+    double firstWidth(double width) =>
+        (width - firstLineShift).clamp(minimumWidth, section.pageSize.width);
+    var firstLineWidth = firstWidth(maxWidth);
+    final followsColumnWidth =
+        allowBreak && flow != null && section.explicitColumns.isNotEmpty;
+    void updateColumnWidth() {
+      if (!followsColumnWidth) return;
+      contentBox = flow.colWidth;
+      maxWidth = usableWidth(contentBox);
+      firstLineWidth = firstWidth(maxWidth);
+    }
+
     // Empty paragraphs are a full blank line in Word. A tab is content.
     if (movedParagraphMark ||
         (text.isEmpty &&
@@ -3107,6 +3171,7 @@ class WordLayoutEngine {
           y + lineExtent > flow.bottom &&
           (y > flow.columnTop || flow.hasContent)) {
         flow.nextColumn();
+        updateColumnWidth();
         top = flow.y;
         page = flow.pageIndex;
         origin = flow.originX;
@@ -3190,6 +3255,7 @@ class WordLayoutEngine {
     var nextPageBreak = 0;
     if (pageBreaks.firstOrNull == 0) {
       flow!.flushPage();
+      updateColumnWidth();
       nextPageBreak++;
       y = flow.y;
       pageIndex = flow.pageIndex;
@@ -3435,7 +3501,7 @@ class WordLayoutEngine {
     // Wrapping uses a separate breaker and does not replace the ordinary
     // paragraph cache. Discard an older entry: a dirty paragraph may change
     // its font or text while wrapping, then later move off the frame's page.
-    if (wrapsFrames) {
+    if (wrapsFrames || followsColumnWidth) {
       _breakCache[paragraph] = null;
     }
     // Line breaks of a paragraph the caller proved unchanged since the last
@@ -3444,6 +3510,7 @@ class WordLayoutEngine {
     final _BreakCache? cachedBreaks =
         measureBody ||
             wrapsFrames ||
+            followsColumnWidth ||
             splitsAcrossPages ||
             !wrapText ||
             !_breakCacheReadable
@@ -3506,7 +3573,7 @@ class WordLayoutEngine {
       );
     }
 
-    var wrapBreaker = wrapsFrames || splitsAcrossPages
+    var wrapBreaker = wrapsFrames || followsColumnWidth || splitsAcrossPages
         ? prepareFragment(0, fragmentEnd)
         : null;
     final List<BrokenLine> broken = wrapBreaker != null
@@ -3678,13 +3745,14 @@ class WordLayoutEngine {
       return text + (picture - ascent);
     }
 
+    bool hasFootnotes() => paragraph.inlines.whereType<WmlRun>().any(
+      (run) => run.noteRefId != null && !run.noteRefEndnote,
+    );
     final canPlanBreaks =
         allowBreak &&
         wrapBreaker == null &&
         broken.length > 1 &&
-        !paragraph.inlines.whereType<WmlRun>().any(
-          (run) => run.noteRefId != null && !run.noteRefEndnote,
-        );
+        !hasFootnotes();
     double nextCapacity(_Flow currentFlow) =>
         currentFlow.columnIndex + 1 < section.resolvedColumnCount
         ? _bodyBottom(section, idx) - currentFlow.columnTop
@@ -3704,6 +3772,45 @@ class WordLayoutEngine {
         cursorY = flow.y;
         idx = flow.pageIndex;
         lineOrigin = flow.originX;
+      }
+    }
+    if (followsColumnWidth &&
+        wrapBreaker != null &&
+        !wrapsFrames &&
+        !splitsAcrossPages &&
+        paragraph.properties.keepTogether &&
+        y > flow.columnTop &&
+        (inlinePictures?.isEmpty ?? true) &&
+        !hasFootnotes()) {
+      final breaker = wrapBreaker;
+      double heightAt(double width, double capacity) {
+        var offset = 0;
+        var height = 0.0;
+        while (offset < text.length && height <= capacity) {
+          final next = breaker.breakNext(
+            start: offset,
+            maxWidth: offset == 0 ? firstWidth(width) : width,
+          );
+          height += heightOfLine(next.line);
+          if (next.nextOffset <= offset) break;
+          offset = next.nextOffset;
+        }
+        if (text.endsWith('\n') || text.endsWith('\r')) height += lineHeight;
+        return height;
+      }
+
+      final remaining = _bodyBottom(section, idx) - cursorY;
+      if (heightAt(maxWidth, remaining) > remaining) {
+        final nextIndex = (flow.columnIndex + 1) % section.resolvedColumnCount;
+        final capacity = nextCapacity(flow);
+        if (heightAt(usableWidth(section.columnWidthAt(nextIndex)), capacity) <=
+            capacity) {
+          flow.nextColumn();
+          updateColumnWidth();
+          cursorY = flow.y;
+          idx = flow.pageIndex;
+          lineOrigin = flow.originX;
+        }
       }
     }
     var lineStart = current.length;
@@ -3767,6 +3874,7 @@ class WordLayoutEngine {
       } else if (wrapBreaker != null && wrappedOffset == fragmentEnd) {
         finishFragment();
         flow!.flushPage();
+        updateColumnWidth();
         idx = flow.pageIndex;
         lineOrigin = flow.originX;
         cursorY = paraTop = flow.y;
@@ -3791,7 +3899,7 @@ class WordLayoutEngine {
       var nextOffset = wrappedOffset;
       var lineLeft = lineOrigin + textLeft;
       var lineWidth = lineNumber == 0 ? firstLineWidth : maxWidth;
-      void rebreakForFrame() {
+      void rebreakLine() {
         final breaker = wrapBreaker;
         if (breaker == null) return;
         final shift = lineNumber == 0 ? firstLineShift : 0.0;
@@ -3837,7 +3945,7 @@ class WordLayoutEngine {
         nextOffset = candidate.nextOffset;
       }
 
-      rebreakForFrame();
+      rebreakLine();
       var lineH = heightOfLine(line);
       if (flow != null &&
           canPlanBreaks &&
@@ -3869,18 +3977,8 @@ class WordLayoutEngine {
         }
       }
       var noteIds = notesOn(line);
-      double occupiedBottom() {
-        var bottom = cursorY + lineH;
-        for (final LaidOutLine l in current) {
-          bottom = math.max(bottom, l.y + l.height);
-        }
-        for (final LaidOutBox b in currentFrames) {
-          if (!b.isNoteContent && b.kind != LaidOutBoxKind.columnSep) {
-            bottom = math.max(bottom, b.y + b.height);
-          }
-        }
-        return bottom;
-      }
+      double occupiedBottom() =>
+          _occupiedBodyBottom(cursorY + lineH, current, currentFrames);
 
       while (allowBreak &&
           (cursorY + lineH > _bodyBottom(section, idx) ||
@@ -3902,8 +4000,9 @@ class WordLayoutEngine {
         // reserving its first line would overlap earlier column content.
         final bool noteBreak = _minimumNotes(noteIds, section, idx) > 0;
         if (flow != null) {
+          final trackColumnFragments = splitsAcrossPages || followsColumnWidth;
           final decoratesSplitFragment =
-              splitsAcrossPages && current.length > lineStart;
+              trackColumnFragments && current.length > lineStart;
           if (decoratesSplitFragment) finishFragment();
           flow.y = cursorY;
           if (noteBreak) {
@@ -3911,10 +4010,11 @@ class WordLayoutEngine {
           } else {
             flow.nextColumn();
           }
+          updateColumnWidth();
           cursorY = flow.y;
           idx = flow.pageIndex;
           lineOrigin = flow.originX;
-          if (splitsAcrossPages) {
+          if (trackColumnFragments) {
             lineStart = current.length;
             paraTop = cursorY;
             if (decoratesSplitFragment) isFirstFragment = false;
@@ -3936,7 +4036,7 @@ class WordLayoutEngine {
           cursorY = section.margins.top;
         }
         segmentStartLine = lineNumber;
-        rebreakForFrame();
+        rebreakLine();
         lineH = heightOfLine(line);
         noteIds = notesOn(line);
       }
@@ -4279,10 +4379,13 @@ class WordLayoutEngine {
     _Flow? flow,
     bool allowBreak = true,
   }) {
-    final firstPage = pages.length;
-    final firstFrame = currentFrames.length;
-    final List<double> cols = _columnWidths(table, section, maxWidthOverride);
-    final availableWidth = maxWidthOverride ?? section.contentWidth;
+    final storyWidth = maxWidthOverride ?? section.contentWidth;
+    // A row's lines and border grid can continue into a narrower column.
+    // Use a single grid that fits all columns before shaping the first row.
+    final availableWidth = flow != null && section.explicitColumns.isNotEmpty
+        ? section.narrowestColumnWidth
+        : storyWidth;
+    final List<double> cols = _columnWidths(table, section, availableWidth);
     // Word tables occupy their row boxes in the surrounding story flow.
     // Keep the editor's spacing for tables authored without a DOCX source.
     // The surrounding blocks own their spacing in DOCX. Keep the table
@@ -4303,24 +4406,60 @@ class WordLayoutEngine {
         'Laid-out table columns must have finite positive widths.',
       );
     }
-    final extraWidth = math.max(
-      0.0,
-      (maxWidthOverride ?? section.contentWidth) - tableWidth,
-    );
-    final alignmentOffset = switch (table.properties.alignment) {
-      WmlJustification.center => extraWidth / 2,
-      WmlJustification.right => extraWidth,
-      _ => 0.0,
-    };
-    final bool rtl = table.properties.rightToLeft;
+    final rtl = table.properties.rightToLeft;
     final indent = table.properties.leadingIndent;
-    final offset =
-        table.properties.alignment == WmlJustification.left &&
-            indent != null &&
-            indent.isFinite
-        ? (rtl ? extraWidth - indent : indent)
-        : alignmentOffset;
-    var tableX = (originX ?? section.margins.left) + offset;
+    double offsetFor(double storyWidth) {
+      final extraWidth = math.max(0.0, storyWidth - tableWidth);
+      return switch (table.properties.alignment) {
+        WmlJustification.center => extraWidth / 2,
+        WmlJustification.right => extraWidth,
+        WmlJustification.left when indent != null && indent.isFinite =>
+          rtl ? extraWidth - indent : indent,
+        _ => 0.0,
+      };
+    }
+
+    var tableX = (originX ?? section.margins.left) + offsetFor(storyWidth);
+    final areaFrames = <Iterable<LaidOutBox>>[];
+    var tableFrameStart = currentFrames.length;
+    var area = 0;
+    var areaLineStart = 0;
+    var areaFrameStart = 0;
+    if (flow != null && flow.columnIndex > 0 && y <= flow.columnTop + .01) {
+      areaLineStart = current.length;
+      areaFrameStart = currentFrames.length;
+    }
+
+    bool areaHasContent() =>
+        current.length > areaLineStart || currentFrames.length > areaFrameStart;
+    double areaTop() => flow?.columnTop ?? _tablePageTop(section, idx);
+    bool hasNextColumn() =>
+        flow != null && flow.columnIndex + 1 < section.resolvedColumnCount;
+
+    ({double y, int pageIndex, double x}) advanceArea({bool newPage = false}) {
+      areaFrames.add(currentFrames.sublist(tableFrameStart));
+      final previousPage = idx;
+      if (newPage) {
+        flow!.flushPage();
+      } else {
+        flow!.nextColumn();
+      }
+      idx = flow.pageIndex;
+      if (idx != previousPage) {
+        flow.y = flow.columnTop = math.max(
+          flow.y,
+          _bodyTopClearingLogo(section),
+        );
+      }
+      cursorY = flow.y;
+      tableX = flow.originX + offsetFor(flow.colWidth);
+      area++;
+      areaLineStart = current.length;
+      areaFrameStart = currentFrames.length;
+      tableFrameStart = areaFrameStart;
+      return (y: cursorY, pageIndex: idx, x: tableX);
+    }
+
     final borderCascade = WordTableBorderCascade(table);
     final bool adaptPadding =
         table.properties.preferredWidthPercent != null ||
@@ -4378,7 +4517,8 @@ class WordLayoutEngine {
     final headerCount = allowBreak ? WordTable.headerRowCount(table) : 0;
     final hasBody = headerCount > 0 && headerCount < table.rows.length;
     var headerTop = cursorY;
-    var headerPage = idx;
+    var headerArea = area;
+    var headerX = tableX;
     var headerLineStart = current.length;
     var headerFrameStart = currentFrames.length;
     double headerHeight = 0;
@@ -4412,8 +4552,7 @@ class WordLayoutEngine {
       final nextPage = idx + 1;
       final nextPageTop = flow.headerBodyTop(nextPage, firstInSection: false);
       final nextPageCapacity = _bodyBottom(section, nextPage) - nextPageTop;
-      final hasNextColumn = flow.columnIndex + 1 < section.resolvedColumnCount;
-      final nextColumnCapacity = hasNextColumn
+      final nextColumnCapacity = hasNextColumn()
           ? flow.bottom - flow.columnTop
           : 0.0;
       final limit = math.max(
@@ -4439,26 +4578,35 @@ class WordLayoutEngine {
             ]),
           );
         }
-        final currentHeight = height + _minimumNotes(notes, section, idx);
-        if (cursorY + currentHeight > flow.bottom + .01 &&
+        final minimum = _minimumNotes(notes, section, idx);
+        final occupied = minimum == 0
+            ? 0.0
+            : _occupiedBodyBottom(0, current, currentFrames);
+        final currentHeight = height + minimum;
+        if ((cursorY + currentHeight > flow.bottom + .01 ||
+                occupied + minimum > flow.bottom + .01) &&
             (flow.hasContent || _noteReserve(idx) > 0)) {
-          if (hasNextColumn && currentHeight <= nextColumnCapacity + .01) {
-            flow.nextColumn();
+          if (hasNextColumn() &&
+              currentHeight <= nextColumnCapacity + .01 &&
+              occupied + minimum <= flow.bottom + .01) {
+            advanceArea();
           } else if (height + _minimumNotes(notes, section, nextPage) <=
               nextPageCapacity + .01) {
-            flow.flushPage();
+            advanceArea(newPage: true);
           }
-          idx = flow.pageIndex;
-          cursorY = flow.y;
-          tableX = flow.originX + offset;
         }
-        final occupiedBottom = cursorY + height;
-        if (notes.isNotEmpty &&
-            occupiedBottom + _minimumNotes(notes, section, idx) <=
-                _bodyBottom(section, idx)) {
-          // A note referenced by an early row may use the space beneath the
-          // complete table, so its body does not push a later row off the page.
-          _reserveNotes(notes, section, idx, occupiedBottom);
+        if (notes.isNotEmpty) {
+          final occupiedBottom = _occupiedBodyBottom(
+            cursorY + height,
+            current,
+            currentFrames,
+          );
+          if (occupiedBottom + _minimumNotes(notes, section, idx) <=
+              _bodyBottom(section, idx)) {
+            // Reserve below the complete table so the note does not push a
+            // later row off the page.
+            _reserveNotes(notes, section, idx, occupiedBottom);
+          }
         }
       }
     }
@@ -4471,45 +4619,33 @@ class WordLayoutEngine {
       for (var index = 0; index < headerCount; index++) {
         requiredHeight += rowHeight(index);
       }
-      final top = _tablePageTop(section, idx + 1);
+      final nextPage = hasNextColumn() ? idx : idx + 1;
+      final top = hasNextColumn()
+          ? areaTop()
+          : _tablePageTop(section, nextPage);
       if (cursorY + requiredHeight > _bodyBottom(section, idx) &&
-          top + requiredHeight <= _bodyBottom(section, idx + 1) &&
-          (current.isNotEmpty ||
-              currentFrames.isNotEmpty ||
-              _noteReserve(idx) > 0)) {
-        pages.add(
-          _makePage(
-            section,
-            idx,
-            current,
-            currentFrames,
-            sectionIndex: flow?.sectionIndex ?? 0,
-            firstInSection: false,
-          ),
-        );
-        current.clear();
-        currentFrames.clear();
-        idx++;
-        cursorY = top;
+          top + requiredHeight <= _bodyBottom(section, nextPage) &&
+          (areaHasContent() || _noteReserve(idx) > 0)) {
+        advanceArea();
       }
     }
 
-    double repeatHeader(int page, double top, double bodyHeight) {
+    double repeatHeader(double top, double bodyHeight) {
       if (headerHeight <= 0 ||
-          page <= headerPage ||
-          current.isNotEmpty ||
-          currentFrames.isNotEmpty ||
-          top + headerHeight + bodyHeight > _bodyBottom(section, page)) {
+          area <= headerArea ||
+          areaHasContent() ||
+          top + headerHeight + bodyHeight > _bodyBottom(section, idx)) {
         return top;
       }
+      final dx = tableX - headerX;
       final dy = top - headerTop;
       for (final line in headerLines) {
         current.add(
           _noteLine(
             line,
-            0,
+            dx,
             dy,
-            page,
+            idx,
             line.sourceText,
             paragraphIndex: line.paragraphIndex,
             isRepeatedTableHeader: true,
@@ -4520,7 +4656,7 @@ class WordLayoutEngine {
         currentFrames.add(
           _noteBox(
             frame,
-            0,
+            dx,
             dy,
             double.negativeInfinity,
             double.infinity,
@@ -4535,7 +4671,7 @@ class WordLayoutEngine {
     for (final (rowIndex, row) in table.rows.indexed) {
       if (hasBody &&
           rowIndex == headerCount &&
-          idx == headerPage &&
+          area == headerArea &&
           // A merge crossing the boundary cannot repeat only its top half.
           !row.cells.any((cell) => cell.vMerge == WmlVMerge.cont)) {
         headerHeight = cursorY - headerTop;
@@ -4580,19 +4716,25 @@ class WordLayoutEngine {
       );
       final pageBottom = _bodyBottom(section, idx);
       final repeatedHeight =
-          idx > headerPage &&
-              current.isEmpty &&
-              currentFrames.isEmpty &&
+          area > headerArea &&
+              !areaHasContent() &&
               cursorY + headerHeight + 12 <= pageBottom
           ? headerHeight
           : 0.0;
       final availableHeight = pageBottom - cursorY - repeatedHeight;
+      final minimumNotes = allowBreak && canSplitRow && rowIndex >= headerCount
+          ? _minimumNotes(rowNotes, section, idx)
+          : 0.0;
+      final previousContentBlocksNotes =
+          minimumNotes > 0 &&
+          _occupiedBodyBottom(0, current, currentFrames) + minimumNotes >
+              pageBottom + .01;
       final needsContinuation =
           fullRowHeight > section.contentHeight - rowInsets.vertical ||
           canSplitRow &&
               rowIndex >= headerCount &&
-              fullRowHeight + _minimumNotes(rowNotes, section, idx) >
-                  availableHeight + 0.01;
+              (fullRowHeight + minimumNotes > availableHeight + 0.01 ||
+                  previousContentBlocksNotes);
       if (allowBreak && exactHeight == null && needsContinuation) {
         final laid = _layoutSplitTableRow(
           this,
@@ -4608,7 +4750,9 @@ class WordLayoutEngine {
           para,
           tableX,
           tableWidth,
-          flow?.sectionIndex ?? 0,
+          advanceArea,
+          areaHasContent: areaHasContent,
+          areaTop: areaTop,
           availableWidth: availableWidth,
           spacing: spacing,
           rowInsets: rowInsets,
@@ -4647,71 +4791,43 @@ class WordLayoutEngine {
             spacing: spacing,
             hiddenCells: hiddenCells,
           );
-          while (cursorY + rowHeight + _minimumNotes(rowNotes, section, idx) >
+          var minimum = _minimumNotes(rowNotes, section, idx);
+          var occupied = _occupiedBodyBottom(0, current, currentFrames);
+          while (math.max(cursorY + rowHeight, occupied) + minimum >
                   _bodyBottom(section, idx) &&
-              (current.isNotEmpty ||
-                  currentFrames.isNotEmpty ||
-                  _noteReserve(idx) > 0)) {
-            pages.add(
-              _makePage(
-                section,
-                idx,
-                current,
-                currentFrames,
-                sectionIndex: flow?.sectionIndex ?? 0,
-                firstInSection: false,
-              ),
+              (areaHasContent() || _noteReserve(idx) > 0 || occupied > 0)) {
+            advanceArea(
+              newPage: occupied + minimum > _bodyBottom(section, idx),
             );
-            current.clear();
-            currentFrames.clear();
-            idx++;
-            cursorY = _tablePageTop(section, idx);
+            minimum = _minimumNotes(rowNotes, section, idx);
+            occupied = _occupiedBodyBottom(0, current, currentFrames);
           }
-          final double minimum = _minimumNotes(rowNotes, section, idx);
           _reserveNotes(
             rowNotes,
             section,
             idx,
             math.min(
-              cursorY + rowHeight,
+              math.max(cursorY + rowHeight, occupied),
               section.pageSize.height - section.margins.bottom - minimum,
             ),
           );
         }
         var pageBottom = _bodyBottom(section, idx);
 
-        // If the cursor is already past the usable area, advance the page
+        // If the cursor is already past the usable area, advance the flow
         // before opening a new row slice.
         while (allowBreak &&
-            (current.isNotEmpty ||
-                currentFrames.isNotEmpty ||
-                _noteReserve(idx) > 0) &&
+            (areaHasContent() || _noteReserve(idx) > 0) &&
             cursorY + (exactHeight ?? rowInsets.top + 12) + rowSpacing >
                 pageBottom) {
-          pages.add(
-            _makePage(
-              section,
-              idx,
-              current,
-              currentFrames,
-              sectionIndex: flow?.sectionIndex ?? 0,
-              firstInSection: false,
-            ),
-          );
-          current.clear();
-          currentFrames.clear();
-          idx++;
-          cursorY = _tablePageTop(section, idx);
+          advanceArea();
           pageBottom = _bodyBottom(section, idx);
         }
 
         // When cantSplit is set, move the whole remaining row to the next
-        // page if it will not fit. Otherwise start placing cells and allow
+        // column or page if it will not fit. Otherwise start placing cells and allow
         // mid-row continuation (Word default for Table Grid).
-        if (allowBreak &&
-            sliceStart &&
-            !canSplitRow &&
-            (current.isNotEmpty || currentFrames.isNotEmpty)) {
+        if (allowBreak && sliceStart && !canSplitRow && areaHasContent()) {
           final double estimated = _measureTableRowHeightFrom(
             row,
             cols,
@@ -4724,34 +4840,19 @@ class WordLayoutEngine {
             hiddenCells: hiddenCells,
           );
           if (cursorY + estimated > pageBottom) {
-            pages.add(
-              _makePage(
-                section,
-                idx,
-                current,
-                currentFrames,
-                sectionIndex: flow?.sectionIndex ?? 0,
-                firstInSection: false,
-              ),
-            );
-            current.clear();
-            currentFrames.clear();
-            idx++;
-            cursorY = _tablePageTop(section, idx);
+            advanceArea();
             pageBottom = _bodyBottom(section, idx);
           }
         }
 
         if (hasBody && rowIndex == 0 && sliceStart) {
           headerTop = cursorY;
-          headerPage = idx;
+          headerArea = area;
+          headerX = tableX;
           headerLineStart = current.length;
           headerFrameStart = currentFrames.length;
         }
-        if (headerHeight > 0 &&
-            idx > headerPage &&
-            current.isEmpty &&
-            currentFrames.isEmpty) {
+        if (headerHeight > 0 && area > headerArea && !areaHasContent()) {
           final minimum = canSplitRow
               ? _measureTableRowHeightFrom(
                   row,
@@ -4766,7 +4867,7 @@ class WordLayoutEngine {
                   firstBlockOnly: true,
                 )
               : fullRowHeight;
-          cursorY = repeatHeader(idx, cursorY, minimum);
+          cursorY = repeatHeader(cursorY, minimum);
         }
         final double rowStartY = cursorY;
         var rowBottom = rowStartY + rowSpacing;
@@ -5100,36 +5201,18 @@ class WordLayoutEngine {
         sliceStart = false;
 
         if (allowBreak && needsContinue) {
-          pages.add(
-            _makePage(
-              section,
-              idx,
-              current,
-              currentFrames,
-              sectionIndex: flow?.sectionIndex ?? 0,
-              firstInSection: false,
-            ),
-          );
-          current.clear();
-          currentFrames.clear();
-          idx++;
-          cursorY = _tablePageTop(section, idx);
+          advanceArea();
           pageBottom = _bodyBottom(section, idx);
         }
       }
       para = rowParagraphEnd;
     }
-    // Pages copy the frame list, retaining the boxes. Normalize each physical
-    // page separately after all rows (including tall-row slices) have their
-    // original table identity. A later page may contain only continuations.
-    final tablePages = [
-      for (var page = firstPage; page < pages.length; page++)
-        pages[page].frames.skip(page == firstPage ? firstFrame : 0),
-      currentFrames.skip(pages.length == firstPage ? firstFrame : 0),
-    ];
     if (capture == null) {
-      _applyVerticalMerges(table, tablePages, borderCascade, mergeOrigins);
-      _resolveSharedCellBorders(table, tablePages, borderCascade, cols);
+      // Compact vertical merges independently in each physical lane. Two
+      // fragments of the same cell may be side by side on one page.
+      areaFrames.add(currentFrames.skip(tableFrameStart));
+      _applyVerticalMerges(table, areaFrames, borderCascade, mergeOrigins);
+      _resolveSharedCellBorders(table, areaFrames, borderCascade, cols);
     }
     return (y: cursorY, pageIndex: idx);
   }

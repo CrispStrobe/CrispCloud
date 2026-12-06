@@ -356,19 +356,71 @@ final class _OdtReader {
     // ODF 1.3 19.903 makes these cached pagination hints optional. The native
     // layout recomputes pagination; authored hard breaks retain their separate
     // paragraph/run properties. The writer does not export stale soft hints.
-    final section = WmlSection();
-    document.sections.add(section);
-    section.blocks.addAll(_blocks(text));
+    final regions = <({List<WmlBlock> blocks, OdtSectionColumns? columns})>[];
+    final columnSectionNames = <String>{};
+    final tail = _blocks(
+      text,
+      onColumnSection: (node, preceding) {
+        final name = _attr(node, 'name', odfTextNamespace);
+        if (name == null ||
+            name.trim().isEmpty ||
+            !columnSectionNames.add(name)) {
+          throw const FormatException(
+            'Invalid or duplicate ODT text section name.',
+          );
+        }
+        final columns = styles.sectionColumns(
+          _attr(node, 'style-name', odfTextNamespace),
+        );
+        if (preceding.isNotEmpty) {
+          regions.add((blocks: preceding.toList(), columns: null));
+        }
+        regions.add((blocks: _blocks(node), columns: columns));
+      },
+    );
+    if (tail.isNotEmpty || regions.isEmpty) {
+      regions.add((blocks: tail, columns: null));
+    }
     for (final issue in inventory.issues) {
       if (!_imagePaths.contains(issue.location?.path)) {
         throw UnsupportedError(issue.message);
       }
     }
+    final page = WmlSection();
     document.footnoteSeparator = styles.applyPageLayout(
-      section,
+      page,
       hasFootnotes: document.footnotes.isNotEmpty,
       libreOfficeZeroSeparatorLengths: libreOfficeNoteOffsets,
     );
+    for (final (index, region) in regions.indexed) {
+      final columns = region.columns;
+      if (columns != null && page.columnCount > 1) {
+        throw UnsupportedError(
+          'ODT text columns inside page columns are not supported.',
+        );
+      }
+      final geometry = columns?.geometryFor(page.contentWidth);
+      document.sections.add(
+        WmlSection(
+          blocks: region.blocks,
+          pageSize: page.pageSize,
+          margins: page.margins,
+          breakKind: index == 0
+              ? page.breakKind
+              : WmlSectionBreakKind.continuous,
+          columnCount: columns?.count ?? page.columnCount,
+          columnSep: columns == null
+              ? page.columnSep
+              : columns.separator != null,
+          columnSeparatorStyle: columns == null
+              ? page.columnSeparatorStyle
+              : columns.separator,
+          columnsFromPageStyle: columns == null && page.columnsFromPageStyle,
+          columnSpace: geometry?.gap ?? page.columnSpace,
+          textColumns: geometry?.columns ?? page.textColumns,
+        ),
+      );
+    }
     if (_noteConfigurations.isNotEmpty) {
       // Automatic numbering has one exact, continuous sequence per
       // note class. Store both classes explicitly: Word defaults endnotes to
@@ -385,12 +437,15 @@ final class _OdtReader {
           '</w:$tag>',
         );
       }
-      section.sourceProperties = WmlSectionSource(
+      final source = WmlSectionSource(
         xml:
             '<w:sectPr xmlns:w="${OfficeNamespaces.w}">'
             '$noteProperties</w:sectPr>',
         values: const <String, String>{},
       );
+      for (final section in document.sections) {
+        section.sourceProperties = source;
+      }
     }
     _attachFields();
     // Source ODF offsets exclude the visible note number. After reconstruction,
@@ -440,6 +495,7 @@ final class _OdtReader {
     int tableDepth = 0,
     int listDepth = 0,
     String? inheritedListStyle,
+    void Function(XmlElement, List<WmlBlock>)? onColumnSection,
   }) {
     final result = <WmlBlock>[];
     for (final node in owner.children) {
@@ -469,15 +525,21 @@ final class _OdtReader {
           odfTextNamespace: {'name', 'style-name', 'protected'},
         });
         final name = _attr(node, 'name', odfTextNamespace);
-        if (!_bibliographySections.contains(name)) _unsupported(node);
         final protection = _attr(node, 'protected', odfTextNamespace);
         if (protection != null && protection != 'false' && protection != '0') {
           _unsupported(node);
         }
-        styles.validateBibliographySection(
-          _attr(node, 'style-name', odfTextNamespace),
-        );
-        result.addAll(_blocks(node, inNote: inNote, tableDepth: tableDepth));
+        if (_bibliographySections.contains(name)) {
+          styles.validateBibliographySection(
+            _attr(node, 'style-name', odfTextNamespace),
+          );
+          result.addAll(_blocks(node, inNote: inNote, tableDepth: tableDepth));
+        } else if (onColumnSection != null) {
+          onColumnSection(node, result);
+          result.clear();
+        } else {
+          _unsupported(node);
+        }
       } else if (_is(node, odfTextNamespace, 'sequence-decls')) {
         if (_inCoveredCell) _unsupported(node);
         // Inert declarations generated by LibreOffice do not author content.
@@ -1628,7 +1690,18 @@ final class _OdtReader {
             'border-left',
           },
         });
-        _empty(props);
+        _structuralText(props);
+        final children = props.childElements;
+        if (children.isNotEmpty) {
+          // LibreOffice emits an empty reset next to a solid cell fill.
+          // An image source or another property still requires full support.
+          if (children.length != 1 ||
+              !_is(children.single, _style, 'background-image')) {
+            _unsupported(props);
+          }
+          _attributes(children.single, const {});
+          _empty(children.single);
+        }
         final alignment = _attr(props, 'vertical-align', _style);
         if (alignment != null) {
           verticalAlignment = switch (alignment) {

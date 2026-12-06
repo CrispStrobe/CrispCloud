@@ -358,6 +358,7 @@ class SmlConditionalRule {
     this.priority,
     this.stopIfTrue = false,
     this.useCombinedFormulaAnchor = false,
+    this.importedTextCriterion,
     this.dxfId,
   }) : additionalRanges = List.unmodifiable(additionalRanges),
        colorScaleStops = colorScaleStops ?? <SmlColorScaleStop>[];
@@ -401,6 +402,32 @@ class SmlConditionalRule {
     return 'LEN(TRIM(${formulaAnchor.a1}))$comparison';
   }
 
+  /// The original XLSX text criterion. A null value denotes a new text rule.
+  final String? importedTextCriterion;
+
+  /// Whether this rule matches a text fragment, prefix or suffix.
+  bool get isTextTest =>
+      kind == SmlConditionalKind.contains ||
+      kind == SmlConditionalKind.beginsWith ||
+      kind == SmlConditionalKind.endsWith;
+
+  /// Preserves a native predicate, including its absence, until the text changes.
+  String get textTestFormula {
+    if (importedTextCriterion == formula) return formula2;
+    final cell = formulaAnchor.a1;
+    String quote(String text) => '"${text.replaceAll('"', '""')}"';
+    final needle = quote(formula);
+    final searchNeedle = quote(
+      formula.replaceAllMapped(RegExp(r'[~*?]'), (match) => '~${match[0]}'),
+    );
+    return switch (kind) {
+      SmlConditionalKind.contains => 'ISNUMBER(SEARCH($searchNeedle,$cell))',
+      SmlConditionalKind.beginsWith => 'LEFT($cell,LEN($needle))=$needle',
+      SmlConditionalKind.endsWith => 'RIGHT($cell,LEN($needle))=$needle',
+      _ => throw StateError('Expected a text rule'),
+    };
+  }
+
   /// Whether this rule applies at [ref].
   bool appliesTo(SmlCellRef ref) =>
       range.containsRef(ref) ||
@@ -412,7 +439,7 @@ class SmlConditionalRule {
   /// formula API.
   String formula;
 
-  /// formula2 API. The upper bound for between/notBetween rules.
+  /// Upper bound for between/notBetween, or the original XLSX text predicate.
   String formula2;
 
   /// fillRgb API.

@@ -613,6 +613,8 @@ String? _writeHtmlBorder(
   return '$width $style $color';
 }
 
+final _htmlManualLineBreak = RegExp(r'\r\n?|\n');
+
 void _writeHtmlParagraph(StringBuffer output, WmlParagraph paragraph) {
   final props = paragraph.properties;
   output.write(props.rightToLeft == true ? '<p dir="rtl"' : '<p');
@@ -627,7 +629,7 @@ void _writeHtmlParagraph(StringBuffer output, WmlParagraph paragraph) {
   });
   output.write('>');
   for (final inline in paragraph.inlines) {
-    if (inline is WmlBreak) {
+    if (inline is WmlBreak && inline is! WmlRun) {
       output.write('<br>');
     } else if (inline is WmlRun && inline.text.isNotEmpty) {
       final props = inline.properties;
@@ -653,7 +655,10 @@ void _writeHtmlParagraph(StringBuffer output, WmlParagraph paragraph) {
           _ => null,
         },
       });
-      output.write('>${_htmlEscape.convert(inline.text)}</span>');
+      final text = _htmlEscape
+          .convert(inline.text)
+          .replaceAll(_htmlManualLineBreak, '<br>');
+      output.write('>$text</span>');
       if (href != null) output.write('</a>');
     }
   }

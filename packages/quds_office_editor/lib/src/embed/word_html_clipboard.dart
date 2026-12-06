@@ -179,7 +179,9 @@ class _HtmlClipboard {
       final paragraph = _paragraph ??= WmlParagraph(
         properties: style.$2.copy(),
       );
-      paragraph.inlines.add(WmlBreak(WmlBreakType.textWrapping));
+      paragraph.inlines.add(
+        WmlRun(text: '\n', properties: style.$1.copy(), hyperlink: style.$3),
+      );
       _pendingSpace = false;
       _lineStart = true;
       return;

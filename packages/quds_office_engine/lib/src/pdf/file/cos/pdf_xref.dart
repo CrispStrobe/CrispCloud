@@ -159,11 +159,16 @@ abstract final class PdfXref {
       final int first = _readInt(reader);
       reader.skipWsAndComments();
       final int count = _readInt(reader);
-      if (first < 0 || count <= 0) {
+      if (first < 0 || count < 0) {
         throw const PdfOpenException(
           PdfOpenError.badXref,
           'Invalid xref range',
         );
+      }
+      // An empty subsection is legal (for example an incremental revision
+      // that only adds a trailer and points back with /Prev).
+      if (count == 0) {
+        continue;
       }
       final maxEntries = reader.searchBudget == null
           ? _maxEntries
@@ -209,6 +214,24 @@ abstract final class PdfXref {
         'Trailer is not a dict',
       );
     }
+    // Hybrid-reference files keep a classic table plus a cross-reference
+    // stream for compressed objects. The stream's entries are not in the
+    // table, so the catalog (usually an object-stream member) would otherwise
+    // be missing. The classic trailer's /Prev remains the revision link.
+    final int? xrefStmOffset = pdfCosInt(trailerVal['XRefStm']);
+    if (xrefStmOffset != null &&
+        xrefStmOffset >= 0 &&
+        xrefStmOffset < bytes.length) {
+      try {
+        final stream = _readXrefStream(bytes, reader, xrefStmOffset);
+        entries.addAll(stream.entries);
+      } on PdfOpenException catch (error) {
+        if (error.error == PdfOpenError.limit || reader.searchBudget != null) {
+          rethrow;
+        }
+        // A malformed hybrid stream must not discard a usable classic table.
+      }
+    }
     return _withPrevious(
       bytes,
       reader,
@@ -220,12 +243,8 @@ abstract final class PdfXref {
     );
   }
 
-  static PdfXrefTable _parseXrefStream(
-    Uint8List bytes,
-    PdfCosReader reader,
-    int offset,
-    Set<int> seen,
-  ) {
+  static ({Map<int, PdfXrefEntry> entries, PdfCosDict dict, int sectionEnd})
+  _readXrefStream(Uint8List bytes, PdfCosReader reader, int offset) {
     final PdfCos obj = reader.parseObjectAt(offset);
     if (obj is! PdfCosStream) {
       throw const PdfOpenException(
@@ -313,6 +332,18 @@ abstract final class PdfXref {
         }
       }
     }
+    return (entries: entries, dict: dict, sectionEnd: sectionEnd);
+  }
+
+  static PdfXrefTable _parseXrefStream(
+    Uint8List bytes,
+    PdfCosReader reader,
+    int offset,
+    Set<int> seen,
+  ) {
+    final stream = _readXrefStream(bytes, reader, offset);
+    final dict = stream.dict;
+    final sectionEnd = stream.sectionEnd;
     final hasEndObj =
         sectionEnd >= 6 &&
         String.fromCharCodes(bytes, sectionEnd - 6, sectionEnd) == 'endobj';
@@ -322,7 +353,7 @@ abstract final class PdfXref {
       reader,
       offset,
       seen,
-      entries,
+      stream.entries,
       dict,
       sectionEnd: hasEndObj && pdfCosName(dict['Type']) == 'XRef'
           ? sectionEnd

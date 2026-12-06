@@ -1718,8 +1718,15 @@ class SmlStyleSheet {
     final low = math.min(red, math.min(green, blue));
     final sum = high + low;
     final light = (sum * hlsMax + channelMax) ~/ (2 * channelMax);
+    // Excel stores whole-percent palette tints as truncated signed 15-bit
+    // fractions, then uses the original percentage in its HLS calculation.
+    const tintScale = 32767;
+    final bounded = tint.clamp(-1.0, 1.0);
+    final percent = (bounded * 100).round() / 100;
+    final encoded = (percent * tintScale).truncate() / tintScale;
+    final factor = (bounded - encoded).abs() <= 1e-12 ? percent : bounded;
     final tinted =
-        (tint < 0 ? light * (1 + tint) : light + (hlsMax - light) * tint)
+        (factor < 0 ? light * (1 + factor) : light + (hlsMax - light) * factor)
             .clamp(0, hlsMax)
             .toInt();
 

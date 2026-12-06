@@ -131,6 +131,26 @@ void main() {
     },
   );
 
+  test('HTML table clipboard exchanges styled manual line breaks', () {
+    final table = WmlTable(
+      grid: [80],
+      rows: [
+        WmlTableRow(cells: [_cell('First\n\nSecond\r\nThird')]),
+      ],
+    );
+    final source = _paragraph(table.rows.single.cells.single);
+    (source.inlines.single as WmlRun).properties.bold = true;
+    final markup = writeWordClipboardTableHtml(table)!;
+    expect(markup, contains('First<br><br>Second<br>Third'));
+    final readBack = readWordClipboardHtml(markup).single as WmlTable;
+    final paragraph = _paragraph(readBack.rows.single.cells.single);
+    expect(paragraph.text, 'First\n\nSecond\nThird');
+    expect(
+      paragraph.inlines.whereType<WmlRun>().every((run) => run.properties.bold),
+      isTrue,
+    );
+  });
+
   test('HTML percentage widths preserve column proportions', () {
     final markup =
         '<table style="width:80%">'

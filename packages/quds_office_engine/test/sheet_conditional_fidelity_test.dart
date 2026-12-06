@@ -9,6 +9,88 @@ const _sheetNamespace =
 const _worksheetUri = '/xl/worksheets/sheet2.xml';
 
 void main() {
+  for (final (kind, predicate) in [
+    ('containsText', 'ISNUMBER(SEARCH("Sample",A1))'),
+    ('beginsWith', 'LEFT(A1,6)="Sample"'),
+    ('endsWith', 'RIGHT(A1,6)="Sample"'),
+  ]) {
+    test('XLSX $kind applies only when its native predicate is present', () {
+      for (final active in [false, true]) {
+        final child = active ? '<formula>$predicate</formula>' : '';
+        final book = _native(
+          '<cfRule type="$kind" operator="$kind" text="Sample" priority="1">'
+          '$child</cfRule>',
+        );
+        final sheet = book.sheets[1];
+        final cell = sheet.cellA1('A1')..value = 'Sample';
+        final rule = sheet.conditionalFormats.single;
+        expect(rule.matches(cell, sheet), active);
+
+        // A priority edit forces regeneration of the worksheet rule.
+        rule.priority = 2;
+        final exported = SheetSerializer().write(book, recalculate: false);
+        expect(
+          _nativeRule(exported).firstChild('formula')?.text,
+          active ? predicate : null,
+        );
+        final reopened = SheetDeserializer().read(exported).sheets[1];
+        expect(
+          reopened.conditionalFormats.single.matches(
+            reopened.cellA1('A1'),
+            reopened,
+          ),
+          active,
+        );
+      }
+    });
+  }
+
+  test('an imported text rule uses its stored predicate', () {
+    final book = _native(
+      '<cfRule type="beginsWith" operator="beginsWith" text="Sample" '
+      'priority="1"><formula>LEFT(A1,3)="New"</formula></cfRule>',
+    );
+    final sheet = book.sheets[1];
+    final rule = sheet.conditionalFormats.single;
+    expect(rule.matches(sheet.cellA1('A1')..value = 'Sample', sheet), isFalse);
+    expect(rule.matches(sheet.cellA1('A1')..value = 'New text', sheet), isTrue);
+  });
+
+  test('a new text rule writes a literal Excel search predicate', () {
+    final sheet = SmlWorksheet(name: 'Rules', sheetId: 1)
+      ..cellA1('B2').value = 'An example "?*"';
+    sheet.conditionalFormats.add(
+      SmlConditionalRule(
+        range: SmlRange.parse('B2:B3'),
+        kind: SmlConditionalKind.contains,
+        formula: '"?*"',
+      ),
+    );
+    final exported = SheetSerializer().write(
+      SmlWorkbook(sheets: [sheet]),
+      recalculate: false,
+    );
+    final sheetXml = XmlDocument.parse(
+      exported.getPart('/xl/worksheets/sheet1.xml')!.readText(),
+    );
+    expect(
+      sheetXml.root!
+          .firstChild('conditionalFormatting')!
+          .firstChild('cfRule')!
+          .firstChild('formula')!
+          .text,
+      'ISNUMBER(SEARCH("""~?~*""",B2))',
+    );
+    final reopened = SheetDeserializer().read(exported).firstSheet;
+    expect(
+      reopened.conditionalFormats.single.matches(
+        reopened.cellA1('B2'),
+        reopened,
+      ),
+      isTrue,
+    );
+  });
+
   group('edits to imported conditional rules persist', () {
     for (final entry in <String, SmlConditionalKind>{
       '': SmlConditionalKind.top,

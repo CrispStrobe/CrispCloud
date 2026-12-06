@@ -266,7 +266,7 @@ class _ClipboardBody {
       if (++_runs > 20000) {
         throw const FormatException('Word clipboard run limit');
       }
-      if (inline is WmlBreak) {
+      if (inline is WmlBreak && inline is! WmlRun) {
         inlines.add(WmlBreak(inline.type));
       } else if (inline is WmlRun) {
         final text = inline.text;

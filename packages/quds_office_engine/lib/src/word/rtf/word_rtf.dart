@@ -352,9 +352,7 @@ class _WordRtf {
         return;
       case 'line':
         _openInheritedTableRow();
-        _flushText();
-        _reserveNode();
-        _paragraph.inlines.add(WmlBreak(WmlBreakType.textWrapping));
+        _text.writeCharCode(10);
         return;
     }
     final run = _state.run;

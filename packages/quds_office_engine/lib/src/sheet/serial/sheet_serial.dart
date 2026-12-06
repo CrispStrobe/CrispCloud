@@ -735,7 +735,7 @@ class SheetDeserializer {
           reader.localName == 'formula' &&
           conditionalRule != null) {
         final text = _readText(reader);
-        if (conditionalRule.formula.isEmpty) {
+        if (!conditionalRule.isTextTest && conditionalRule.formula.isEmpty) {
           conditionalRule.formula = text;
         } else if (conditionalRule.formula2.isEmpty) {
           conditionalRule.formula2 = text;
@@ -849,6 +849,10 @@ class SheetDeserializer {
           formula: type == 'timePeriod'
               ? (reader.getAttribute('timePeriod') ?? '')
               : text,
+          importedTextCriterion:
+              const {'containsText', 'beginsWith', 'endsWith'}.contains(type)
+              ? text
+              : null,
           rank: int.tryParse(reader.getAttribute('rank') ?? '') ?? 10,
           priority: int.tryParse(reader.getAttribute('priority') ?? ''),
           stopIfTrue: _readBoolean(reader.getAttribute('stopIfTrue')),
@@ -3137,10 +3141,14 @@ class SheetSerializer {
         } else if (rule.dxfId case final dxfId?) {
           w.writeAttribute('dxfId', '$dxfId');
         }
-        if (rule.kind != SmlConditionalKind.contains &&
-            rule.kind != SmlConditionalKind.beginsWith &&
-            rule.kind != SmlConditionalKind.endsWith &&
-            rule.kind != SmlConditionalKind.duplicate &&
+        if (rule.isTextTest) {
+          final predicate = rule.textTestFormula;
+          if (predicate.isNotEmpty) {
+            w.writeStartElement('formula');
+            w.writeText(predicate);
+            w.writeEndElement();
+          }
+        } else if (rule.kind != SmlConditionalKind.duplicate &&
             rule.kind != SmlConditionalKind.top &&
             rule.kind != SmlConditionalKind.bottom &&
             rule.kind != SmlConditionalKind.topPercent &&

@@ -128,7 +128,7 @@ void main() {
     expect(paragraphs, hasLength(2));
     expect(_run(paragraphs.first, 'title').properties.bold, isTrue);
     final content = paragraphs.last;
-    expect(content.text, 'Hello world!next');
+    expect(content.text, 'Hello world!\nnext');
     expect(content.properties.justification, WmlJustification.center);
     expect(content.properties.rightToLeft, isTrue);
     final styled = _run(content, 'world').properties;
@@ -143,10 +143,7 @@ void main() {
           .having((p) => p.color, 'color', '1A73E8'),
     );
     expect(_run(content, '!').properties.underline, WmlUnderline.single);
-    expect(
-      content.inlines.whereType<WmlBreak>().single.type,
-      WmlBreakType.textWrapping,
-    );
+    expect(_run(content, '\n').properties.asciiFont, 'Calibri');
     expect(_run(content, 'next').hyperlink?.url, 'https://example.com/a');
   });
 
@@ -201,6 +198,7 @@ void main() {
       );
       expect(payload!.plain, 'Word é\nnext\nsecond ');
       final paras = payload.wordBlocks.whereType<WmlParagraph>().toList();
+      expect(paras.first.text, 'Word é\nnext');
       final first = _run(paras.first, 'Word').properties;
       expect(first.bold, isTrue);
       expect(first.italic, isTrue);
@@ -282,4 +280,58 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+  testWidgets('Shift+Enter and pasted line breaks are editable in place', (
+    tester,
+  ) async {
+    final clipboard = OfficeClipboard.instance;
+    final usedSystem = clipboard.useSystem;
+    clipboard.useSystem = false;
+    addTearDown(() {
+      clipboard.clear();
+      clipboard.useSystem = usedSystem;
+    });
+    clipboard.writeLocal(
+      OfficeClipboardPayload.fromWordClipboard(html: '<p>A<br><br>B</p>'),
+    );
+    final controller = WordEditorController(document: WmlDocument.empty());
+    addTearDown(controller.dispose);
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: QudsWordEditor(
+          controller: controller,
+          focusNode: focus,
+          enableLiveProofing: false,
+        ),
+      ),
+    );
+    focus.requestFocus();
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    expect(controller.document.paragraphs.single.text, 'A\n\nB');
+    expect(controller.caret.logicalIndex, 4);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pump();
+    expect(controller.document.paragraphs.single.text, 'A\n\nB\n');
+    expect(controller.caret.logicalIndex, 5);
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    await tester.pump();
+    expect(controller.document.paragraphs.single.text, 'A\n\nB');
+    controller.undo();
+    expect(controller.document.paragraphs.single.text, 'A\n\nB\n');
+    controller.redo();
+    expect(controller.document.paragraphs.single.text, 'A\n\nB');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(controller.document.paragraphs.map((p) => p.text), ['A\n\nB', '']);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }

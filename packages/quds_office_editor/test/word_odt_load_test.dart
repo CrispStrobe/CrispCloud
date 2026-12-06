@@ -46,6 +46,96 @@ WordEditorController _controller() {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('unequal ODT columns survive page edits, undo, and DOCX save', () async {
+    final original = WmlDocument(
+      sections: [
+        WmlSection(
+          columnCount: 2,
+          columnSpace: 20,
+          textColumns: const [
+            (relativeWidth: 3, startIndent: 0, endIndent: 10),
+            (relativeWidth: 2, startIndent: 10, endIndent: 0),
+          ],
+          blocks: [
+            WmlParagraph(inlines: [WmlRun(text: 'First column')]),
+            WmlParagraph(
+              inlines: [WmlRun(text: 'Second column')],
+              properties: WmlParagraphProps(columnBreakBefore: true),
+            ),
+          ],
+        ),
+      ],
+    );
+    final controller = _controller();
+    await controller.loadBytesAsync(OdtDocumentWriter.writeBytes(original));
+    final section = controller.document.sections.single;
+    final captured = controller.capturePageLayout();
+    expect(section.explicitColumns, hasLength(2));
+    expect(section.columnWidthAt(0), greaterThan(section.columnWidthAt(1)));
+    expect(
+      controller.applyPageLayout(
+        captured.settings.copyWith(margins: WmlPageMargins.narrow),
+        target: captured,
+      ),
+      isTrue,
+    );
+    expect(section.explicitColumns, hasLength(2));
+    final changedWidth = section.columnWidthAt(0);
+    final target = controller.capturePageLayout();
+    expect(
+      controller.applyPageLayout(
+        target.settings.copyWith(columnCount: 3),
+        target: target,
+      ),
+      isTrue,
+    );
+    expect(section.explicitColumns, isEmpty);
+    controller.undo();
+    expect(section.columnWidthAt(0), changedWidth);
+    final saved = WordDeserializer()
+        .readBytes(controller.saveBytes())
+        .sections
+        .single;
+    expect(saved.columnWidthAt(0), closeTo(changedWidth, .1));
+    expect(saved.columnGapBefore(1), closeTo(20, .1));
+  });
+
+  test('page-style columns survive editing and DOCX save', () async {
+    final original = WmlDocument(
+      sections: [
+        WmlSection(
+          columnsFromPageStyle: true,
+          columnCount: 2,
+          columnSpace: 24,
+          columnSep: true,
+          blocks: [
+            WmlParagraph(inlines: [WmlRun(text: 'First column')]),
+            WmlParagraph(
+              inlines: [WmlRun(text: 'Second column')],
+              properties: WmlParagraphProps(columnBreakBefore: true),
+            ),
+          ],
+        ),
+      ],
+    );
+    final controller = _controller();
+    await controller.loadBytesAsync(OdtDocumentWriter.writeBytes(original));
+    final section = controller.document.sections.single;
+    expect(section.columnsFromPageStyle, isTrue);
+    expect(section.columnSpace, 24);
+    final lines = controller.documentLaidOut.pages.single.lines;
+    expect(lines.last.x, section.columnOriginX(1));
+    controller.caret
+      ..paragraphIndex = 1
+      ..logicalIndex = 'Second column'.length
+      ..collapseSelection();
+    controller.insertText(' edited');
+    final saved = WordDeserializer().readBytes(controller.saveBytes());
+    expect(saved.sections.single.columnCount, 2);
+    expect(saved.sections.single.columnSep, isTrue);
+    expect(saved.paragraphs.last.text, 'Second column edited');
+  });
+
   test(
     'untouched LibreOffice prose publishes script formatting and saves as DOCX',
     () async {

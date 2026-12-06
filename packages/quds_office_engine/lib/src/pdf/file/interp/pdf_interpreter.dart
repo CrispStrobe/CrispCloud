@@ -1619,10 +1619,11 @@ class PdfInterpreter {
     }
     final PdfCos? table = store.deref(cs.items[3]);
     if (table is PdfCosStream) {
-      return store.streamBytes(table);
+      final bytes = store.streamBytes(table);
+      return bytes != null && bytes.length >= 3 ? bytes : null;
     }
     if (table is PdfCosString) {
-      return table.bytes;
+      return table.bytes.length >= 3 ? table.bytes : null;
     }
     return null;
   }

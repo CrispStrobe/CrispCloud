@@ -109,7 +109,123 @@ List<String> get _allLines => [
   for (var index = 1; index <= 7; index++) 'BreakLine$index',
 ];
 
+WmlDocument _twoColumns(WmlDocument document) {
+  document.sections.single
+    ..columnCount = 2
+    ..columnSpace = 24
+    ..columnSep = true
+    ..pageSize = const WmlPageSize(width: 472, height: 218);
+  final heading =
+      _table(document).rows.first.cells.first.blocks.single as WmlParagraph;
+  (heading.inlines.single as WmlRun).text = 'Invoice';
+  return document;
+}
+
 void main() {
+  test(
+    'a split row continues in the next column with a repeated heading',
+    () async {
+      final original = _twoColumns(_fixture(merge: true));
+      final docx = WordSerializer().writeBytes(original);
+      final odt = OdtDocumentWriter.writeBytes(original);
+      expect(
+        OpcPackage.openBytes(odt).getPart('/styles.xml')!.readText(),
+        contains('style:print-orientation="landscape"'),
+      );
+      for (final document in [
+        original,
+        WordDeserializer().readBytes(docx),
+        await OdtDocumentReader.readBytes(odt),
+      ]) {
+        final section = document.sections.single;
+        final layout = WordLayoutEngine(font: null).layout(document);
+        final page = layout.pages.single;
+        expect(
+          page.frames.where((box) => box.kind == LaidOutBoxKind.columnSep),
+          hasLength(section.columnSep ? 1 : 0),
+        );
+        final boundary = section.columnOriginX(1);
+        final source = _body(document);
+        final lines = page.lines.where(
+          (line) => identical(line.sourceParagraph, source),
+        );
+        expect(lines.map((line) => line.text), _allLines);
+        expect(
+          lines.where((line) => line.x < boundary).map((line) => line.text),
+          _allLines.take(3),
+        );
+        expect(
+          lines.where((line) => line.x >= boundary).map((line) => line.text),
+          _allLines.skip(3),
+        );
+        final repeated = page.lines.where((line) => line.isRepeatedTableHeader);
+        expect(repeated.map((line) => line.text), ['Invoice', 'Units']);
+        expect(repeated.every((line) => line.x >= boundary), isTrue);
+        final merged = page.frames.where(
+          (box) =>
+              identical(box.table, _table(document)) &&
+              box.kind == LaidOutBoxKind.tableCell &&
+              box.tableRow == 2 &&
+              box.tableCol == 0,
+        );
+        expect(merged.map((box) => box.x), [
+          section.columnOriginX(0),
+          boundary,
+        ]);
+        expect(page.lines.last.text, 'InvoiceAfter');
+        expect(page.lines.last.x, greaterThanOrEqualTo(boundary));
+      }
+      if (Platform.environment['CRISP_WRITER_COLUMN_ROW_FIXTURE']
+          case final prefix?) {
+        final font = SfntFont.parse(
+          File(
+            '../quds_office_editor/fonts/LiberationSans-Regular.ttf',
+          ).readAsBytesSync(),
+        );
+        File(
+          '$prefix-crisp.pdf',
+        ).writeAsBytesSync(OfficePdfExport.word(original, font: font));
+        File('$prefix.docx').writeAsBytesSync(docx);
+        File('$prefix.odt').writeAsBytesSync(odt);
+        final control = _twoColumns(_fixture());
+        (_body(control).inlines.single as WmlRun).text = _allLines.join('\n');
+        File(
+          '$prefix-control.docx',
+        ).writeAsBytesSync(WordSerializer().writeBytes(control));
+        File(
+          '$prefix-control.odt',
+        ).writeAsBytesSync(OdtDocumentWriter.writeBytes(control));
+        File(
+          '$prefix-control-crisp.pdf',
+        ).writeAsBytesSync(OfficePdfExport.word(control, font: font));
+      }
+    },
+  );
+
+  test('a late row footnote reserves room under both columns', () {
+    final document = _twoColumns(_fixture(note: true));
+    final layout = WordLayoutEngine(font: null).layout(document);
+    final first = layout.pages.first;
+    final second = layout.pages[1];
+    final continuation = _bodyPages(layout, _body(document));
+    expect(
+      continuation.expand((page) => page).join(' '),
+      contains('BreakLine7'),
+    );
+    expect(first.notes, isEmpty);
+    expect(
+      second.notes.map((line) => line.text).join(' '),
+      contains('LateFootnote'),
+    );
+    expect(continuation.last.last, contains('BreakLine7'));
+    expect(second.lines.first.isRepeatedTableHeader, isTrue);
+    final noteTop = second.notes.first.y;
+    expect(
+      second.lines.every((line) => line.y + line.height <= noteTop),
+      isTrue,
+    );
+  });
+
   test(
     'a splittable row uses the current page and continues without overflow',
     () async {

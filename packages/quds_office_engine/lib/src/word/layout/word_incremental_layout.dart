@@ -644,7 +644,7 @@ String wordLayoutFingerprint(LaidOutDocument document) {
         ..write(' w=${b.width} h=${b.height}')
         ..write(' para=${b.paragraphIndex}/${b.paragraphEnd}')
         ..write(' fill=${b.fillColor} stroke=${b.strokeColor}')
-        ..write(' sw=${b.strokeWidth}')
+        ..write(' sw=${b.strokeWidth} pattern=${b.strokePattern}')
         ..write(' edges=${b.strokeTop}${b.strokeRight}')
         ..write('${b.strokeBottom}${b.strokeLeft}')
         ..write(' cell=${b.tableRow}/${b.tableCol}/${b.tableGridCol}')
