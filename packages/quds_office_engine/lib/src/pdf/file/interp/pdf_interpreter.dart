@@ -815,9 +815,14 @@ class PdfInterpreter {
     final PdfImageTransform? transform = b == 0 && c == 0 && a > 0 && d > 0
         ? null
         : (a: a, b: b, c: c, d: d, tx: tx, ty: ty);
-    final int pw = w.isFinite && w <= 65535 ? w.round() : 0;
-    final int ph = h.isFinite && h <= 65535 ? h.round() : 0;
-    if (pw < 1 || ph < 1 || pw * ph > maxImagePixels) {
+    var pw = w.isFinite && w <= 65535 ? w.round() : 0;
+    var ph = h.isFinite && h <= 65535 ? h.round() : 0;
+    final bool bilevel = _isBilevelCodec(raw.dict);
+    // Bilevel scans are cheap to decode at full size (one bit per pixel) and
+    // can then be reduced before the RGBA expansion. Other images obey the
+    // existing hard ceiling.
+    final int pixelLimit = bilevel ? 256 * 1024 * 1024 : maxImagePixels;
+    if (pw < 1 || ph < 1 || pw * ph > pixelLimit) {
       frame.issues.add(PdfPageRenderIssue.contentLimit);
       frame.ops.add(
         PdfDrawImage(
@@ -861,7 +866,14 @@ class PdfInterpreter {
       }
     }
     final PdfFilterResult decoded =
-        decodedStream ?? store.streamResult(raw, decodeDct: true);
+        decodedStream ??
+        store.streamResult(
+          raw,
+          decodeDct: true,
+          maxOutputBytes: bilevel
+              ? 256 * 1024 * 1024
+              : PdfFilters.maxDecodedBytes,
+        );
     if (decoded.bytes == null) {
       frame.issues.add(
         decoded.limitExceeded
@@ -871,6 +883,17 @@ class PdfInterpreter {
     }
     final bool jpeg = decoded.jpegEncoded;
     var pixels = decoded.bytes ?? Uint8List(0);
+    if (bilevel &&
+        decoded.dctImage == null &&
+        decoded.jpxImage == null &&
+        pixels.length == pw * ph) {
+      final (int tw, int th) = _downsampleSize(pw, ph);
+      if (tw != pw || th != ph) {
+        pixels = _downsampleGray8(pixels, pw, ph, tw, th);
+        pw = tw;
+        ph = th;
+      }
+    }
     final bool imageMask =
         _flag(raw.dict['ImageMask']) || _flag(raw.dict['IM']);
     final int bpc =
@@ -1694,6 +1717,36 @@ class PdfInterpreter {
       return 0;
     }
     return (raw[row] >> (7 - (x & 7))) & 1;
+  }
+
+  static (int, int) _downsampleSize(int width, int height) {
+    const maxPixels = 16 * 1024 * 1024;
+    final total = width * height;
+    if (total <= maxPixels) return (width, height);
+    final scale = math.sqrt(maxPixels / total);
+    return (
+      (width * scale).floor().clamp(1, width),
+      (height * scale).floor().clamp(1, height),
+    );
+  }
+
+  static Uint8List _downsampleGray8(
+    Uint8List source,
+    int sourceWidth,
+    int sourceHeight,
+    int width,
+    int height,
+  ) {
+    final out = Uint8List(width * height);
+    for (var y = 0; y < height; y++) {
+      final sourceY = y * sourceHeight ~/ height;
+      final sourceRow = sourceY * sourceWidth;
+      final outRow = y * width;
+      for (var x = 0; x < width; x++) {
+        out[outRow + x] = source[sourceRow + (x * sourceWidth ~/ width)];
+      }
+    }
+    return out;
   }
 
   static Uint8List _expandGray(

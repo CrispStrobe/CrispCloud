@@ -44,8 +44,8 @@ abstract final class PdfJpx {
       final j2k.Jpeg2000Image image = j2k.decodeJpeg2000(
         data,
         options: j2k.Jpeg2000DecodeOptions(
-          maxPixels: 16 * 1024 * 1024,
-          maxDimension: 8192,
+          maxPixels: 64 * 1024 * 1024,
+          maxDimension: 16384,
           // PDF's explicit device color space overrides JP2 metadata.
           applyColorSpace: cs == null,
         ),

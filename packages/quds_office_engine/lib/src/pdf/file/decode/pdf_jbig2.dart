@@ -17,8 +17,8 @@ abstract final class PdfJbig2 {
       throw const PdfFilterUnsupported('JBIG2Decode');
     }
     const options = jb.Jbig2DecodeOptions(
-      maxPixels: 32 * 1024 * 1024,
-      maxDimension: 8192,
+      maxPixels: 256 * 1024 * 1024,
+      maxDimension: 32768,
     );
     try {
       final jb.Jbig2Image image = jb.isJbig2File(data) && globals == null

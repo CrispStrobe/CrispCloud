@@ -56,6 +56,13 @@ String _buildPdf({
 }
 
 void main() {
+  test('a small producer preamble before %PDF is ignored', () {
+    final pdf = PdfFile.open(
+      Uint8List.fromList(utf8.encode('\n\n${_buildPdf()}')),
+    );
+    expect(pdf.pageCount, 1);
+  });
+
   test('an empty incremental xref subsection keeps the previous revision', () {
     final pdf = PdfFile.open(
       Uint8List.fromList(utf8.encode(_buildPdf(emptyRevision: true))),

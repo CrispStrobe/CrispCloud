@@ -37,7 +37,7 @@ abstract final class PdfFilters {
     if (maxOutputBytes < 0) {
       throw ArgumentError.value(maxOutputBytes, 'maxOutputBytes');
     }
-    final int limit = maxOutputBytes.clamp(0, maxDecodedBytes);
+    final int limit = maxOutputBytes < 0 ? 0 : maxOutputBytes;
     PdfCos? resolved(PdfCos? value) => resolve?.call(value) ?? value;
     final List<String> filters = _filterNames(
       resolved(dict['Filter']),
@@ -83,7 +83,7 @@ abstract final class PdfFilters {
             globals: _jbig2Globals(parm, resolved),
           );
         } else {
-          data = _one(data, name, parm, dict, limit);
+          data = _one(data, name, parm, dict, limit, resolved);
         }
       } on PdfFilterUnsupported catch (error) {
         return PdfFilterResult.unsupported(error.filter);
@@ -162,6 +162,7 @@ abstract final class PdfFilters {
     PdfCosDict parm,
     PdfCosDict dict,
     int limit,
+    PdfCos? Function(PdfCos?) resolve,
   ) {
     switch (name) {
       case 'FlateDecode':
@@ -189,8 +190,8 @@ abstract final class PdfFilters {
         return PdfCcitt.decode(
           data,
           parm,
-          imageWidth: pdfCosInt(dict['Width']),
-          imageHeight: pdfCosInt(dict['Height']),
+          imageWidth: pdfCosInt(resolve(dict['Width'])),
+          imageHeight: pdfCosInt(resolve(dict['Height'])),
         );
       default:
         throw PdfFilterUnsupported(name);

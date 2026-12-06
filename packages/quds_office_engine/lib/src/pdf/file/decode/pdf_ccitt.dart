@@ -6,8 +6,8 @@ import '../cos/pdf_open_error.dart';
 /// ISO 32000-1 §7.4.6 /CCITTFaxDecode: T.4 one- and two-dimensional
 /// Group 3 and T.6 Group 4. The engine uses expanded 8-bit gray samples.
 abstract final class PdfCcitt {
-  static const int _maxPixels = 16 * 1024 * 1024;
-  static const int _maxDimension = 8192;
+  static const int _maxPixels = 256 * 1024 * 1024;
+  static const int _maxDimension = 32768;
 
   static Uint8List decode(
     Uint8List data,

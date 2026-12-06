@@ -133,6 +133,16 @@ void main() {
       'DecodeParms': parms,
     });
     expect(PdfFilters.decode(base64Decode(_mixed), dict), _pixels(_rows));
+    dict['Height'] = const PdfCosRef(1, 0);
+    expect(
+      PdfFilters.decodeResult(
+        base64Decode(_mixed),
+        dict,
+        resolve: (value) =>
+            value is PdfCosRef ? const PdfCosInt(8) : value,
+      ).bytes,
+      _pixels(_rows),
+    );
     dict['Width'] = const PdfCosInt(36);
     expect(PdfFilters.decodeResult(base64Decode(_mixed), dict).unsupported,
         'CCITTFaxDecode');

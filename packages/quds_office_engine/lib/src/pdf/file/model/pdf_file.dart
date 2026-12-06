@@ -118,19 +118,44 @@ class PdfFile {
   _NamedPdfDestinations _namedDestinations;
   var _nextAnnotId = 1;
 
+  /// Accept a small amount of producer preamble before the `%PDF-` header.
+  /// Some archives prepend blank lines or a byte-order marker.
+  static Uint8List _trimLeadingNoise(Uint8List bytes) {
+    if (bytes.length >= 5 &&
+        bytes[0] == 0x25 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x44 &&
+        bytes[3] == 0x46 &&
+        bytes[4] == 0x2D) {
+      return bytes;
+    }
+    final int limit = bytes.length - 5 < 4096 ? bytes.length - 5 : 4096;
+    for (var i = 1; i <= limit; i++) {
+      if (bytes[i] == 0x25 &&
+          bytes[i + 1] == 0x50 &&
+          bytes[i + 2] == 0x44 &&
+          bytes[i + 3] == 0x46 &&
+          bytes[i + 4] == 0x2D) {
+        return Uint8List.sublistView(bytes, i);
+      }
+    }
+    return bytes;
+  }
+
   /// open API.
   static PdfFile open(Uint8List bytes, {String? password}) {
     if (bytes.length > 256 * 1024 * 1024) {
       throw const PdfOpenException(PdfOpenError.limit, 'File too large');
     }
-    final PdfCosReader reader = PdfCosReader(bytes);
+    final Uint8List source = _trimLeadingNoise(bytes);
+    final PdfCosReader reader = PdfCosReader(source);
     final String version = reader.readHeaderVersion();
-    final PdfXrefTable xref = PdfXref.parse(bytes, reader);
+    final PdfXrefTable xref = PdfXref.parse(source, reader);
     PdfSecurity? security;
     final PdfCos? encryptRef = xref.trailer['Encrypt'];
     if (encryptRef != null && encryptRef is! PdfCosNull) {
       final PdfCosStore probe = PdfCosStore(
-        bytes: bytes,
+        bytes: source,
         xref: xref,
         reader: reader,
       );
@@ -148,7 +173,7 @@ class PdfFile {
       security = PdfSecurity.open(enc, id0, password: password);
     }
     final PdfCosStore store = PdfCosStore(
-      bytes: bytes,
+      bytes: source,
       xref: xref,
       reader: reader,
       security: security,
@@ -189,7 +214,7 @@ class PdfFile {
     final PdfCos? pagesRef = catalog['Pages'];
     final PdfCos? infoRef = xref.trailer['Info'];
     final PdfFile file = PdfFile._(
-      originalBytes: bytes,
+      originalBytes: source,
       version: version,
       store: store,
       namedDestinations: namedDestinations,
