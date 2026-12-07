@@ -4168,8 +4168,7 @@ class _OdtLayout {
         picture.horizontalReference == PictureHorizontalReference.character;
     final horizontalReference = picture.horizontalReference;
     if (wrap == null ||
-        ((lineRelative || characterRelative) &&
-            (inTableCell || wrap != 'run-through')) ||
+        ((lineRelative || characterRelative) && inTableCell) ||
         (horizontalReference != null &&
             horizontalReference.isSideMargin &&
             (inTableCell ||

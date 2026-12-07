@@ -515,7 +515,7 @@ void main() {
     );
   }
 
-  for (final (reference, alignment) in [
+  for (final (reference, alignment, offset) in [
     for (final reference in [
       PictureHorizontalReference.page,
       PictureHorizontalReference.margin,
@@ -525,10 +525,15 @@ void main() {
         PictureHorizontalAlignment.inside,
         PictureHorizontalAlignment.outside,
       ])
-        (reference, alignment),
+        (reference, alignment, 0.0),
+    (PictureHorizontalReference.character, null, 9.0),
+    (PictureHorizontalReference.character, null, -7.0),
   ]) {
+    final label =
+        alignment?.name ?? (offset < 0 ? 'negative-offset' : 'positive-offset');
+    final mirroredOffset = alignment == null;
     test(
-      '${reference.name}-relative ${alignment.name} pictures flip on facing pages',
+      '${reference.name}-relative $label pictures flip on facing pages',
       () async {
         final pageRelative = reference == PictureHorizontalReference.page;
         final characterRelative =
@@ -564,12 +569,19 @@ void main() {
               inlineVisual: WmlVisual(
                 visual: OfficeVisual(
                   kind: OfficeVisualKind.picture,
+                  offsetX: offset,
                   offsetY: foreground ? 62 : 38,
                   width: 50,
                   height: 36,
                   imageBytes: image,
                   picture: PictureAdjust(
-                    wrap: foreground ? PictureWrap.inFront : PictureWrap.square,
+                    wrap: !foreground
+                        ? PictureWrap.square
+                        : offset < 0
+                        ? PictureWrap.behind
+                        : PictureWrap.inFront,
+                    horizontalReference: mirroredOffset ? reference : null,
+                    horizontalOffsetFromInside: mirroredOffset,
                     wrapDistL: 3,
                     wrapDistR: 4,
                   ),
@@ -594,26 +606,32 @@ void main() {
           ],
         );
 
-        // Replace the authored fixture with a native DOCX alignment token.
-        final package = WordSerializer().write(document);
-        final part = package.getPart('/word/document.xml')!;
-        final xml = part.readText();
-        final offsetPosition = RegExp(
-          r'<wp:positionH relativeFrom="[^"]+"><wp:posOffset>[^<]+</wp:posOffset>',
-        );
-        expect(offsetPosition.allMatches(xml), hasLength(3));
-        part.writeText(
-          xml.replaceAll(
-            offsetPosition,
-            '<wp:positionH relativeFrom="${reference.name}"><wp:align>${alignment.name}</wp:align>',
-          ),
-        );
-        final imported = WordDeserializer().read(package);
+        final WmlDocument imported;
+        if (mirroredOffset) {
+          imported = document;
+        } else {
+          // Replace the authored fixture with a native DOCX alignment token.
+          final package = WordSerializer().write(document);
+          final part = package.getPart('/word/document.xml')!;
+          final xml = part.readText();
+          final offsetPosition = RegExp(
+            r'<wp:positionH relativeFrom="[^"]+"><wp:posOffset>[^<]+</wp:posOffset>',
+          );
+          expect(offsetPosition.allMatches(xml), hasLength(3));
+          part.writeText(
+            xml.replaceAll(
+              offsetPosition,
+              '<wp:positionH relativeFrom="${reference.name}"><wp:align>${alignment.name}</wp:align>',
+            ),
+          );
+          imported = WordDeserializer().read(package);
+        }
         final odt = OdtDocumentWriter.writeBytes(imported);
         final odtDocument = await OdtDocumentReader.readBytes(odt);
         final docx = WordSerializer().writeBytes(odtDocument);
 
-        final leftOnOdd = alignment == PictureHorizontalAlignment.inside;
+        final leftOnOdd =
+            mirroredOffset || alignment == PictureHorizontalAlignment.inside;
         double expectedX(
           LaidOutPage page,
           bool onLeft, {
@@ -624,21 +642,23 @@ void main() {
                 .singleWhere((line) => line.text == 'Owner')
                 .glyphs
                 .singleWhere((glyph) => glyph.logicalEnd == 'Owner'.length);
-            return glyph.x - glyph.paintDx + glyph.advance - (onLeft ? 0 : 50);
+            final anchorX = glyph.x - glyph.paintDx + glyph.advance;
+            return anchorX + (onLeft ? offset : -50 - offset);
           }
           if (pageRelative) return onLeft ? 0 : 430;
           return onLeft ? (odtSpacing ? 37 : 34) : (odtSpacing ? 368 : 372);
         }
 
-        for (final (source, usesOdtSpacing) in [
-          (imported, false),
-          (WordDeserializer().readBytes(docx), false),
-          (odtDocument, true),
+        for (final (source, usesOdtSpacing, isDocx) in [
+          (imported, false, false),
+          (WordDeserializer().readBytes(docx), false, true),
+          (odtDocument, true, false),
           (
             await OdtDocumentReader.readBytes(
               OdtDocumentWriter.writeBytes(odtDocument),
             ),
             true,
+            false,
           ),
         ]) {
           final pages = WordLayoutEngine(font: null).layout(source).pages;
@@ -651,6 +671,16 @@ void main() {
             expect(box.isParagraphAnchoredPicture, isTrue);
             expect(picture.picture.horizontalReference, reference);
             expect(picture.picture.horizontalAlignment, alignment);
+            expect(
+              picture.picture.horizontalOffsetFromInside,
+              mirroredOffset && !isDocx,
+            );
+            if (mirroredOffset) {
+              expect(
+                picture.offsetX,
+                isDocx && !onLeft ? -50 - offset : offset,
+              );
+            }
             expect((box.x, box.y, box.width, box.height), (x, 62, 50, 36));
             expect(
               page.lines.singleWhere((line) => line.text == 'Tail').x,
@@ -664,7 +694,7 @@ void main() {
             expect(
               page.frames.single.x,
               expectedX(page, onLeft, odtSpacing: usesOdtSpacing) -
-                  (onLeft ? 0 : 20),
+                  (onLeft || (mirroredOffset && isDocx) ? 0 : 20),
             );
             page.frames.single.visual!.width = 50;
           }
@@ -673,7 +703,7 @@ void main() {
         final prefix =
             Platform.environment['CRISP_WRITER_FACING_PICTURE_FIXTURE'];
         if (prefix != null) {
-          final stem = '$prefix-${reference.name}-${alignment.name}';
+          final stem = '$prefix-${reference.name}-$label';
           File('$stem.odt').writeAsBytesSync(odt);
           File('$stem.docx').writeAsBytesSync(docx);
           final font = SfntFont.parse(
@@ -689,10 +719,11 @@ void main() {
           ).writeAsBytesSync(OfficePdfExport.word(odtDocument, font: font));
         }
 
-        final first = imported.paragraphs.first;
+        final reflowed = mirroredOffset ? odtDocument : imported;
+        final first = reflowed.paragraphs.first;
         first.properties.pageBreakBefore = true;
-        imported.sections.single.blocks.insert(0, paragraph('Preface'));
-        final shifted = WordLayoutEngine(font: null).layout(imported).pages;
+        reflowed.sections.single.blocks.insert(0, paragraph('Preface'));
+        final shifted = WordLayoutEngine(font: null).layout(reflowed).pages;
         expect(shifted, hasLength(4));
         expect(shifted.first.frames, isEmpty);
         expect(
@@ -1867,9 +1898,13 @@ void main() {
     );
   }
 
-  for (final characterRelative in [false, true]) {
+  for (final (label, characterRelative, mirroredOffset) in [
+    ('line', false, false),
+    ('character', true, false),
+    ('mirrored character', true, true),
+  ]) {
     test(
-      '${characterRelative ? 'character' : 'line'} anchors follow soft wraps, edited text, and automatic page breaks',
+      '$label anchors follow soft wraps, edited text, and automatic page breaks',
       () {
         final picture = WmlVisual(
           visual: OfficeVisual(
@@ -1884,6 +1919,7 @@ void main() {
                   ? PictureHorizontalReference.character
                   : null,
               verticalReference: PictureVerticalReference.line,
+              horizontalOffsetFromInside: mirroredOffset,
             ),
           ),
         );
@@ -1928,9 +1964,11 @@ void main() {
               (glyph) =>
                   glyph.glyph.logicalIndex == paragraph.text.indexOf('Marker'),
             );
+            if (mirroredOffset && continued) expect(page.index, 1);
+            final dx = mirroredOffset && page.index.isOdd ? -38 : 8;
             expect(
               page.frames.single.x,
-              closeTo(glyph.x - glyph.paintDx + 8, 1e-8),
+              closeTo(glyph.x - glyph.paintDx + dx, 1e-8),
             );
           }
         }
@@ -2180,9 +2218,9 @@ void main() {
     });
   }
 
-  test(
-    'a character-relative picture uses the leading edge of an RTL character',
-    () {
+  for (final mirroredOffset in [false, true]) {
+    final label = mirroredOffset ? 'mirrored offset' : 'fixed offset';
+    test('a character picture uses the leading RTL edge with a $label', () {
       final picture = WmlVisual(
         visual: OfficeVisual(
           kind: OfficeVisualKind.picture,
@@ -2192,6 +2230,7 @@ void main() {
           picture: PictureAdjust(
             wrap: PictureWrap.behind,
             horizontalReference: PictureHorizontalReference.character,
+            horizontalOffsetFromInside: mirroredOffset,
             verticalReference: PictureVerticalReference.line,
           ),
         ),
@@ -2199,6 +2238,7 @@ void main() {
       final paragraph = WmlParagraph(
         properties: WmlParagraphProps(
           rightToLeft: true,
+          pageBreakBefore: mirroredOffset,
           lineSpacingRule: WmlLineSpacingRule.exact,
           lineSpacing: 18,
         ),
@@ -2210,10 +2250,16 @@ void main() {
       );
       final document = WmlDocument(
         sections: [
-          WmlSection(blocks: [paragraph]),
+          WmlSection(
+            blocks: [
+              if (mirroredOffset)
+                WmlParagraph(inlines: [WmlRun(text: 'First page')]),
+              paragraph,
+            ],
+          ),
         ],
       );
-      final page = WordLayoutEngine(font: null).layout(document).pages.single;
+      final page = WordLayoutEngine(font: null).layout(document).pages.last;
       final line = page.lines.single;
       final glyph = line.glyphs.singleWhere(
         (glyph) => glyph.glyph.logicalIndex == 4,
@@ -2221,13 +2267,324 @@ void main() {
       expect(glyph.glyph.level.isOdd, isTrue);
       expect(
         page.frames.single.x,
-        closeTo(glyph.x - glyph.paintDx + glyph.advance - 42, 1e-8),
+        closeTo(
+          glyph.x - glyph.paintDx + glyph.advance + (mirroredOffset ? 12 : -42),
+          1e-8,
+        ),
       );
       expect(page.frames.single.y, line.y);
-    },
-  );
+    });
+  }
 
-  test('a wrapped DOCX line-relative picture retains its block fallback', () {
+  for (final (label, followsText, foreground, horizontal, vertical, expectedX)
+      in [
+        ('character-page', true, true, null, null, 260.0),
+        (
+          'character-margin',
+          true,
+          false,
+          PictureHorizontalReference.margin,
+          PictureVerticalReference.margin,
+          290.0,
+        ),
+        (
+          'character-binding',
+          true,
+          true,
+          PictureHorizontalReference.insideMargin,
+          PictureVerticalReference.page,
+          440.0,
+        ),
+        ('paragraph-page', false, true, null, null, 260.0),
+      ]) {
+    test('a $label picture keeps its anchor page and position', () async {
+      final image = PngBytes.rgba(
+        width: 40,
+        height: 24,
+        plot: (x, y, rgba) {
+          rgba[0] = 68;
+          rgba[1] = 175;
+          rgba[2] = 213;
+          rgba[3] = 255;
+        },
+      );
+      final prefixText = List.filled(126, 'Before ').join();
+      final document = WmlDocument(
+        sections: [
+          WmlSection(
+            pageSize: const WmlPageSize(width: 480, height: 228),
+            margins: const WmlPageMargins(
+              left: 30,
+              right: 48,
+              top: 24,
+              bottom: 38,
+            ),
+            blocks: [
+              WmlParagraph(
+                properties: WmlParagraphProps(
+                  lineSpacingRule: WmlLineSpacingRule.exact,
+                  lineSpacing: 18,
+                  widowControl: false,
+                  spacingBefore: 0,
+                  spacingAfter: 0,
+                ),
+                inlines: [
+                  WmlRun(text: prefixText),
+                  WmlRun(
+                    inlineVisual: WmlVisual(
+                      visual: OfficeVisual(
+                        kind: OfficeVisualKind.picture,
+                        width: 40,
+                        height: 24,
+                        imageBytes: image,
+                        offsetX:
+                            horizontal ==
+                                PictureHorizontalReference.insideMargin
+                            ? 0
+                            : 260,
+                        offsetY: vertical == PictureVerticalReference.margin
+                            ? 28
+                            : 52,
+                        picture: PictureAdjust(
+                          wrap: foreground
+                              ? PictureWrap.inFront
+                              : PictureWrap.behind,
+                          anchorToCharacter: followsText,
+                          horizontalReference: horizontal,
+                          horizontalAlignment:
+                              horizontal ==
+                                  PictureHorizontalReference.insideMargin
+                              ? PictureHorizontalAlignment.inside
+                              : null,
+                          verticalReference: vertical,
+                        ),
+                      ),
+                    ),
+                    text: '',
+                  ),
+                  WmlRun(text: 'Anchor'),
+                ],
+              ),
+            ],
+          ),
+        ],
+      );
+      final odt = OdtDocumentWriter.writeBytes(document);
+      final opened = await OdtDocumentReader.readBytes(odt);
+      final docx = WordSerializer().writeBytes(opened);
+      final docxDocument = WordDeserializer().readBytes(docx);
+      for (final (source, characterAnchor) in [
+        (document, followsText),
+        (opened, followsText),
+        (
+          await OdtDocumentReader.readBytes(
+            OdtDocumentWriter.writeBytes(opened),
+          ),
+          followsText,
+        ),
+        (docxDocument, true),
+        (
+          await OdtDocumentReader.readBytes(
+            OdtDocumentWriter.writeBytes(docxDocument),
+          ),
+          true,
+        ),
+      ]) {
+        final pages = WordLayoutEngine(font: null).layout(source).pages;
+        expect(pages, hasLength(2));
+        final anchor = pages.last.lines.singleWhere(
+          (line) => line.text.endsWith('Anchor'),
+        );
+        expect(anchor.pageIndex, 1);
+        expect(pages[followsText ? 0 : 1].frames, isEmpty);
+        final picture = pages[followsText ? 1 : 0].frames.single;
+        expect(picture.visual!.picture.anchorToCharacter, characterAnchor);
+        expect(picture.visual!.picture.horizontalReference, horizontal);
+        expect(
+          (picture.x, picture.y, picture.width, picture.height),
+          (expectedX, 52, 40, 24),
+        );
+      }
+
+      final prefix =
+          Platform.environment['CRISP_WRITER_PAGE_CHARACTER_FIXTURE'];
+      if (prefix != null) {
+        final stem = '$prefix-$label';
+        File('$stem.odt').writeAsBytesSync(odt);
+        File('$stem.docx').writeAsBytesSync(docx);
+        final font = SfntFont.parse(
+          File(
+            '../quds_office_editor/fonts/LiberationSans-Regular.ttf',
+          ).readAsBytesSync(),
+        );
+        File(
+          '$stem-crisp.pdf',
+        ).writeAsBytesSync(OfficePdfExport.word(opened, font: font));
+      }
+
+      final owner = opened.paragraphs.single;
+      WmlRunEdit.replaceRange(owner, 0, prefixText.length, 'Short ');
+      final page = WordLayoutEngine(font: null).layout(opened).pages.single;
+      expect(page.lines.single.text, 'Short Anchor');
+      expect(
+        page.frames.single.x,
+        horizontal == PictureHorizontalReference.insideMargin ? 0 : expectedX,
+      );
+      expect(page.frames.single.y, 52);
+    });
+  }
+
+  for (final (label, wrap, fromCharacter) in [
+    ('square', PictureWrap.square, false),
+    ('character', PictureWrap.square, true),
+    ('tight', PictureWrap.tight, false),
+    ('through', PictureWrap.through, false),
+    ('top-bottom', PictureWrap.topAndBottom, false),
+  ]) {
+    test('a line-positioned $label picture wraps subsequent text', () async {
+      final anchor = WmlRun(
+        text: '',
+        inlineVisual: WmlVisual(
+          visual: OfficeVisual(
+            kind: OfficeVisualKind.picture,
+            width: 60,
+            height: 24,
+            offsetY: 36,
+            imageBytes: PngBytes.rgba(
+              width: 60,
+              height: 24,
+              plot: (x, y, rgba) {
+                rgba[0] = 68;
+                rgba[1] = 175;
+                rgba[2] = 213;
+                rgba[3] = 255;
+              },
+            ),
+            picture: PictureAdjust(
+              wrap: wrap,
+              horizontalReference: fromCharacter
+                  ? PictureHorizontalReference.character
+                  : null,
+              verticalReference: PictureVerticalReference.line,
+              wrapDistL: 0,
+              wrapDistR: 6,
+              wrapOutline:
+                  wrap == PictureWrap.tight || wrap == PictureWrap.through
+                  ? PictureWrapOutline(const [
+                      (x: 0, y: 0),
+                      (x: 21600, y: 0),
+                      (x: 21600, y: 21600),
+                      (x: 0, y: 21600),
+                    ])
+                  : null,
+            ),
+          ),
+        ),
+      );
+      WmlParagraph paragraph(List<WmlRun> runs) => WmlParagraph(
+        properties: WmlParagraphProps(
+          lineSpacingRule: WmlLineSpacingRule.exact,
+          lineSpacing: 18,
+          spacingBefore: 0,
+          spacingAfter: 0,
+        ),
+        inlines: runs,
+      );
+      final author = WmlDocument(
+        sections: [
+          WmlSection(
+            pageSize: const WmlPageSize(width: 480, height: 240),
+            margins: const WmlPageMargins(
+              left: 30,
+              right: 30,
+              top: 24,
+              bottom: 38,
+            ),
+            blocks: [
+              paragraph([
+                WmlRun(text: 'Lead\n'),
+                anchor,
+                WmlRun(text: 'Anchor\nNext\nAround\nClear\nTail'),
+              ]),
+              paragraph([WmlRun(text: 'Following')]),
+            ],
+          ),
+        ],
+      );
+      final native = WordSerializer().writeBytes(author);
+      final docxDocument = WordDeserializer().readBytes(native);
+      final odt = OdtDocumentWriter.writeBytes(docxDocument);
+      final opened = await OdtDocumentReader.readBytes(odt);
+      final docx = WordSerializer().writeBytes(opened);
+      final topBottom = wrap == PictureWrap.topAndBottom;
+      for (final source in [
+        docxDocument,
+        opened,
+        await OdtDocumentReader.readBytes(OdtDocumentWriter.writeBytes(opened)),
+        WordDeserializer().readBytes(docx),
+      ]) {
+        final page = WordLayoutEngine(font: null).layout(source).pages.single;
+        final picture = page.frames.single;
+        expect(
+          (picture.x, picture.y, picture.width, picture.height),
+          (30, 78, 60, 24),
+        );
+        expect(picture.isParagraphAnchoredPicture, isTrue);
+        expect(picture.visual!.picture.wrap, wrap);
+        expect(
+          picture.visual!.picture.verticalReference,
+          PictureVerticalReference.line,
+        );
+        if (fromCharacter) {
+          expect(
+            picture.visual!.picture.horizontalReference,
+            PictureHorizontalReference.character,
+          );
+        }
+        expect(page.lines.map((line) => (line.text, line.x, line.y)), [
+          ('Lead', 30, 24),
+          ('Anchor', 30, 42),
+          ('Next', 30, 60),
+          ('Around', topBottom ? 30 : 96, topBottom ? 102 : 78),
+          ('Clear', topBottom ? 30 : 96, topBottom ? 120 : 96),
+          ('Tail', 30, topBottom ? 138 : 114),
+          ('Following', 30, topBottom ? 156 : 132),
+        ]);
+      }
+
+      final prefix =
+          Platform.environment['CRISP_WRITER_WRAPPED_LINE_PICTURE_FIXTURE'];
+      if (prefix != null) {
+        final stem = '$prefix-$label';
+        File('$stem.odt').writeAsBytesSync(odt);
+        File('$stem.docx').writeAsBytesSync(docx);
+        final font = SfntFont.parse(
+          File(
+            '../quds_office_editor/fonts/LiberationSans-Regular.ttf',
+          ).readAsBytesSync(),
+        );
+        File(
+          '$stem-crisp.pdf',
+        ).writeAsBytesSync(OfficePdfExport.word(opened, font: font));
+      }
+
+      final owner = opened.paragraphs.first;
+      WmlRunEdit.replaceRange(owner, 0, 0, 'Preface\n');
+      final edited = WordLayoutEngine(font: null).layout(opened).pages.single;
+      expect((edited.frames.single.x, edited.frames.single.y), (30, 96));
+      expect(edited.lines.singleWhere((line) => line.text == 'Anchor').y, 60);
+      owner.inlines.insertAll(0, [
+        WmlRun(text: 'Earlier page'),
+        WmlBreak(WmlBreakType.page),
+      ]);
+      final paginated = WordLayoutEngine(font: null).layout(opened).pages;
+      expect(paginated, hasLength(2));
+      expect(paginated.first.frames, isEmpty);
+      expect(paginated.last.frames.single.y, 96);
+    });
+  }
+
+  test('a wrapped DOCX line-relative picture stays in its drawing run', () {
     final package = _package();
     final part = package.getPart('/word/document.xml')!;
     final xml = part.readText();
@@ -2243,8 +2600,18 @@ void main() {
     part.writeText(xml.replaceFirst(_picture('rId9', 1), floating));
     final document = WordDeserializer().read(package);
     final blocks = document.sections.single.blocks;
-    expect((blocks.first as WmlParagraph).text, 'Click  to continue.');
-    expect((blocks[1] as WmlVisual).visual.picture.wrap, PictureWrap.square);
+    final owner = blocks.first as WmlParagraph;
+    expect(owner.text, 'Click  to continue.');
+    final picture = owner.inlines
+        .whereType<WmlRun>()
+        .map((run) => run.paragraphAnchoredPicture)
+        .nonNulls
+        .single;
+    expect(picture.visual.picture.wrap, PictureWrap.square);
+    expect(
+      picture.visual.picture.verticalReference,
+      PictureVerticalReference.line,
+    );
   });
 
   test('a picture-only paragraph keeps its block representation', () {

@@ -264,6 +264,7 @@ class PictureAdjust {
     this.verticalAlignmentUsesWrapDistance = false,
     this.horizontalAlignment,
     this.horizontalOffsetFromInside = false,
+    this.anchorToCharacter = false,
     this.horizontalAlignmentUsesWrapDistance = false,
     this.horizontalAlignmentUsesParagraphIndent = false,
     this.wrapOutline,
@@ -357,11 +358,15 @@ class PictureAdjust {
       horizontalOffsetFromInside ||
       horizontalReference?.isParagraphMargin == true;
 
+  /// Follow the drawing's text position even when both axes use page geometry.
+  bool anchorToCharacter;
+
   /// Use the line containing the drawing to resolve its position.
   bool get followsAnchorLine =>
       verticalReference == PictureVerticalReference.line ||
       horizontalReference == PictureHorizontalReference.character ||
-      ((horizontalReference == PictureHorizontalReference.column ||
+      ((anchorToCharacter ||
+              horizontalReference == PictureHorizontalReference.column ||
               horizontalReference?.isParagraphMargin == true) &&
           (wrap == PictureWrap.inFront || wrap == PictureWrap.behind));
 
@@ -459,6 +464,7 @@ class PictureAdjust {
           verticalAlignmentUsesWrapDistance: verticalAlignmentUsesWrapDistance,
           horizontalAlignment: horizontalAlignment,
           horizontalOffsetFromInside: horizontalOffsetFromInside,
+          anchorToCharacter: anchorToCharacter,
           horizontalAlignmentUsesWrapDistance:
               horizontalAlignmentUsesWrapDistance,
           horizontalAlignmentUsesParagraphIndent:
@@ -500,6 +506,7 @@ class PictureAdjust {
     verticalAlignmentUsesWrapDistance = false;
     horizontalAlignment = null;
     horizontalOffsetFromInside = false;
+    anchorToCharacter = false;
     horizontalAlignmentUsesWrapDistance = false;
     horizontalAlignmentUsesParagraphIndent = false;
     wrapOutline = null;

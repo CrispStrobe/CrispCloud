@@ -9760,6 +9760,7 @@ class WordEditorController extends OfficeController {
     if (previous == wrap && changeAnchor == null && outline == null) return;
     final visual = picture.visual;
     final previousOutline = visual.picture.wrapOutline;
+    final previousCharacterAnchor = visual.picture.anchorToCharacter;
     final previousReference = visual.picture.horizontalReference;
     final previousHorizontalAlignment = visual.picture.horizontalAlignment;
     final previousHorizontalOffsetFromInside =
@@ -9778,12 +9779,14 @@ class WordEditorController extends OfficeController {
         wrap != PictureWrap.inline &&
         sharedAnchor &&
         inBodyParagraph;
+    final detachTextPosition =
+        wrap == PictureWrap.inline || (usedPagePosition && !usesPagePosition);
     final detachLine =
         previousVerticalReference == PictureVerticalReference.line &&
-        !usesPagePosition;
+        detachTextPosition;
     final detachCharacter =
         previousReference == PictureHorizontalReference.character &&
-        !usesPagePosition;
+        detachTextPosition;
     final box =
         toPagePosition ||
             ((detachLine || detachCharacter) && wrap != PictureWrap.inline)
@@ -9797,6 +9800,7 @@ class WordEditorController extends OfficeController {
         visual.picture.horizontalAlignment == null &&
         !previousHorizontalOffsetFromInside &&
         previousReference != PictureHorizontalReference.column &&
+        previousReference != PictureHorizontalReference.character &&
         previousReference?.isSideMargin != true &&
         previousReference?.isParagraphMargin != true;
     final offset = box == null
@@ -9812,6 +9816,12 @@ class WordEditorController extends OfficeController {
         _CallbackCommand(
           executeFn: () {
             visual.picture.wrap = wrap;
+            if (previous == PictureWrap.inline &&
+                usesPagePosition &&
+                canShareAnchor &&
+                inBodyParagraph) {
+              visual.picture.anchorToCharacter = true;
+            }
             if (toPageX) {
               visual.picture.horizontalReference = null;
             }
@@ -9826,6 +9836,7 @@ class WordEditorController extends OfficeController {
                   ? null
                   : PictureHorizontalReference.page;
               visual.picture.horizontalAlignment = null;
+              visual.picture.horizontalOffsetFromInside = false;
             }
             if (detachLine) {
               visual.picture.verticalReference = wrap == PictureWrap.inline
@@ -9841,6 +9852,7 @@ class WordEditorController extends OfficeController {
           },
           undoFn: () {
             visual.picture.wrap = previous;
+            visual.picture.anchorToCharacter = previousCharacterAnchor;
             visual.picture.horizontalReference = previousReference;
             visual.picture.horizontalAlignment = previousHorizontalAlignment;
             visual.picture.horizontalOffsetFromInside =

@@ -797,6 +797,13 @@ def verify_line_picture_anchors(args, work):
     )
 
 
+def verify_wrapped_line_picture_anchors(args, work):
+    verify_picture_positions(
+        args, work, ["square", "character", "tight", "through", "top-bottom"],
+        text_words={"Lead", "Anchor", "Next", "Around", "Clear", "Tail", "Following"},
+    )
+
+
 def verify_facing_picture_alignment(args, work):
     verify_picture_positions(
         args, work,
@@ -884,6 +891,33 @@ def verify_facing_character_picture_alignment(args, work):
     )
 
 
+def verify_facing_character_picture_offsets(args, work):
+    variants = [f"character-{sign}-offset" for sign in ("positive", "negative")]
+    words = {"Owner", "Next", "Tail"}
+    # LibreOffice interprets character-relative ODT offsets from the same
+    # edge on even pages. Its DOCX importer places the resolved offsets.
+    verify_picture_positions(
+        args, work, variants, text_words=words, pages=3,
+        formats=("odt",), picture_pages=(1, 3),
+    )
+    verify_picture_positions(
+        args, work, variants, text_words=words, pages=3, formats=("docx",),
+    )
+
+
+def verify_page_positioned_character_anchors(args, work):
+    # LibreOffice 26.8 omits these ODT pictures on continuation pages.
+    # CrispOffice's ODT reopen and placement are covered by the fixture test.
+    verify_picture_positions(
+        args, work, ["character-page", "character-margin", "character-binding"],
+        formats=("docx",), picture_pages=(2,), empty_picture_pages=(1,),
+    )
+    verify_picture_positions(
+        args, work, ["paragraph-page"],
+        picture_pages=(1,), empty_picture_pages=(2,),
+    )
+
+
 def verify_column_picture_alignment(args, work):
     words = {"First", "Owner", "Following"}
     verify_picture_positions(
@@ -902,7 +936,8 @@ def verify_column_picture_alignment(args, work):
 
 def verify_picture_positions(
     args, work, variants, *, text_words=None, separate_odt_preview=False, pages=1,
-    docx_text_exceptions=(), formats=("odt", "docx"),
+    docx_text_exceptions=(), formats=("odt", "docx"), picture_pages=None,
+    empty_picture_pages=(),
 ):
     for suffix in formats:
         folder = work / suffix
@@ -923,13 +958,26 @@ def verify_picture_positions(
                     crisp, native, [text_words] * pages,
                     args.pdftotext, tolerance=0.2,
                 )
-            for page in range(1, pages + 1):
-                crisp_ink, = picture_ink_regions(crisp, args.pdftoppm, page)
-                native_ink, = picture_ink_regions(native, args.pdftoppm, page)
+            for page in picture_pages or range(1, pages + 1):
+                crisp_regions = picture_ink_regions(crisp, args.pdftoppm, page)
+                native_regions = picture_ink_regions(native, args.pdftoppm, page)
+                assert len(crisp_regions) == len(native_regions) == 1, (
+                    source.name, page, crisp_regions, native_regions,
+                )
+                crisp_ink, = crisp_regions
+                native_ink, = native_regions
                 assert all(abs(a - b) <= 2 for a, b in zip(crisp_ink, native_ink)), (
                     source.name, page, crisp_ink, native_ink,
                 )
-            print(f"Matched picture geometry for {source.name}.", flush=True)
+            for page in empty_picture_pages:
+                for pdf in (crisp, native):
+                    assert not picture_ink_regions(pdf, args.pdftoppm, page), (
+                        pdf.name, page, "picture on a page without its anchor",
+                    )
+            checked = "" if picture_pages is None else (
+                f" on pages {', '.join(map(str, picture_pages))}"
+            )
+            print(f"Matched picture geometry for {source.name}{checked}.", flush=True)
 
 
 def main():
@@ -948,6 +996,7 @@ def main():
     mode.add_argument("--horizontal-picture-alignment", action="store_true", help="check left, center and right pictures relative to the page and margins")
     mode.add_argument("--vertical-picture-anchors", action="store_true", help="check page- and margin-relative vertical offsets across picture wrap modes")
     mode.add_argument("--vertical-picture-alignment", action="store_true", help="check top, center and bottom pictures relative to the page and margins")
+    mode.add_argument("--wrapped-line-picture-anchors", action="store_true", help="check wraps around a picture positioned from its anchor line")
     mode.add_argument("--line-picture-anchors", action="store_true", help="check offsets and alignment of pictures anchored to a text line")
     mode.add_argument("--facing-picture-alignment", action="store_true", help="check inside and outside picture alignment on three facing pages")
     mode.add_argument("--side-margin-picture-position", action="store_true", help="check fixed side margins across two pages")
@@ -957,6 +1006,8 @@ def main():
     mode.add_argument("--paragraph-margin-picture-position", action="store_true", help="check paragraph margins in unequal columns")
     mode.add_argument("--character-picture-offsets", action="store_true", help="check positive and negative character-relative picture offsets")
     mode.add_argument("--character-picture-alignment", action="store_true", help="check left, center, and right alignment to a character anchor")
+    mode.add_argument("--page-positioned-character-anchors", action="store_true", help="check the owning page of page-positioned character and paragraph pictures")
+    mode.add_argument("--facing-character-picture-offsets", action="store_true", help="check signed facing-page offsets relative to the anchor character")
     mode.add_argument("--facing-character-picture-alignment", action="store_true", help="check inside and outside ODT alignment to a character across facing pages")
     mode.add_argument("--column-picture-alignment", action="store_true", help="check alignment and offsets inside unequal columns")
     mode.add_argument("--cell-picture-flow", action="store_true", help="check the cell containment and First Paragraph options")
@@ -980,6 +1031,9 @@ def main():
             return
         if args.vertical_picture_alignment:
             verify_vertical_picture_alignment(args, work)
+            return
+        if args.wrapped_line_picture_anchors:
+            verify_wrapped_line_picture_anchors(args, work)
             return
         if args.line_picture_anchors:
             verify_line_picture_anchors(args, work)
@@ -1007,6 +1061,12 @@ def main():
             return
         if args.character_picture_alignment:
             verify_character_picture_alignment(args, work)
+            return
+        if args.page_positioned_character_anchors:
+            verify_page_positioned_character_anchors(args, work)
+            return
+        if args.facing_character_picture_offsets:
+            verify_facing_character_picture_offsets(args, work)
             return
         if args.facing_character_picture_alignment:
             verify_facing_character_picture_alignment(args, work)

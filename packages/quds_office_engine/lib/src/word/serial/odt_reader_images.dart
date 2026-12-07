@@ -291,6 +291,7 @@ final class OdtReaderImages {
       visual.picture
         ..wrap = adjustment.wrap
         ..wrapSide = adjustment.wrapSide
+        ..anchorToCharacter = adjustment.anchorToCharacter
         ..horizontalReference = adjustment.horizontalReference
         ..verticalReference = adjustment.verticalReference
         ..verticalAlignment = adjustment.verticalAlignment
@@ -467,14 +468,12 @@ final class OdtReaderImages {
                 PictureHorizontalReference.paragraphStartMargin,
               'paragraph-end-margin' =>
                 PictureHorizontalReference.paragraphEndMargin,
-              'char' when characterAnchored && wrap == 'run-through' =>
+              'char' when characterAnchored =>
                 PictureHorizontalReference.character,
               _ => null,
             };
       final supportedInsideOffset =
-          bindingOffset &&
-          horizontalReference != null &&
-          horizontalReference != PictureHorizontalReference.character;
+          bindingOffset && horizontalReference != null;
       final lineRelative = characterAnchored && verticalRelative == 'line';
       final verticalAlignment = switch (vertical) {
         'top' =>
@@ -495,12 +494,12 @@ final class OdtReaderImages {
           : switch (verticalRelative) {
               'page' => PictureVerticalReference.page,
               'page-content' => PictureVerticalReference.margin,
-              'line' when characterAnchored && wrap == 'run-through' =>
-                PictureVerticalReference.line,
+              'line' when characterAnchored => PictureVerticalReference.line,
               _ => null,
             };
       if ((characterAnchored &&
-              verticalReference != PictureVerticalReference.line &&
+              wrap != 'run-through' &&
+              !lineRelative &&
               horizontalReference != PictureHorizontalReference.character &&
               horizontalReference != PictureHorizontalReference.column &&
               horizontalReference?.isParagraphMargin != true) ||
@@ -560,6 +559,7 @@ final class OdtReaderImages {
       adjustment =
           PictureAdjust(
               wrap: adjustedMode,
+              anchorToCharacter: characterAnchored && wrap == 'run-through',
               wrapSide: side,
               horizontalReference: horizontalReference,
               verticalReference: verticalReference,

@@ -86,8 +86,12 @@ abstract final class OfficeEmfBitmap {
           if (size != 24 || u(3) != 0) return null;
           brushes[u(2)] = u(4) & 0xffffff;
         case 76: // BITBLT with PATCOPY and no source bitmap
-          if (size != 100 ||
-              u(10) != 0x00f00021 ||
+          if (size != 100) return null;
+          final x = s(6) - left;
+          final y = s(7) - top;
+          final w = s(8);
+          final h = s(9);
+          if (u(10) != 0x00f00021 ||
               u(21) != 0 ||
               u(22) != 0 ||
               u(23) != 0 ||
@@ -95,13 +99,21 @@ abstract final class OfficeEmfBitmap {
               windowExtent != viewportExtent ||
               brush == null ||
               bitmap != null ||
-              s(6) != left ||
-              s(7) != top ||
-              s(8) != width ||
-              s(9) != height) {
+              x < 0 ||
+              y < 0 ||
+              w < 1 ||
+              h < 1 ||
+              x + w > width ||
+              y + h > height) {
             return null;
           }
-          background = brush;
+          if (x == 0 && y == 0 && w == width && h == height) {
+            background = brush;
+          } else if (background != brush) {
+            // Some Office previews repaint part of an already solid
+            // background. A different color needs general GDI rendering.
+            return null;
+          }
         case 81: // STRETCHDIBITS with an unscaled SRCCOPY
           if (size < 80 ||
               bitmap != null ||

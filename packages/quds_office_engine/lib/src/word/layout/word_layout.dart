@@ -4254,15 +4254,15 @@ class WordLayoutEngine {
     }
 
     final anchoredPictures = paragraphPictures;
+    bool wrapsText(OfficeVisual picture) =>
+        _wrapsPicture(picture) ||
+        picture.picture.wrap == PictureWrap.topAndBottom;
     final bool wrapsFrames =
         cellWrapBoxes?.isNotEmpty == true ||
         (allowBreak &&
             flow != null &&
-            (anchoredPictures?.any(
-                      (picture) =>
-                          _wrapsPicture(picture) ||
-                          picture.picture.wrap == PictureWrap.topAndBottom,
-                    ) ==
+            (anchoredPictures?.any(wrapsText) == true ||
+                linePictures?.any((anchor) => wrapsText(anchor.picture)) ==
                     true ||
                 currentFrames.any(_excludesWordText)));
     // Wrapping uses a separate breaker and does not replace the ordinary
@@ -7347,6 +7347,12 @@ class WordLayoutEngine {
       width,
       flow.pageIndex,
     );
+    final docxOrigin =
+        characterX ??
+        (paragraphMargin ||
+                horizontalReference == PictureHorizontalReference.column
+            ? flow.originX
+            : normalX);
     return _visualBox(
       picture,
       x,
@@ -7356,11 +7362,7 @@ class WordLayoutEngine {
       paragraphAnchor: true,
       horizontalOffsetOrigin: horizontalOrigin,
       docxHorizontalOffset: picture.picture.needsDocxHorizontalOffset
-          ? x -
-                (paragraphMargin ||
-                        horizontalReference == PictureHorizontalReference.column
-                    ? flow.originX
-                    : normalX)
+          ? x - docxOrigin
           : null,
     );
   }

@@ -7,6 +7,7 @@ import '../../odf/odf_zotero.dart';
 import '../../opc/office_package_parts.dart';
 import '../../opc/opc_archive.dart';
 import '../../opc/zip/zip_reader.dart';
+import '../../visual/office_visual.dart' show PictureWrap;
 import '../../xml/namespaces.dart';
 import '../../xml/xml_node.dart';
 import '../model/wml_document.dart';
@@ -2570,6 +2571,7 @@ final class _RichText {
   WmlHyperlink? _runLink;
   int length = 0;
   final _pendingAnchors = <_RichAnchor>[];
+  List<WmlRun>? _openingPictures;
 
   void anchor(_RichAnchor anchor) {
     if (_pending != null) _pendingAnchors.add(anchor);
@@ -2642,9 +2644,19 @@ final class _RichText {
   void anchoredPicture(WmlVisual picture) {
     // A paragraph anchor has no inline character. In particular it must not
     // turn XML whitespace at either end of the paragraph into authored text.
-    _finishRun();
     runBudget.consume();
-    paragraph.inlines.add(WmlRun(text: '', inlineVisual: picture));
+    final run = WmlRun(text: '', inlineVisual: picture);
+    final adjustment = picture.visual.picture;
+    if (!adjustment.followsAnchorLine &&
+        (adjustment.wrap == PictureWrap.inFront ||
+            adjustment.wrap == PictureWrap.behind)) {
+      // DOCX follows the drawing run. An ODT paragraph anchor belongs at
+      // the paragraph start even when the frame XML is among later text.
+      (_openingPictures ??= []).add(run);
+    } else {
+      _finishRun();
+      paragraph.inlines.add(run);
+    }
   }
 
   void picture(WmlRun value) {
@@ -2703,6 +2715,9 @@ final class _RichText {
 
   void finish() {
     _finishRun();
+    if (_openingPictures case final pictures?) {
+      paragraph.inlines.insertAll(0, pictures);
+    }
     _pending = null;
     _pendingLink = null;
     _pendingAnchors.clear();

@@ -978,7 +978,7 @@ abstract final class WordDrawingIo {
                       PictureHorizontalReference.outsideMargin,
                     'column' when !pictureInTableCell =>
                       PictureHorizontalReference.column,
-                    'character' when pageRelative && !pictureInTableCell =>
+                    'character' when !pictureInTableCell =>
                       PictureHorizontalReference.character,
                     _ => null,
                   };
@@ -993,7 +993,7 @@ abstract final class WordDrawingIo {
                 : switch (verticalReference) {
                     'page' => PictureVerticalReference.page,
                     'margin' => PictureVerticalReference.margin,
-                    'line' when pageRelative && !pictureInTableCell =>
+                    'line' when !pictureInTableCell =>
                       PictureVerticalReference.line,
                     _ => null,
                   };
@@ -1016,6 +1016,7 @@ abstract final class WordDrawingIo {
                 hasVerticalPosition &&
                 (usesDefaultVerticalReference ||
                     explicitVerticalReference != null)) {
+              adj.anchorToCharacter = pageRelative && !pictureInTableCell;
               adj.horizontalReference = explicitReference;
               adj.verticalReference = explicitVerticalReference;
               adj.verticalAlignment = verticalAlignment;
