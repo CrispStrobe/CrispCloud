@@ -214,6 +214,14 @@ class PanelNotifier extends ChangeNotifier {
   Timer? _localWatchDebounce;
   Timer? _localPollTimer;
   String? _watchedLocalPath;
+
+  /// Test hook for the no-OS-watcher fallback path.
+  @visibleForTesting
+  static bool debugForceLocalPolling = false;
+
+  /// Test hook for the fallback interval.
+  @visibleForTesting
+  static Duration debugLocalPollInterval = const Duration(seconds: 15);
   late final FocusNode listFocusNode;
   bool _isDisposed = false;
 
@@ -6028,7 +6036,7 @@ class PanelNotifier extends ChangeNotifier {
     }
     _stopLocalWatcher();
     _watchedLocalPath = path;
-    if (!FileSystemEntity.isWatchSupported) {
+    if (debugForceLocalPolling || !FileSystemEntity.isWatchSupported) {
       _startLocalPolling();
       return;
     }
@@ -6062,7 +6070,7 @@ class PanelNotifier extends ChangeNotifier {
   /// OS watcher is working.
   void _startLocalPolling() {
     if (kIsWeb || _localPollTimer != null || _watchedLocalPath == null) return;
-    _localPollTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+    _localPollTimer = Timer.periodic(debugLocalPollInterval, (_) {
       if (_watchedLocalPath == null) return;
       unawaited(refreshIfChanged());
     });
