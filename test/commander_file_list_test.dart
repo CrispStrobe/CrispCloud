@@ -49,6 +49,7 @@ class _Cloud extends Fake implements CloudStorageClient {
   @override
   String get rootPath => '/';
   bool authenticated = true;
+  bool stringSizes = false;
   @override
   bool get isAuthenticated => authenticated;
   final paths = <String>[];
@@ -100,7 +101,9 @@ class _Cloud extends Fake implements CloudStorageClient {
         for (final name in listings[path] ?? const <String>[])
           {
             'name': name,
-            'size': name == 'archive.zip' ? archiveBytes.length : 10,
+            'size': stringSizes
+                ? '${name == 'archive.zip' ? archiveBytes.length : 10}'
+                : (name == 'archive.zip' ? archiveBytes.length : 10),
           },
       ],
       'folders': [
@@ -242,6 +245,11 @@ void main() {
     var notifications = 0;
     panel.addListener(() => notifications++);
 
+    expect(await panel.refreshIfChanged(), isFalse);
+    expect(notifications, 0);
+
+    // Equivalent metadata serialized as strings must not look like a change.
+    cloud.stringSizes = true;
     expect(await panel.refreshIfChanged(), isFalse);
     expect(notifications, 0);
 

@@ -6027,13 +6027,13 @@ class PanelNotifier extends ChangeNotifier {
     void add(Map<String, dynamic> item, String kind, {bool file = false}) {
       final name = item['name']?.toString() ?? '';
       if (name.isEmpty || (!_showHiddenFiles && name.startsWith('.'))) return;
-      final date =
-          item['modificationTime'] ??
-          item['lastModified'] ??
-          item['timestamp'] ??
-          '';
-      final type = file ? (item['fileType'] ?? item['type'] ?? '') : '';
-      final size = file ? (item['size'] ?? '') : '';
+      final date = _remoteFingerprintDate(
+        item['modificationTime'] ?? item['lastModified'] ?? item['timestamp'],
+      );
+      final type = file
+          ? (item['fileType'] ?? item['type'] ?? '').toString()
+          : '';
+      final size = file ? (item['size']?.toString() ?? '') : '';
       rows.add('$kind:$name|${item['uuid'] ?? ''}|$date|$type|$size');
     }
 
@@ -6045,6 +6045,14 @@ class PanelNotifier extends ChangeNotifier {
     }
     rows.sort();
     return rows.join('\u0001');
+  }
+
+  String _remoteFingerprintDate(dynamic value) {
+    if (value == null) return '';
+    if (value is int) return value.toString();
+    final text = value.toString();
+    final parsed = DateTime.tryParse(text);
+    return parsed?.microsecondsSinceEpoch.toString() ?? text;
   }
 
   bool _currentListingIsRemote() {
@@ -9451,7 +9459,9 @@ class PanelNotifier extends ChangeNotifier {
               name: fullName,
               path: p.posix.join(listingPath, fullName),
               isFolder: false,
-              size: map['size'] as int?,
+              size: map['size'] is int
+                  ? map['size'] as int
+                  : int.tryParse(map['size']?.toString() ?? ''),
               uuid: map['uuid'],
               updatedAt: fileDate,
               metadata: meta.isNotEmpty ? meta : null,
