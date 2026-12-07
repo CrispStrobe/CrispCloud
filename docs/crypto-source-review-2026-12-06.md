@@ -8,11 +8,11 @@ byte-for-byte unchanged.
 
 ## Source bindings
 
-- CrispCloud: `db38cece` plus the TestFlight build `1.3.9+57` bump
+- CrispCloud: `v1.3.10` release integration (`1.3.10+58`)
 - CrispOffice source pin: `c1417682ee75dbbc718ae2fd6f563beaff32bca0`
 - Inventory SHA-256: `25aea175d7706f5fd1a747318d044168cb6c1a470661795ac317def88f1dbc4f`
 - `pubspec.lock` SHA-256: `668e15ff4066331932a0dcb56e8a67b3cdc3a1d0edf4a30986506f15f6a56654`
-- Reviewed-source bundle SHA-256: `6080092e5be25c19b92648ec727b3da8463e3c6490fadd6b0b036ed32d053c82`
+- Reviewed-source bundle SHA-256: `727a65504acfef1d8b378c360c908e257536ba8ef780b1a19fd840debda6c4c8`
 
 ## Reviewed changes
 
