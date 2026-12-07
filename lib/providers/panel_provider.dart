@@ -210,6 +210,9 @@ class PanelNotifier extends ChangeNotifier {
   final _tabSaveLock = AsyncLock();
   StorageReference? _pendingTabStorage;
   Timer? _refreshDebounce;
+  StreamSubscription<FileSystemEvent>? _localWatchSub;
+  Timer? _localWatchDebounce;
+  String? _watchedLocalPath;
   late final FocusNode listFocusNode;
   bool _isDisposed = false;
 
@@ -5898,20 +5901,8 @@ class PanelNotifier extends ChangeNotifier {
         // Panel position is not storage identity: either pane can show a
         // cloud account or local files. Reconnect refreshes a fresh listing
         // from the active account; old origins never authorize its writes.
-        final knownSource = _verifiedListingGeneration == _listingGeneration
-            ? _currentDirectoryOrigin?.source
-            : null;
-        final selectedSource = _ref.read(panelSourceProvider(side));
-        final remote =
-            selectedSource.isRemote ||
-            (_remoteSourceForListing() != null &&
-                (knownSource?.isRemote ??
-                    (selectedSource.isRemote ||
-                        (side == PanelSide.remote &&
-                            _currentDirectoryOrigin == null &&
-                            !_sourceWasSelected &&
-                            selectedSource == const LocalPanelSource('/')))));
-        if (remote) {
+        final sourceBeforeRefresh = _ref.read(panelSourceProvider(side));
+        if (_currentListingIsRemote()) {
           await _loadRemoteFiles();
         } else {
           final tabId = _activeTabId;
@@ -5928,7 +5919,7 @@ class PanelNotifier extends ChangeNotifier {
               tabId != _activeTabId ||
               generation != _listingGeneration ||
               path != _localPath ||
-              selectedSource != _ref.read(panelSourceProvider(side))) {
+              sourceBeforeRefresh != _ref.read(panelSourceProvider(side))) {
             return;
           }
           await _loadLocalFiles();
@@ -5942,6 +5933,129 @@ class PanelNotifier extends ChangeNotifier {
     if (_isDisposed) return;
     _refreshDebounce?.cancel();
     _refreshDebounce = Timer(delay, () => refresh());
+  }
+
+  /// Refresh only when the physical local listing actually differs.
+  ///
+  /// Watchers and app-resume checks call this instead of [refresh] so an
+  /// unchanged directory never enters the loading state or rebuilds the pane.
+  Future<bool> refreshIfChanged() async {
+    if (kIsWeb ||
+        _isDisposed ||
+        _isLoading ||
+        _showingSearchResults ||
+        isInArchive ||
+        _isFlatView ||
+        _currentListingIsRemote()) {
+      return false;
+    }
+    final path = _localPath;
+    final current = _filesFingerprint(_files);
+    final fresh = await _localListingFingerprint(path);
+    if (_isDisposed || fresh == null || fresh == current) return false;
+    await refresh();
+    return true;
+  }
+
+  bool _currentListingIsRemote() {
+    final knownSource = _verifiedListingGeneration == _listingGeneration
+        ? _currentDirectoryOrigin?.source
+        : null;
+    final selectedSource = _ref.read(panelSourceProvider(side));
+    return selectedSource.isRemote ||
+        (_remoteSourceForListing() != null &&
+            (knownSource?.isRemote ??
+                (selectedSource.isRemote ||
+                    (side == PanelSide.remote &&
+                        _currentDirectoryOrigin == null &&
+                        !_sourceWasSelected &&
+                        selectedSource == const LocalPanelSource('/')))));
+  }
+
+  String _filesFingerprint(List<FileItem>? files) {
+    final rows = <String>[];
+    for (final file in files ?? const <FileItem>[]) {
+      if (file.name == '..') continue;
+      rows.add(
+        '${file.name}\u0000${file.isFolder}\u0000'
+        '${file.size ?? 0}\u0000'
+        '${file.updatedAt?.microsecondsSinceEpoch ?? 0}',
+      );
+    }
+    rows.sort();
+    return rows.join('\u0001');
+  }
+
+  Future<String?> _localListingFingerprint(String path) async {
+    List<FileSystemEntity>? entities;
+    try {
+      entities = await _localFileService.listDirectorySnapshot(path);
+    } catch (_) {}
+    if (entities == null) {
+      try {
+        entities = await _localFileService.listDirectory(path);
+      } catch (_) {
+        return null;
+      }
+    }
+    if (entities == null) return null;
+    final rows = <String>[];
+    for (final entity in entities) {
+      final name = p.basename(entity.path);
+      if (!_showHiddenFiles && name.startsWith('.')) continue;
+      try {
+        final stat = await FileStat.stat(entity.path);
+        final isDirectory = stat.type == FileSystemEntityType.directory;
+        rows.add(
+          '$name\u0000$isDirectory\u0000'
+          '${isDirectory ? 0 : stat.size}\u0000'
+          '${stat.modified.microsecondsSinceEpoch}',
+        );
+      } catch (_) {
+        rows.add('$name\u0000${entity is Directory}\u00000\u00000');
+      }
+    }
+    rows.sort();
+    return rows.join('\u0001');
+  }
+
+  void _startLocalWatcher(String path) {
+    if (kIsWeb || !FileSystemEntity.isWatchSupported) return;
+    if (_watchedLocalPath == path && _localWatchSub != null) return;
+    _stopLocalWatcher();
+    try {
+      _watchedLocalPath = path;
+      _localWatchSub = Directory(path)
+          .watch(recursive: false)
+          .listen(
+            (_) {
+              _localWatchDebounce?.cancel();
+              _localWatchDebounce = Timer(
+                const Duration(milliseconds: 350),
+                () {
+                  unawaited(refreshIfChanged());
+                },
+              );
+            },
+            onError: (Object error) {
+              _log.debug('local watcher stopped: $error');
+              _stopLocalWatcher();
+            },
+            cancelOnError: true,
+          );
+    } catch (error) {
+      _log.debug('local watcher unavailable: $error');
+      _stopLocalWatcher();
+    }
+  }
+
+  void _stopLocalWatcher() {
+    _localWatchDebounce?.cancel();
+    _localWatchDebounce = null;
+    final subscription = _localWatchSub;
+    _localWatchSub = null;
+    _watchedLocalPath = null;
+    if (subscription != null) unawaited(subscription.cancel());
   }
 
   /// Alias used by widgets and keyboard shortcuts.
@@ -8608,6 +8722,9 @@ class PanelNotifier extends ChangeNotifier {
     }
     if (_isDisposed || generation != _listingGeneration) return;
     final listingPath = _localPath;
+    if (_watchedLocalPath != null && _watchedLocalPath != listingPath) {
+      _stopLocalWatcher();
+    }
     _requestedListingSource = LocalPanelSource(listingPath);
     final origin = _guardLocalGrant(
       PanelFileOrigin._(LocalPanelSource(listingPath), () => !_isDisposed),
@@ -8853,6 +8970,7 @@ class PanelNotifier extends ChangeNotifier {
       dirCache.put(cacheKey, _files!);
       // Fire-and-forget free space fetch (result stored in _freeBytes, shown in status bar)
       _updateFreeSpace(listingPath);
+      _startLocalWatcher(listingPath);
       notifyListeners();
     } catch (e) {
       if (!stillCurrent()) return;
@@ -9068,6 +9186,7 @@ class PanelNotifier extends ChangeNotifier {
       return;
     }
 
+    _stopLocalWatcher();
     final generation = ++_listingGeneration;
     final auth = _ref.read(authProvider);
     // A disconnected, explicitly selected cloud still owns the panel's
@@ -9276,6 +9395,7 @@ class PanelNotifier extends ChangeNotifier {
     }
     _folderSizeQueue.clear();
     _clearArchiveState();
+    _stopLocalWatcher();
     _typeaheadResetTimer?.cancel();
     _refreshDebounce?.cancel();
     _viewSaveDebounce?.cancel();

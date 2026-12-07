@@ -28,6 +28,7 @@ import 'package:path/path.dart' as p;
 import 'dart:io';
 import 'dart:async';
 
+import 'models/panel_side.dart';
 import 'providers/providers.dart';
 import 'screens/file_browser_screen.dart';
 import 'services/windows_integration_service.dart';
@@ -1157,6 +1158,17 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
     if (pausedAt != null) await _checkAutoLock(pausedAt);
     if (mounted && !_isChecking && !_checkFailed && !_isLocked) {
       await ref.read(transferProvider).refreshBackgroundRecovery();
+      if (pausedAt != null) {
+        // Local directories only. The panels compare a fresh bounded snapshot
+        // and do nothing when nothing changed, so returning to the app does
+        // not flash a spinner or rebuild an unchanged listing. Never create a
+        // panel just because the app resumed.
+        for (final side in PanelSide.values) {
+          final provider = panelProvider(side);
+          if (!ref.exists(provider)) continue;
+          unawaited(ref.read(provider).refreshIfChanged());
+        }
+      }
     }
   }
 

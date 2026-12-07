@@ -48,6 +48,43 @@ class _Local extends Fake implements LocalFileService {
   }
 }
 
+class _RealLocal extends _Local {
+  _RealLocal(this.root) {
+    currentPath = root;
+  }
+
+  final String root;
+
+  @override
+  String? get grantedBasePath => root;
+
+  @override
+  Future<String> getInitialPath() async => root;
+
+  @override
+  Future<String> getSafeFallbackDirectory() async => root;
+
+  @override
+  Future<bool> hasAccessToPath(String path) async => true;
+
+  @override
+  Future<bool> ensureAccess(String path) async => true;
+
+  @override
+  Future<String?> requestDirectoryAccess({String? initialDirectory}) async =>
+      initialDirectory ?? root;
+
+  @override
+  Future<List<FileSystemEntity>?> listDirectory(String path) async {
+    final directory = Directory(path);
+    if (!await directory.exists()) return <FileSystemEntity>[];
+    return directory.list().toList();
+  }
+
+  Future<List<FileSystemEntity>?> listDirectorySnapshot(String path) =>
+      listDirectory(path);
+}
+
 class _Cloud extends Fake implements CloudStorageClient {
   @override
   String? get userId => null;
@@ -167,4 +204,49 @@ void main() {
     expect(local.listedPaths, listingsBeforeDisposal);
     expect(local.refreshCalls, refreshesBeforeDisposal);
   });
+
+  test(
+    'refreshIfChanged ignores unchanged files and follows disk changes',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'crispcloud-watch-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      await File('${directory.path}/one.txt').writeAsString('one');
+
+      final realLocal = _RealLocal(directory.path);
+      final realContainer = ProviderContainer(
+        overrides: [
+          authProvider.overrideWith((_) => _Auth()),
+          localFileServiceProvider.overrideWithValue(realLocal),
+        ],
+      );
+      addTearDown(realContainer.dispose);
+      final realPanel = realContainer.read(panelProvider(PanelSide.local));
+      await realPanel.navigateToPath(directory.path);
+      expect(
+        realPanel.displayedFiles?.any((file) => file.name == 'one.txt'),
+        isTrue,
+      );
+
+      var notifications = 0;
+      realPanel.addListener(() => notifications++);
+      // Let the directory watcher settle before measuring the unchanged case.
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      notifications = 0;
+      expect(await realPanel.refreshIfChanged(), isFalse);
+      expect(notifications, 0);
+
+      await File('${directory.path}/two.txt').writeAsString('two');
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (realPanel.displayedFiles?.any((file) => file.name == 'two.txt') !=
+          true) {
+        if (DateTime.now().isAfter(deadline)) {
+          fail('The directory watcher did not publish two.txt.');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(notifications, greaterThan(0));
+    },
+  );
 }
