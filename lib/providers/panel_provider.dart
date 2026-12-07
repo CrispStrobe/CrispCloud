@@ -5969,7 +5969,9 @@ class PanelNotifier extends ChangeNotifier {
     final path = _localPath;
     final current = _filesFingerprint(_files);
     final fresh = await _localListingFingerprint(path);
-    if (_isDisposed) return false;
+    if (_isDisposed || _showingSearchResults || isInArchive || _isFlatView) {
+      return false;
+    }
     if (fresh == null) {
       // A watched directory can be deleted or renamed while the pane keeps
       // showing it. Let the normal refresh path report the missing source and
@@ -6007,6 +6009,9 @@ class PanelNotifier extends ChangeNotifier {
     try {
       final result = await client.listPath(path);
       if (_isDisposed ||
+          _showingSearchResults ||
+          isInArchive ||
+          _isFlatView ||
           !origin.isCurrent ||
           path != _remotePath ||
           !_currentListingIsRemote() ||
