@@ -106,6 +106,8 @@ jobs:
           (cd packages/dart_pdf_editor_secure_storage && flutter pub get)
           (cd packages/pdf_document && dart pub get)
           (cd packages/pdf_operations && dart pub get)
+          (cd packages/crisp_link_safety && dart pub get)
+          (cd packages/crisp_link_safety_flutter && flutter pub get)
 
       - name: Install trusted distro SQLite for tests
         run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev liblz4-1
