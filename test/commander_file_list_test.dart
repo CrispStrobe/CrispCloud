@@ -239,10 +239,15 @@ void main() {
       containsAll(['a.txt', 'b.txt']),
     );
 
+    var notifications = 0;
+    panel.addListener(() => notifications++);
+
     expect(await panel.refreshIfChanged(), isFalse);
+    expect(notifications, 0);
 
     cloud.listings['/'] = ['a.txt', 'b.txt', 'c.txt'];
     expect(await panel.refreshIfChanged(), isTrue);
+    expect(notifications, greaterThan(0));
     expect(
       panel.displayedFiles?.any((file) => file.name == 'c.txt'),
       isTrue,
