@@ -5878,8 +5878,11 @@ abstract final class OfficePdfExport {
       }
       final source = PdfImageCodec.decode(picture.part.readBytes());
       if (source == null) continue;
-      final width = picturePoint(picture.width * headerFooterScale);
-      final height = picturePoint(picture.height * headerFooterScale);
+      double pictureExtent(double extent) => snapUnscaledPictures
+          ? extent.roundToDouble()
+          : picturePoint(extent * headerFooterScale);
+      final width = pictureExtent(picture.width);
+      final height = pictureExtent(picture.height);
       if (width <= 0 || height <= 0) continue;
       final thumbnail = PdfImageCodec.worksheetPrintThumbnail(
         source,
@@ -5887,9 +5890,10 @@ abstract final class OfficePdfExport {
         heightPoints: height,
       );
       final raster = thumbnail ?? source;
+      final centerX = (pictureLeft + pictureRight - width) / 2;
       final x = switch (picture.slot[0]) {
         'L' => pictureLeft,
-        'C' => (pictureLeft + pictureRight - width) / 2,
+        'C' => snapUnscaledPictures ? picturePoint(centerX) : centerX,
         _ => pictureRight - width,
       };
       final y = picture.slot[1] == 'H' ? pictureTop : pictureBottom - height;
@@ -7473,12 +7477,29 @@ abstract final class OfficePdfExport {
                             stored.fontSize == 10 &&
                             textSpan > spanW) &&
                     simpleInlineLabel(stored, shown.text);
+                // Small captions in a fitted single-row merge use the
+                // worksheet's whole-point glyph advances before zoom.
+                final fittedArialMergedCaption =
+                    nativeFittedArialRows &&
+                    setup.orientation == SmlPageOrientation.portrait &&
+                    !rtl &&
+                    scale < 1 &&
+                    !wrap &&
+                    merge != null &&
+                    merge.r0 == merge.r1 &&
+                    shown.number == null &&
+                    family == 'arial' &&
+                    stored.fontSize == 8 &&
+                    vertical == SmlVAlign.top &&
+                    (align == _TextAlign.auto || align == _TextAlign.left) &&
+                    simpleInlineLabel(stored, shown.text);
                 final nativePlain =
                     rich.isEmpty &&
                     (inferredCalibriMergeHeading ||
                         fittedCenteredMerge ||
                         fittedCenteredCalibriNumber ||
                         fittedArialSpill ||
+                        fittedArialMergedCaption ||
                         fitWrappedGeneral ||
                         (leadingNumberFill && nativeWesternLabel(shown.text)) ||
                         nativeInlineLabel(stored, shown.text) ||
@@ -9785,9 +9806,20 @@ abstract final class OfficePdfExport {
               // On reduced print grids the preview starts on a whole point.
               // Its extent uses half points, including trailing clearance.
               final snapPreview = nativeAnchor && scale < 1;
-              final previewY = snapPreview ? (y / scale).round() * scale : y;
+              final raster = OfficeEmfBitmap.decode(preview.readBytes());
+              // A square preview in a square frame fills the printer
+              // allocation, including the final point on each axis.
+              final useFullFrame =
+                  snapPreview &&
+                  raster != null &&
+                  raster.width == raster.height &&
+                  (width - height).abs() < 1e-8;
+              final previewY = snapPreview && !useFullFrame
+                  ? (y / scale).round() * scale
+                  : y;
               final halfPoint = scale / 2;
               double previewExtent(double frameExtent) {
+                if (useFullFrame) return frameExtent;
                 final extent = frameExtent - topInset;
                 return snapPreview
                     ? ((extent / halfPoint).round() - 1) * halfPoint
@@ -9796,27 +9828,24 @@ abstract final class OfficePdfExport {
 
               final previewWidth = previewExtent(width);
               final previewHeight = previewExtent(height);
-              if (previewWidth > 0 && previewHeight > 0) {
-                final raster = OfficeEmfBitmap.decode(preview.readBytes());
-                if (raster != null) {
-                  final imageName = sink.nextImageName();
-                  sink.images.add(
-                    PdfEmbeddedImage(
-                      name: imageName,
-                      width: raster.width,
-                      height: raster.height,
-                      bytes: raster.rgb,
-                      maskBytes: raster.alpha,
-                    ),
-                  );
-                  sink.canvas.drawImage(
-                    imageName,
-                    x,
-                    previewY,
-                    previewWidth,
-                    previewHeight,
-                  );
-                }
+              if (previewWidth > 0 && previewHeight > 0 && raster != null) {
+                final imageName = sink.nextImageName();
+                sink.images.add(
+                  PdfEmbeddedImage(
+                    name: imageName,
+                    width: raster.width,
+                    height: raster.height,
+                    bytes: raster.rgb,
+                    maskBytes: raster.alpha,
+                  ),
+                );
+                sink.canvas.drawImage(
+                  imageName,
+                  x,
+                  previewY,
+                  previewWidth,
+                  previewHeight,
+                );
               }
             } else {
               sink.canvas.translateScale(x, y, scale);

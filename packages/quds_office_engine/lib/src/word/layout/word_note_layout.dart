@@ -563,6 +563,7 @@ LaidOutBox _noteBox(
     isParagraphAnchoredPicture: b.isParagraphAnchoredPicture,
     pictureHorizontalOffsetOrigin: b.pictureHorizontalOffsetOrigin,
     pictureColumnOffset: b.pictureColumnOffset,
+    pictureDocxHorizontalOffset: b.pictureDocxHorizontalOffset,
   );
   if (b.y >= start) copy._topBorderPartition = b._topBorderPartition;
   if (b.y + b.height <= end) {

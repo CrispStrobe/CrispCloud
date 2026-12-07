@@ -266,6 +266,7 @@ abstract final class WordDrawingIo {
     required String relationshipId,
     required OfficeVisual visual,
     required int docPrId,
+    double? docxHorizontalOffset,
   }) {
     w.writeStartElement('p', prefix: 'w');
     w.writeStartElement('r', prefix: 'w');
@@ -274,6 +275,7 @@ abstract final class WordDrawingIo {
       relationshipId: relationshipId,
       visual: visual,
       docPrId: docPrId,
+      docxHorizontalOffset: docxHorizontalOffset,
     );
     w.writeEndElement(); // w:r
     w.writeEndElement(); // w:p
@@ -288,6 +290,7 @@ abstract final class WordDrawingIo {
     required int docPrId,
     double paragraphLeftIndent = 0,
     double? paragraphMarginOffset,
+    double? docxHorizontalOffset,
   }) {
     final int cx = sizeToEmu(visual.width);
     final int cy = sizeToEmu(visual.height);
@@ -301,7 +304,7 @@ abstract final class WordDrawingIo {
       w,
       visual: visual,
       paragraphLeftIndent: paragraphLeftIndent,
-      paragraphMarginOffset: paragraphMarginOffset,
+      docxHorizontalOffset: docxHorizontalOffset ?? paragraphMarginOffset,
       cx: cx,
       cy: cy,
     );
@@ -384,7 +387,7 @@ abstract final class WordDrawingIo {
     XmlWriter w, {
     required OfficeVisual visual,
     double paragraphLeftIndent = 0,
-    double? paragraphMarginOffset,
+    double? docxHorizontalOffset,
     required int cx,
     required int cy,
   }) {
@@ -424,12 +427,12 @@ abstract final class WordDrawingIo {
     );
     // DOCX measures a column offset from its edge. Translate an ODT offset
     // measured from the indented text area to keep the picture in place.
-    final offsetX = paragraphMargin
-        ? paragraphMarginOffset ?? visual.offsetX
-        : adj.horizontalReference == PictureHorizontalReference.column &&
-              adj.horizontalAlignmentUsesParagraphIndent
-        ? visual.offsetX + paragraphLeftIndent
-        : visual.offsetX;
+    final offsetX =
+        docxHorizontalOffset ??
+        (adj.horizontalReference == PictureHorizontalReference.column &&
+                adj.horizontalAlignmentUsesParagraphIndent
+            ? visual.offsetX + paragraphLeftIndent
+            : visual.offsetX);
     w.writeText(alignment?.name ?? '${offsetToEmu(offsetX)}');
     w.writeEndElement();
     w.writeEndElement();
@@ -954,6 +957,8 @@ abstract final class WordDrawingIo {
             final mirroredAlignment =
                 horizontalAlignment == PictureHorizontalAlignment.inside ||
                 horizontalAlignment == PictureHorizontalAlignment.outside;
+            final mirroredPosition =
+                mirroredAlignment || horizontalAlignment == null;
             final defaultReference = pageRelative ? 'page' : 'column';
             final usesDefaultReference =
                 horizontalReference == defaultReference &&
@@ -967,9 +972,9 @@ abstract final class WordDrawingIo {
                       PictureHorizontalReference.leftMargin,
                     'rightMargin' when !mirroredAlignment =>
                       PictureHorizontalReference.rightMargin,
-                    'insideMargin' when mirroredAlignment =>
+                    'insideMargin' when mirroredPosition =>
                       PictureHorizontalReference.insideMargin,
-                    'outsideMargin' when mirroredAlignment =>
+                    'outsideMargin' when mirroredPosition =>
                       PictureHorizontalReference.outsideMargin,
                     'column' when !pictureInTableCell =>
                       PictureHorizontalReference.column,

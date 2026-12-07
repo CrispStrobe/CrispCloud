@@ -117,6 +117,16 @@ void main() {
       final scaledImage = scaled.ops.whereType<PdfDrawImage>().single;
       expect(scaledImage.width, closeTo(5.25, .01));
       expect(scaledImage.height, closeTo(3.85, .01));
+
+      worksheet.writeText(worksheet.readText().replaceFirst('78740', '104140'));
+      final square = SheetDeserializer().readBytes(package.save());
+      square.firstSheet.pageSetup!.scale = 70;
+      final squarePage = PdfFile.open(
+        OfficePrint.workbook(square),
+      ).displayList(0);
+      final squareImage = squarePage.ops.whereType<PdfDrawImage>().single;
+      expect(squareImage.width, closeTo(6.44, .01));
+      expect(squareImage.height, closeTo(6.44, .01));
     },
   );
   test('worksheet PDF prints a detached VML control preview', () {

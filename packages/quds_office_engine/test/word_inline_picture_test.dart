@@ -710,16 +710,19 @@ void main() {
     PictureHorizontalReference.outsideMargin,
   ]) {
     for (final alignment in [
+      null,
       if (reference.isBindingMargin) ...[
         PictureHorizontalAlignment.inside,
         PictureHorizontalAlignment.outside,
       ] else ...[
-        null,
         PictureHorizontalAlignment.left,
         PictureHorizontalAlignment.center,
         PictureHorizontalAlignment.right,
       ],
     ]) {
+      final offset = reference == PictureHorizontalReference.outsideMargin
+          ? -3.0
+          : 5.0;
       final label = '${reference.name}-${alignment?.name ?? 'offset'}';
       test('a $label picture keeps its page-side reference', () async {
         bool onLeft(int index) => switch (reference) {
@@ -740,7 +743,9 @@ void main() {
                   index.isEven ? 0 : available,
                 PictureHorizontalAlignment.outside =>
                   index.isEven ? available : 0,
-                null => 5,
+                null when reference.isBindingMargin && index.isOdd =>
+                  available - offset,
+                null => offset,
               };
         }
 
@@ -784,7 +789,7 @@ void main() {
                             imageBytes: image,
                             width: 28,
                             height: 24,
-                            offsetX: alignment == null ? 5 : 0,
+                            offsetX: alignment == null ? offset : 0,
                             offsetY: 62,
                             picture: PictureAdjust(
                               wrap: onLeft(0)
@@ -828,6 +833,7 @@ void main() {
             expect(box.isParagraphAnchoredPicture, isTrue);
             expect(props.horizontalReference, reference);
             expect(props.horizontalAlignment, alignment);
+            if (alignment == null) expect(box.visual!.offsetX, offset);
             expect(box.pictureHorizontalOffsetOrigin, origin(index));
             expect(
               (box.x, box.y, box.width, box.height),
@@ -868,41 +874,106 @@ void main() {
     }
   }
 
-  for (final (label, reference, alignment, dx) in [
+  for (final (label, reference, alignment, dx, mirroredOffset, indented) in [
     (
       'start-center',
       PictureHorizontalReference.paragraphStartMargin,
       PictureHorizontalAlignment.center,
       0.0,
+      false,
+      false,
     ),
     (
       'start-offset',
       PictureHorizontalReference.paragraphStartMargin,
       null,
       -12.0,
+      false,
+      false,
     ),
     (
       'end-right',
       PictureHorizontalReference.paragraphEndMargin,
       PictureHorizontalAlignment.right,
       0.0,
+      false,
+      false,
     ),
-    ('end-offset', PictureHorizontalReference.paragraphEndMargin, null, 5.0),
+    (
+      'end-offset',
+      PictureHorizontalReference.paragraphEndMargin,
+      null,
+      5.0,
+      false,
+      false,
+    ),
     (
       'start-inside',
       PictureHorizontalReference.paragraphStartMargin,
       PictureHorizontalAlignment.inside,
       0.0,
+      false,
+      false,
     ),
     (
       'end-outside',
       PictureHorizontalReference.paragraphEndMargin,
       PictureHorizontalAlignment.outside,
       0.0,
+      false,
+      false,
+    ),
+    (
+      'start-mirrored-offset',
+      PictureHorizontalReference.paragraphStartMargin,
+      null,
+      9.0,
+      true,
+      false,
+    ),
+    (
+      'end-mirrored-offset',
+      PictureHorizontalReference.paragraphEndMargin,
+      null,
+      -5.0,
+      true,
+      false,
+    ),
+    (
+      'page-mirrored-offset',
+      PictureHorizontalReference.page,
+      null,
+      12.0,
+      true,
+      false,
+    ),
+    (
+      'margin-mirrored-offset',
+      PictureHorizontalReference.margin,
+      null,
+      9.0,
+      true,
+      false,
+    ),
+    (
+      'column-mirrored-offset',
+      PictureHorizontalReference.column,
+      null,
+      15.0,
+      true,
+      false,
+    ),
+    (
+      'indent-mirrored-offset',
+      PictureHorizontalReference.column,
+      null,
+      9.0,
+      true,
+      true,
     ),
   ]) {
     test(
-      'a $label paragraph-margin picture keeps its placement across formats',
+      'a $label floating picture keeps its placement across formats',
       () async {
         final image = PngBytes.rgba(
           width: 40,
@@ -965,6 +1036,8 @@ void main() {
                               wrap: PictureWrap.inFront,
                               horizontalReference: reference,
                               horizontalAlignment: alignment,
+                              horizontalAlignmentUsesParagraphIndent: indented,
+                              horizontalOffsetFromInside: mirroredOffset,
                               wrapDistL: 0,
                               wrapDistR: 0,
                             ),
@@ -984,7 +1057,7 @@ void main() {
         final converted = WordDeserializer().readBytes(docx);
         bool leftStrip(int page) =>
             (reference == PictureHorizontalReference.paragraphStartMargin) !=
-            (alignment?.isMirrored == true && page.isOdd);
+            ((mirroredOffset || alignment?.isMirrored == true) && page.isOdd);
 
         for (final (source, keepsReference) in [
           (opened, true),
@@ -1000,8 +1073,14 @@ void main() {
           expect(pages, hasLength(2));
           for (final (index, page) in pages.indexed) {
             final left = leftStrip(index);
-            final origin = left ? 190.0 : 380.0;
-            final available = (left ? 60.0 : 70.0) - 40;
+            final (origin, width) = switch (reference) {
+              PictureHorizontalReference.page => (0.0, 480.0),
+              PictureHorizontalReference.margin => (30.0, 420.0),
+              PictureHorizontalReference.column =>
+                indented ? (250.0, 130.0) : (190.0, 260.0),
+              _ => left ? (190.0, 60.0) : (380.0, 70.0),
+            };
+            final available = width - 40;
             final x =
                 origin +
                 switch (alignment) {
@@ -1011,22 +1090,32 @@ void main() {
                     index.isEven ? 0 : available,
                   PictureHorizontalAlignment.outside =>
                     index.isEven ? available : 0,
+                  _ when mirroredOffset && index.isOdd => available - dx,
                   _ => dx,
                 };
             final box = page.frames.single;
             final props = box.visual!.picture;
-            expect(
-              props.horizontalReference,
-              keepsReference ? reference : PictureHorizontalReference.column,
-            );
+            expect(props.horizontalReference, switch (reference) {
+              _ when keepsReference => reference,
+              PictureHorizontalReference.page => null,
+              _ when reference.isParagraphMargin =>
+                PictureHorizontalReference.column,
+              _ => reference,
+            });
             expect(
               props.horizontalAlignment,
               keepsReference ? alignment : null,
             );
+            expect(
+              props.horizontalOffsetFromInside,
+              keepsReference && mirroredOffset,
+            );
             expect((box.x, box.y, box.width, box.height), (x, 66, 40, 24));
             expect(
               box.pictureHorizontalOffsetOrigin,
-              keepsReference ? origin : 190,
+              !keepsReference && (reference.isParagraphMargin || indented)
+                  ? 190
+                  : origin,
             );
           }
         }

@@ -10399,6 +10399,60 @@ void main() {
     );
   });
 
+  test('unscaled header and footer pictures align to whole printer points', () {
+    final sheet = SmlWorksheet(name: 'Pictures', sheetId: 1)
+      ..pageSetup = SmlPageSetup(scale: 70)
+      ..headerFooter = SmlHeaderFooter(
+        headerRight: '&G',
+        footerCenter: '&G',
+        scaleWithDocument: false,
+      )
+      ..cellA1('A1').value = 'Print';
+    final package = SheetSerializer().write(SmlWorkbook(sheets: [sheet]));
+    const sheetUri = '/xl/worksheets/sheet1.xml';
+    final drawing = package.createPart(
+      '/xl/drawings/header-footer.vml',
+      'application/vnd.openxmlformats-officedocument.vmlDrawing',
+    );
+    package
+        .createPart('/xl/media/page-picture.png', 'image/png')
+        .writeBytes(PngBytes.rgb(width: 1, height: 1, plot: (_, _, _) {}));
+    final image = drawing.relationships.add(
+      type: RelationshipTypes.image,
+      target: '../media/page-picture.png',
+    );
+    drawing.writeText('''
+<xml xmlns:v="${OfficeNamespaces.v}" xmlns:o="${OfficeNamespaces.o}">
+  <v:shape id="RH" style="width:22.5pt;height:12.5pt">
+    <v:imagedata o:relid="${image.id}"/>
+  </v:shape>
+  <v:shape id="CF" style="width:17.5pt;height:11pt">
+    <v:imagedata o:relid="${image.id}"/>
+  </v:shape>
+</xml>''');
+    final link = package
+        .relationshipsFor(sheetUri)
+        .add(
+          type: '${OfficeNamespaces.r}/vmlDrawing',
+          target: '../drawings/header-footer.vml',
+        );
+    final worksheet = package.getPart(sheetUri)!;
+    worksheet.writeText(
+      worksheet.readText().replaceFirst('</worksheet>', '''
+<legacyDrawingHF xmlns:r="${OfficeNamespaces.r}" r:id="${link.id}"/>
+</worksheet>'''),
+    );
+
+    final book = SheetDeserializer().readBytes(package.save());
+    final page = PdfFile.open(OfficePrint.workbook(book)).displayList(0);
+    final pictures = page.ops.whereType<PdfDrawImage>().toList();
+    expect(pictures, hasLength(2));
+    final header = pictures.singleWhere((picture) => picture.y < 100);
+    final footer = pictures.singleWhere((picture) => picture.y > 700);
+    expect((header.x, header.width, header.height), (516, 23, 13));
+    expect((footer.x, footer.width, footer.height), (288, 18, 11));
+  });
+
   test('grouped worksheet artwork prints in child coordinates and order', () {
     final sheet = SmlWorksheet(name: 'Pictures', sheetId: 1)
       ..pageSetup = SmlPageSetup();
@@ -11400,12 +11454,20 @@ void main() {
     expect(textY(automatic: false) - textY(automatic: true), closeTo(1, .01));
   });
 
-  test('a fitted Arial portrait grid uses all printable width', () {
+  test('fitted Arial print keeps width and caption advances', () {
     final styles = SmlStyleSheet.parse('''
 <styleSheet xmlns="${OfficeNamespaces.x}">
-  <fonts count="1"><font><sz val="10"/><name val="Arial"/></font></fonts>
+  <fonts count="2">
+    <font><sz val="10"/><name val="Arial"/></font>
+    <font><sz val="8"/><name val="Arial"/></font>
+  </fonts>
   <cellStyleXfs count="1"><xf fontId="0"/></cellStyleXfs>
-  <cellXfs count="1"><xf fontId="0" xfId="0"/></cellXfs>
+  <cellXfs count="2">
+    <xf fontId="0" xfId="0"/>
+    <xf fontId="1" xfId="0" applyFont="1" applyAlignment="1">
+      <alignment horizontal="left" vertical="top"/>
+    </xf>
+  </cellXfs>
   <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>''');
     final sheet = SmlWorksheet(name: 'Portrait', sheetId: 1)
@@ -11416,20 +11478,45 @@ void main() {
         marginRightIn: .7,
       )
       ..importedDefaultRowHeightPx = SmlWorksheet.rowHeightFromExcel(12.75)
-      ..printArea = SmlRange.parse('A1:B1')
+      ..printArea = SmlRange.parse('A1:B2')
       ..setColumnWidth(0, 465 * 4 / 3)
       ..setColumnWidth(1, 466 * 4 / 3);
     sheet.cellA1('A1')
       ..value = 'Test'
       ..fontSize = 10;
+    sheet.merges.add(SmlMerge.parse('A2:B2'));
+    sheet.cellA1('A2')
+      ..value = 'ai'
+      ..styleIndex = 1
+      ..fontSize = 8
+      ..horizontalAlign = SmlHAlign.left;
+    final arial = SfntFont.parse(
+      File(
+        '../quds_office_editor/fonts/LiberationSans-Regular.ttf',
+      ).readAsBytesSync(),
+    );
     final pdf = PdfFile.open(
-      OfficePrint.workbook(SmlWorkbook(sheets: [sheet], styles: styles)),
+      OfficePrint.workbook(
+        SmlWorkbook(sheets: [sheet], styles: styles),
+        fonts: OfficeFontSet(
+          faces: [OfficeFontFace(font: arial, family: 'Arial')],
+        ),
+      ),
     );
     expect(pdf.pageCount, 1);
     expect(
       pdf.displayList(0).ops.whereType<PdfDrawText>().first.size,
       closeTo(5.3, .01),
     );
+    final content = String.fromCharCodes(
+      pdf.store.streamBytes(pdf.pageDict(0)['Contents'])!,
+    );
+    final caption = content.split('/F1 4.240 Tf').last;
+    final origins = RegExp(
+      r'1 0 0 -1 ([0-9.]+) [0-9.]+ Tm',
+    ).allMatches(caption).map((match) => double.parse(match[1]!)).toList();
+    expect(origins, hasLength(2));
+    expect(origins[1] - origins[0], closeTo(4 * .53, .001));
   });
 
   test('snapped A4 band edges retain clipped Aptos ink', () {

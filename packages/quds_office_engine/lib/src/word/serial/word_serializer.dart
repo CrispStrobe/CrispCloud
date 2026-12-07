@@ -62,7 +62,7 @@ class WordSerializer {
   Map<String, String>? _retainedFieldXml;
   var _docPrId = 1;
   Map<OfficeVisual, String> _inlineImageIds = <OfficeVisual, String>{};
-  Map<OfficeVisual, double> _paragraphMarginOffsets = const {};
+  Map<OfficeVisual, double> _docxPictureHorizontalOffsets = const {};
   var _hfPart = 1;
   OpcPackage? _package;
   String _mainPartUri = '/word/document.xml';
@@ -82,10 +82,12 @@ class WordSerializer {
     WmlDocument document, {
     String? password,
     Map<OfficeVisual, double>? paragraphMarginOffsets,
+    Map<OfficeVisual, double>? docxPictureHorizontalOffsets,
   }) {
     return write(
       document,
       paragraphMarginOffsets: paragraphMarginOffsets,
+      docxPictureHorizontalOffsets: docxPictureHorizontalOffsets,
     ).save(password: password);
   }
 
@@ -93,6 +95,7 @@ class WordSerializer {
   OpcPackage write(
     WmlDocument document, {
     Map<OfficeVisual, double>? paragraphMarginOffsets,
+    Map<OfficeVisual, double>? docxPictureHorizontalOffsets,
   }) {
     _unchangedRunProperties = <String, String>{};
     _unchangedNoteProperties = <String, String>{};
@@ -178,18 +181,19 @@ class WordSerializer {
     _headerFooterIds = _syncHeadersFooters(document, package);
     _syncEmbeddings(document, package);
     final Map<OfficeVisual, String> imageIds = _syncImages(document, package);
-    _paragraphMarginOffsets = paragraphMarginOffsets ?? const {};
+    _docxPictureHorizontalOffsets =
+        docxPictureHorizontalOffsets ?? paragraphMarginOffsets ?? const {};
     if (imageIds.keys.any(
       (image) =>
-          image.picture.horizontalReference?.isParagraphMargin == true &&
-          !_paragraphMarginOffsets.containsKey(image),
+          image.picture.needsDocxHorizontalOffset &&
+          !_docxPictureHorizontalOffsets.containsKey(image),
     )) {
       final layout = WordLayoutEngine(
         font: null,
       ).layout(document, updateFields: false);
-      _paragraphMarginOffsets = {
-        ...layout.paragraphMarginPictureOffsets(),
-        ..._paragraphMarginOffsets,
+      _docxPictureHorizontalOffsets = {
+        ...layout.docxPictureHorizontalOffsets(),
+        ..._docxPictureHorizontalOffsets,
       };
     }
     _inlineImageIds = imageIds;
@@ -207,7 +211,7 @@ class WordSerializer {
     _unchangedNoteProperties = null;
     _unchangedParagraphProperties = null;
     _retainedFieldXml = null;
-    _paragraphMarginOffsets = const {};
+    _docxPictureHorizontalOffsets = const {};
     return package;
   }
 
@@ -391,6 +395,7 @@ class WordSerializer {
               relationshipId: rId,
               visual: block.visual,
               docPrId: _docPrId++,
+              docxHorizontalOffset: _docxPictureHorizontalOffsets[block.visual],
             );
           }
         } else {
@@ -1220,7 +1225,7 @@ class WordSerializer {
         visual: picture.visual,
         docPrId: _docPrId++,
         paragraphLeftIndent: paragraphLeftIndent,
-        paragraphMarginOffset: _paragraphMarginOffsets[picture.visual],
+        docxHorizontalOffset: _docxPictureHorizontalOffsets[picture.visual],
       );
     } else if (inline.noteRefId != null) {
       w.writeEmptyElement(

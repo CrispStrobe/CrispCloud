@@ -841,10 +841,30 @@ def verify_binding_margin_picture_position(args, work):
     )
 
 
+def verify_binding_margin_picture_offsets(args, work):
+    verify_picture_positions(
+        args, work, ["insideMargin-offset", "outsideMargin-offset"],
+        text_words={"Owner", "Next"}, pages=2, formats=("odt",),
+    )
+    # LibreOffice interprets DOCX outsideMargin offsets as content offsets.
+    verify_picture_positions(
+        args, work, ["insideMargin-offset"],
+        text_words={"Owner", "Next"}, pages=2, formats=("docx",),
+    )
+
+
 def verify_paragraph_margin_picture_position(args, work):
     verify_picture_positions(
         args, work, ["start-center", "start-offset", "end-right",
                      "end-offset", "start-inside", "end-outside"],
+        text_words={"First", "Owner"}, pages=2,
+    )
+
+
+def verify_facing_picture_offsets(args, work):
+    verify_picture_positions(
+        args, work, [f"{area}-mirrored-offset"
+                     for area in ("page", "margin", "column", "indent", "start", "end")],
         text_words={"First", "Owner"}, pages=2,
     )
 
@@ -932,6 +952,8 @@ def main():
     mode.add_argument("--facing-picture-alignment", action="store_true", help="check inside and outside picture alignment on three facing pages")
     mode.add_argument("--side-margin-picture-position", action="store_true", help="check fixed side margins across two pages")
     mode.add_argument("--binding-margin-picture-position", action="store_true", help="check mirrored side margins across facing pages")
+    mode.add_argument("--binding-margin-picture-offsets", action="store_true", help="check fixed offsets from mirrored margins")
+    mode.add_argument("--facing-picture-offsets", action="store_true", help="check fixed offsets from alternating edges of ODT positioning areas")
     mode.add_argument("--paragraph-margin-picture-position", action="store_true", help="check paragraph margins in unequal columns")
     mode.add_argument("--character-picture-offsets", action="store_true", help="check positive and negative character-relative picture offsets")
     mode.add_argument("--character-picture-alignment", action="store_true", help="check left, center, and right alignment to a character anchor")
@@ -970,6 +992,12 @@ def main():
             return
         if args.binding_margin_picture_position:
             verify_binding_margin_picture_position(args, work)
+            return
+        if args.binding_margin_picture_offsets:
+            verify_binding_margin_picture_offsets(args, work)
+            return
+        if args.facing_picture_offsets:
+            verify_facing_picture_offsets(args, work)
             return
         if args.paragraph_margin_picture_position:
             verify_paragraph_margin_picture_position(args, work)

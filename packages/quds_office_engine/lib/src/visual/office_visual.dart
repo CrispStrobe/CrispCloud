@@ -263,6 +263,7 @@ class PictureAdjust {
     this.verticalAlignment,
     this.verticalAlignmentUsesWrapDistance = false,
     this.horizontalAlignment,
+    this.horizontalOffsetFromInside = false,
     this.horizontalAlignmentUsesWrapDistance = false,
     this.horizontalAlignmentUsesParagraphIndent = false,
     this.wrapOutline,
@@ -339,6 +340,22 @@ class PictureAdjust {
 
   /// When set, the picture is aligned within its reference instead of using offsetX.
   PictureHorizontalAlignment? horizontalAlignment;
+
+  /// Measure the ODT offset from alternating edges of the reference area.
+  bool horizontalOffsetFromInside;
+
+  bool get mirrorsHorizontalOffset =>
+      horizontalAlignment == null &&
+      (horizontalOffsetFromInside ||
+          horizontalReference?.isBindingMargin == true);
+
+  bool get mirrorsHorizontalPosition =>
+      mirrorsHorizontalOffset || horizontalAlignment?.isMirrored == true;
+
+  /// These ODT positions need a fixed offset when saved to DOCX.
+  bool get needsDocxHorizontalOffset =>
+      horizontalOffsetFromInside ||
+      horizontalReference?.isParagraphMargin == true;
 
   /// Use the line containing the drawing to resolve its position.
   bool get followsAnchorLine =>
@@ -441,6 +458,7 @@ class PictureAdjust {
           verticalAlignment: verticalAlignment,
           verticalAlignmentUsesWrapDistance: verticalAlignmentUsesWrapDistance,
           horizontalAlignment: horizontalAlignment,
+          horizontalOffsetFromInside: horizontalOffsetFromInside,
           horizontalAlignmentUsesWrapDistance:
               horizontalAlignmentUsesWrapDistance,
           horizontalAlignmentUsesParagraphIndent:
@@ -481,6 +499,7 @@ class PictureAdjust {
     verticalAlignment = null;
     verticalAlignmentUsesWrapDistance = false;
     horizontalAlignment = null;
+    horizontalOffsetFromInside = false;
     horizontalAlignmentUsesWrapDistance = false;
     horizontalAlignmentUsesParagraphIndent = false;
     wrapOutline = null;

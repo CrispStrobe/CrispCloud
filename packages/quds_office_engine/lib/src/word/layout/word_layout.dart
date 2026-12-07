@@ -469,13 +469,18 @@ class LaidOutBox {
     this.isParagraphAnchoredPicture = false,
     this.pictureHorizontalOffsetOrigin,
     this.pictureColumnOffset,
-  });
+    double? pictureDocxHorizontalOffset,
+  }) : pictureDocxHorizontalOffset =
+           pictureDocxHorizontalOffset ?? pictureColumnOffset;
 
   /// Owned by a body paragraph, with placement resolved from its text flow.
   final bool isParagraphAnchoredPicture;
 
   /// Page X from which a manual horizontal picture offset is measured.
   final double? pictureHorizontalOffsetOrigin;
+
+  /// Fixed DOCX offset when the native reference differs from the layout.
+  final double? pictureDocxHorizontalOffset;
 
   /// Resolved column offset for a picture positioned in a paragraph margin.
   final double? pictureColumnOffset;
@@ -854,6 +859,14 @@ class LaidOutDocument {
 
   /// pages API.
   final List<LaidOutPage> pages;
+
+  /// Resolved offsets for picture positions without a direct DOCX equivalent.
+  Map<OfficeVisual, double> docxPictureHorizontalOffsets() => {
+    for (final page in pages)
+      for (final box in page.frames)
+        if (box.visual != null && box.pictureDocxHorizontalOffset != null)
+          box.visual!: box.pictureDocxHorizontalOffset!,
+  };
 
   /// Positions for exporting paragraph-margin pictures to DOCX.
   Map<OfficeVisual, double> paragraphMarginPictureOffsets() => {
@@ -7131,14 +7144,18 @@ class WordLayoutEngine {
       heightLimit,
     );
     if (absolute || visual.picture.hasFixedVerticalReference) {
+      final x = _pictureX(visual, referenceX, referenceWidth, width, pageIndex);
       currentFrames.add(
         _visualBox(
           visual,
-          _pictureX(visual, referenceX, referenceWidth, width, pageIndex),
+          x,
           _pictureY(visual, referenceY, heightLimit, height),
           width,
           height,
           horizontalOffsetOrigin: referenceX,
+          docxHorizontalOffset: visual.picture.needsDocxHorizontalOffset
+              ? x - referenceX
+              : null,
         ),
       );
       return (y: y, pageIndex: pageIndex);
@@ -7206,6 +7223,9 @@ class WordLayoutEngine {
         width,
         height,
         horizontalOffsetOrigin: referenceX,
+        docxHorizontalOffset: visual.picture.needsDocxHorizontalOffset
+            ? x0 - referenceX
+            : null,
       ),
     );
     if (flow != null && _wrapsPicture(visual)) {
@@ -7278,7 +7298,7 @@ class WordLayoutEngine {
     );
     final paragraphSide = horizontalReference?.onPage(
       flow.pageIndex,
-      mirrored: picture.picture.horizontalAlignment?.isMirrored == true,
+      mirrored: picture.picture.mirrorsHorizontalPosition,
     );
     final (referenceX, referenceWidth) = switch (paragraphSide) {
       PictureHorizontalReference.paragraphStartMargin => (
@@ -7335,7 +7355,13 @@ class WordLayoutEngine {
       height,
       paragraphAnchor: true,
       horizontalOffsetOrigin: horizontalOrigin,
-      columnOffset: paragraphMargin ? x - flow.originX : null,
+      docxHorizontalOffset: picture.picture.needsDocxHorizontalOffset
+          ? x -
+                (paragraphMargin ||
+                        horizontalReference == PictureHorizontalReference.column
+                    ? flow.originX
+                    : normalX)
+          : null,
     );
   }
 
@@ -7401,6 +7427,8 @@ class WordLayoutEngine {
                 (adjustment.horizontalAlignmentUsesWrapDistance
                     ? adjustment.wrapDistR
                     : 0),
+          (null, false) when adjustment.mirrorsHorizontalOffset =>
+            referenceWidth - width - picture.offsetX,
           (null, _) => picture.offsetX,
         };
   }
@@ -7442,7 +7470,7 @@ class WordLayoutEngine {
     double height, {
     bool paragraphAnchor = false,
     double? horizontalOffsetOrigin,
-    double? columnOffset,
+    double? docxHorizontalOffset,
   }) {
     return LaidOutBox(
       x: x,
@@ -7459,7 +7487,11 @@ class WordLayoutEngine {
       visual: visual,
       isParagraphAnchoredPicture: paragraphAnchor,
       pictureHorizontalOffsetOrigin: horizontalOffsetOrigin,
-      pictureColumnOffset: columnOffset,
+      pictureColumnOffset:
+          visual.picture.horizontalReference?.isParagraphMargin == true
+          ? docxHorizontalOffset
+          : null,
+      pictureDocxHorizontalOffset: docxHorizontalOffset,
     );
   }
 

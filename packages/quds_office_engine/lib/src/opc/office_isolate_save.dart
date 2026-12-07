@@ -115,11 +115,12 @@ abstract final class OfficeIsolateSave {
     WmlDocument document, {
     String? password,
     Map<OfficeVisual, double>? paragraphMarginOffsets,
+    Map<OfficeVisual, double>? docxPictureHorizontalOffsets,
   }) {
     final _WordSaveJob job = _WordSaveJob(
       document,
       password,
-      paragraphMarginOffsets,
+      docxPictureHorizontalOffsets ?? paragraphMarginOffsets,
     );
     return _run(() => _encodeWord(job));
   }
@@ -154,14 +155,18 @@ abstract final class OfficeIsolateSave {
 }
 
 class _WordSaveJob {
-  const _WordSaveJob(this.document, this.password, this.paragraphMarginOffsets);
+  const _WordSaveJob(
+    this.document,
+    this.password,
+    this.docxPictureHorizontalOffsets,
+  );
 
   /// document API.
   final WmlDocument document;
 
   /// password API.
   final String? password;
-  final Map<OfficeVisual, double>? paragraphMarginOffsets;
+  final Map<OfficeVisual, double>? docxPictureHorizontalOffsets;
 }
 
 class _SheetSaveJob {
@@ -191,7 +196,7 @@ Uint8List _encodeWord(_WordSaveJob job) {
   return WordSerializer().writeBytes(
     job.document,
     password: job.password,
-    paragraphMarginOffsets: job.paragraphMarginOffsets,
+    docxPictureHorizontalOffsets: job.docxPictureHorizontalOffsets,
   );
 }
 
