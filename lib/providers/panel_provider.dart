@@ -9373,9 +9373,6 @@ class PanelNotifier extends ChangeNotifier {
       // Fetch fresh listing from remote.
       final result = await client.listPath(listingPath);
       if (!stillCurrent()) return;
-      _remoteFingerprint = _remoteResultFingerprint(result);
-      _remoteFingerprintPath = listingPath;
-      _remoteFingerprintStorage = origin.storageId;
 
       final folders =
           (result['folders'] as List<dynamic>?)?.map((item) {
@@ -9493,6 +9490,9 @@ class PanelNotifier extends ChangeNotifier {
 
       // Update directory cache with fresh listing.
       dirCache.put(cacheKey, _files!);
+      _remoteFingerprint = _remoteResultFingerprint(result);
+      _remoteFingerprintPath = listingPath;
+      _remoteFingerprintStorage = origin.storageId;
 
       _isLoading = false;
       notifyListeners();
