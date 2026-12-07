@@ -1086,6 +1086,7 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
   bool _checkFailed = false;
   CredentialStorageUnavailable? _failure;
   DateTime? _lastPaused;
+  DateTime? _lastInactive;
 
   @override
   void initState() {
@@ -1141,9 +1142,12 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused ||
+    if (state == AppLifecycleState.inactive) {
+      _lastInactive = DateTime.now();
+    } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       _lastPaused = DateTime.now();
+      _lastInactive = null;
     } else if (state == AppLifecycleState.resumed) {
       unawaited(_resume());
     }
@@ -1152,17 +1156,25 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
   Future<void> _resume() async {
     if (_isChecking) return;
     // Consume this background interval once. A later inactive/resumed pair
-    // (for example moving a desktop window) is not another background return.
+    // (for example moving a desktop window) is not another background return
+    // for the credential gate, but a long inactive interval can still make
+    // the visible listings stale.
     final pausedAt = _lastPaused;
     _lastPaused = null;
+    final inactiveAt = _lastInactive;
+    _lastInactive = null;
     if (pausedAt != null) await _checkAutoLock(pausedAt);
     if (mounted && !_isChecking && !_checkFailed && !_isLocked) {
       await ref.read(transferProvider).refreshBackgroundRecovery();
-      if (pausedAt != null) {
-        // Local directories only. The panels compare a fresh bounded snapshot
-        // and do nothing when nothing changed, so returning to the app does
-        // not flash a spinner or rebuild an unchanged listing. Never create a
-        // panel just because the app resumed.
+      final inactiveFor = inactiveAt == null
+          ? Duration.zero
+          : DateTime.now().difference(inactiveAt);
+      if (pausedAt != null ||
+          inactiveFor >= const Duration(seconds: 2)) {
+        // The panels compare a fresh bounded snapshot/listing and do nothing
+        // when nothing changed, so returning to the app does not flash a
+        // spinner or rebuild an unchanged pane. Never create a panel just
+        // because the app resumed.
         for (final side in PanelSide.values) {
           final provider = panelProvider(side);
           if (!ref.exists(provider)) continue;
