@@ -5969,7 +5969,20 @@ class PanelNotifier extends ChangeNotifier {
     final path = _localPath;
     final current = _filesFingerprint(_files);
     final fresh = await _localListingFingerprint(path);
-    if (_isDisposed || fresh == null || fresh == current) return false;
+    if (_isDisposed) return false;
+    if (fresh == null) {
+      // A watched directory can be deleted or renamed while the pane keeps
+      // showing it. Let the normal refresh path report the missing source and
+      // fall back instead of silently leaving a stale listing forever.
+      var exists = false;
+      try {
+        exists = await Directory(path).exists();
+      } catch (_) {}
+      if (exists) return false;
+      await refresh();
+      return true;
+    }
+    if (fresh == current) return false;
     await refresh();
     return true;
   }

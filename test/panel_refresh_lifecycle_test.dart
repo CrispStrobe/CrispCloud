@@ -250,6 +250,38 @@ void main() {
     },
   );
 
+  test('refreshIfChanged handles a removed local directory', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'crispcloud-removed-',
+    );
+    await File('${directory.path}/one.txt').writeAsString('one');
+    final realLocal = _RealLocal(directory.path);
+    final realContainer = ProviderContainer(
+      overrides: [
+        authProvider.overrideWith((_) => _Auth()),
+        localFileServiceProvider.overrideWithValue(realLocal),
+      ],
+    );
+    addTearDown(realContainer.dispose);
+    final realPanel = realContainer.read(panelProvider(PanelSide.local));
+    await realPanel.navigateToPath(directory.path);
+    expect(
+      realPanel.displayedFiles?.any((file) => file.name == 'one.txt'),
+      isTrue,
+    );
+
+    await directory.delete(recursive: true);
+    await realPanel.refreshIfChanged();
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    while (realPanel.displayedFiles?.any((file) => file.name == 'one.txt') ==
+        true) {
+      if (DateTime.now().isAfter(deadline)) {
+        fail('The removed directory left a stale listing.');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+  });
+
   test('polling fallback follows disk changes without an OS watcher', () async {
     final oldForce = PanelNotifier.debugForceLocalPolling;
     final oldInterval = PanelNotifier.debugLocalPollInterval;
