@@ -72,6 +72,7 @@ class SmlStyleSheet {
   final Set<int> _explicitFontColors = {};
   final Map<int, int> _xfBases = {};
   final List<SmlCellBorders> _borders = [];
+  final List<SmlCellBorders?> _dxfBorders = [];
   final List<int> _cellXfsBorderIds = [];
   final List<String?> _verticalAlignments = [];
   final List<int> _textRotations = [];
@@ -137,6 +138,7 @@ class SmlStyleSheet {
 
   /// Solid fill RGB (`RRGGBB`) per fills.xml entry; empty means no fill.
   final List<String> fillRgbs;
+  final _gray125Fills = <int, ({String foreground, String background})>{};
 
   /// Font RGB (`RRGGBB`) per fonts.xml entry; empty means default text.
   final List<String> fontRgbs;
@@ -356,11 +358,16 @@ class SmlStyleSheet {
       final foreground = color(
         pattern?.firstChild('fgColor', namespaceUri: namespace),
       );
-      sheet.fillRgbs.add(
-        foreground.isNotEmpty
-            ? foreground
-            : color(pattern?.firstChild('bgColor', namespaceUri: namespace)),
+      final background = color(
+        pattern?.firstChild('bgColor', namespaceUri: namespace),
       );
+      if (pattern != null && _attribute(pattern, 'patternType') == 'gray125') {
+        sheet._gray125Fills[sheet.fillRgbs.length] = (
+          foreground: foreground.isEmpty ? '000000' : foreground,
+          background: background.isEmpty ? 'FFFFFF' : background,
+        );
+      }
+      sheet.fillRgbs.add(foreground.isNotEmpty ? foreground : background);
     }
     final normalFont = sheet.normalFont;
     for (final font in entries('fonts', 'font')) {
@@ -389,26 +396,6 @@ class SmlStyleSheet {
       );
     }
 
-    for (final dxf in entries('dxfs', 'dxf')) {
-      final pattern = dxf
-          .firstChild('fill', namespaceUri: namespace)
-          ?.firstChild('patternFill', namespaceUri: namespace);
-      final fill = color(
-        pattern?.firstChild('fgColor', namespaceUri: namespace),
-      );
-      sheet.dxfFills.add(
-        fill.isNotEmpty
-            ? fill
-            : color(pattern?.firstChild('bgColor', namespaceUri: namespace)),
-      );
-      sheet.dxfFonts.add(
-        color(
-          dxf
-              .firstChild('font', namespaceUri: namespace)
-              ?.firstChild('color', namespaceUri: namespace),
-        ),
-      );
-    }
     SmlBorderEdge? edge(XmlElement border, String side) {
       final node = border.firstChild(side, namespaceUri: namespace);
       if (node == null) return null;
@@ -430,13 +417,37 @@ class SmlStyleSheet {
       );
     }
 
+    SmlCellBorders borderEdges(XmlElement border) => (
+      left: edge(border, 'left'),
+      top: edge(border, 'top'),
+      right: edge(border, 'right'),
+      bottom: edge(border, 'bottom'),
+    );
+
+    for (final dxf in entries('dxfs', 'dxf')) {
+      final pattern = dxf
+          .firstChild('fill', namespaceUri: namespace)
+          ?.firstChild('patternFill', namespaceUri: namespace);
+      final fill = color(
+        pattern?.firstChild('fgColor', namespaceUri: namespace),
+      );
+      final border = dxf.firstChild('border', namespaceUri: namespace);
+      sheet._dxfBorders.add(border == null ? null : borderEdges(border));
+      sheet.dxfFills.add(
+        fill.isNotEmpty
+            ? fill
+            : color(pattern?.firstChild('bgColor', namespaceUri: namespace)),
+      );
+      sheet.dxfFonts.add(
+        color(
+          dxf
+              .firstChild('font', namespaceUri: namespace)
+              ?.firstChild('color', namespaceUri: namespace),
+        ),
+      );
+    }
     for (final border in entries('borders', 'border')) {
-      sheet._borders.add((
-        left: edge(border, 'left'),
-        top: edge(border, 'top'),
-        right: edge(border, 'right'),
-        bottom: edge(border, 'bottom'),
-      ));
+      sheet._borders.add(borderEdges(border));
     }
     String? vertical(XmlElement? alignment) =>
         alignment == null ? null : _attribute(alignment, 'vertical');
@@ -680,9 +691,19 @@ class SmlStyleSheet {
       code,
       displayDecimalSeparator: symbols.DECIMAL_SEP,
       displayGroupSeparator: symbols.GROUP_SEP,
+      displayDateSeparator: code.contains('/')
+          ? _shortDateSeparator
+                    .firstMatch(_regionalShortDate(verified).pattern ?? '')
+                    ?.group(1) ??
+                '/'
+          : '/',
       uses1904Dates: uses1904Dates,
     );
   }
+
+  /// Returns the borders in a differential style such as a table border.
+  SmlCellBorders? differentialBordersAt(int id) =>
+      id >= 0 && id < _dxfBorders.length ? _dxfBorders[id] : null;
 
   /// Returns the visible borders associated with a native cell style.
   SmlCellBorders? bordersAt(int styleIndex) {
@@ -782,6 +803,12 @@ class SmlStyleSheet {
       return '';
     }
     return fillRgbs[id];
+  }
+
+  /// Returns the colors of the imported 12.5% gray stipple, when applied.
+  ({String foreground, String background})? gray125At(int styleIndex) {
+    if (styleIndex < 0 || styleIndex >= cellXfsFillId.length) return null;
+    return _gray125Fills[cellXfsFillId[styleIndex]];
   }
 
   /// fontAt API.
@@ -1787,6 +1814,7 @@ class SmlStyleSheet {
 }
 
 final _shortDateFormats = <String, DateFormat>{};
+final _shortDateSeparator = RegExp(r'[dyM]+([^dyM]+)[dyM]+');
 
 DateFormat _regionalShortDate(String locale) =>
     _shortDateFormats.putIfAbsent(locale, () {
@@ -1865,6 +1893,7 @@ String applyNumberFormat(
   String groupSeparator = ',',
   String? displayDecimalSeparator,
   String? displayGroupSeparator,
+  String displayDateSeparator = '/',
   bool uses1904Dates = false,
 }) {
   if (value == null) {
@@ -1905,6 +1934,7 @@ String applyNumberFormat(
       serial: shown,
       calendarDay: calendar.day,
       calendarWeekday: calendar.weekday,
+      dateSeparator: displayDateSeparator,
     );
   } else {
     out = _formatNumberSection(
@@ -2179,6 +2209,7 @@ String formatExcelDate(
   double? serial,
   int? calendarDay,
   int? calendarWeekday,
+  String dateSeparator = '/',
 }) {
   const List<String> shortMonths = <String>[
     'Jan',
@@ -2445,7 +2476,7 @@ String formatExcelDate(
       i += 1;
       continue;
     }
-    out.write(protected[i]);
+    out.write(protected[i] == '/' ? dateSeparator : protected[i]);
     i += 1;
   }
   return out.toString().replaceAllMapped(

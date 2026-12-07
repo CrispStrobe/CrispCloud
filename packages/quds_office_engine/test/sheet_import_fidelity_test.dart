@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:quds_office_engine/quds_office_engine.dart';
 import 'package:test/test.dart';
@@ -926,6 +927,35 @@ ${sharedPosition == null ? '' : '<c:dLbls><c:dLblPos val="$sharedPosition"/></c:
     },
   );
 
+  test('broad worksheet percentages use the rounded horizontal position', () {
+    final visual = OfficeVisual(
+      kind: OfficeVisualKind.chartPie,
+      chart: ChartDisplay(spreadsheetPieLayout: true, showPercent: true),
+      points: [
+        ChartPoint(label: 'A', value: 31.3),
+        ChartPoint(label: 'B', value: 33.6),
+        ChartPoint(label: 'C', value: 35.1),
+      ],
+    );
+    final layout = OfficePieLayout(visual, 400, 300);
+    final slice = layout.slices[1];
+    final label = layout.dataLabels[1];
+    final distance = layout.radius * .83;
+    expect(slice.sweep, closeTo(2 * math.pi * .336, 1e-8));
+    expect(label.text, '34%');
+    expect(
+      label.x,
+      closeTo(layout.cx + distance * math.cos(82.8 * math.pi / 180), 1e-8),
+    );
+    expect(
+      label.y,
+      closeTo(
+        layout.cy + distance * math.sin(slice.start + slice.sweep / 2),
+        1e-8,
+      ),
+    );
+  });
+
   test('measured chart titles and narrow legends retain their contents', () {
     final chart = OfficeVisual(
       kind: OfficeVisualKind.chartPie,
@@ -1235,6 +1265,36 @@ ${sharedPosition == null ? '' : '<c:dLbls><c:dLblPos val="$sharedPosition"/></c:
       expect(
         wider.displayList(0).ops.whereType<PdfDrawImage>().first.width,
         closeTo(56, .01),
+      );
+
+      book.styles = SmlStyleSheet.parse('''
+<styleSheet xmlns="$_x">
+  <fonts count="1"><font><sz val="10"/><name val="Arial"/></font></fonts>
+  <cellStyleXfs count="1"><xf fontId="0"/></cellStyleXfs>
+  <cellXfs count="1"><xf fontId="0" xfId="0"/></cellXfs>
+  <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>''');
+      sheet
+        ..importedDefaultRowHeightPx = SmlWorksheet.rowHeightFromExcel(12.8)
+        ..cellA1('A1').fontSize = 10;
+      pageSetup
+        ..orientation = SmlPageOrientation.landscape
+        ..fitToHeight = 10
+        ..footerMarginIn += 0.6 / 72;
+      final landscape = PdfFile.open(OfficePrint.workbook(book));
+      final landscapePage = landscape.pageAt(0);
+      final ops = landscape.displayList(0).ops;
+      final scale = ops.whereType<PdfDrawText>().first.size / 10;
+      final scaledFooter = ops.whereType<PdfDrawImage>().last;
+      final printerBottom =
+          ((landscapePage.height / scale).ceil() -
+              (pageSetup.footerMarginIn * 72 / scale).floor()) *
+          scale;
+      expect(scale, lessThan(1));
+      expect(scaledFooter.height, closeTo(30 * scale, .001));
+      expect(
+        scaledFooter.y + scaledFooter.height,
+        closeTo(printerBottom, .001),
       );
     });
 

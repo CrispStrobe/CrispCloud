@@ -97,7 +97,7 @@ dependencies:
   legacy_doc_parser:
     git:
       url: https://github.com/CrispStrobe/legacy-doc-parser.git
-      ref: cb31b47d98e35ba19e3eb889756671c6f6d247d7
+      ref: 4895712158127b2fc930d796e17035c3ca0dac62
 
   # File Handling
   file_viewer_documents:

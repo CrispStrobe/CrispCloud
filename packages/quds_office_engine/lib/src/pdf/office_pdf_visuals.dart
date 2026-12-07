@@ -1,8 +1,12 @@
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:legacy_doc_parser/legacy_doc_parser.dart';
+
 import '../builders/office_markup.dart';
 import '../visual/office_visual.dart';
+import 'office_pdf_svg.dart';
 import 'pdf_canvas.dart';
 import 'pdf_document.dart';
 import 'pdf_image.dart';
@@ -41,9 +45,11 @@ abstract final class OfficePdfVisuals {
     String Function()? nextImageName,
     ChartTextMeasure? measureChartText,
     PdfChartText? drawChartText,
+    PdfChartText? drawWorksheetPiePercentage,
     String? axisLocale,
     ({double x, double y})? worksheetPageOrigin,
     bool interpolatePictureAlpha = false,
+    Uint8List? alternateSvg,
   }) {
     switch (visual.kind) {
       case OfficeVisualKind.picture:
@@ -58,6 +64,7 @@ abstract final class OfficePdfVisuals {
           drawText,
           nextImageName,
           interpolatePictureAlpha,
+          alternateSvg,
         );
       case OfficeVisualKind.chartColumn:
         _column(canvas, x, y, width, height, visual, drawText);
@@ -151,6 +158,7 @@ abstract final class OfficePdfVisuals {
           drawText,
           measureChartText,
           drawChartText,
+          drawWorksheetPiePercentage,
         );
       case OfficeVisualKind.chartLine:
         _line(
@@ -213,8 +221,31 @@ abstract final class OfficePdfVisuals {
     void Function(String, double, double, double, String) drawText,
     String Function()? nextImageName,
     bool interpolateAlpha,
+    Uint8List? alternateSvg,
   ) {
-    final Uint8List? bytes = visual.imageBytes;
+    final adj = visual.picture;
+    final bytes = visual.imageBytes;
+    if (adj.cropLeft == 0 &&
+        adj.cropTop == 0 &&
+        adj.cropRight == 0 &&
+        adj.cropBottom == 0 &&
+        adj.rotationDeg == 0 &&
+        adj.brightness == 0 &&
+        adj.contrast == 1 &&
+        adj.transparency == 0 &&
+        adj.borderWidth == 0 &&
+        !adj.flipH &&
+        !adj.flipV &&
+        !adj.shadow &&
+        adj.outerShadow == null) {
+      final svg =
+          (alternateSvg == null ? null : OfficePdfSvg.tryParse(alternateSvg)) ??
+          (bytes == null ? null : _wmfVector(bytes));
+      if (svg != null) {
+        svg.paint(canvas, x, y, w, h);
+        return;
+      }
+    }
     if (bytes == null) {
       canvas.fillRect(x, y, w, h, 'F3F6FB');
       canvas.strokeRect(x, y, w, h, '8FAADC');
@@ -252,7 +283,6 @@ abstract final class OfficePdfVisuals {
         interpolate: interpolateAlpha && raster.alpha != null,
       ),
     );
-    final PictureAdjust adj = visual.picture;
     if (adj.shadow) {
       canvas.save();
       canvas.setFillColor('B0B0B0');
@@ -296,6 +326,30 @@ abstract final class OfficePdfVisuals {
       canvas.setLineWidth(adj.borderWidth);
       canvas.strokeRect(x, y, w, h, adj.borderColor);
       canvas.restore();
+    }
+  }
+
+  static OfficePdfSvg? _wmfVector(Uint8List bytes) {
+    if (bytes.length < 40 ||
+        bytes.length > 1024 * 1024 ||
+        ByteData.sublistView(bytes).getUint32(0, Endian.little) != 0x9ac6cdd7) {
+      return null;
+    }
+    try {
+      final preview = parseLegacyWordMetafile(
+        bytes,
+        format: LegacyWordImageFormat.wmf,
+        allowWmfGdiFallback: true,
+        maxPreviewCharacters: 256 * 1024,
+      ).previewSvg;
+      return preview == null
+          ? null
+          : OfficePdfSvg.tryParse(
+              utf8.encode(preview),
+              generatedMetafile: true,
+            );
+    } on FormatException {
+      return null;
     }
   }
 
@@ -367,6 +421,7 @@ abstract final class OfficePdfVisuals {
     void Function(String, double, double, double, String) drawText,
     ChartTextMeasure? measure,
     PdfChartText? styled,
+    PdfChartText? drawWorksheetPiePercentage,
   ) {
     final layout = OfficePieLayout(visual, w, h, measure: measure);
     canvas.fillRect(x, y, w, h, 'FFFFFF');
@@ -444,9 +499,12 @@ abstract final class OfficePdfVisuals {
       canvas.closePath();
       canvas.fill();
     }
+    final drawLabel = worksheet && visual.chart.showPercent
+        ? drawWorksheetPiePercentage ?? chartText
+        : chartText;
     for (final label in layout.dataLabels) {
       final size = visual.chart.dataLabelSize ?? 9;
-      chartText(
+      drawLabel(
         label.text,
         x + label.x - label.width / 2,
         y + label.y + size / 3,

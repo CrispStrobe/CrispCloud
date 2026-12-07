@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:quds_office_engine/quds_office_engine.dart';
 import 'package:test/test.dart';
@@ -112,6 +113,76 @@ void main() {
         ]);
       });
     }
+
+    test(
+      'nested numbered siblings share one sequence with varied indents',
+      () async {
+        const expected = [
+          (0, 30.0, 14.0, '1.'),
+          (1, 24.0, 12.0, '1.'),
+          (1, 43.0, 17.0, '2.'),
+          (0, 21.0, 11.0, '2.'),
+        ];
+        var document = WmlDocument(
+          sections: [
+            WmlSection(
+              blocks: [
+                for (final (index, (level, left, hanging, label))
+                    in expected.indexed)
+                  _item('Item$index', level: level, label: label)
+                    ..properties.indent = WmlIndent(
+                      left: left,
+                      hanging: hanging,
+                    ),
+              ],
+            ),
+          ],
+        );
+        for (var cycle = 0; cycle < 3; cycle++) {
+          document = await OdtDocumentReader.readBytes(
+            OdtDocumentWriter.writeBytes(document),
+          );
+          final paragraphs = document.paragraphs.toList();
+          expect(
+            paragraphs.map(
+              (p) => (
+                p.properties.ilvl,
+                p.properties.indent.left,
+                p.properties.indent.hanging,
+                p.properties.listLabel?.trim(),
+              ),
+            ),
+            expected,
+          );
+          expect(
+            paragraphs[0].properties.numId,
+            paragraphs[3].properties.numId,
+          );
+          expect(
+            paragraphs[1].properties.numId,
+            paragraphs[2].properties.numId,
+          );
+          expect(
+            paragraphs[0].properties.numId,
+            isNot(paragraphs[1].properties.numId),
+          );
+        }
+        final prefix = Platform.environment['CRISP_WRITER_NESTED_LIST_FIXTURE'];
+        if (prefix != null) {
+          File(
+            '$prefix.odt',
+          ).writeAsBytesSync(OdtDocumentWriter.writeBytes(document));
+          final font = SfntFont.parse(
+            File(
+              '../quds_office_editor/fonts/LiberationSans-Regular.ttf',
+            ).readAsBytesSync(),
+          );
+          File(
+            '$prefix-crisp.pdf',
+          ).writeAsBytesSync(OfficePdfExport.word(document, font: font));
+        }
+      },
+    );
 
     test('mixed bullets and numbers use their own list styles', () {
       final body = _body([

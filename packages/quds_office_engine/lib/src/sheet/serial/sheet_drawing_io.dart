@@ -824,6 +824,7 @@ abstract final class SheetDrawingIo {
     final drawingRels = package.relationshipsFor(drawingUri);
     final XmlPullReader reader = XmlPullReader(xml);
     String? embed;
+    String? svgEmbed;
     String? chartId;
     var cx = 0;
     var cy = 0;
@@ -844,6 +845,7 @@ abstract final class SheetDrawingIo {
     String name = 'Picture';
     void flush() {
       OfficeVisual? visual;
+      ({Uint8List artwork, Uint8List preview})? svgPicture;
       String? sourceChartUri;
       ({String? sheet, SmlRange range})? values;
       ({String? sheet, SmlRange range})? labels;
@@ -915,10 +917,11 @@ abstract final class SheetDrawingIo {
             : package.getPart(drawingRels.resolve(link));
         if (media != null) {
           final (pictureWidth, pictureHeight) = oneCellExtent ?? (cx, cy);
+          final preview = media.readBytes();
           visual = OfficeVisual(
             kind: OfficeVisualKind.picture,
             title: name,
-            imageBytes: media.readBytes(),
+            imageBytes: preview,
             width: pictureWidth > 0
                 ? DrawingmlVisualIo.emuToPoints(pictureWidth)
                 : 240,
@@ -927,6 +930,19 @@ abstract final class SheetDrawingIo {
                 : 140,
             picture: adj.copy(),
           );
+          final svgId = svgEmbed;
+          final svgLink = svgId == null ? null : drawingRels.byId(svgId);
+          if (svgLink != null &&
+              svgLink.type == RelationshipTypes.image &&
+              svgLink.targetMode == RelationshipTargetMode.internal) {
+            final part = package.getPart(drawingRels.resolve(svgLink));
+            if (part != null &&
+                part.contentType == 'image/svg+xml' &&
+                part.length > 0 &&
+                part.length <= 256 * 1024) {
+              svgPicture = (artwork: part.readBytes(), preview: preview);
+            }
+          }
           if (media.length > 0 &&
               link!.type == RelationshipTypes.image &&
               link.targetMode == RelationshipTargetMode.internal) {
@@ -955,10 +971,12 @@ abstract final class SheetDrawingIo {
             importedEndMarker: twoCellEnd,
             twoCellEditAs: editAs,
             importedOneCellPicture: visual.isPicture && oneCellExtent != null,
+            importedSvgPicture: svgPicture,
           ),
         );
       }
       embed = null;
+      svgEmbed = null;
       chartId = null;
       cx = 0;
       cy = 0;
@@ -1047,6 +1065,14 @@ abstract final class SheetDrawingIo {
               reader.getAttribute('embed', namespaceUri: OfficeNamespaces.r) ??
               reader.getAttribute('embed') ??
               embed;
+        case 'svgBlip':
+          if (reader.namespaceUri ==
+              'http://schemas.microsoft.com/office/drawing/2016/SVG/main') {
+            svgEmbed = reader.getAttribute(
+              'embed',
+              namespaceUri: OfficeNamespaces.r,
+            );
+          }
         case 'chart':
           chartId =
               reader.getAttribute('id', namespaceUri: OfficeNamespaces.r) ??

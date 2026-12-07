@@ -31,16 +31,25 @@ WmlSection _section(
   blocks: blocks,
 );
 
-void _writeFixture(String name, WmlDocument document) {
+void _writeFixture(
+  String name,
+  WmlDocument document, {
+  bool editableNotes = false,
+}) {
   final prefix = Platform.environment['CRISP_WRITER_COLUMN_BALANCE_FIXTURE'];
   if (prefix == null) return;
+  final stem = '$prefix-$name';
+  File('$stem.odt').writeAsBytesSync(
+    editableNotes
+        ? OdtDocumentWriter.writeEditableZoteroBytes(document)
+        : OdtDocumentWriter.writeBytes(document),
+  );
+
   final font = SfntFont.parse(
     File(
       '../quds_office_editor/fonts/LiberationSans-Regular.ttf',
     ).readAsBytesSync(),
   );
-  final stem = '$prefix-$name';
-  File('$stem.odt').writeAsBytesSync(OdtDocumentWriter.writeBytes(document));
   File(
     '$stem-crisp.pdf',
   ).writeAsBytesSync(OfficePdfExport.word(document, font: font));
@@ -158,6 +167,529 @@ void main() {
       }
     },
   );
+
+  test('balances around fixed square and top-bottom text frames', () async {
+    for (final wrap in [WmlFrameWrap.square, WmlFrameWrap.topBottom]) {
+      final frame = WmlFrame(
+        anchor: WmlFrameAnchor.margin,
+        x: 0,
+        y: 0,
+        width: 72,
+        height: 36,
+        wrap: wrap,
+        insetLeft: 8,
+        insetTop: 6,
+        insetRight: 7,
+        insetBottom: 4,
+        blocks: [_p('Caption')],
+      );
+      final body = [for (var index = 1; index <= 8; index++) _p('Body$index')];
+      final section = _section(
+        [frame, ...body],
+        continuous: false,
+        balance: true,
+      );
+      final document = WmlDocument(sections: [section]);
+      final page = WordLayoutEngine(font: null).layout(document).pages.single;
+      final balanced = _linePositions(page);
+      section.balanceColumns = false;
+      final normal = WordLayoutEngine(font: null).layout(document).pages.single;
+      expect(page.frames.single.frame, same(frame));
+      expect(page.frames.single.x, normal.frames.single.x);
+      expect(page.frames.single.y, normal.frames.single.y);
+      expect(balanced.first, _linePositions(normal).first);
+      expect(balanced.map((line) => line.text), [
+        'Caption',
+        for (var index = 1; index <= 8; index++) 'Body$index',
+      ]);
+      expect(
+        page.lines.skip(1).map((line) => line.paragraphIndex),
+        orderedEquals(List.generate(8, (index) => index + 1)),
+      );
+      final right = balanced.skip(1).where((line) => line.x == 250);
+      expect(right.length, wrap == WmlFrameWrap.square ? 4 : 5);
+      if (wrap == WmlFrameWrap.square) {
+        expect(balanced[1].x, 102);
+        expect(balanced[2].x, 102);
+        expect(balanced[3].x, 30);
+      } else {
+        expect(balanced[1].x, 30);
+        expect(balanced[1].y, 60);
+      }
+      section.balanceColumns = true;
+      final reopened = await OdtDocumentReader.readBytes(
+        OdtDocumentWriter.writeBytes(document),
+      );
+      final reopenedFrame = reopened.sections.single.blocks.first as WmlFrame;
+      expect(reopenedFrame.anchor, frame.anchor);
+      expect(reopenedFrame.wrap, frame.wrap);
+      expect(reopenedFrame.insetLeft, frame.insetLeft);
+      expect(reopenedFrame.insetTop, frame.insetTop);
+      expect(
+        _linePositions(
+          WordLayoutEngine(font: null).layout(reopened).pages.single,
+        ),
+        balanced,
+      );
+      _writeFixture('fixed-frame-${wrap.name}', document);
+    }
+  });
+
+  test('keeps a textless wrapped frame at the start of the final page', () {
+    final frame = WmlFrame(
+      x: 30,
+      y: 24,
+      width: 72,
+      height: 36,
+      wrap: WmlFrameWrap.square,
+    );
+    final document = WmlDocument(
+      sections: [
+        _section(
+          [frame, for (var index = 0; index < 8; index++) _p('Line$index')],
+          continuous: false,
+          balance: true,
+        ),
+      ],
+    );
+    final page = WordLayoutEngine(font: null).layout(document).pages.single;
+    expect(page.frames.single.frame, same(frame));
+    expect(page.lines.map((line) => line.x), [
+      102,
+      102,
+      30,
+      30,
+      250,
+      250,
+      250,
+      250,
+    ]);
+  });
+
+  test('resumes balanced text after a wrapped frame on the preceding page', () {
+    final words = [
+      for (var index = 0; index < 120; index++) 'Term${100 + index}',
+    ];
+    final paragraph = _p(words.join(' '));
+    final frame = WmlFrame(
+      x: 30,
+      y: 24,
+      width: 110,
+      height: 108,
+      wrap: WmlFrameWrap.square,
+      blocks: [_p('Caption')],
+    );
+    final section = _section(
+      [frame, paragraph],
+      continuous: false,
+      balance: true,
+    );
+    final document = WmlDocument(sections: [section]);
+    final pages = WordLayoutEngine(font: null).layout(document).pages;
+    section.balanceColumns = false;
+    final original = WordLayoutEngine(font: null).layout(document).pages;
+    expect(pages, hasLength(2));
+    expect(_linePositions(pages.first), _linePositions(original.first));
+    expect(pages.first.frames.single.frame, same(frame));
+    expect(pages.last.frames, isEmpty);
+    final finalLines = pages.last.lines;
+    expect(
+      finalLines.where((line) => line.x == 250).length,
+      greaterThan(original.last.lines.where((line) => line.x == 250).length),
+    );
+    expect(
+      pages
+          .expand((page) => page.lines)
+          .where((line) => identical(line.sourceParagraph, paragraph))
+          .expand((line) => line.text.trim().split(RegExp(r'\s+'))),
+      words,
+    );
+  });
+
+  for (final (wrap, shared) in [
+    for (final wrap in [
+      PictureWrap.square,
+      PictureWrap.tight,
+      PictureWrap.through,
+      PictureWrap.topAndBottom,
+    ])
+      for (final shared in [false, true]) (wrap, shared),
+  ]) {
+    final anchor = shared ? 'shared' : 'standalone';
+    test('balances ${wrap.name} with a $anchor anchor', () async {
+      final picture = OfficeVisual(
+        kind: OfficeVisualKind.picture,
+        width: 72,
+        height: 36,
+        imageBytes: PngBytes.rgba(
+          width: 48,
+          height: 48,
+          plot: (x, y, rgba) {
+            rgba[0] = 68;
+            rgba[1] = 175;
+            rgba[2] = 213;
+            rgba[3] = 255;
+          },
+        ),
+        picture: PictureAdjust(
+          wrap: wrap,
+          wrapDistL: 0,
+          wrapDistR: 6,
+          wrapDistB: 4,
+          wrapOutline: PictureWrapOutline(const [
+            (x: 0, y: 0),
+            (x: 16200, y: 0),
+            (x: 16200, y: 21600),
+            (x: 0, y: 21600),
+          ]),
+        ),
+      );
+      final owner = _p('Body1');
+      final drawing = WmlVisual(visual: picture);
+      if (shared) {
+        owner.inlines.insert(0, WmlRun(text: '', inlineVisual: drawing));
+      }
+      final section = _section(
+        [
+          if (!shared) drawing,
+          owner,
+          for (var index = 2; index <= 8; index++) _p('Body$index'),
+        ],
+        continuous: false,
+        balance: true,
+      );
+      final document = WmlDocument(sections: [section]);
+      final page = WordLayoutEngine(font: null).layout(document).pages.single;
+      final box = page.frames.single;
+      expect(box.visual, same(picture));
+      expect((box.x, box.y, box.width, box.height), (30, 24, 72, 36));
+      expect(page.lines.map((line) => line.text), [
+        for (var index = 1; index <= 8; index++) 'Body$index',
+      ]);
+      expect(page.lines.map((line) => line.paragraphIndex), [
+        for (var index = 0; index < 8; index++) index,
+      ]);
+      final right = page.lines.where((line) => line.x == 250).toList();
+      if (wrap == PictureWrap.topAndBottom) {
+        expect(page.lines.first.x, 30);
+        expect(page.lines.first.y, 64);
+        expect(right, hasLength(5));
+      } else {
+        expect(page.lines.first.x, wrap == PictureWrap.square ? 108 : 90);
+        expect(page.lines[1].x, page.lines.first.x);
+        expect(page.lines[2].x, page.lines.first.x);
+        expect(page.lines[3].x, 30);
+        expect(right, hasLength(4));
+      }
+      final name = '${shared ? 'shared' : 'floating'}-picture-${wrap.name}';
+      final imported = await OdtDocumentReader.readBytes(
+        OdtDocumentWriter.writeBytes(document),
+      );
+      final openedPage = WordLayoutEngine(
+        font: null,
+      ).layout(imported).pages.single;
+      expect(_linePositions(openedPage), _linePositions(page));
+      final openedPicture = openedPage.frames.single.visual!.picture;
+      expect(openedPicture.wrap, wrap);
+      expect(openedPicture.wrapDistB, 4);
+      expect(openedPicture.wrapDistR, 6);
+      if (wrap == PictureWrap.tight || wrap == PictureWrap.through) {
+        expect(
+          openedPicture.wrapOutline!.points.take(4),
+          picture.picture.wrapOutline!.points,
+        );
+      }
+      _writeFixture(name, document);
+    });
+  }
+
+  for (final (name, previous, offsetY, pictureY) in [
+    ('opening-offset', false, 12.0, 36.0),
+    ('body-offset', true, 12.0, 54.0),
+    ('body-clearance', true, 0.0, 48.0),
+  ]) {
+    test('top-and-bottom picture placement uses the authored $name', () async {
+      final picture = OfficeVisual(
+        kind: OfficeVisualKind.picture,
+        width: 72,
+        height: 36,
+        offsetY: offsetY,
+        imageBytes: PngBytes.studioCard(width: 8, height: 8),
+        picture: PictureAdjust(
+          wrap: PictureWrap.topAndBottom,
+          wrapDistT: 6,
+          wrapDistB: 4,
+          wrapDistL: 0,
+          wrapDistR: 0,
+        ),
+      );
+      final document = WmlDocument(
+        sections: [
+          _section([
+            if (previous) _p('Before'),
+            WmlVisual(visual: picture),
+            _p('After'),
+          ], continuous: false),
+        ],
+      );
+      final reopened = await OdtDocumentReader.readBytes(
+        OdtDocumentWriter.writeBytes(document),
+      );
+      for (final source in [document, reopened]) {
+        final page = WordLayoutEngine(font: null).layout(source).pages.single;
+        expect(page.frames.single.y, pictureY);
+        expect(page.lines.last.y, pictureY + 40);
+      }
+      final nativePrefix =
+          Platform.environment['CRISP_WRITER_NATIVE_PICTURE_SPACING'];
+      if (nativePrefix != null) {
+        final bytes = File('$nativePrefix-$name.odt').readAsBytesSync();
+        final native = await OdtDocumentReader.readBytes(bytes);
+        final page = WordLayoutEngine(font: null).layout(native).pages.single;
+        final box = page.frames.single;
+        expect(box.visual!.offsetY, closeTo(offsetY, 0.1));
+        expect(box.y, closeTo(pictureY, 0.1));
+        expect(page.lines.last.y, closeTo(pictureY + 40, 0.1));
+      }
+      _writeFixture('picture-spacing-$name', document);
+    });
+  }
+
+  for (final (label, balance, pageCount, x) in [
+    ('column', false, 1, 250),
+    ('page', null, 2, 30),
+  ]) {
+    test('top-and-bottom picture keeps its offset after a $label break', () {
+      final picture = OfficeVisual(
+        kind: OfficeVisualKind.picture,
+        width: 72,
+        height: 36,
+        offsetY: 12,
+        picture: PictureAdjust(
+          wrap: PictureWrap.topAndBottom,
+          wrapDistT: 6,
+          wrapDistB: 4,
+        ),
+      );
+      final section = _section(
+        [
+          for (var index = 0; index < 10; index++) _p('Before$index'),
+          WmlVisual(visual: picture),
+          _p('After'),
+        ],
+        continuous: false,
+        balance: balance,
+      );
+      final pages = WordLayoutEngine(
+        font: null,
+      ).layout(WmlDocument(sections: [section])).pages;
+      expect(pages, hasLength(pageCount));
+      final box = pages.last.frames.single;
+      expect(box.visual, same(picture));
+      expect((box.x, box.y), (x, 36));
+      expect(pages.last.lines.last.text, 'After');
+      expect(pages.last.lines.last.y, 76);
+    });
+  }
+
+  final nativePictures =
+      Platform.environment['CRISP_WRITER_NATIVE_FLOATING_PICTURES'];
+  if (nativePictures != null) {
+    for (final (wrap, leftCount) in [
+      (PictureWrap.square, 4),
+      (PictureWrap.tight, 4),
+      (PictureWrap.through, 4),
+      (PictureWrap.topAndBottom, 3),
+    ]) {
+      test('reopens LibreOffice-resaved ${wrap.name} picture', () async {
+        final bytes = File(
+          '$nativePictures-${wrap.name}.odt',
+        ).readAsBytesSync();
+        final document = await OdtDocumentReader.readBytes(bytes);
+        final picture = document.sections
+            .singleWhere((section) => section.balanceColumns == true)
+            .blocks
+            .whereType<WmlVisual>()
+            .single
+            .visual;
+        expect(picture.picture.wrap, wrap);
+        expect(picture.picture.wrapDistB, closeTo(4, 0.1));
+        expect(picture.picture.wrapDistR, closeTo(6, 0.1));
+        expect(picture.width, closeTo(72, 0.1));
+        expect(picture.height, closeTo(36, 0.1));
+        if (wrap == PictureWrap.tight || wrap == PictureWrap.through) {
+          expect(
+            picture.picture.wrapOutline!.points,
+            contains((x: 16200, y: 21600)),
+          );
+        }
+        final page = WordLayoutEngine(font: null).layout(document).pages.single;
+        expect(page.frames.single.visual, same(picture));
+        expect(page.lines.map((line) => line.text), [
+          for (var index = 1; index <= 8; index++) 'Body$index',
+        ]);
+        expect(page.lines.where((line) => line.x < 200), hasLength(leftCount));
+        if (wrap == PictureWrap.tight || wrap == PictureWrap.through) {
+          expect(page.lines.first.x, closeTo(90, 0.15));
+        }
+      });
+    }
+  }
+
+  for (final shared in [false, true]) {
+    final anchor = shared ? 'shared' : 'standalone';
+    test('moves a $anchor anchor into the next column', () {
+      final picture = OfficeVisual(
+        kind: OfficeVisualKind.picture,
+        width: 80,
+        height: 42,
+        picture: PictureAdjust(wrap: PictureWrap.square, wrapDistR: 6),
+      );
+      final owner = _p('Body5');
+      final drawing = WmlVisual(visual: picture);
+      if (shared) {
+        owner.inlines.insert(0, WmlRun(text: '', inlineVisual: drawing));
+      }
+      final section = _section(
+        [
+          for (var index = 1; index <= 4; index++) _p('Body$index'),
+          if (!shared) drawing,
+          owner,
+          for (var index = 6; index <= 8; index++) _p('Body$index'),
+        ],
+        continuous: false,
+        balance: true,
+      );
+      final page = WordLayoutEngine(
+        font: null,
+      ).layout(WmlDocument(sections: [section])).pages.single;
+      expect(page.frames.single.visual, same(picture));
+      expect((page.frames.single.x, page.frames.single.y), (250, 24));
+      expect(page.lines.map((line) => line.x), [
+        30,
+        30,
+        30,
+        30,
+        336,
+        336,
+        336,
+        250,
+      ]);
+    });
+  }
+
+  test('a picture that changes columns fits the destination column', () {
+    final picture = OfficeVisual(
+      kind: OfficeVisualKind.picture,
+      width: 180,
+      height: 36,
+      picture: PictureAdjust(wrap: PictureWrap.square, wrapDistB: 0),
+    );
+    final section = _section(
+      [
+        for (var index = 1; index <= 4; index++) _p('Body$index'),
+        WmlVisual(visual: picture),
+        for (var index = 5; index <= 8; index++) _p('Body$index'),
+      ],
+      continuous: false,
+      balance: true,
+      widths: const [
+        (relativeWidth: 280, startIndent: 0, endIndent: 20),
+        (relativeWidth: 140, startIndent: 0, endIndent: 0),
+      ],
+    );
+    final page = WordLayoutEngine(
+      font: null,
+    ).layout(WmlDocument(sections: [section])).pages.single;
+    final box = page.frames.single;
+    expect((box.x, box.y, box.width), (310, 24, 140));
+    expect(page.lines.skip(4).map((line) => line.x), everyElement(310));
+    expect(page.lines[4].y, 60);
+  });
+
+  test('balancing keeps a picture placed at the start of the final page', () {
+    final picture = OfficeVisual(
+      kind: OfficeVisualKind.picture,
+      width: 72,
+      height: 36,
+      picture: PictureAdjust(wrap: PictureWrap.square, wrapDistR: 6),
+    );
+    final section = _section(
+      [
+        for (var index = 0; index < 20; index++) _p('Earlier$index'),
+        WmlVisual(visual: picture),
+        for (var index = 0; index < 8; index++) _p('Final$index'),
+      ],
+      continuous: false,
+      balance: true,
+    );
+    final document = WmlDocument(sections: [section]);
+    final pages = WordLayoutEngine(font: null).layout(document).pages;
+    section.balanceColumns = false;
+    final ordinary = WordLayoutEngine(font: null).layout(document).pages;
+    expect(pages, hasLength(2));
+    expect(_linePositions(pages.first), _linePositions(ordinary.first));
+    expect(pages.first.frames, isEmpty);
+    expect(pages.last.frames.single.visual, same(picture));
+    expect(pages.last.lines.map((line) => line.x), [
+      108,
+      108,
+      30,
+      30,
+      250,
+      250,
+      250,
+      250,
+    ]);
+  });
+
+  for (final shared in [false, true]) {
+    final anchor = shared ? 'shared' : 'standalone';
+    test(
+      'a continued paragraph keeps every word after wrapping a $anchor picture',
+      () {
+        final words = [
+          for (var index = 100; index < 220; index++) 'Word$index',
+        ];
+        final paragraph = _p(words.join(' '));
+        final picture = OfficeVisual(
+          kind: OfficeVisualKind.picture,
+          width: 110,
+          height: 108,
+          picture: PictureAdjust(wrap: PictureWrap.square, wrapDistR: 8),
+        );
+        final drawing = WmlVisual(visual: picture);
+        if (shared) {
+          paragraph.inlines.insert(0, WmlRun(text: '', inlineVisual: drawing));
+        }
+        final section = _section(
+          [if (!shared) drawing, paragraph],
+          continuous: false,
+          balance: true,
+        );
+        final document = WmlDocument(sections: [section]);
+        final pages = WordLayoutEngine(font: null).layout(document).pages;
+        section.balanceColumns = false;
+        final ordinary = WordLayoutEngine(font: null).layout(document).pages;
+        expect(pages, hasLength(2));
+        expect(pages.first.frames.single.visual, same(picture));
+        expect(pages.last.frames, isEmpty);
+        expect(_linePositions(pages.first), _linePositions(ordinary.first));
+        expect(
+          pages.last.lines.where((line) => line.x == 250).length,
+          greaterThan(
+            ordinary.last.lines.where((line) => line.x == 250).length,
+          ),
+        );
+        expect(
+          pages
+              .expand((page) => page.lines)
+              .expand((line) => line.text.trim().split(RegExp(r'\s+'))),
+          words,
+        );
+      },
+    );
+  }
 
   test('unequal widths rewrap the balanced text and keep every word', () {
     final words = [for (var index = 0; index < 19; index++) 'Word00$index'];
@@ -1666,6 +2198,196 @@ void main() {
     },
   );
 
+  for (final (lineCount, lastRow, ownerRow) in [
+    (20, 8, 1),
+    (30, 4, 1),
+    (30, 4, 2),
+  ]) {
+    test(
+      'balances the remaining split row inside a vertical merge with $lineCount lines and owner row $ownerRow',
+      () async {
+        final tall = _p(
+          List.generate(lineCount, (index) => 'Line$index').join('\n'),
+        );
+        (tall.inlines.single as WmlRun).properties.color = '225588';
+        final table = WmlTable(
+          grid: [65, 75],
+          properties: WmlTableProps(cellMargin: 0),
+          rows: [
+            for (var row = 0; row <= lastRow; row++)
+              WmlTableRow(
+                height: row == 2 ? null : 18,
+                heightIsExact: row != 2,
+                repeatHeader: row == 0,
+                cells: [
+                  WmlTableCell(
+                    vMerge: row == ownerRow
+                        ? WmlVMerge.restart
+                        : row > ownerRow && row <= 3
+                        ? WmlVMerge.cont
+                        : WmlVMerge.none,
+                    fillColor: row == ownerRow ? 'D9E8FA' : null,
+                    borderTop: row == ownerRow ? true : null,
+                    blocks: [if (row <= ownerRow || row > 3) _p('Left$row')],
+                  ),
+                  WmlTableCell(blocks: [row == 2 ? tall : _p('Right$row')]),
+                ],
+              ),
+          ],
+        );
+        final original = WmlDocument(
+          sections: [
+            _section([table, _p('After')], continuous: false, balance: true)
+              ..pageSize = const WmlPageSize(width: 480, height: 232),
+          ],
+        );
+        final doc = await OdtDocumentReader.readBytes(
+          OdtDocumentWriter.writeBytes(original),
+        );
+        final reopened = doc.sections.single.blocks
+            .whereType<WmlTable>()
+            .single;
+        final source =
+            reopened.rows[2].cells.last.blocks.single as WmlParagraph;
+        final engine = WordLayoutEngine(font: null);
+        final pages = engine.layout(doc).pages;
+        expect(pages, hasLength(2));
+        final tallLines = pages
+            .expand((page) => page.lines)
+            .where((line) => identical(line.sourceParagraph, source))
+            .toList();
+        expect(tallLines.map((line) => line.text), [
+          for (var index = 0; index < lineCount; index++) 'Line$index',
+        ]);
+        for (final line in tallLines) {
+          expect(
+            line.glyphs.first.glyph.logicalIndex,
+            source.text.indexOf(line.text),
+          );
+          expect(line.glyphs.first.color, '225588');
+        }
+        final last = pages.last;
+        final spansColumns = lineCount == 30;
+        final master = pages.first.lines.singleWhere(
+          (line) => line.text == 'Left$ownerRow',
+        );
+        final carried = last.frames.where(
+          (frame) =>
+              identical(frame.table, reopened) &&
+              frame.tableRow == ownerRow &&
+              frame.tableCol == 0,
+        );
+        expect(
+          carried.map(
+            (frame) =>
+                (frame.x, frame.height, frame.paragraphIndex, frame.fillColor),
+          ),
+          [
+            (
+              30.0,
+              spansColumns ? 144.0 : 72.0,
+              master.paragraphIndex,
+              'D9E8FA',
+            ),
+            if (spansColumns) (250.0, 108.0, master.paragraphIndex, 'D9E8FA'),
+          ],
+        );
+        expect(
+          tallLines
+              .where((line) => line.pageIndex == 1)
+              .map((line) => (line.text, line.x >= 200)),
+          [
+            for (var index = 17; index < lineCount; index++)
+              ('Line$index', spansColumns && index >= 25),
+          ],
+        );
+        expect(
+          last.lines.where((line) => line.isRepeatedTableHeader),
+          hasLength(4),
+        );
+        doc.sections.single.balanceColumns = false;
+        final sequential = engine.layout(doc).pages;
+        expect(_linePositions(pages.first), _linePositions(sequential.first));
+        expect(_linePositions(last), isNot(_linePositions(sequential.last)));
+        final sequentialFragments = sequential.last.frames.where(
+          (frame) =>
+              identical(frame.table, reopened) &&
+              frame.tableRow == ownerRow &&
+              frame.tableCol == 0,
+        );
+        expect(
+          carried.map((frame) => frame.strokeTop),
+          sequentialFragments.map((frame) => frame.strokeTop),
+        );
+        doc.sections.single.balanceColumns = true;
+        if (ownerRow == 1) {
+          _writeFixture(
+            spansColumns
+                ? 'replayed-merge-row-table'
+                : 'retained-merge-row-table',
+            doc,
+          );
+        }
+      },
+    );
+  }
+
+  test(
+    'an originating split merge keeps its top border only on the opening slice',
+    () {
+      final table = WmlTable(
+        grid: [65, 75],
+        properties: WmlTableProps(cellMargin: 0, borders: false),
+        rows: [
+          WmlTableRow(
+            cells: [
+              WmlTableCell(
+                vMerge: WmlVMerge.restart,
+                borderTop: true,
+                blocks: [_p('Master')],
+              ),
+              WmlTableCell(
+                blocks: [
+                  _p(List.generate(36, (index) => 'Line$index').join('\n')),
+                ],
+              ),
+            ],
+          ),
+          WmlTableRow(
+            height: 18,
+            heightIsExact: true,
+            cells: [
+              WmlTableCell(vMerge: WmlVMerge.cont),
+              WmlTableCell(blocks: [_p('End')]),
+            ],
+          ),
+        ],
+      );
+      final doc = WmlDocument(
+        sections: [
+          _section([table, _p('After')], continuous: false, balance: true),
+        ],
+      );
+      final pages = WordLayoutEngine(font: null).layout(doc).pages;
+      expect(pages, hasLength(2));
+      Iterable<LaidOutBox> pieces(LaidOutPage page) => page.frames.where(
+        (frame) =>
+            identical(frame.table, table) &&
+            frame.tableRow == 0 &&
+            frame.tableCol == 0 &&
+            frame.height > 0,
+      );
+      expect(pieces(pages.first).map((frame) => frame.strokeTop), [
+        true,
+        false,
+      ]);
+      expect(
+        pieces(pages.last).map((frame) => (frame.height, frame.strokeTop)),
+        [(162.0, false), (144.0, false)],
+      );
+    },
+  );
+
   test('a table continued onto the final page keeps its natural break', () {
     final table = _keptTable(rows: 25);
     final doc = WmlDocument(
@@ -2504,6 +3226,142 @@ void main() {
             .type,
         WmlBreakType.page,
       );
+    },
+  );
+
+  test(
+    'balances body text while keeping two footnotes on their reference page',
+    () async {
+      final body = List.generate(8, (index) => _p('Body${index + 1}'));
+      final original = WmlDocument(
+        sections: [_section(body, balance: true, continuous: false)],
+      );
+      WordNotes.insert(original, body[0], endnote: false, text: 'AlphaNote');
+      WordNotes.insert(original, body[5], endnote: false, text: 'BetaNote');
+      final doc = await OdtDocumentReader.readBytes(
+        OdtDocumentWriter.writeEditableZoteroBytes(original),
+      );
+      final engine = WordLayoutEngine(font: null);
+      final balanced = engine.layout(doc).pages.single;
+      expect(balanced.lines.map((line) => (line.paragraphIndex, line.x)), [
+        for (var index = 0; index < 8; index++)
+          (index, index < 4 ? 30.0 : 250.0),
+      ]);
+      expect(balanced.notes.map((line) => line.text), [
+        contains('AlphaNote'),
+        contains('BetaNote'),
+      ]);
+      doc.sections.single.balanceColumns = false;
+      final sequential = engine.layout(doc).pages.single;
+      expect(
+        balanced.notes.map((line) => (line.text, line.x, line.y)),
+        sequential.notes.map((line) => (line.text, line.x, line.y)),
+      );
+      final separator = balanced.frames.singleWhere(
+        (frame) => frame.kind == LaidOutBoxKind.footnote,
+      );
+      expect(
+        balanced.lines.every((line) => line.y + line.height < separator.y),
+        isTrue,
+      );
+      doc.sections.single.balanceColumns = true;
+      _writeFixture('body-footnotes', doc, editableNotes: true);
+    },
+  );
+
+  test(
+    'rebalancing can keep a long footnote continuation on its original page',
+    () {
+      final body = List.generate(4, (index) => _p('Body${index + 1}'));
+      final doc = WmlDocument(
+        sections: [_section(body, balance: true, continuous: false)],
+      );
+      WordNotes.insert(
+        doc,
+        body.last,
+        endnote: false,
+        text: List.generate(18, (index) => 'Note${index + 1}').join('\n'),
+      );
+      final engine = WordLayoutEngine(font: null);
+      final pages = engine.layout(doc).pages;
+      expect(pages.length, greaterThan(1));
+      expect(pages.first.lines.map((line) => line.x), [30, 30, 250, 250]);
+      expect(pages.last.notes, isNotEmpty);
+      doc.sections.single.balanceColumns = false;
+      final sequential = engine.layout(doc).pages;
+      expect(pages, hasLength(sequential.length));
+      for (final (index, page) in pages.indexed) {
+        expect(
+          page.notes.map((line) => (line.text, line.x, line.y)),
+          sequential[index].notes.map((line) => (line.text, line.x, line.y)),
+        );
+      }
+      expect(_linePositions(pages.last), _linePositions(sequential.last));
+    },
+  );
+
+  for (final keepTogether in [false, true]) {
+    test(
+      'a table footnote stays reserved when keep together is $keepTogether',
+      () {
+        final table = _keptTable(rows: 1)
+          ..properties.keepTogether = keepTogether;
+        final cell =
+            table.rows.single.cells.single.blocks.single as WmlParagraph;
+        final doc = WmlDocument(
+          sections: [
+            _section(
+              [table, for (var index = 1; index < 8; index++) _p('Body$index')],
+              continuous: false,
+              balance: true,
+            ),
+          ],
+        );
+        WordNotes.insert(doc, cell, endnote: false, text: 'TableNote');
+        final engine = WordLayoutEngine(font: null);
+        final balanced = engine.layout(doc).pages.single;
+        expect(balanced.lines.map((line) => (line.paragraphIndex, line.x)), [
+          for (var index = 0; index < 8; index++)
+            (index, index < 4 ? 30.0 : 250.0),
+        ]);
+        expect(balanced.lines.first.sourceParagraph, same(cell));
+        expect(balanced.notes.single.text, contains('TableNote'));
+        doc.sections.single.balanceColumns = false;
+        final sequential = engine.layout(doc).pages.single;
+        expect(balanced.notes.single.y, sequential.notes.single.y);
+      },
+    );
+  }
+
+  test(
+    'a footnote in an earlier section does not disable column balancing',
+    () {
+      final intro = _p('Intro');
+      final doc = WmlDocument(
+        sections: [
+          _section([intro], continuous: false),
+          _section(
+            List.generate(8, (index) => _p('Body${index + 1}')),
+            continuous: false,
+            balance: true,
+          ),
+        ],
+      );
+      WordNotes.insert(doc, intro, endnote: false, text: 'EarlierNote');
+      final pages = WordLayoutEngine(font: null).layout(doc).pages;
+      expect(pages, hasLength(2));
+      expect(pages.first.notes.single.text, contains('EarlierNote'));
+      expect(pages.last.notes, isEmpty);
+      expect(pages.last.lines.map((line) => line.x), [
+        30,
+        30,
+        30,
+        30,
+        250,
+        250,
+        250,
+        250,
+      ]);
     },
   );
 

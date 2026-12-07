@@ -98,6 +98,10 @@ void main() {
                 .fontSizeHalfPoints,
             72,
           );
+          final line = WordLayoutEngine(
+            font: null,
+          ).layout(document).pages.single.lines.single;
+          expect(line.height, closeTo(36 * 1.32, 0.001));
           document = _reopen(document);
         }
       },

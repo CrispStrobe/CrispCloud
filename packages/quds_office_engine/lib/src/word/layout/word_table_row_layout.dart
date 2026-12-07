@@ -75,6 +75,7 @@ typedef _SplitRowContinuation = ({
   _ShapedSplitRow shaped,
   List<double> offsets,
   List<_TallCellContent>? independentCells,
+  double remainingHeight,
 });
 
 _ShapedSplitRow _shapeSplitTableRow(
@@ -360,10 +361,18 @@ _layoutSplitTableRow(
     final next = advanceArea();
     if (trackContinuation && next.pageIndex != page) {
       // The next page can replay just this unpainted part of the shaped row.
+      var remainingHeight = 0.0;
+      for (final (index, content) in sources.indexed) {
+        remainingHeight = math.max(
+          remainingHeight,
+          content.bottom - starts[index],
+        );
+      }
       continuation = (
         shaped: shaped,
         offsets: starts,
         independentCells: independent ? sources : null,
+        remainingHeight: remainingHeight,
       );
     }
     page = next.pageIndex;
@@ -386,7 +395,7 @@ _layoutSplitTableRow(
         cursor <= areaTop() + 0.01;
     var budget = available;
     var slices = slicesFor(budget, allowParagraphFallback: freshArea);
-    var ids = notesThrough(slices);
+    var ids = balancing ? const <int>{} : notesThrough(slices);
     var height = sliceHeight(slices);
     var occupiedBottom = cursor + height;
     while (height > 0.01) {
@@ -446,7 +455,7 @@ _layoutSplitTableRow(
       continue;
     }
 
-    owner._reserveNotes(ids, section, page, occupiedBottom);
+    if (ids.isNotEmpty) owner._reserveNotes(ids, section, page, occupiedBottom);
     if (independent) {
       // Outer cell fills and borders share one physical row height even when
       // their text and nested table content use different offsets.

@@ -10,6 +10,7 @@ import '../slide/model/pml_presentation.dart';
 import '../word/model/wml_document.dart';
 import 'file/io/pdf_appearance.dart';
 import 'office_pdf_export.dart';
+import 'pdf_canvas.dart';
 import 'pdf_font.dart';
 import 'pdf_image.dart';
 import 'pdf_save_options.dart';
@@ -527,6 +528,35 @@ class PdfDocument {
         xos.write('/${page.images[j].name} ${pageImageIds[i][j]} 0 R');
       }
       final String xoRes = xos.isEmpty ? '' : '/XObject <<$xos>>';
+      final shadingResources = StringBuffer();
+      for (final (index, gradient) in page.axialGradients.indexed) {
+        String color(int rgb) => [
+          for (final shift in [16, 8, 0])
+            _n(((rgb >> shift) & 255) / 255, precision: 7),
+        ].join(' ');
+        final stops = gradient.stops;
+        final functions = [
+          for (var j = 1; j < stops.length; j++)
+            '<< /FunctionType 2 /Domain [0 1] /N 1 '
+                '/C0 [${color(stops[j - 1].rgb)}] /C1 [${color(stops[j].rgb)}] >>',
+        ].join(' ');
+        final bounds = stops
+            .skip(1)
+            .take(stops.length - 2)
+            .map((stop) => _n(stop.offset, precision: 7))
+            .join(' ');
+        final encode = List.filled(stops.length - 1, '0 1').join(' ');
+        shadingResources.write(
+          '/Sh${index + 1} << /ShadingType 2 /ColorSpace /DeviceRGB '
+          '/Coords [${_n(gradient.x1)} ${_n(gradient.y1)} '
+          '${_n(gradient.x2)} ${_n(gradient.y2)}] /Extend [true true] '
+          '/Function << /FunctionType 3 /Domain [0 1] '
+          '/Functions [$functions] /Bounds [$bounds] /Encode [$encode] >> >>',
+        );
+      }
+      final shadingRes = shadingResources.isEmpty
+          ? ''
+          : '/Shading <<$shadingResources>>';
       final String gsRes = page.extGStates.isEmpty
           ? ''
           : '/ExtGState <<${page.extGStates.map((String name) {
@@ -547,7 +577,7 @@ class PdfDocument {
           pageIds[i],
           '<</Type /Page/Parent $pagesId 0 R/MediaBox [0 0 ${_n(page.width, precision: 4)} ${_n(page.height, precision: 4)}]'
           '/Contents ${contentIds[i]} 0 R/Resources <</Font <<$fonts>>$xoRes'
-          '$gsRes/ProcSet [/PDF /Text /ImageC]>>$annots>>',
+          '$gsRes$shadingRes/ProcSet [/PDF /Text /ImageC]>>$annots>>',
         ),
       );
       objects.add(_PdfObj.stream(contentIds[i], page.content));
@@ -1065,6 +1095,7 @@ class PdfPage {
     this.links = const <PdfLinkAnnot>[],
     this.acroFields = const <PdfAcroField>[],
     this.extGStates = const <String>{},
+    this.axialGradients = const <PdfAxialGradient>[],
   });
 
   /// width API.
@@ -1090,6 +1121,9 @@ class PdfPage {
 
   /// ExtGState resource names referenced by [content].
   final Set<String> extGStates;
+
+  /// Shading resources referenced by [content].
+  final List<PdfAxialGradient> axialGradients;
 }
 
 class _PdfObj {

@@ -114,6 +114,7 @@ class _LayoutRunIndex {
   _LayoutRunIndex(WmlParagraph paragraph) {
     var offset = 0;
     for (final inline in paragraph.inlines.whereType<WmlRun>()) {
+      if (inline.paragraphAnchoredPicture != null) continue;
       if (inline.noteRefId case final id? when !inline.noteRefEndnote) {
         (_noteReferences ??= []).add((offset, id));
       }

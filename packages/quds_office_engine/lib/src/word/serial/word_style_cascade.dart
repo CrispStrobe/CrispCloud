@@ -1389,7 +1389,8 @@ class _StyleCascade {
       ..listLabel = old.listLabel
       ..listLabelUsesSpace = old.listLabelUsesSpace
       ..listRestart = old.listRestart
-      ..columnBreakBefore = old.columnBreakBefore;
+      ..columnBreakBefore = old.columnBreakBefore
+      ..hasExplicitParagraphMark = old.hasExplicitParagraphMark;
     if (tableLayers.isNotEmpty && preserveTableSpacing) {
       if (!projection.hasSpacingAfter) {
         p.properties.spacingAfter = old.spacingAfter;

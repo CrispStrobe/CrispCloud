@@ -279,6 +279,114 @@ final class OdtReaderStyles {
     });
   }
 
+  /// Reads fixed text-box geometry shared by Writer and CrispOffice exports.
+  ({
+    WmlFrameAnchor anchor,
+    WmlFrameWrap wrap,
+    ({double left, double top, double right, double bottom}) padding,
+    String? fill,
+  })
+  textFrameProperties(String? name) {
+    final values = <String, String>{};
+    final padding = <String, double>{};
+    final sides = ['left', 'top', 'right', 'bottom'];
+
+    Never unsupported() =>
+        throw UnsupportedError('Unsupported ODT floating text-box style.');
+
+    for (final definition in styleChain('graphic', name)) {
+      final isDefault = definition.localName == 'default-style';
+      for (final properties in definition.childElements) {
+        if (properties.localName != 'graphic-properties') {
+          // Writer's graphic defaults also serve drawing shapes. The box's
+          // own paragraphs use the paragraph style family.
+          if (!isDefault) unsupported();
+          continue;
+        }
+        if (properties.childElements.isNotEmpty ||
+            properties.text.trim().isNotEmpty) {
+          unsupported();
+        }
+        _checkAttributes(properties, {
+          _style: {
+            'horizontal-pos',
+            'vertical-pos',
+            'horizontal-rel',
+            'vertical-rel',
+            'wrap',
+            'run-through',
+            'number-wrapped-paragraphs',
+            'flow-with-text',
+          },
+          _fo: {
+            'padding',
+            'border',
+            for (final side in sides) 'padding-$side',
+            if (isDefault) 'wrap-option',
+          },
+          _draw: {
+            'fill',
+            'fill-color',
+            'stroke',
+            if (isDefault) ...{
+              'shadow-offset-x',
+              'shadow-offset-y',
+              'start-line-spacing-horizontal',
+              'start-line-spacing-vertical',
+              'end-line-spacing-horizontal',
+              'end-line-spacing-vertical',
+            },
+          },
+          if (isDefault) _svg: {'stroke-color'},
+        });
+        _mergeProperties(values, properties);
+        final common = _attr(properties, _fo, 'padding');
+        for (final side in sides) {
+          final inset = _attr(properties, _fo, 'padding-$side') ?? common;
+          if (inset != null) padding[side] = lengthPoints(inset);
+        }
+      }
+    }
+    String? style(String name) => values['$_style/$name'];
+    String? draw(String name) => values['$_draw/$name'];
+    if (style('horizontal-pos') != 'from-left' ||
+        style('vertical-pos') != 'from-top' ||
+        !{null, 'false', '0'}.contains(style('flow-with-text')) ||
+        !{null, 'no-limit'}.contains(style('number-wrapped-paragraphs')) ||
+        !{null, 'foreground'}.contains(style('run-through')) ||
+        !{null, 'none'}.contains(draw('stroke')) ||
+        !{null, 'none'}.contains(values['$_fo/border'])) {
+      unsupported();
+    }
+    final anchor = switch ((style('horizontal-rel'), style('vertical-rel'))) {
+      ('page', 'page') => WmlFrameAnchor.page,
+      ('page-content', 'page-content') => WmlFrameAnchor.margin,
+      _ => unsupported(),
+    };
+    final wrap = switch (style('wrap')) {
+      'run-through' => WmlFrameWrap.none,
+      'parallel' => WmlFrameWrap.square,
+      'none' => WmlFrameWrap.topBottom,
+      _ => unsupported(),
+    };
+    final fill = switch (draw('fill')) {
+      null || 'none' => null,
+      'solid' => _color(draw('fill-color') ?? unsupported()),
+      _ => unsupported(),
+    };
+    return (
+      anchor: anchor,
+      wrap: wrap,
+      padding: (
+        left: padding['left'] ?? 0,
+        top: padding['top'] ?? 0,
+        right: padding['right'] ?? 0,
+        bottom: padding['bottom'] ?? 0,
+      ),
+      fill: fill,
+    );
+  }
+
   XmlElement? listStyle(String? name) {
     if (name == null || name.isEmpty) return null;
     final result = _lists[name];
@@ -619,13 +727,23 @@ final class OdtReaderStyles {
     return result;
   }
 
-  WmlParagraphProps paragraphProperties(String? styleName) {
+  WmlParagraphProps paragraphProperties(
+    String? styleName, {
+    String? containingListStyle,
+    String? markerStyleName,
+  }) {
     final values = <String, String>{};
     XmlElement? tabs;
     String? master;
     int? heading;
     for (final definition in styleChain('paragraph', styleName)) {
       _checkDefinition(definition, 'paragraph');
+      final list = _attr(definition, _style, 'list-style-name');
+      if (list != null && list.isNotEmpty && list != containingListStyle) {
+        throw UnsupportedError(
+          'ODT paragraph style numbering is not supported.',
+        );
+      }
       master = _attr(definition, _style, 'master-page-name') ?? master;
       final outline = _attr(definition, _style, 'default-outline-level');
       if (outline != null) {
@@ -888,10 +1006,15 @@ final class OdtReaderStyles {
     );
     _requireEmpty(values, 'paragraph');
     if (tabs != null) result.tabs = _tabs(tabs);
-    final mark = paragraphRunProperties(styleName);
+    final paragraphText = paragraphRunProperties(styleName);
+    final mark = markerStyleName == null
+        ? paragraphText
+        : runProperties(markerStyleName, inherited: paragraphText);
     if (heading != null) validateHeadingConfiguration();
-    result.importedParagraphMark = mark.nativeProperties();
-    result.proofingLanguage = mark.proofingLanguage;
+    result
+      ..importedParagraphMark = mark.nativeProperties()
+      ..hasExplicitParagraphMark = markerStyleName != null
+      ..proofingLanguage = paragraphText.proofingLanguage;
     return result;
   }
 
@@ -1417,10 +1540,6 @@ final class OdtReaderStyles {
       },
       _xml: {'id'},
     });
-    final list = _attr(definition, _style, 'list-style-name');
-    if (list != null && list.isNotEmpty) {
-      throw UnsupportedError('ODT paragraph style numbering is not supported.');
-    }
     final update = _attr(definition, _style, 'auto-update');
     if (update != null && _boolean(update)) {
       throw UnsupportedError(

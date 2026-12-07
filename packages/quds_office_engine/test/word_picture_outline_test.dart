@@ -152,7 +152,7 @@ void main() {
     ]);
   });
 
-  test('Through admits text in an opening where Tight uses the exterior', () {
+  test('ODT keeps the opening in Through wrap', () async {
     final adjust = PictureAdjust(
       wrap: PictureWrap.through,
       wrapOutline: PictureWrapOutline(_uShape),
@@ -168,6 +168,7 @@ void main() {
                 kind: OfficeVisualKind.picture,
                 width: 350,
                 height: 110,
+                imageBytes: PngBytes.studioCard(width: 100, height: 100),
                 picture: adjust,
               ),
             ),
@@ -184,6 +185,35 @@ void main() {
     adjust.wrap = PictureWrap.tight;
     final tight = engine.layout(doc).pages.first;
     expect(tight.lines.first.x, closeTo(box.x + box.width + 6, 0.1));
+
+    for (final (wrap, expected) in [
+      (PictureWrap.through, through),
+      (PictureWrap.tight, tight),
+    ]) {
+      adjust.wrap = wrap;
+      final bytes = OdtDocumentWriter.writeBytes(doc);
+      final prefix =
+          Platform.environment['CRISP_WRITER_CONCAVE_PICTURE_FIXTURE'];
+      if (prefix != null) {
+        File('$prefix-${wrap.name}.odt').writeAsBytesSync(bytes);
+      }
+      final native =
+          Platform.environment['CRISP_WRITER_NATIVE_CONCAVE_PICTURE'];
+      final documents = [
+        await OdtDocumentReader.readBytes(bytes),
+        if (native != null)
+          await OdtDocumentReader.readBytes(
+            File('$native-${wrap.name}.odt').readAsBytesSync(),
+          ),
+      ];
+      for (final reopened in documents) {
+        final page = engine.layout(reopened).pages.single;
+        final picture = page.frames.single.visual!.picture;
+        expect(picture.wrap, wrap);
+        expect(picture.wrapOutline!.points.toSet(), _uShape.toSet());
+        expect(page.lines.first.x, closeTo(expected.lines.first.x, 0.1));
+      }
+    }
 
     adjust.wrap = PictureWrap.through;
     adjust.wrapSide = PictureWrapSide.right;

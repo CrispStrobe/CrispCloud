@@ -4,6 +4,15 @@ import 'dart:typed_data';
 
 import 'file/text/pdf_std14.dart';
 
+/// An opaque axial gradient in the canvas's current coordinate space.
+typedef PdfAxialGradient = ({
+  double x1,
+  double y1,
+  double x2,
+  double y2,
+  List<({double offset, int rgb})> stops,
+});
+
 /// Vector emitter: cm, BT/ET, Tf, Td, TJ, m/l/c/re/f/S.
 class PdfCanvas {
   /// PdfCanvas API.
@@ -25,9 +34,21 @@ class PdfCanvas {
   double _fontSize = 0;
   String _fontName = '';
   final Set<String> _alphaStates = <String>{};
+  final List<PdfAxialGradient> _axialGradients = [];
 
   /// Transparency states referenced by this content stream.
   Set<String> get alphaStates => Set<String>.unmodifiable(_alphaStates);
+
+  /// Gradient resources in the order referenced by this content stream.
+  List<PdfAxialGradient> get axialGradients =>
+      List<PdfAxialGradient>.unmodifiable(_axialGradients);
+
+  /// Paints an axial gradient within the current clipping path.
+  void paintAxialGradient(PdfAxialGradient gradient) {
+    endText();
+    _axialGradients.add(gradient);
+    _buf.writeln('/Sh${_axialGradients.length} sh');
+  }
 
   /// Applies a constant opacity through a reusable PDF ExtGState.
   void setAlpha(double alpha) {
@@ -157,7 +178,7 @@ class PdfCanvas {
       _buf.writeln('${_n(x)} ${_n(y)} ${_n(w)} ${_n(h)} re');
 
   /// fill API.
-  void fill() => _buf.writeln('f');
+  void fill({bool evenOdd = false}) => _buf.writeln(evenOdd ? 'f*' : 'f');
 
   /// stroke API.
   void stroke() => _buf.writeln('S');
@@ -235,10 +256,18 @@ class PdfCanvas {
   }
 
   /// Scale around ([cx], [cy]). [sy] is independent so a bar can stretch.
-  void scaleAround(double cx, double cy, double sx, double sy) {
+  void scaleAround(
+    double cx,
+    double cy,
+    double sx,
+    double sy, {
+    int precision = 3,
+  }) {
     endText();
     _buf.writeln('1 0 0 1 ${_n(cx)} ${_n(cy)} cm');
-    _buf.writeln('${_n(sx)} 0 0 ${_n(sy)} 0 0 cm');
+    _buf.writeln(
+      '${_n(sx, precision: precision)} 0 0 ${_n(sy, precision: precision)} 0 0 cm',
+    );
     _buf.writeln('1 0 0 1 ${_n(-cx)} ${_n(-cy)} cm');
   }
 
@@ -307,7 +336,8 @@ class PdfCanvas {
   }
 
   /// fillAndStroke API.
-  void fillAndStroke() => _buf.writeln('B');
+  void fillAndStroke({bool evenOdd = false}) =>
+      _buf.writeln(evenOdd ? 'B*' : 'B');
 
   /// fillRect API.
   void fillRect(double x, double y, double w, double h, String hex) {

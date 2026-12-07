@@ -104,9 +104,7 @@ class SmlRichStringRun {
         'subscript' => SmlRunVerticalPosition.subscript,
         _ => SmlRunVerticalPosition.baseline,
       },
-      rgb = SmlStyleSheet.normalizeRgb(
-        properties?.firstChild('color')?.getAttribute('rgb') ?? '',
-      );
+      _color = properties?.firstChild('color');
 
   final String text;
 
@@ -118,7 +116,20 @@ class SmlRichStringRun {
   final bool? italic;
   final String underline;
   final SmlRunVerticalPosition verticalPosition;
-  final String rgb;
+  final XmlElement? _color;
+
+  String get rgb =>
+      SmlStyleSheet.normalizeRgb(_color?.getAttribute('rgb') ?? '');
+
+  /// Resolves the authored run color with the workbook's palette.
+  String resolvedColor(SmlStyleSheet? styles) => SmlStyleSheet.resolveColor(
+    rgb: _color?.getAttribute('rgb'),
+    theme: _color?.getAttribute('theme'),
+    indexed: _color?.getAttribute('indexed'),
+    tint: _color?.getAttribute('tint'),
+    themeColors: styles?.themeColors ?? const [],
+    indexedColors: styles?.indexedColors ?? const [],
+  );
 
   static double? _readSize(XmlElement? properties) {
     final value = double.tryParse(

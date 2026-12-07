@@ -9,6 +9,7 @@ import '../../visual/office_visual.dart';
 import '../../xml/namespaces.dart';
 import '../../xml/xml_node.dart';
 import '../../xml/xml_writer.dart';
+import '../layout/word_layout.dart';
 import '../math/omml_io.dart';
 import '../model/wml_clone.dart';
 import '../model/wml_document.dart';
@@ -61,6 +62,7 @@ class WordSerializer {
   Map<String, String>? _retainedFieldXml;
   var _docPrId = 1;
   Map<OfficeVisual, String> _inlineImageIds = <OfficeVisual, String>{};
+  Map<OfficeVisual, double> _paragraphMarginOffsets = const {};
   var _hfPart = 1;
   OpcPackage? _package;
   String _mainPartUri = '/word/document.xml';
@@ -76,12 +78,22 @@ class WordSerializer {
   Map<String, String> _generatedBookmarkIds = <String, String>{};
 
   /// writeBytes API.
-  Uint8List writeBytes(WmlDocument document, {String? password}) {
-    return write(document).save(password: password);
+  Uint8List writeBytes(
+    WmlDocument document, {
+    String? password,
+    Map<OfficeVisual, double>? paragraphMarginOffsets,
+  }) {
+    return write(
+      document,
+      paragraphMarginOffsets: paragraphMarginOffsets,
+    ).save(password: password);
   }
 
   /// write API.
-  OpcPackage write(WmlDocument document) {
+  OpcPackage write(
+    WmlDocument document, {
+    Map<OfficeVisual, double>? paragraphMarginOffsets,
+  }) {
     _unchangedRunProperties = <String, String>{};
     _unchangedNoteProperties = <String, String>{};
     _unchangedParagraphProperties = <String, String>{};
@@ -166,6 +178,20 @@ class WordSerializer {
     _headerFooterIds = _syncHeadersFooters(document, package);
     _syncEmbeddings(document, package);
     final Map<OfficeVisual, String> imageIds = _syncImages(document, package);
+    _paragraphMarginOffsets = paragraphMarginOffsets ?? const {};
+    if (imageIds.keys.any(
+      (image) =>
+          image.picture.horizontalReference?.isParagraphMargin == true &&
+          !_paragraphMarginOffsets.containsKey(image),
+    )) {
+      final layout = WordLayoutEngine(
+        font: null,
+      ).layout(document, updateFields: false);
+      _paragraphMarginOffsets = {
+        ...layout.paragraphMarginPictureOffsets(),
+        ..._paragraphMarginOffsets,
+      };
+    }
     _inlineImageIds = imageIds;
     package.getPart(_mainPartUri)!.writeText(_documentXml(document, imageIds));
     _syncComments(document, package);
@@ -181,6 +207,7 @@ class WordSerializer {
     _unchangedNoteProperties = null;
     _unchangedParagraphProperties = null;
     _retainedFieldXml = null;
+    _paragraphMarginOffsets = const {};
     return package;
   }
 
@@ -1002,6 +1029,7 @@ class WordSerializer {
       _writeRun(
         w,
         inline,
+        paragraphLeftIndent: paragraph.properties.indent.left,
         formatting: revisions
             .where(
               (r) =>
@@ -1073,6 +1101,7 @@ class WordSerializer {
       _writeRun(
         w,
         run,
+        paragraphLeftIndent: paragraph.properties.indent.left,
         revisions: persistent ? const [] : tracked,
         formatting: formatting,
         deleted: tracked.lastOrNull?.kind == WmlRevisionKind.delete,
@@ -1136,6 +1165,7 @@ class WordSerializer {
   void _writeRun(
     XmlWriter w,
     WmlRun inline, {
+    double paragraphLeftIndent = 0,
     List<WmlRevision> revisions = const [],
     WmlRevision? formatting,
     bool deleted = false,
@@ -1189,6 +1219,8 @@ class WordSerializer {
         relationshipId: pictureId,
         visual: picture.visual,
         docPrId: _docPrId++,
+        paragraphLeftIndent: paragraphLeftIndent,
+        paragraphMarginOffset: _paragraphMarginOffsets[picture.visual],
       );
     } else if (inline.noteRefId != null) {
       w.writeEmptyElement(

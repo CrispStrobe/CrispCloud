@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import '../../builders/image_fit.dart';
 import '../../odf/odf_text.dart';
 import '../../opc/package_part.dart';
 import '../../opc/relationships.dart';
@@ -313,7 +314,8 @@ abstract final class OdtDocumentWriter {
         );
       }
     }
-    if (layout._pageFrameStyleWritten || stories._pageFrameStyleWritten) {
+    if (layout._pageFrameStyles.isNotEmpty ||
+        stories._pageFrameStyles.isNotEmpty) {
       // Desktop consumers need a common graphic parent to retain text-box
       // bookmark ranges when converting floating frames to DOCX.
       w.writeEmptyElement(
@@ -321,6 +323,16 @@ abstract final class OdtDocumentWriter {
         prefix: 'style',
         attributes: {
           'style:name': _OdtLayout._pageFrameParentStyle,
+          'style:family': 'graphic',
+        },
+      );
+    }
+    if (layout._hasPictureContours) {
+      w.writeEmptyElement(
+        'style',
+        prefix: 'style',
+        attributes: {
+          'style:name': _OdtLayout._contourPictureParentStyle,
           'style:family': 'graphic',
         },
       );
@@ -635,23 +647,16 @@ abstract final class OdtDocumentWriter {
       final block = blocks[index];
       layout.zotero?.beforeBlock(w, block);
       final start = sectionStart?.consumed == false ? sectionStart : null;
-      if (block is WmlParagraph &&
-          block.properties.numId != null &&
-          block.properties.numId != 0 &&
-          !block.properties.numberingSuppressed) {
-        final list = <WmlParagraph>[block];
-        while (index + 1 < blocks.length) {
-          final next = blocks[index + 1];
-          if (next is! WmlParagraph ||
-              next.properties.numId != block.properties.numId ||
-              next.properties.numId == 0 ||
-              next.properties.numberingSuppressed) {
-            break;
-          }
-          list.add(next);
-          index++;
-        }
-        _writeList(w, list, layout, sectionStart: start, pageFlow: pageFlow);
+      if (block is WmlParagraph && _isListLabel(block.properties)) {
+        final list = _collectList(blocks, index, block, layout);
+        index = list.end - 1;
+        _writeList(
+          w,
+          list.items,
+          layout,
+          sectionStart: start,
+          pageFlow: pageFlow,
+        );
       } else {
         _writeBlock(w, block, layout, sectionStart: start, pageFlow: pageFlow);
       }
@@ -659,40 +664,111 @@ abstract final class OdtDocumentWriter {
     }
   }
 
+  static bool _isListLabel(WmlParagraphProps props) =>
+      props.numId != null && props.numId != 0 && !props.numberingSuppressed;
+
+  static ({int end, List<_OdtListItem> items}) _collectList(
+    List<WmlBlock> blocks,
+    int start,
+    WmlParagraph first,
+    _OdtLayout layout,
+  ) {
+    final roots = <_OdtListItem>[];
+    final stack = <_OdtListItem>[];
+    final rootId = first.properties.numId;
+    final rootParent = first.properties.odtListItem?.parent;
+    var index = start;
+    for (; index < blocks.length; index++) {
+      final paragraph = blocks[index];
+      if (paragraph is! WmlParagraph) break;
+      final props = paragraph.properties;
+      final ownership = props.odtListItem;
+      final level = props.ilvl.clamp(0, 8);
+      if (!_isListLabel(props)) {
+        if (ownership == null ||
+            !props.numberingSuppressed ||
+            props.numId != null ||
+            layout.zotero?.isBibliographyParagraph(paragraph) == true) {
+          break;
+        }
+        final owner = stack.lastIndexWhere(
+          (item) => item.ownership == ownership && item.level == level,
+        );
+        if (owner < 0) break;
+        stack.removeRange(owner + 1, stack.length);
+        stack.last.continuations.add((
+          beforeChild: stack.last.children.length,
+          paragraph: paragraph,
+        ));
+        continue;
+      }
+
+      if (ownership == null || ownership.numberingId != props.numId) {
+        if (props.numId != rootId) break;
+        // A skipped authored level must not invent an ancestor.
+        while (stack.isNotEmpty && stack.last.level >= level) {
+          stack.removeLast();
+        }
+      } else {
+        final parent = ownership.parent;
+        final owner = parent == null
+            ? -1
+            : stack.lastIndexWhere(
+                (item) => item.ownership == parent && item.level < level,
+              );
+        // Earlier source parents can disappear after editing. An orphaned
+        // list can start at the outer level and retain its own siblings.
+        if (owner < 0 && (props.numId != rootId || parent != rootParent)) break;
+        stack.removeRange(owner + 1, stack.length);
+      }
+      final item = _OdtListItem(paragraph, layout.listMarker(paragraph));
+      (stack.lastOrNull?.children ?? roots).add(item);
+      stack.add(item);
+    }
+    return (end: index, items: roots);
+  }
+
   static void _writeList(
     XmlWriter w,
-    List<WmlParagraph> paragraphs,
+    List<_OdtListItem> roots,
     _OdtLayout layout, {
     _OdtSectionStart? sectionStart,
     required bool pageFlow,
   }) {
-    final roots = <_OdtListItem>[];
-    final stack = <_OdtListItem>[];
-    for (final paragraph in paragraphs) {
-      final item = _OdtListItem(paragraph, layout.listMarker(paragraph));
-      // Compare authored levels, not their normalized output depth. Otherwise
-      // a skipped level such as 0,3,3 accidentally turns the second level-3
-      // paragraph into a grandchild. A missing ancestor needs no invented item.
-      while (stack.isNotEmpty && stack.last.level >= item.level) {
-        stack.removeLast();
-      }
-      if (stack.isEmpty) {
-        roots.add(item);
-      } else {
-        stack.last.children.add(item);
-      }
-      stack.add(item);
-    }
     var first = true;
-    void writeItems(List<_OdtListItem> items) {
-      String? previousStyle;
+    void writeItems(Iterable<_OdtListItem> items, int depth) {
+      final defaultTab = 18.0 * depth;
+      var tab = defaultTab;
       for (final item in items) {
-        final style = layout.listStyle(item.marker);
-        if (previousStyle != style) {
+        final props = item.paragraph.properties;
+        final indent = props.indent;
+        if (props.rightToLeft != true &&
+            indent.hanging > 0 &&
+            indent.hanging <= indent.left) {
+          tab = math.min(tab, indent.left);
+        }
+        for (final continuation in item.continuations) {
+          final inset = continuation.paragraph.properties.indent.left;
+          if (inset > 0) tab = math.min(tab, inset);
+        }
+      }
+      // The list tab is a minimum text position in Writer. Use the smallest
+      // authored inset so the list can keep one numbering sequence while
+      // individual paragraph styles supply any larger insets.
+      final customTab = tab < defaultTab
+          ? (depth, tab.toStringAsFixed(2))
+          : null;
+      String? previousStyle;
+      int? previousId;
+      for (final item in items) {
+        final style = layout.listStyle(item.marker, customTab: customTab);
+        final id = item.paragraph.properties.numId;
+        if (previousStyle != style || previousId != id) {
           if (previousStyle != null) w.writeEndElement();
           w.writeStartElement('list', prefix: 'text');
           w.writeAttribute('text:style-name', style);
           previousStyle = style;
+          previousId = id;
         }
         w.writeStartElement('list-item', prefix: 'text');
         if (item.marker.start case final start?) {
@@ -707,13 +783,31 @@ abstract final class OdtDocumentWriter {
           sectionStart: start,
           pageFlow: pageFlow,
         );
-        if (item.children.isNotEmpty) writeItems(item.children);
+        var childStart = 0;
+        for (final continuation in item.continuations) {
+          if (childStart < continuation.beforeChild) {
+            writeItems(
+              item.children.getRange(childStart, continuation.beforeChild),
+              depth + 1,
+            );
+          }
+          _writeParagraph(
+            w,
+            continuation.paragraph,
+            layout,
+            pageFlow: pageFlow,
+          );
+          childStart = continuation.beforeChild;
+        }
+        if (childStart < item.children.length) {
+          writeItems(item.children.skip(childStart), depth + 1);
+        }
         w.writeEndElement();
       }
       if (previousStyle != null) w.writeEndElement();
     }
 
-    writeItems(roots);
+    writeItems(roots, 1);
   }
 
   static void _writeBlock(
@@ -740,14 +834,26 @@ abstract final class OdtDocumentWriter {
           sectionStart?.consumed = true;
         }
       case WmlVisual():
+        final visual = block.visual;
+        final floating = pageFlow ? _floatingPicture(visual, layout) : null;
         w.writeStartElement('p', prefix: 'text');
-        final style = _sectionParagraphStyle(
-          layout,
-          sectionStart,
-          WmlParagraphProps(),
-        );
+        final style = floating != null
+            ? layout.paragraphStyle(
+                WmlParagraphProps(),
+                sectionStart: sectionStart,
+                emptyAnchor: true,
+              )
+            : _sectionParagraphStyle(layout, sectionStart, WmlParagraphProps());
+        if (floating != null) sectionStart?.consumed = true;
         if (style != null) w.writeAttribute('text:style-name', style);
-        _writeVisual(w, block.visual, layout, inline: true);
+        _writeVisual(
+          w,
+          visual,
+          layout,
+          inline: true,
+          floatingStyle: floating?.style,
+          contour: floating?.contour,
+        );
         w.writeEndElement();
       case WmlFrame():
         // A page-relative frame needs a story anchor even after the section's
@@ -762,7 +868,7 @@ abstract final class OdtDocumentWriter {
           ),
         );
         sectionStart?.consumed = true;
-        _writeFrame(w, block, layout, inParagraph: true);
+        _writeFrame(w, block, layout);
         w.writeEndElement();
       case WmlEquation():
         break;
@@ -923,6 +1029,20 @@ abstract final class OdtDocumentWriter {
               pageBreakAfter: pageBreakAfter,
             ),
       );
+      if (properties.hasExplicitParagraphMark &&
+          properties.importedParagraphMark != null) {
+        w.writeNamespace(
+          'loext',
+          'urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0',
+        );
+        w.writeAttribute(
+          'loext:marker-style-name',
+          layout.runStyle(
+            properties.importedParagraphMark!,
+            paragraphMark: true,
+          ),
+        );
+      }
     }
 
     void writeInline(
@@ -964,6 +1084,24 @@ abstract final class OdtDocumentWriter {
           partIndex++;
           startParagraph();
         }
+      } else if (inline is WmlRun &&
+          inline.paragraphAnchoredPicture != null &&
+          (pageFlow ||
+              (layout.inTableCell &&
+                  inline
+                      .paragraphAnchoredPicture!
+                      .visual
+                      .canAnchorInTableCell))) {
+        final picture = inline.paragraphAnchoredPicture!.visual;
+        final floating = _floatingPicture(picture, layout);
+        _writeVisual(
+          w,
+          picture,
+          layout,
+          inline: true,
+          floatingStyle: floating?.style,
+          contour: floating?.contour,
+        );
       } else {
         _writeInline(
           w,
@@ -1861,6 +1999,8 @@ abstract final class OdtDocumentWriter {
         }
         final notesAllowed = layout.noteBodiesAllowed;
         final commentsAllowed = layout.commentsAllowed;
+        final inTableCell = layout.inTableCell;
+        layout.inTableCell = !placement.covered;
         if (placement.covered) {
           layout.noteBodiesAllowed = false;
           layout.commentsAllowed = false;
@@ -1882,6 +2022,7 @@ abstract final class OdtDocumentWriter {
         } finally {
           layout.noteBodiesAllowed = notesAllowed;
           layout.commentsAllowed = commentsAllowed;
+          layout.inTableCell = inTableCell;
         }
         w.writeEndElement();
         final extraBorders = borders.coveredTail[cell];
@@ -2047,17 +2188,10 @@ abstract final class OdtDocumentWriter {
     w.writeEndElement();
   }
 
-  static void _writeFrame(
-    XmlWriter w,
-    WmlFrame frame,
-    _OdtLayout layout, {
-    bool inParagraph = false,
-  }) {
+  static void _writeFrame(XmlWriter w, WmlFrame frame, _OdtLayout layout) {
     w.writeStartElement('frame', prefix: 'draw');
-    w.writeAttribute('text:anchor-type', inParagraph ? 'paragraph' : 'page');
-    if (inParagraph) {
-      w.writeAttribute('draw:style-name', layout.pageFrameStyle());
-    }
+    w.writeAttribute('text:anchor-type', 'paragraph');
+    w.writeAttribute('draw:style-name', layout.pageFrameStyle(frame));
     w.writeAttribute('svg:x', '${frame.x.toStringAsFixed(2)}pt');
     w.writeAttribute('svg:y', '${frame.y.toStringAsFixed(2)}pt');
     w.writeAttribute('svg:width', '${frame.width.toStringAsFixed(2)}pt');
@@ -2077,17 +2211,86 @@ abstract final class OdtDocumentWriter {
     w.writeEndElement();
   }
 
+  static ({
+    String style,
+    ({PictureWrapOutline outline, ImageSize raster})? contour,
+  })?
+  _floatingPicture(OfficeVisual visual, _OdtLayout layout) {
+    if (!visual.isPicture ||
+        visual.imageBytes?.isNotEmpty != true ||
+        !visual.offsetX.isFinite ||
+        visual.offsetX.abs() > 4000 ||
+        !visual.offsetY.isFinite ||
+        visual.offsetY.abs() > 4000) {
+      return null;
+    }
+    final contour = _pictureContour(visual);
+    final style = layout.floatingPictureStyle(
+      visual.picture,
+      contour: contour != null,
+      inTableCell: layout.inTableCell,
+    );
+    return style == null ? null : (style: style, contour: contour);
+  }
+
+  static ({PictureWrapOutline outline, ImageSize raster})? _pictureContour(
+    OfficeVisual visual,
+  ) {
+    final adjustment = visual.picture;
+    if (adjustment.wrap != PictureWrap.tight &&
+        adjustment.wrap != PictureWrap.through) {
+      return null;
+    }
+    final raster = ImageFit.readSize(visual.imageBytes!);
+    if (raster == null) return null;
+    const extent = PictureWrapOutline.extent;
+    final outline = PictureWrapOutline.manual(
+      adjustment.wrapOutline?.points ??
+          const [
+            (x: 0, y: 0),
+            (x: extent, y: 0),
+            (x: extent, y: extent),
+            (x: 0, y: extent),
+          ],
+    );
+    return outline == null ? null : (outline: outline, raster: raster);
+  }
+
   static void _writeVisual(
     XmlWriter w,
     OfficeVisual visual,
     _OdtLayout layout, {
     bool inline = false,
+    String? floatingStyle,
+    ({PictureWrapOutline outline, ImageSize raster})? contour,
   }) {
     final bytes = visual.imageBytes;
     if (bytes != null && bytes.isNotEmpty) {
       final path = layout.addMedia(bytes);
       w.writeStartElement('frame', prefix: 'draw');
-      w.writeAttribute('text:anchor-type', 'as-char');
+      final lineRelative =
+          visual.picture.verticalReference == PictureVerticalReference.line;
+      final characterAnchored = visual.picture.followsAnchorLine;
+      w.writeAttribute(
+        'text:anchor-type',
+        floatingStyle == null
+            ? 'as-char'
+            : characterAnchored
+            ? 'char'
+            : 'paragraph',
+      );
+      if (floatingStyle != null) {
+        w.writeAttribute('draw:style-name', floatingStyle);
+        if (visual.picture.horizontalAlignment == null) {
+          w.writeAttribute('svg:x', '${visual.offsetX.toStringAsFixed(2)}pt');
+        }
+        if (visual.picture.verticalAlignment == null) {
+          final offsetY = lineRelative && visual.offsetY != 0
+              ? -visual.offsetY
+              : visual.offsetY;
+          w.writeAttribute('svg:y', '${offsetY.toStringAsFixed(2)}pt');
+        }
+      }
       w.writeAttribute('draw:name', layout.pictureName(visual.title));
       w.writeAttribute('svg:width', '${visual.width.toStringAsFixed(2)}pt');
       w.writeAttribute('svg:height', '${visual.height.toStringAsFixed(2)}pt');
@@ -2096,6 +2299,23 @@ abstract final class OdtDocumentWriter {
         prefix: 'draw',
         attributes: {'xlink:href': path, 'xlink:type': 'simple'},
       );
+      if (contour != null) {
+        const extent = PictureWrapOutline.extent;
+        w.writeEmptyElement(
+          'contour-polygon',
+          prefix: 'draw',
+          attributes: {
+            'svg:width': '${contour.raster.widthPx}px',
+            'svg:height': '${contour.raster.heightPx}px',
+            'svg:viewBox': '0 0 $extent $extent',
+            'draw:recreate-on-edit': 'false',
+            'draw:points': contour.outline.points
+                .take(contour.outline.points.length - 1)
+                .map((point) => '${point.x},${point.y}')
+                .join(' '),
+          },
+        );
+      }
       if (visual.picture.altTitle.isNotEmpty) {
         w.writeStartElement('title', prefix: 'svg');
         w.writeText(visual.picture.altTitle);
@@ -3439,6 +3659,7 @@ class _OdtLayout {
   final OdtWriterZoteroPlan? zotero;
   bool noteBodiesAllowed;
   bool commentsAllowed = true;
+  bool inTableCell = false;
   bool inCommentBody = false;
   bool inNoteBody = false;
   bool noteReferenceSpacePending = false;
@@ -3449,7 +3670,8 @@ class _OdtLayout {
   final Map<String, String> _cellStyles = <String, String>{};
   final _numberStyles = <OdtFormulaNumberStyle, String>{};
   final _rowStyles = <(String?, bool, bool, int?), String>{};
-  final Map<(String?, String, String, String), String> _listStyles = {};
+  final Map<(String?, String, String, String, (int, String)?), String>
+  _listStyles = {};
   late final _listDefinitions = _OdtListDefinitions(document);
   var _listCounters = <int, List<BigInt?>>{};
   final List<String> _styleBuffers = <String>[];
@@ -3485,26 +3707,42 @@ class _OdtLayout {
 
   Map<String, Uint8List> get mediaBytes => _mediaBytes;
 
-  String runStyle(WmlRunProps props) {
+  String runStyle(WmlRunProps props, {bool paragraphMark = false}) {
     // Style identity must use the same color spelling as emitted XML. Apart
     // from redundant styles, different IDs would make equal header/footer
     // stories appear different and force a continuous section onto a new page.
     final color = props.color.toLowerCase();
-    final highlight = props.highlight?.toLowerCase();
+    final highlight = paragraphMark
+        ? WmlHighlight.toRgb(props.highlight)?.toLowerCase()
+        : props.highlight?.toLowerCase();
+    final repeatedScriptStyle = zotero != null || paragraphMark;
     final key =
         '${props.bold}|${props.italic}|${props.underline.index}|${props.strike}|$color|${props.fontSizeHalfPoints}|${props.asciiFont}|$highlight|${props.vertAlign.index}'
-        '${zotero == null ? '' : '|${props.smallCaps}|${props.allCaps}|${props.csFont}'}';
+        '${repeatedScriptStyle ? '|${props.smallCaps}|${props.allCaps}|${props.csFont}' : ''}'
+        '${paragraphMark ? '|marker|${(props.kerningHalfPoints ?? 0) > 0}' : ''}';
     return _runStyles.putIfAbsent(key, () {
       final name = 'T${_runStyles.length + 1}';
       final buffer = StringBuffer(
         '<style:style style:name="$name" style:family="text">'
         '<style:text-properties',
       );
-      if (props.bold) buffer.write(' fo:font-weight="bold"');
-      if (props.italic) buffer.write(' fo:font-style="italic"');
-      if (zotero != null) {
-        if (props.smallCaps) buffer.write(' fo:font-variant="small-caps"');
-        if (props.allCaps) buffer.write(' fo:text-transform="uppercase"');
+      if (props.bold || paragraphMark) {
+        buffer.write(' fo:font-weight="${props.bold ? 'bold' : 'normal'}"');
+      }
+      if (props.italic || paragraphMark) {
+        buffer.write(' fo:font-style="${props.italic ? 'italic' : 'normal'}"');
+      }
+      if (repeatedScriptStyle) {
+        if (props.smallCaps || paragraphMark) {
+          buffer.write(
+            ' fo:font-variant="${props.smallCaps ? 'small-caps' : 'normal'}"',
+          );
+        }
+        if (props.allCaps || paragraphMark) {
+          buffer.write(
+            ' fo:text-transform="${props.allCaps ? 'uppercase' : 'none'}"',
+          );
+        }
         if (props.csFont.isNotEmpty) {
           buffer.write(' style:font-family-complex="${_escape(props.csFont)}"');
         }
@@ -3521,8 +3759,21 @@ class _OdtLayout {
       if (props.underline != WmlUnderline.none) {
         buffer.write(' style:text-underline-style="solid"');
         buffer.write(' style:text-underline-type="single"');
+      } else if (paragraphMark) {
+        buffer.write(
+          ' style:text-underline-style="none" style:text-underline-type="none"',
+        );
       }
-      if (props.strike) buffer.write(' style:text-line-through-style="solid"');
+      if (props.strike || paragraphMark) {
+        buffer.write(
+          ' style:text-line-through-style="${props.strike ? 'solid' : 'none'}"',
+        );
+      }
+      if (paragraphMark) {
+        buffer.write(
+          ' style:letter-kerning="${(props.kerningHalfPoints ?? 0) > 0}"',
+        );
+      }
       if (color.isNotEmpty) {
         buffer.write(' fo:color="#$color"');
       }
@@ -3534,13 +3785,19 @@ class _OdtLayout {
       }
       if (highlight != null) {
         buffer.write(' fo:background-color="#$highlight"');
+      } else if (paragraphMark) {
+        buffer.write(' fo:background-color="transparent"');
       }
       if (props.vertAlign == WmlVertAlign.superscript) {
         buffer.write(
-          ' style:text-position="super ${zotero == null ? 58 : 65}%"',
+          ' style:text-position="super ${repeatedScriptStyle ? 65 : 58}%"',
         );
       } else if (props.vertAlign == WmlVertAlign.subscript) {
-        buffer.write(' style:text-position="sub ${zotero == null ? 58 : 65}%"');
+        buffer.write(
+          ' style:text-position="sub ${repeatedScriptStyle ? 65 : 58}%"',
+        );
+      } else if (paragraphMark) {
+        buffer.write(' style:text-position="0% 100%"');
       }
       buffer.write('/></style:style>');
       _styleBuffers.add(buffer.toString());
@@ -3842,21 +4099,175 @@ class _OdtLayout {
   }
 
   static const _pageFrameParentStyle = 'QudsTextFrame';
-  bool _pageFrameStyleWritten = false;
+  final _pageFrameStyles = <(WmlFrameAnchor, WmlFrameWrap, String), String>{};
 
-  String pageFrameStyle() {
-    const name = 'SectionFrame';
-    if (!_pageFrameStyleWritten) {
-      _pageFrameStyleWritten = true;
+  String pageFrameStyle(WmlFrame frame) {
+    final padding = StringBuffer();
+    for (final (side, inset) in [
+      ('left', frame.insetLeft),
+      ('top', frame.insetTop),
+      ('right', frame.insetRight),
+      ('bottom', frame.insetBottom),
+    ]) {
+      if (_paragraphDecimal(inset) case final points?) {
+        padding.write(' fo:padding-$side="${points}pt"');
+      }
+    }
+    final insets = padding.toString();
+    return _pageFrameStyles.putIfAbsent((frame.anchor, frame.wrap, insets), () {
+      final name = 'SectionFrame${_pageFrameStyles.length + 1}';
+      final relation = switch (frame.anchor) {
+        WmlFrameAnchor.page => 'page',
+        WmlFrameAnchor.margin => 'page-content',
+      };
+      final wrap = switch (frame.wrap) {
+        WmlFrameWrap.none => 'run-through',
+        WmlFrameWrap.square => 'parallel',
+        WmlFrameWrap.topBottom => 'none',
+      };
+      final layer = frame.wrap == WmlFrameWrap.none
+          ? ' style:run-through="foreground"'
+          : '';
       _styleBuffers.add(
         '<style:style style:name="$name" style:family="graphic" '
         'style:parent-style-name="$_pageFrameParentStyle">'
         '<style:graphic-properties style:horizontal-pos="from-left" '
-        'style:horizontal-rel="page" style:vertical-pos="from-top" '
-        'style:vertical-rel="page" style:wrap="none"/></style:style>',
+        'style:horizontal-rel="$relation" style:vertical-pos="from-top" '
+        'style:vertical-rel="$relation" style:wrap="$wrap"$layer'
+        '$insets/></style:style>',
+      );
+      return name;
+    });
+  }
+
+  static const _contourPictureParentStyle = 'QudsPictureContour';
+  final _floatingPictureStyles = <String, String>{};
+  bool _hasPictureContours = false;
+
+  String? floatingPictureStyle(
+    PictureAdjust picture, {
+    required bool contour,
+    required bool inTableCell,
+  }) {
+    final wrap = switch (picture.wrap) {
+      PictureWrap.square ||
+      PictureWrap.tight ||
+      PictureWrap.through => switch (picture.wrapSide) {
+        PictureWrapSide.bothSides => 'parallel',
+        PictureWrapSide.left => 'left',
+        PictureWrapSide.right => 'right',
+        PictureWrapSide.largest => 'biggest',
+      },
+      PictureWrap.topAndBottom => 'none',
+      PictureWrap.behind || PictureWrap.inFront => 'run-through',
+      _ => null,
+    };
+    final lineRelative =
+        picture.verticalReference == PictureVerticalReference.line;
+    final characterRelative =
+        picture.horizontalReference == PictureHorizontalReference.character;
+    final horizontalReference = picture.horizontalReference;
+    // ODF swaps the start/end margin only when the alignment also mirrors.
+    final mirroredAlignment =
+        picture.horizontalAlignment == PictureHorizontalAlignment.inside ||
+        picture.horizontalAlignment == PictureHorizontalAlignment.outside;
+    if (wrap == null ||
+        ((lineRelative || characterRelative) &&
+            (inTableCell || wrap != 'run-through')) ||
+        (horizontalReference != null &&
+            horizontalReference.isSideMargin &&
+            (inTableCell ||
+                horizontalReference.isBindingMargin != mirroredAlignment))) {
+      return null;
+    }
+    final relation = wrap == 'run-through' ? 'page' : 'paragraph';
+    final horizontalRelation = switch (horizontalReference) {
+      PictureHorizontalReference.page => 'page',
+      PictureHorizontalReference.margin => 'page-content',
+      PictureHorizontalReference.leftMargin ||
+      PictureHorizontalReference.insideMargin => 'page-start-margin',
+      PictureHorizontalReference.rightMargin ||
+      PictureHorizontalReference.outsideMargin => 'page-end-margin',
+      PictureHorizontalReference.paragraphStartMargin =>
+        'paragraph-start-margin',
+      PictureHorizontalReference.paragraphEndMargin => 'paragraph-end-margin',
+      PictureHorizontalReference.character => 'char',
+      PictureHorizontalReference.column =>
+        picture.horizontalAlignmentUsesParagraphIndent
+            ? 'paragraph-content'
+            : 'paragraph',
+      null => relation,
+    };
+    final verticalRelation = switch (picture.verticalReference) {
+      PictureVerticalReference.page => 'page',
+      PictureVerticalReference.margin => 'page-content',
+      PictureVerticalReference.line => 'line',
+      null => relation,
+    };
+    final horizontalPosition = picture.horizontalAlignment?.name ?? 'from-left';
+    // LibreOffice's line-relative ODF coordinates increase upward.
+    final verticalPosition = switch (picture.verticalAlignment) {
+      PictureVerticalAlignment.top when lineRelative => 'bottom',
+      PictureVerticalAlignment.bottom when lineRelative => 'top',
+      PictureVerticalAlignment.center => 'middle',
+      final alignment => alignment?.name ?? 'from-top',
+    };
+    final properties = StringBuffer(
+      'style:horizontal-pos="$horizontalPosition" style:horizontal-rel="$horizontalRelation" '
+      'style:vertical-pos="$verticalPosition" style:vertical-rel="$verticalRelation" '
+      'style:wrap="$wrap" draw:fill="none"',
+    );
+    if (inTableCell) {
+      properties.write(' style:flow-with-text="true"');
+      if (picture.wrapOnlyFirstParagraph &&
+          (picture.wrap == PictureWrap.square ||
+              picture.wrap == PictureWrap.tight ||
+              picture.wrap == PictureWrap.through)) {
+        properties.write(' style:number-wrapped-paragraphs="1"');
+      }
+    }
+    if (contour) {
+      final mode = picture.wrap == PictureWrap.through ? 'full' : 'outside';
+      properties.write(
+        ' style:wrap-contour="true" style:wrap-contour-mode="$mode"',
       );
     }
-    return name;
+    if (wrap == 'run-through') {
+      final layer = picture.wrap == PictureWrap.behind
+          ? 'background'
+          : 'foreground';
+      properties.write(' style:run-through="$layer"');
+    }
+    if (wrap != 'run-through' ||
+        (picture.horizontalAlignment != null &&
+            picture.horizontalAlignmentUsesWrapDistance) ||
+        (picture.verticalAlignment != null &&
+            picture.verticalAlignmentUsesWrapDistance)) {
+      for (final (side, value) in [
+        ('top', picture.wrapDistT),
+        ('bottom', picture.wrapDistB),
+        ('left', picture.wrapDistL),
+        ('right', picture.wrapDistR),
+      ]) {
+        final length = _paragraphDecimal(value);
+        if (length == null || value < 0 || value > 4000) return null;
+        properties.write(' fo:margin-$side="${length}pt"');
+      }
+    }
+    return _floatingPictureStyles.putIfAbsent(properties.toString(), () {
+      final name = 'FloatingPicture${_floatingPictureStyles.length + 1}';
+      final parent = contour
+          ? ' style:parent-style-name="$_contourPictureParentStyle"'
+          : '';
+      // LibreOffice stores the contour on a Writer graphic object.
+      // A common graphic parent keeps the frame in that representation.
+      if (contour) _hasPictureContours = true;
+      _styleBuffers.add(
+        '<style:style style:name="$name" style:family="graphic"$parent>'
+        '<style:graphic-properties $properties/></style:style>',
+      );
+      return name;
+    });
   }
 
   String? columnStyle(double width) {
@@ -3879,6 +4290,8 @@ class _OdtLayout {
   void withStory(void Function() write) {
     final previousCounters = _listCounters;
     final previousFieldDepth = fieldDepth;
+    final previousTableCell = inTableCell;
+    inTableCell = false;
     _listCounters = <int, List<BigInt?>>{};
     fieldDepth = 0;
     try {
@@ -3886,6 +4299,7 @@ class _OdtLayout {
     } finally {
       _listCounters = previousCounters;
       fieldDepth = previousFieldDepth;
+      inTableCell = previousTableCell;
     }
   }
 
@@ -4052,13 +4466,17 @@ class _OdtLayout {
 
   final Map<String, String> _sectionColumnStyles = <String, String>{};
 
-  String listStyle(_OdtListMarker marker) {
-    if (marker.bullet == '•') return 'L1';
-    if (marker.format == '1' && marker.prefix.isEmpty && marker.suffix == '.') {
-      return 'L2';
+  String listStyle(_OdtListMarker marker, {required (int, String)? customTab}) {
+    if (customTab == null) {
+      if (marker.bullet == '•') return 'L1';
+      if (marker.format == '1' &&
+          marker.prefix.isEmpty &&
+          marker.suffix == '.') {
+        return 'L2';
+      }
     }
     return _listStyles.putIfAbsent(
-      (marker.bullet, marker.format, marker.prefix, marker.suffix),
+      (marker.bullet, marker.format, marker.prefix, marker.suffix, customTab),
       () {
         final name = 'LM${_listStyles.length + 1}';
         final w = XmlWriter();
@@ -4089,7 +4507,9 @@ class _OdtLayout {
             prefix: 'style',
             attributes: {
               'text:label-followed-by': 'listtab',
-              'text:list-tab-stop-position': '${level * 0.25}in',
+              'text:list-tab-stop-position': customTab?.$1 == level
+                  ? '${customTab!.$2}pt'
+                  : '${level * 0.25}in',
               'fo:margin-left': '${level * 0.25}in',
               'fo:text-indent': '-0.25in',
             },
@@ -4278,6 +4698,12 @@ class _OdtListItem {
   final int level;
   final _OdtListMarker marker;
   final List<_OdtListItem> children = <_OdtListItem>[];
+  final continuations = <({int beforeChild, WmlParagraph paragraph})>[];
+
+  WmlOdtListItem? get ownership {
+    final source = paragraph.properties.odtListItem;
+    return source?.numberingId == paragraph.properties.numId ? source : null;
+  }
 }
 
 class _OdtListMarker {

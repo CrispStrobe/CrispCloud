@@ -1,5 +1,30 @@
 part of 'word_layout.dart';
 
+/// Side-wrap exclusions and occupied height for one cell slice.
+class _CellPictureFlow {
+  List<LaidOutBox> pictures = const [];
+  double bottom = double.negativeInfinity;
+  double firstParagraphPictureBottom = double.negativeInfinity;
+
+  void add(LaidOutBox box, double below) {
+    if (pictures.isEmpty) pictures = [];
+    pictures.add(box);
+    final pictureBottom = box.y + box.height + below;
+    bottom = math.max(bottom, pictureBottom);
+    if (box.visual?.picture.wrapOnlyFirstParagraph == true) {
+      firstParagraphPictureBottom = math.max(
+        firstParagraphPictureBottom,
+        pictureBottom,
+      );
+    }
+  }
+
+  _CellPictureFlow copy() => _CellPictureFlow()
+    ..pictures = pictures.isEmpty ? const [] : [...pictures]
+    ..bottom = bottom
+    ..firstParagraphPictureBottom = firstParagraphPictureBottom;
+}
+
 // Table cells and textboxes share a nonbreaking child layout. Measurement calls
 // this same dispatcher with scratch buffers, so rich block height and visible
 // placement cannot diverge. An anchored frame has children but consumes no flow
@@ -18,16 +43,33 @@ part of 'word_layout.dart';
   required double maxWidth,
   bool wrapText = true,
   bool fitText = false,
+  _CellPictureFlow? cellPictures,
 }) {
   if (owner._containedTableDepth > 64 || owner._containedMeasureDepth > 128) {
     throw const FormatException(
       'Word contained-block nesting exceeds the safe limit',
     );
   }
+  if (block is! WmlParagraph && block is! WmlContentControlBlock) {
+    y = math.max(y, cellPictures?.bottom ?? y);
+  }
   var cursor = y;
   var nextParagraph = paragraphIndex;
   switch (block) {
     case WmlParagraph():
+      if (owner._containedTableDepth > 0) {
+        cursor = _placeCellParagraphPictures(
+          owner,
+          block,
+          section,
+          frames,
+          paragraphIndex,
+          y,
+          originX,
+          maxWidth,
+          wrapText && !fitText ? cellPictures : null,
+        );
+      }
       cursor = owner
           ._layoutParagraph(
             block,
@@ -36,13 +78,14 @@ part of 'word_layout.dart';
             lines,
             frames,
             pageIndex,
-            y,
+            cursor,
             paragraphIndex,
             originX: originX,
             maxWidthOverride: maxWidth,
             allowBreak: false,
             wrapText: wrapText,
             fitText: fitText,
+            cellWrapBoxes: wrapText && !fitText ? cellPictures?.pictures : null,
           )
           .y;
       nextParagraph++;
@@ -167,6 +210,8 @@ part of 'word_layout.dart';
           nextParagraph,
           originX: originX,
           maxWidth: maxWidth,
+          wrapText: wrapText,
+          cellPictures: cellPictures,
         );
         cursor = result.y;
         nextParagraph = result.nextParagraphIndex;
@@ -175,4 +220,61 @@ part of 'word_layout.dart';
       break;
   }
   return (y: cursor, nextParagraphIndex: nextParagraph);
+}
+
+double _placeCellParagraphPictures(
+  WordLayoutEngine owner,
+  WmlParagraph paragraph,
+  WmlSection section,
+  List<LaidOutBox> frames,
+  int paragraphIndex,
+  double y,
+  double x,
+  double width,
+  _CellPictureFlow? cellPictures,
+) {
+  final before = paragraph.properties.spacingBefore;
+  final openingY = y + before;
+  final anchorY = math.max(
+    openingY,
+    cellPictures?.firstParagraphPictureBottom ?? openingY,
+  );
+  double? textY;
+  for (final inline in paragraph.inlines.whereType<WmlRun>()) {
+    final picture = inline.paragraphAnchoredPicture?.visual;
+    if (picture == null || !picture.canAnchorInTableCell) continue;
+    final physical = owner._containedPhysicalSection ?? section;
+    // Keep an oversized drawing paintable in a tall-row slice. Reserve
+    // room for cell padding, ancestor table gaps, and an opening line.
+    final budget = math.max(
+      1.0,
+      physical.contentHeight -
+          owner._containedVerticalInsets -
+          10 * (owner._containedTableDepth - 1) -
+          24,
+    );
+    final offset = math.min(picture.offsetY, budget - 1);
+    final boxY = anchorY + offset;
+    final boxWidth = math.min(picture.width, width);
+    final below = picture.picture.wrapDistB
+        .clamp(0.0, budget - offset - 1)
+        .toDouble();
+    final boxHeight = math.min(picture.height, budget - offset - below);
+    final boxX = x + math.min(picture.offsetX, width - boxWidth);
+    final box = owner._visualBox(
+      picture,
+      boxX,
+      boxY,
+      boxWidth,
+      boxHeight,
+      paragraphAnchor: true,
+    )..paragraphIndex = paragraphIndex;
+    frames.add(box);
+    if (cellPictures != null && _wrapsPicture(picture)) {
+      cellPictures.add(box, below);
+    } else {
+      textY = math.max(textY ?? anchorY, boxY + boxHeight + below);
+    }
+  }
+  return textY == null && anchorY == openingY ? y : (textY ?? anchorY) - before;
 }

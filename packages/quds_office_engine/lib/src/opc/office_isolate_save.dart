@@ -111,8 +111,16 @@ abstract final class OfficeSaveCost {
 /// Encodes Office packages on a worker isolate so the UI isolate stays live.
 abstract final class OfficeIsolateSave {
   /// word API.
-  static Future<Uint8List> word(WmlDocument document, {String? password}) {
-    final _WordSaveJob job = _WordSaveJob(document, password);
+  static Future<Uint8List> word(
+    WmlDocument document, {
+    String? password,
+    Map<OfficeVisual, double>? paragraphMarginOffsets,
+  }) {
+    final _WordSaveJob job = _WordSaveJob(
+      document,
+      password,
+      paragraphMarginOffsets,
+    );
     return _run(() => _encodeWord(job));
   }
 
@@ -146,13 +154,14 @@ abstract final class OfficeIsolateSave {
 }
 
 class _WordSaveJob {
-  const _WordSaveJob(this.document, this.password);
+  const _WordSaveJob(this.document, this.password, this.paragraphMarginOffsets);
 
   /// document API.
   final WmlDocument document;
 
   /// password API.
   final String? password;
+  final Map<OfficeVisual, double>? paragraphMarginOffsets;
 }
 
 class _SheetSaveJob {
@@ -179,7 +188,11 @@ class _SlideSaveJob {
 }
 
 Uint8List _encodeWord(_WordSaveJob job) {
-  return WordSerializer().writeBytes(job.document, password: job.password);
+  return WordSerializer().writeBytes(
+    job.document,
+    password: job.password,
+    paragraphMarginOffsets: job.paragraphMarginOffsets,
+  );
 }
 
 Uint8List _encodeWorkbook(_SheetSaveJob job) {

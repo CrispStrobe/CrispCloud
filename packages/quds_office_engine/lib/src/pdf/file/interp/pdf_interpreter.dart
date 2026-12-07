@@ -1169,6 +1169,11 @@ class PdfInterpreter {
     final double x1 = pdfCosNumber(coords.items[2]) ?? 0;
     final double y1 = pdfCosNumber(coords.items[3]) ?? 0;
     final PdfCosDict? fn = store.asDict(sh['Function']);
+    if (fn != null &&
+        pdfCosInt(fn['FunctionType']) == 3 &&
+        _stitchedAxialShading(sh, fn, x0, y0, x1, y1, frame)) {
+      return;
+    }
     final List<double> c0 = _fnColor(fn?['C0'], 0);
     final List<double> c1 = _fnColor(fn?['C1'], 1);
     const int steps = 12;
@@ -1207,6 +1212,122 @@ class PdfInterpreter {
       frame.fill = _keepAlpha(frame.fill, color);
       frame.emitFill(false);
     }
+  }
+
+  bool _stitchedAxialShading(
+    PdfCosDict shading,
+    PdfCosDict function,
+    double x0,
+    double y0,
+    double x1,
+    double y1,
+    _Frame frame,
+  ) {
+    final functions = store.asArray(function['Functions'])?.items;
+    final bounds = store.asArray(function['Bounds'])?.items;
+    final encode = store.asArray(function['Encode'])?.items;
+    final extend = store.asArray(shading['Extend'])?.items;
+    // The exporter emits opaque RGB stops with identity encoding.
+    if (pdfCosName(shading['ColorSpace']) != 'DeviceRGB' ||
+        functions == null ||
+        functions.isEmpty ||
+        functions.length > 32 ||
+        bounds?.length != functions.length - 1 ||
+        encode?.length != functions.length * 2 ||
+        extend?.length != 2 ||
+        extend!.any((v) => v is! PdfCosBool || !v.value)) {
+      return false;
+    }
+    final stops = <double>[0];
+    for (final entry in bounds!) {
+      final t = pdfCosNumber(entry);
+      if (t == null || !(t > stops.last && t < 1)) return false;
+      stops.add(t);
+    }
+    stops.add(1);
+    final colors = <(List<double>, List<double>)>[];
+    for (final (i, ref) in functions.indexed) {
+      final fn = store.asDict(ref);
+      if (fn == null ||
+          pdfCosInt(fn['FunctionType']) != 2 ||
+          pdfCosNumber(fn['N']) != 1 ||
+          pdfCosNumber(encode![i * 2]) != 0 ||
+          pdfCosNumber(encode[i * 2 + 1]) != 1) {
+        return false;
+      }
+      colors.add((_fnColor(fn['C0'], 0), _fnColor(fn['C1'], 1)));
+    }
+
+    final dx = x1 - x0;
+    final dy = y1 - y0;
+    final lengthSquared = dx * dx + dy * dy;
+    final m = frame.ctm;
+    final determinant = m.a * m.d - m.b * m.c;
+    if (!lengthSquared.isFinite ||
+        lengthSquared <= 0 ||
+        !determinant.isFinite ||
+        determinant.abs() < 1e-12) {
+      return false;
+    }
+    final box = frame.page.cropBox;
+    final projected = <(double, double)>[];
+    for (final px in [box.llx, box.urx]) {
+      for (final py in [box.lly, box.ury]) {
+        final x = (m.d * (px - m.e) - m.c * (py - m.f)) / determinant - x0;
+        final y = (m.a * (py - m.f) - m.b * (px - m.e)) / determinant - y0;
+        final t = (x * dx + y * dy) / lengthSquared;
+        final side = (y * dx - x * dy) / lengthSquared;
+        if (!t.isFinite || !side.isFinite) return false;
+        projected.add((t, side));
+      }
+    }
+    final start = projected.map((v) => v.$1).reduce(math.min);
+    final end = projected.map((v) => v.$1).reduce(math.max);
+    final low = projected.map((v) => v.$2).reduce(math.min);
+    final high = projected.map((v) => v.$2).reduce(math.max);
+    PdfPathVerb at(PdfPathKind kind, double t, double side) {
+      final (x, y) = frame.map(
+        x0 + t * dx - side * dy,
+        y0 + t * dy + side * dx,
+      );
+      return PdfPathVerb(kind, x, y);
+    }
+
+    void strip(double a, double b, int color) {
+      final left = math.max(a, start);
+      final right = math.min(b, end);
+      if (left >= right) return;
+      frame.ops.add(
+        PdfFillPath(
+          points: [
+            at(PdfPathKind.move, left, low),
+            at(PdfPathKind.line, right, low),
+            at(PdfPathKind.line, right, high),
+            at(PdfPathKind.line, left, high),
+            const PdfPathVerb(PdfPathKind.close, 0, 0),
+          ],
+          color: _keepAlpha(frame.fill, color),
+          evenOdd: false,
+          blend: frame.blend,
+        ),
+      );
+    }
+
+    strip(start, 0, _lerpRgb(colors.first.$1, colors.first.$1, 0));
+    for (final (i, (c0, c1)) in colors.indexed) {
+      final a = stops[i];
+      final span = stops[i + 1] - a;
+      final samples = math.max(1, (span * 128).ceil());
+      for (var j = 0; j < samples; j++) {
+        strip(
+          a + span * j / samples,
+          a + span * (j + 1) / samples,
+          _lerpRgb(c0, c1, (j + 0.5) / samples),
+        );
+      }
+    }
+    strip(1, end, _lerpRgb(colors.last.$2, colors.last.$2, 0));
+    return true;
   }
 
   void _radialShading(PdfCosDict sh, _Frame frame) {

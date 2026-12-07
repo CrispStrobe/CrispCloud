@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../../builders/image_fit.dart';
 import '../../odf/odf_text.dart';
 import '../../opc/zip/zip_reader.dart';
 import '../../visual/office_visual.dart';
@@ -14,6 +15,8 @@ const _style = 'urn:oasis:names:tc:opendocument:xmlns:style:1.0';
 const _fo = 'urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0';
 const _xlink = 'http://www.w3.org/1999/xlink';
 const _xml = 'http://www.w3.org/XML/1998/namespace';
+const _loext =
+    'urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0';
 
 /// Shared bounded raster qualification for native ODT pictures.
 ///
@@ -99,9 +102,8 @@ final class OdtInlineImageValidator {
   }
 }
 
-/// Reads only complete, embedded, character-anchored raster picture frames.
-/// Floating drawings, external URLs, transformations, image maps, OLE, SVG,
-/// text boxes and multiple image alternatives remain explicit refusals.
+/// Reads complete embedded rasters with supported inline or floating anchors.
+/// The body parser qualifies the dedicated anchor before allowing a float.
 final class OdtReaderImages {
   OdtReaderImages(this.zip, this.styles);
 
@@ -140,23 +142,43 @@ final class OdtReaderImages {
     return content(link) && frames > 0;
   }
 
-  OfficeVisual read(XmlElement frame) {
+  OfficeVisual read(
+    XmlElement frame, {
+    bool floating = false,
+    bool inTableCell = false,
+  }) {
     _attributes(frame, {
       odfTextNamespace: {'anchor-type'},
-      _draw: {'name', 'style-name'},
-      _svg: {'width', 'height'},
+      _draw: {
+        'name',
+        'style-name',
+        if (floating) ...{'z-index', 'text-style-name'},
+      },
+      _svg: {
+        'width',
+        'height',
+        if (floating) ...{'x', 'y'},
+      },
       _xml: {'id'},
     });
-    if (frame.getAttribute('anchor-type', namespaceUri: odfTextNamespace) !=
-        'as-char') {
-      throw UnsupportedError(
-        'Only character-anchored ODT pictures are supported.',
-      );
+    final anchor = frame.getAttribute(
+      'anchor-type',
+      namespaceUri: odfTextNamespace,
+    );
+    final characterAnchored = floating && !inTableCell && anchor == 'char';
+    if (!characterAnchored && anchor != (floating ? 'paragraph' : 'as-char')) {
+      _unsupported();
     }
-    _graphicStyle(frame.getAttribute('style-name', namespaceUri: _draw));
+    final adjustment = _graphicStyle(
+      frame.getAttribute('style-name', namespaceUri: _draw),
+      floating: floating,
+      inTableCell: inTableCell,
+      characterAnchored: characterAnchored,
+    );
     final width = _dimension(frame.getAttribute('width', namespaceUri: _svg));
     final height = _dimension(frame.getAttribute('height', namespaceUri: _svg));
     XmlElement? image;
+    XmlElement? contour;
     String? title;
     String? description;
     for (final child in frame.children) {
@@ -167,6 +189,11 @@ final class OdtReaderImages {
         if (child.namespaceUri == _draw && child.localName == 'image') {
           if (image != null) _unsupported();
           image = child;
+        } else if (floating &&
+            child.namespaceUri == _draw &&
+            child.localName == 'contour-polygon') {
+          if (contour != null) _unsupported();
+          contour = child;
         } else if (child.namespaceUri == _svg &&
             (child.localName == 'title' || child.localName == 'desc')) {
           _attributes(child, {});
@@ -184,13 +211,32 @@ final class OdtReaderImages {
       }
     }
     if (image == null) _unsupported();
+    final contourMode =
+        adjustment?.wrap == PictureWrap.tight ||
+        adjustment?.wrap == PictureWrap.through;
+    if (contourMode != (contour != null)) _unsupported();
     _attributes(image, {
       _xlink: {'href', 'type', 'show', 'actuate'},
       _draw: {'mime-type'},
     });
-    if (image.childElements.isNotEmpty || !_xmlWhitespace(image.text)) {
-      _unsupported();
+    final fallback = image.childElements.take(2).toList();
+    if (!_xmlWhitespace(image.text)) _unsupported();
+    if (fallback.isNotEmpty) {
+      // LibreOffice saves an empty fallback paragraph under the raster.
+      if (!floating || fallback.length != 1) _unsupported();
+      final paragraph = fallback.single;
+      if (paragraph.namespaceUri != odfTextNamespace ||
+          paragraph.localName != 'p' ||
+          paragraph.childElements.isNotEmpty) {
+        _unsupported();
+      }
+      _attributes(paragraph, {});
     }
+    final textStyle = frame.getAttribute(
+      'text-style-name',
+      namespaceUri: _draw,
+    );
+    if (textStyle != null && fallback.isEmpty) _unsupported();
     for (final entry in {
       'type': 'simple',
       'show': 'embed',
@@ -223,10 +269,54 @@ final class OdtReaderImages {
     }
     visual.title =
         frame.getAttribute('name', namespaceUri: _draw) ?? title ?? '';
+    if (adjustment != null) {
+      final outline = contour == null ? null : _readContour(contour, visual);
+      final x = frame.getAttribute('x', namespaceUri: _svg);
+      if (adjustment.horizontalAlignment == null) {
+        visual.offsetX = _floatingLength(x, signed: true);
+      } else if (x != null) {
+        // A stored coordinate is ignored by positional alignment.
+        _floatingLength(x, signed: true);
+      }
+      final y = frame.getAttribute('y', namespaceUri: _svg);
+      if (adjustment.verticalAlignment == null) {
+        final offset = _floatingLength(y, signed: true);
+        visual.offsetY =
+            adjustment.verticalReference == PictureVerticalReference.line
+            ? -offset
+            : offset;
+      } else if (y != null) {
+        _floatingLength(y, signed: true);
+      }
+      visual.picture
+        ..wrap = adjustment.wrap
+        ..wrapSide = adjustment.wrapSide
+        ..horizontalReference = adjustment.horizontalReference
+        ..verticalReference = adjustment.verticalReference
+        ..verticalAlignment = adjustment.verticalAlignment
+        ..verticalAlignmentUsesWrapDistance =
+            adjustment.verticalAlignmentUsesWrapDistance
+        ..horizontalAlignment = adjustment.horizontalAlignment
+        ..horizontalAlignmentUsesParagraphIndent =
+            adjustment.horizontalAlignmentUsesParagraphIndent
+        ..horizontalAlignmentUsesWrapDistance =
+            adjustment.horizontalAlignmentUsesWrapDistance
+        ..wrapOnlyFirstParagraph = adjustment.wrapOnlyFirstParagraph
+        ..wrapOutline = outline
+        ..wrapDistT = adjustment.wrapDistT
+        ..wrapDistB = adjustment.wrapDistB
+        ..wrapDistL = adjustment.wrapDistL
+        ..wrapDistR = adjustment.wrapDistR;
+    }
     return visual;
   }
 
-  void _graphicStyle(String? name) {
+  PictureAdjust? _graphicStyle(
+    String? name, {
+    required bool floating,
+    required bool inTableCell,
+    required bool characterAnchored,
+  }) {
     final values = <String, String>{};
     for (final definition in styles.styleChain('graphic', name)) {
       for (final properties in definition.childElements) {
@@ -281,7 +371,11 @@ final class OdtReaderImages {
     final fill = take(_draw, 'fill');
     if (fill != null && fill != 'none') _unsupported();
     oneOf(_draw, 'shadow', {'hidden'});
-    for (final key in [(_svg, 'stroke-color'), (_draw, 'fill-color')]) {
+    for (final key in [
+      (_svg, 'stroke-color'),
+      (_draw, 'fill-color'),
+      if (fill == 'none') (_draw, 'secondary-fill-color'),
+    ]) {
       final color = take(key.$1, key.$2);
       if (key.$2 == 'fill-color' && color != null && fill != 'none') {
         _unsupported();
@@ -289,6 +383,27 @@ final class OdtReaderImages {
       if (color != null && !RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(color)) {
         _unsupported();
       }
+    }
+    // LibreOffice writes inactive fill presets even for unfilled frames.
+    // Consume the references without resolving their gradients or bitmaps.
+    if (fill == 'none') {
+      for (final key in [
+        'fill-gradient-name',
+        'fill-hatch-name',
+        'fill-image-name',
+      ]) {
+        take(_draw, key);
+      }
+      oneOf(_draw, 'gradient-step-count', {'0'});
+      oneOf(_draw, 'fill-hatch-solid', {'false'});
+      oneOf(_draw, 'opacity', {'100%'});
+      zeroLength(_draw, 'fill-image-width');
+      zeroLength(_draw, 'fill-image-height');
+      oneOf(_style, 'repeat', {'repeat'});
+      oneOf(_draw, 'fill-image-ref-point-x', {'0%'});
+      oneOf(_draw, 'fill-image-ref-point-y', {'0%'});
+      oneOf(_draw, 'fill-image-ref-point', {'center'});
+      oneOf(_draw, 'tile-repeat-offset', {'0% horizontal'});
     }
     for (final key in [
       'shadow-offset-x',
@@ -309,7 +424,8 @@ final class OdtReaderImages {
     final inheritedAnchor = take(odfTextNamespace, 'anchor-type');
     if (inheritedAnchor != null &&
         inheritedAnchor != 'paragraph' &&
-        inheritedAnchor != 'as-char') {
+        inheritedAnchor != 'as-char' &&
+        !(characterAnchored && inheritedAnchor == 'char')) {
       _unsupported();
     }
     zeroLength(_svg, 'x');
@@ -318,26 +434,177 @@ final class OdtReaderImages {
     final horizontalRelative = take(_style, 'horizontal-rel');
     final vertical = take(_style, 'vertical-pos');
     final verticalRelative = take(_style, 'vertical-rel');
-    if ((horizontal != null || horizontalRelative != null) &&
-        !(inheritedAnchor == 'paragraph' &&
-            horizontal == 'center' &&
-            horizontalRelative == 'paragraph')) {
+    PictureAdjust? adjustment;
+    if (floating) {
+      final wrap = take(_style, 'wrap');
+      final relation = wrap == 'run-through' ? 'page' : 'paragraph';
+      final horizontalAlignment = PictureHorizontalAlignment.values
+          .asNameMap()[horizontal];
+      final mirroredAlignment =
+          horizontalAlignment == PictureHorizontalAlignment.inside ||
+          horizontalAlignment == PictureHorizontalAlignment.outside;
+      final usesDefaultReference =
+          horizontal == 'from-left' &&
+          horizontalRelative == relation &&
+          !(characterAnchored && horizontalRelative == 'paragraph');
+      final horizontalReference = usesDefaultReference || inTableCell
+          ? null
+          : switch (horizontalRelative) {
+              'page' => PictureHorizontalReference.page,
+              'page-content' => PictureHorizontalReference.margin,
+              'page-start-margin' =>
+                mirroredAlignment
+                    ? PictureHorizontalReference.insideMargin
+                    : PictureHorizontalReference.leftMargin,
+              'page-end-margin' =>
+                mirroredAlignment
+                    ? PictureHorizontalReference.outsideMargin
+                    : PictureHorizontalReference.rightMargin,
+              'paragraph' ||
+              'paragraph-content' => PictureHorizontalReference.column,
+              'paragraph-start-margin' =>
+                PictureHorizontalReference.paragraphStartMargin,
+              'paragraph-end-margin' =>
+                PictureHorizontalReference.paragraphEndMargin,
+              'char' when characterAnchored && wrap == 'run-through' =>
+                PictureHorizontalReference.character,
+              _ => null,
+            };
+      final lineRelative = characterAnchored && verticalRelative == 'line';
+      final verticalAlignment = switch (vertical) {
+        'top' =>
+          lineRelative
+              ? PictureVerticalAlignment.bottom
+              : PictureVerticalAlignment.top,
+        'middle' => PictureVerticalAlignment.center,
+        'bottom' =>
+          lineRelative
+              ? PictureVerticalAlignment.top
+              : PictureVerticalAlignment.bottom,
+        _ => null,
+      };
+      final usesDefaultVerticalReference =
+          vertical == 'from-top' && verticalRelative == relation;
+      final verticalReference = usesDefaultVerticalReference || inTableCell
+          ? null
+          : switch (verticalRelative) {
+              'page' => PictureVerticalReference.page,
+              'page-content' => PictureVerticalReference.margin,
+              'line' when characterAnchored && wrap == 'run-through' =>
+                PictureVerticalReference.line,
+              _ => null,
+            };
+      if ((characterAnchored &&
+              verticalReference != PictureVerticalReference.line &&
+              horizontalReference != PictureHorizontalReference.character &&
+              horizontalReference != PictureHorizontalReference.column &&
+              horizontalReference?.isParagraphMargin != true) ||
+          (horizontal != 'from-left' && horizontalAlignment == null) ||
+          (!usesDefaultReference && horizontalReference == null) ||
+          (vertical != 'from-top' && verticalAlignment == null) ||
+          (!usesDefaultVerticalReference && verticalReference == null)) {
+        _unsupported();
+      }
+      // The layer value applies only to run-through wrap. LibreOffice
+      // also writes its default value on ordinary floating pictures.
+      final layer = take(_style, 'run-through');
+      if (layer != null && !{'background', 'foreground'}.contains(layer)) {
+        _unsupported();
+      }
+      final (mode, side) = switch ((
+        wrap,
+        wrap == 'run-through' ? layer ?? 'foreground' : null,
+      )) {
+        ('none', null) => (PictureWrap.topAndBottom, PictureWrapSide.bothSides),
+        ('parallel', null) => (PictureWrap.square, PictureWrapSide.bothSides),
+        ('left', null) => (PictureWrap.square, PictureWrapSide.left),
+        ('right', null) => (PictureWrap.square, PictureWrapSide.right),
+        ('biggest', null) => (PictureWrap.square, PictureWrapSide.largest),
+        ('run-through', 'background') => (
+          PictureWrap.behind,
+          PictureWrapSide.bothSides,
+        ),
+        ('run-through', 'foreground') => (
+          PictureWrap.inFront,
+          PictureWrapSide.bothSides,
+        ),
+        _ => _unsupported(),
+      };
+      oneOf(_fo, 'border', {'none'});
+      oneOf(_fo, 'background-color', {'transparent'});
+      zeroLength(_fo, 'padding');
+      oneOf(_draw, 'wrap-influence-on-position', {'once-concurrent'});
+      oneOf(_loext, 'decorative', {'false'});
+      oneOf(_loext, 'allow-overlap', {'true'});
+      final margin = take(_fo, 'margin');
+      double distance(String side) {
+        final value = take(_fo, 'margin-$side') ?? margin;
+        return value == null ? 0 : _floatingLength(value);
+      }
+
+      final contour = take(_style, 'wrap-contour');
+      final contourMode = take(_style, 'wrap-contour-mode');
+      final adjustedMode = switch ((contour, contourMode, mode)) {
+        (null || 'false' || '0', null, _) => mode,
+        ('true' || '1', 'outside', PictureWrap.square) => PictureWrap.tight,
+        ('true' || '1', 'full', PictureWrap.square) => PictureWrap.through,
+        _ => _unsupported(),
+      };
+      adjustment =
+          PictureAdjust(
+              wrap: adjustedMode,
+              wrapSide: side,
+              horizontalReference: horizontalReference,
+              verticalReference: verticalReference,
+              verticalAlignment: verticalAlignment,
+              verticalAlignmentUsesWrapDistance:
+                  verticalAlignment != null && !lineRelative,
+              horizontalAlignment: horizontalAlignment,
+              horizontalAlignmentUsesWrapDistance: horizontalAlignment != null,
+              horizontalAlignmentUsesParagraphIndent:
+                  horizontalRelative == 'paragraph-content',
+            )
+            ..wrapDistT = distance('top')
+            ..wrapDistB = distance('bottom')
+            ..wrapDistL = distance('left')
+            ..wrapDistR = distance('right');
+    } else {
+      if ((horizontal != null || horizontalRelative != null) &&
+          !(inheritedAnchor == 'paragraph' &&
+              horizontal == 'center' &&
+              horizontalRelative == 'paragraph')) {
+        _unsupported();
+      }
+      if ((vertical != null || verticalRelative != null) &&
+          !(inheritedAnchor == 'paragraph' &&
+              vertical == 'top' &&
+              verticalRelative == 'paragraph')) {
+        _unsupported();
+      }
+      oneOf(_style, 'wrap', {'dynamic', 'none'});
+      oneOf(_style, 'wrap-contour', {'false'});
+      for (final side in ['top', 'bottom', 'left', 'right']) {
+        zeroLength(_fo, 'margin-$side');
+      }
+    }
+    final cellFloat = floating && inTableCell;
+    final paragraphLimit = take(_style, 'number-wrapped-paragraphs');
+    if (paragraphLimit == '1' &&
+        cellFloat &&
+        adjustment != null &&
+        (adjustment.wrap == PictureWrap.square ||
+            adjustment.wrap == PictureWrap.tight ||
+            adjustment.wrap == PictureWrap.through)) {
+      adjustment.wrapOnlyFirstParagraph = true;
+    } else if (paragraphLimit != null && paragraphLimit != 'no-limit') {
       _unsupported();
     }
-    if ((vertical != null || verticalRelative != null) &&
-        !(inheritedAnchor == 'paragraph' &&
-            vertical == 'top' &&
-            verticalRelative == 'paragraph')) {
-      _unsupported();
-    }
-    oneOf(_style, 'wrap', {'dynamic', 'none'});
-    oneOf(_style, 'number-wrapped-paragraphs', {'no-limit'});
-    oneOf(_style, 'wrap-contour', {'false'});
-    oneOf(_style, 'flow-with-text', {'false'});
+    oneOf(_style, 'flow-with-text', {
+      'false',
+      '0',
+      if (cellFloat) ...{'true', '1'},
+    });
     oneOf(_fo, 'wrap-option', {'no-wrap'});
-    for (final side in ['top', 'bottom', 'left', 'right']) {
-      zeroLength(_fo, 'margin-$side');
-    }
 
     oneOf(_style, 'mirror', {'none'});
     final clip = take(_fo, 'clip');
@@ -356,6 +623,108 @@ final class OdtReaderImages {
     oneOf(_draw, 'color-inversion', {'false'});
     oneOf(_draw, 'color-mode', {'standard'});
     if (values.isNotEmpty) _unsupported();
+    return adjustment;
+  }
+
+  static PictureWrapOutline _readContour(
+    XmlElement element,
+    OfficeVisual visual,
+  ) {
+    _attributes(element, {
+      _svg: {'width', 'height', 'viewBox'},
+      _draw: {'points', 'recreate-on-edit'},
+    });
+    final recreate = element.getAttribute(
+      'recreate-on-edit',
+      namespaceUri: _draw,
+    );
+    if (element.childElements.isNotEmpty ||
+        !_xmlWhitespace(element.text) ||
+        (recreate != null && recreate != 'false' && recreate != '0')) {
+      _unsupported();
+    }
+    final width = element.getAttribute('width', namespaceUri: _svg);
+    final height = element.getAttribute('height', namespaceUri: _svg);
+    final inPixels = width?.endsWith('px') == true;
+    if (inPixels != (height?.endsWith('px') == true)) _unsupported();
+    double pixelLength(String value) {
+      if (value.length > 32) _unsupported();
+      final parsed = double.tryParse(value.substring(0, value.length - 2));
+      if (parsed == null || !parsed.isFinite || parsed <= 0) _unsupported();
+      return parsed;
+    }
+
+    // LibreOffice may resave a reduced viewport around the outline. Its
+    // pixel extents are relative to the original raster, not the viewport.
+    final imageSize = inPixels ? ImageFit.readSize(visual.imageBytes!) : null;
+    if (inPixels && imageSize == null) _unsupported();
+    final scales = imageSize == null
+        ? [
+            _floatingLength(width) / visual.width,
+            _floatingLength(height) / visual.height,
+          ]
+        : [
+            pixelLength(width!) / imageSize.widthPx,
+            pixelLength(height!) / imageSize.heightPx,
+          ];
+    if (scales.any((scale) => scale <= 0 || scale > 16)) _unsupported();
+
+    List<double> numbers(String? raw, int limit) {
+      if (raw == null || raw.length > 16000) _unsupported();
+      final tokens = raw.trim().split(RegExp(r'[\s,]+'));
+      if (tokens.length > limit) _unsupported();
+      return [
+        for (final token in tokens)
+          if (double.tryParse(token) case final value?
+              when value.isFinite && value.abs() <= 1e9)
+            value
+          else
+            _unsupported(),
+      ];
+    }
+
+    final view = numbers(
+      element.getAttribute('viewBox', namespaceUri: _svg),
+      4,
+    );
+    if (view.length != 4 || view[2] <= 0 || view[3] <= 0) _unsupported();
+    final points = numbers(
+      element.getAttribute('points', namespaceUri: _draw),
+      (PictureWrapOutline.maxEditableVertices + 1) * 2,
+    );
+    if (points.length < 6 || points.length.isOdd) _unsupported();
+    int coordinate(double point, int axis) {
+      final normalized =
+          (point - view[axis]) /
+          view[axis + 2] *
+          scales[axis] *
+          PictureWrapOutline.extent;
+      if (!normalized.isFinite ||
+          normalized.abs() > PictureWrapOutline.maxEditableCoordinate) {
+        _unsupported();
+      }
+      return normalized.round();
+    }
+
+    return PictureWrapOutline.manual([
+          for (var index = 0; index < points.length; index += 2)
+            (
+              x: coordinate(points[index], 0),
+              y: coordinate(points[index + 1], 1),
+            ),
+        ]) ??
+        _unsupported();
+  }
+
+  static double _floatingLength(String? value, {bool signed = false}) {
+    if (value == null || value.length > 32) _unsupported();
+    final points = OdtReaderStyles.lengthPoints(value, allowNegative: signed);
+    if (points.abs() > 4000) {
+      throw const FormatException(
+        'ODT floating picture length is out of bounds.',
+      );
+    }
+    return points;
   }
 
   static String _packagePath(String? href) {
@@ -444,5 +813,5 @@ bool _boundedLength(String value) {
 }
 
 Never _unsupported() => throw UnsupportedError(
-  'Native ODT inline picture properties or package reference are unsupported.',
+  'Native ODT picture properties or package reference are unsupported.',
 );

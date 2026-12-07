@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:quds_office_engine/quds_office_engine.dart';
@@ -14,10 +15,12 @@ const _meta = 'urn:oasis:names:tc:opendocument:xmlns:meta:1.0';
 const _table = 'urn:oasis:names:tc:opendocument:xmlns:table:1.0';
 const _draw = 'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0';
 const _xlink = 'http://www.w3.org/1999/xlink';
+const _loext =
+    'urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0';
 const _namespaces =
     'xmlns:office="$_office" xmlns:text="$_text" xmlns:style="$_style" '
     'xmlns:fo="$_fo" xmlns:meta="$_meta" xmlns:table="$_table" '
-    'xmlns:draw="$_draw" xmlns:xlink="$_xlink" xmlns:foreign="urn:foreign"';
+    'xmlns:draw="$_draw" xmlns:xlink="$_xlink" xmlns:foreign="urn:foreign" xmlns:loext="$_loext"';
 
 const _richStyles =
     '<style:style style:name="Italic" style:family="text">'
@@ -158,6 +161,130 @@ Matcher get _refused =>
     throwsA(anyOf(isA<FormatException>(), isA<UnsupportedError>()));
 
 void main() {
+  test('editable ODT keeps a distinct paragraph mark through ODT and DOCX', () async {
+    final imported = await OdtDocumentReader.readBytes(
+      _package(
+        '<text:p loext:marker-style-name="Mark">Visible</text:p>'
+        '<text:p loext:marker-style-name="Mark"/>'
+        '<text:p>Ordinary</text:p>',
+        automaticStyles:
+            '<style:style style:name="MarkBase" style:family="text">'
+            '<style:text-properties fo:font-weight="bold" fo:font-style="italic" '
+            'fo:color="#334455" fo:font-family="Arial"/></style:style>'
+            '<style:style style:name="Mark" style:family="text" style:parent-style-name="MarkBase">'
+            '<style:text-properties fo:font-size="21pt" fo:font-style="normal" '
+            'style:text-underline-style="solid" fo:background-color="#eeddcc"/>'
+            '</style:style>',
+      ),
+    );
+    final odt = OdtDocumentWriter.writeBytes(imported);
+    final reopenedOdt = await OdtDocumentReader.readBytes(odt);
+    final docx = WordSerializer().writeBytes(reopenedOdt);
+    final reopenedDocx = WordDeserializer().readBytes(docx);
+    final crossFormat = await OdtDocumentReader.readBytes(
+      OdtDocumentWriter.writeBytes(reopenedDocx),
+    );
+    for (final document in [
+      imported,
+      reopenedOdt,
+      reopenedDocx,
+      crossFormat,
+      await OdtDocumentReader.readBytes(
+        OdtDocumentWriter.writeBytes(crossFormat),
+      ),
+    ]) {
+      final paragraphs = document.paragraphs.toList();
+      expect(paragraphs.map((p) => p.text), ['Visible', '', 'Ordinary']);
+      expect(paragraphs[0].inlines, hasLength(1));
+      final visible = _runs(paragraphs[0]).single.properties;
+      expect(
+        (
+          visible.bold,
+          visible.italic,
+          visible.fontSizeHalfPoints,
+          visible.color.toLowerCase(),
+        ),
+        (false, false, 22, '000000'),
+      );
+      for (final paragraph in paragraphs.take(2)) {
+        final props = paragraph.properties;
+        expect(props.hasExplicitParagraphMark, isTrue);
+        final marker = props.importedParagraphMark!;
+        expect(
+          (marker.bold, marker.italic, marker.fontSizeHalfPoints),
+          (true, false, 42),
+        );
+        expect(marker.color.toLowerCase(), '334455');
+        expect(marker.asciiFont, 'Arial');
+        expect(marker.underline, WmlUnderline.single);
+        expect(WmlHighlight.toRgb(marker.highlight)?.toLowerCase(), 'eeddcc');
+      }
+      final typing = WmlRunEdit.propsAt(paragraphs[1], 0);
+      expect(typing.fontSizeHalfPoints, 42);
+      final page = WordLayoutEngine(font: null).layout(document).pages.single;
+      expect(page.lines[1].height, greaterThan(page.lines[2].height));
+      expect(
+        page.lines[0].glyphs.every((glyph) => glyph.fontSize == 11),
+        isTrue,
+      );
+    }
+
+    final prefix = Platform.environment['CRISP_WRITER_MARKER_FIXTURE'];
+    if (prefix != null) {
+      File('$prefix.odt').writeAsBytesSync(odt);
+      File('$prefix.docx').writeAsBytesSync(docx);
+    }
+  });
+
+  test(
+    'explicit paragraph and text styles can override an unsupported base effect',
+    () async {
+      const styles =
+          '<style:style style:name="Base" style:family="paragraph">'
+          '<style:text-properties style:use-window-font-color="true" loext:opacity="0%"/>'
+          '</style:style>'
+          '<style:style style:name="Opaque" style:family="text">'
+          '<style:text-properties fo:color="#334455" loext:opacity="100%"/>'
+          '</style:style>';
+      Uint8List package(String contents) => _package(
+        '<text:p text:style-name="Base" loext:marker-style-name="Opaque">'
+        '$contents</text:p>',
+        automaticStyles: styles,
+      );
+      final doc = await OdtDocumentReader.readBytes(
+        package('<text:span text:style-name="Opaque">Visible</text:span>'),
+      );
+      final para = doc.paragraphs.single;
+      expect(para.text, 'Visible');
+      expect(
+        para.properties.importedParagraphMark!.color.toLowerCase(),
+        '334455',
+      );
+      expect(_runs(para).single.properties.color.toLowerCase(), '334455');
+
+      await expectLater(
+        OdtDocumentReader.readBytes(package('Literal')),
+        _refused,
+      );
+    },
+  );
+
+  for (final marker in ['', ' ', 'Missing', 'ParagraphStyle', 'Cycle']) {
+    test('an unresolved ODT paragraph mark style is refused: "$marker"', () async {
+      await expectLater(
+        OdtDocumentReader.readBytes(
+          _package(
+            '<text:p loext:marker-style-name="$marker">Visible</text:p>',
+            automaticStyles:
+                '<style:style style:name="ParagraphStyle" style:family="paragraph"/>'
+                '<style:style style:name="Cycle" style:family="text" style:parent-style-name="Cycle"/>',
+          ),
+        ),
+        _refused,
+      );
+    });
+  }
+
   test('imports paragraphs, headings, styled runs and links into DOCX', () async {
     var document = await OdtDocumentReader.readBytes(
       _package(
@@ -843,30 +970,44 @@ void main() {
         '<text:p>Outer</text:p><text:list><text:list-item>'
         '<text:p>Inner</text:p><text:p>Inner continuation '
         '${_mark(_citation(), '(Source)')}</text:p></text:list-item></text:list>'
-        '<text:p>Outer continuation</text:p></text:list-item>'
+        '<text:p>Outer continuation</text:p>'
+        '<text:list><text:list-item><text:p>Second child</text:p>'
+        '</text:list-item></text:list></text:list-item>'
         '<text:list-item><text:p>Next</text:p></text:list-item></text:list>',
         automaticStyles:
             '<text:list-style style:name="Bullets">'
             '<text:list-level-style-bullet text:level="1" text:bullet-char="•"/>'
             '<text:list-level-style-bullet text:level="2" text:bullet-char="◦"/>'
             '</text:list-style>',
+        metadata: _metadata(
+          '{"dataVersion":4,"style":{"styleID":"http://www.zotero.org/styles/apa"},'
+          '"prefs":{"fieldType":"ReferenceMark","noteType":0}}',
+        ),
       ),
     );
-    for (final current in [document, _reopen(document)]) {
+    final firstOdt = await OdtDocumentReader.readBytes(
+      OdtDocumentWriter.writeEditableZoteroBytes(document),
+    );
+    final secondOdt = await OdtDocumentReader.readBytes(
+      OdtDocumentWriter.writeEditableZoteroBytes(firstOdt),
+    );
+    for (final current in [document, _reopen(document), firstOdt, secondOdt]) {
       final paragraphs = current.paragraphs.toList();
       expect(paragraphs.map((p) => p.text), [
         'Outer',
         'Inner',
         'Inner continuation (Source)',
         'Outer continuation',
+        'Second child',
         'Next',
       ]);
-      expect(paragraphs.map((p) => p.properties.ilvl), [0, 1, 1, 0, 0]);
+      expect(paragraphs.map((p) => p.properties.ilvl), [0, 1, 1, 0, 1, 0]);
       expect(paragraphs.map((p) => p.properties.indent.left), [
         18,
         36,
         36,
         18,
+        36,
         18,
       ]);
       expect(paragraphs.map((p) => p.properties.numberingSuppressed), [
@@ -875,19 +1016,92 @@ void main() {
         true,
         true,
         false,
+        false,
       ]);
       expect(paragraphs.map((p) => p.properties.listLabel?.trim()), [
         '•',
         '◦',
         null,
         null,
+        '◦',
         '•',
       ]);
+      expect(
+        paragraphs[1].properties.numId,
+        isNot(paragraphs[4].properties.numId),
+      );
       final field = WordZotero.fields(current).single;
       expect(identical(field.paragraph, paragraphs[2]), isTrue);
       expect(field.cachedText, '(Source)');
       expect(field.canEdit, isTrue);
     }
+
+    // Removing the original owner must not attach its continuation to the
+    // preceding child or to the next outer item.
+    final blocks = secondOdt.sections.single.blocks;
+    blocks.removeAt(0);
+    final edited = await OdtDocumentReader.readBytes(
+      OdtDocumentWriter.writeEditableZoteroBytes(secondOdt),
+    );
+    final paragraphs = edited.paragraphs.toList();
+    expect(paragraphs.map((p) => p.text), [
+      'Inner',
+      'Inner continuation (Source)',
+      'Outer continuation',
+      'Second child',
+      'Next',
+    ]);
+    expect(paragraphs[2].properties.listLabel, isNull);
+    expect(paragraphs[2].properties.odtListItem, isNull);
+  });
+
+  test('LibreOffice list templates must match the standard label', () async {
+    const extension =
+        'urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0';
+    for (final (kind, marker, template, label) in [
+      ('number', 'style:num-format="1" style:num-suffix="."', '%1%.', '1.'),
+      ('bullet', 'text:bullet-char="•"', '%1%', '•'),
+    ]) {
+      Future<WmlDocument> read(String format) => OdtDocumentReader.readBytes(
+        _package(
+          '<text:list text:style-name="Items"><text:list-item>'
+          '<text:p>Item</text:p></text:list-item></text:list>',
+          automaticStyles:
+              '<text:list-style style:name="Items">'
+              '<text:list-level-style-$kind text:level="1" $marker '
+              'xmlns:loext="$extension" loext:num-list-format="$format"/>'
+              '</text:list-style>',
+        ),
+      );
+      final document = await read(template);
+      expect(document.paragraphs.single.properties.listLabel?.trim(), label);
+      await expectLater(read('%2%.'), _refused);
+      await expectLater(read('Label $template'), _refused);
+    }
+  });
+
+  test('paragraph style numbering must match its containing list', () async {
+    const item = '<text:p text:style-name="Item">Item</text:p>';
+    const list =
+        '<text:list text:style-name="Items"><text:list-item>'
+        '$item</text:list-item></text:list>';
+    Future<WmlDocument> read(String body, String listStyle) =>
+        OdtDocumentReader.readBytes(
+          _package(
+            body,
+            automaticStyles:
+                '<text:list-style style:name="Items">'
+                '<text:list-level-style-number text:level="1" '
+                'style:num-format="1" style:num-suffix="."/>'
+                '</text:list-style>'
+                '<style:style style:name="Item" style:family="paragraph" '
+                'style:list-style-name="$listStyle"/>',
+          ),
+        );
+    final document = await read(list, 'Items');
+    expect(document.paragraphs.single.properties.listLabel?.trim(), '1.');
+    await expectLater(read(item, 'Items'), _refused);
+    await expectLater(read(list, 'Different'), _refused);
   });
 
   test('unsupported used list definition semantics are refused', () async {

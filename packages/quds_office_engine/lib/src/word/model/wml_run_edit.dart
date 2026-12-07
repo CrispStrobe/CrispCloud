@@ -19,6 +19,7 @@ abstract final class WmlRunEdit {
       if (inline is! WmlRun) {
         continue;
       }
+      if (inline.paragraphAnchoredPicture != null) continue;
       last = inline.properties;
       final int end = offset + inline.text.length;
       if (index >= offset && index < end) {
@@ -270,7 +271,7 @@ abstract final class WmlRunEdit {
     var offset = 0;
     var inserted = false;
     for (final WmlInline inline in paragraph.inlines) {
-      if (inline is! WmlRun) {
+      if (inline is! WmlRun || inline.paragraphAnchoredPicture != null) {
         if (!removedCitationMarkers.contains(inline)) next.add(inline);
         continue;
       }
@@ -507,6 +508,7 @@ abstract final class WmlRunEdit {
       if (inline is! WmlRun) {
         continue;
       }
+      if (inline.paragraphAnchoredPicture != null) continue;
       last = inline.commentIds;
       final int end = offset + inline.text.length;
       if (index < end) {

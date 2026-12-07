@@ -35,6 +35,72 @@ enum PictureWrapDistanceEdge { top, bottom, left, right }
 /// Which side of a floating picture can contain text.
 enum PictureWrapSide { bothSides, left, right, largest }
 
+/// The area used to position a floating picture horizontally.
+enum PictureHorizontalReference {
+  page,
+  margin,
+  character,
+  column,
+  leftMargin,
+  rightMargin,
+  insideMargin,
+  outsideMargin,
+  paragraphStartMargin,
+  paragraphEndMargin;
+
+  /// Whether this reference is a strip between the text area and page edge.
+  bool get isSideMargin =>
+      this == leftMargin || this == rightMargin || isBindingMargin;
+
+  /// Whether this margin changes sides with page parity.
+  bool get isBindingMargin => this == insideMargin || this == outsideMargin;
+
+  /// Whether this area lies between the column edge and the paragraph text.
+  bool get isParagraphMargin =>
+      this == paragraphStartMargin || this == paragraphEndMargin;
+
+  /// Resolves a binding margin on a zero-based physical page index.
+  PictureHorizontalReference onPage(
+    int pageIndex, {
+    bool mirrored = false,
+  }) => switch (this) {
+    insideMargin => pageIndex.isEven ? leftMargin : rightMargin,
+    outsideMargin => pageIndex.isEven ? rightMargin : leftMargin,
+    paragraphStartMargin when mirrored && pageIndex.isOdd => paragraphEndMargin,
+    paragraphEndMargin when mirrored && pageIndex.isOdd => paragraphStartMargin,
+    _ => this,
+  };
+}
+
+/// Origin for the vertical position of a floating picture.
+enum PictureVerticalReference { page, margin, line }
+
+/// Vertical alignment of a floating picture within its explicit base.
+enum PictureVerticalAlignment {
+  top,
+  center,
+  bottom;
+
+  /// A line-relative alignment places the selected point of the image at the line top.
+  double offsetFromLineTop(double height) => switch (this) {
+    top => 0,
+    center => -height / 2,
+    bottom => -height,
+  };
+}
+
+/// Horizontal alignment of a floating picture within its explicit base.
+enum PictureHorizontalAlignment {
+  left,
+  center,
+  right,
+  inside,
+  outside;
+
+  /// Whether alignment swaps on facing pages.
+  bool get isMirrored => this == inside || this == outside;
+}
+
 typedef PictureWrapPoint = ({int x, int y});
 
 /// A bounded, one-bit sample of a picture before cropping.
@@ -192,7 +258,15 @@ class PictureAdjust {
     this.lockAspect = true,
     this.wrap = PictureWrap.inline,
     this.wrapSide = PictureWrapSide.bothSides,
+    this.horizontalReference,
+    this.verticalReference,
+    this.verticalAlignment,
+    this.verticalAlignmentUsesWrapDistance = false,
+    this.horizontalAlignment,
+    this.horizontalAlignmentUsesWrapDistance = false,
+    this.horizontalAlignmentUsesParagraphIndent = false,
     this.wrapOutline,
+    this.wrapOnlyFirstParagraph = false,
     this._wrapDistT = 0,
     this._wrapDistB = 0,
     this._wrapDistL = 9,
@@ -245,7 +319,44 @@ class PictureAdjust {
   /// wrap API.
   PictureWrap wrap;
   PictureWrapSide wrapSide;
+
+  /// Authored base. Null uses the wrap mode's default base.
+  PictureHorizontalReference? horizontalReference;
+
+  /// Authored base. Null uses the wrap mode's default base.
+  PictureVerticalReference? verticalReference;
+
+  /// Whether this picture has an explicit position against the page geometry.
+  bool get hasFixedVerticalReference =>
+      verticalReference == PictureVerticalReference.page ||
+      verticalReference == PictureVerticalReference.margin;
+
+  /// When set, the picture is aligned within its reference instead of using offsetY.
+  PictureVerticalAlignment? verticalAlignment;
+
+  /// Use the ODT frame margin when aligning to the top or bottom edge.
+  bool verticalAlignmentUsesWrapDistance;
+
+  /// When set, the picture is aligned within its reference instead of using offsetX.
+  PictureHorizontalAlignment? horizontalAlignment;
+
+  /// Use the line containing the drawing to resolve its position.
+  bool get followsAnchorLine =>
+      verticalReference == PictureVerticalReference.line ||
+      horizontalReference == PictureHorizontalReference.character ||
+      ((horizontalReference == PictureHorizontalReference.column ||
+              horizontalReference?.isParagraphMargin == true) &&
+          (wrap == PictureWrap.inFront || wrap == PictureWrap.behind));
+
+  /// Use the ODT frame margin when aligning to the left or right edge.
+  bool horizontalAlignmentUsesWrapDistance;
+
+  /// Position the picture relative to the ODT paragraph's indented text area.
+  bool horizontalAlignmentUsesParagraphIndent;
   PictureWrapOutline? wrapOutline;
+
+  /// Allow only the owning cell paragraph to wrap beside this ODT picture.
+  bool wrapOnlyFirstParagraph;
 
   double _wrapDistT;
   double _wrapDistB;
@@ -325,7 +436,17 @@ class PictureAdjust {
           lockAspect: lockAspect,
           wrap: wrap,
           wrapSide: wrapSide,
+          horizontalReference: horizontalReference,
+          verticalReference: verticalReference,
+          verticalAlignment: verticalAlignment,
+          verticalAlignmentUsesWrapDistance: verticalAlignmentUsesWrapDistance,
+          horizontalAlignment: horizontalAlignment,
+          horizontalAlignmentUsesWrapDistance:
+              horizontalAlignmentUsesWrapDistance,
+          horizontalAlignmentUsesParagraphIndent:
+              horizontalAlignmentUsesParagraphIndent,
           wrapOutline: wrapOutline,
+          wrapOnlyFirstParagraph: wrapOnlyFirstParagraph,
           wrapDistT: wrapDistT,
           wrapDistB: wrapDistB,
           wrapDistL: wrapDistL,
@@ -355,7 +476,15 @@ class PictureAdjust {
     lockAspect = true;
     wrap = PictureWrap.inline;
     wrapSide = PictureWrapSide.bothSides;
+    horizontalReference = null;
+    verticalReference = null;
+    verticalAlignment = null;
+    verticalAlignmentUsesWrapDistance = false;
+    horizontalAlignment = null;
+    horizontalAlignmentUsesWrapDistance = false;
+    horizontalAlignmentUsesParagraphIndent = false;
     wrapOutline = null;
+    wrapOnlyFirstParagraph = false;
     wrapDistT = 0;
     wrapDistB = 0;
     wrapDistL = 9;
@@ -795,7 +924,14 @@ class OfficePieLayout {
       }
       start += sweep;
     }
-    _placeDataLabels(chart, width, height, measure, bestFit: nativeBottom);
+    _placeDataLabels(
+      chart,
+      width,
+      height,
+      measure,
+      bestFit: nativeBottom,
+      percentages: percentages,
+    );
   }
 
   void _placeDataLabels(
@@ -804,13 +940,13 @@ class OfficePieLayout {
     double height,
     ChartTextMeasure? measure, {
     required bool bestFit,
+    required List<int> percentages,
   }) {
     final size = chart.dataLabelSize ?? 9;
     // The labels on evenly divided pies sit closer to the outer arc
     // because their wedges leave enough space for the full text there.
-    final innerRadius =
-        radius *
-        (slices.every((slice) => slice.sweep >= math.pi / 2) ? .83 : .79);
+    final evenlyDivided = slices.every((slice) => slice.sweep >= math.pi / 2);
+    final innerRadius = radius * (evenlyDivided ? .83 : .79);
     // On overlaid plots, Excel keeps inside labels a font-relative distance
     // from the arc as the plot grows. Keep the usual fit test for narrow slices.
     final insideDistance = chart.titleOverlay != false && titleLines.isNotEmpty
@@ -818,9 +954,17 @@ class OfficePieLayout {
         : innerRadius;
     final exterior = <(int, double)>[];
     final occupied = <({String text, double x, double y, double width})>[];
-    for (final slice in slices) {
+    final usePercentageAngles =
+        bestFit && evenlyDivided && percentages.isNotEmpty;
+    var percentageStart = slices.firstOrNull?.start ?? 0;
+    for (final (index, slice) in slices.indexed) {
       if (slice.label.isEmpty) continue;
+      final percentageSweep = usePercentageAngles
+          ? percentages[index] * math.pi / 50
+          : 0.0;
       final angle = slice.start + slice.sweep / 2;
+      final percentageAngle = percentageStart + percentageSweep / 2;
+      percentageStart += percentageSweep;
       final advance =
           bestFit ||
               chart.dataLabelSize != null ||
@@ -842,8 +986,14 @@ class OfficePieLayout {
                 ? radius + size
                 : insideDistance
           : radius * (outside ? 1.10 : .73);
-      final radialX = distance * math.cos(angle);
       final radialY = distance * math.sin(angle);
+      final exactX = distance * math.cos(angle);
+      // On broad worksheet slices facing up or down, the printed
+      // percentage controls the horizontal inset from the vertical axis.
+      // Keep height tied to the slice geometry.
+      final radialX = usePercentageAngles && radialY.abs() > exactX.abs()
+          ? distance * math.cos(percentageAngle)
+          : exactX;
       // On an overlaid worksheet pie, wide slices pointing toward either
       // side inset the label and move it away from the horizontal diameter.
       final sideLabelWeight =
@@ -2020,6 +2170,25 @@ class OfficeVisual {
   /// isPicture API.
   bool get isPicture => kind == OfficeVisualKind.picture;
 
+  /// Whether this floating picture can be placed within its anchor's cell.
+  bool get canAnchorInTableCell => canAnchorInTableCellWith(picture.wrap);
+
+  /// Whether changing the wrap can keep this picture in its cell paragraph.
+  bool canAnchorInTableCellWith(PictureWrap wrap) =>
+      isPicture &&
+      picture.horizontalReference == null &&
+      picture.verticalReference == null &&
+      picture.verticalAlignment == null &&
+      picture.horizontalAlignment == null &&
+      switch (wrap) {
+        PictureWrap.square ||
+        PictureWrap.tight ||
+        PictureWrap.through ||
+        PictureWrap.topAndBottom =>
+          offsetX.isFinite && offsetX >= 0 && offsetY.isFinite && offsetY >= 0,
+        _ => false,
+      };
+
   /// copy API.
   OfficeVisual copy() => OfficeVisual(
     kind: kind,
@@ -2236,6 +2405,7 @@ class SmlDrawing {
     this.importedEndMarker,
     this.twoCellEditAs,
     this.importedOneCellPicture = false,
+    this.importedSvgPicture,
   }) : _importedGeometry = importedEndMarker == null
            ? null
            : (col, row, offsetX, offsetY, visual.width, visual.height);
@@ -2256,6 +2426,9 @@ class SmlDrawing {
 
   /// The picture was authored with a native one-cell marker and extent.
   final bool importedOneCellPicture;
+
+  /// Alternate SVG artwork and the compatibility preview it belongs to.
+  final ({Uint8List artwork, Uint8List preview})? importedSvgPicture;
 
   /// visual API.
   OfficeVisual visual;

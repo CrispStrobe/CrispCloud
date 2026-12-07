@@ -52,6 +52,858 @@ void main() {
     expect(section.blocks.last, same(paragraph));
   });
 
+  test('changing a picture wrap keeps it with the surrounding text', () {
+    final picture = WmlVisual(
+      visual: OfficeVisual(
+        kind: OfficeVisualKind.picture,
+        width: 40,
+        height: 24,
+      ),
+    );
+    final anchor = WmlRun(text: '\uFFFC', inlineVisual: picture);
+    final paragraph = WmlParagraph(
+      inlines: [
+        WmlRun(text: 'Before '),
+        anchor,
+        WmlRun(text: 'after'),
+      ],
+    );
+    final section = WmlSection(blocks: [paragraph]);
+    final controller = WordEditorController(
+      document: WmlDocument(sections: [section]),
+    );
+    addTearDown(controller.dispose);
+
+    controller.selectVisual(picture);
+    controller.setSelectedPictureWrap(PictureWrap.square);
+    expect(section.blocks.single, same(paragraph));
+    expect(anchor.paragraphAnchoredPicture, same(picture));
+    expect(paragraph.text, 'Before after');
+    controller.setSelectedPictureWrap(PictureWrap.topAndBottom);
+    expect(anchor.paragraphAnchoredPicture, same(picture));
+    expect(
+      controller.documentLaidOut.pages.single.frames.single.visual,
+      same(picture.visual),
+    );
+    controller.setSelectedPictureWrap(PictureWrap.inline);
+    expect(anchor.text, '\uFFFC');
+    expect(paragraph.text, 'Before \uFFFCafter');
+    controller.undo();
+    expect(picture.visual.picture.wrap, PictureWrap.topAndBottom);
+    expect(anchor.paragraphAnchoredPicture, same(picture));
+    controller.deleteSelectedVisual();
+    expect(paragraph.inlines, isNot(contains(anchor)));
+    controller.undo();
+    expect(paragraph.inlines, contains(anchor));
+  });
+
+  test('a margin-relative anchor keeps its position when moved in front', () {
+    final picture = WmlVisual(
+      visual: OfficeVisual(
+        kind: OfficeVisualKind.picture,
+        width: 40,
+        height: 24,
+        offsetX: 12,
+        picture: PictureAdjust(
+          wrap: PictureWrap.square,
+          horizontalReference: PictureHorizontalReference.margin,
+        ),
+      ),
+    );
+    final anchor = WmlRun(text: '', inlineVisual: picture);
+    final paragraph = WmlParagraph(
+      inlines: [
+        anchor,
+        WmlRun(text: 'Owner'),
+      ],
+    );
+    final controller = WordEditorController(
+      document: WmlDocument(
+        sections: [
+          WmlSection(blocks: [paragraph]),
+        ],
+      ),
+    );
+    addTearDown(controller.dispose);
+
+    double x() => controller.documentLaidOut.pages.single.frames
+        .singleWhere((box) => identical(box.visual, picture.visual))
+        .x;
+    final originalX = x();
+    controller.selectVisual(picture);
+    controller.setSelectedPictureWrap(PictureWrap.inFront);
+    expect(x(), originalX);
+    expect(picture.visual.picture.horizontalReference, isNull);
+    expect(anchor.paragraphAnchoredPicture, same(picture));
+
+    controller.undo();
+    expect(
+      picture.visual.picture.horizontalReference,
+      PictureHorizontalReference.margin,
+    );
+    expect(picture.visual.offsetX, 12);
+    expect(x(), originalX);
+  });
+
+  test('moving aligned pictures keeps alignment until a horizontal move', () {
+    final picture = WmlVisual(
+      visual: OfficeVisual(
+        kind: OfficeVisualKind.picture,
+        width: 40,
+        height: 24,
+        picture: PictureAdjust(
+          wrap: PictureWrap.square,
+          horizontalReference: PictureHorizontalReference.margin,
+          horizontalAlignment: PictureHorizontalAlignment.right,
+        ),
+      ),
+    );
+    final controller = WordEditorController(
+      document: WmlDocument(
+        sections: [
+          WmlSection(
+            pageSize: const WmlPageSize(width: 480, height: 228),
+            margins: const WmlPageMargins(
+              left: 30,
+              right: 42,
+              top: 24,
+              bottom: 24,
+            ),
+            blocks: [
+              WmlParagraph(
+                inlines: [
+                  WmlRun(text: '', inlineVisual: picture),
+                  WmlRun(text: 'Owner'),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+    addTearDown(controller.dispose);
+
+    double x() => controller.documentLaidOut.pages.single.frames.single.x;
+    final adjustment = picture.visual.picture;
+    controller.selectVisual(picture);
+    expect(x(), 398);
+    controller.setSelectedPictureWrap(PictureWrap.inFront);
+    expect(x(), 398);
+    expect(adjustment.horizontalAlignment, PictureHorizontalAlignment.right);
+    expect(adjustment.horizontalReference, PictureHorizontalReference.margin);
+
+    controller.nudgeSelectedVisual(dy: 10);
+    expect(x(), 398);
+    expect(adjustment.horizontalAlignment, PictureHorizontalAlignment.right);
+    controller.nudgeSelectedVisual(dx: -15);
+    expect(x(), 383);
+    expect(adjustment.horizontalAlignment, isNull);
+    expect(picture.visual.offsetX, 353);
+
+    controller.undo();
+    expect(x(), 398);
+    expect(adjustment.horizontalAlignment, PictureHorizontalAlignment.right);
+    controller.redo();
+    expect(x(), 383);
+    expect(adjustment.horizontalAlignment, isNull);
+  });
+
+  for (final reference in [null, PictureVerticalReference.margin]) {
+    test(
+      'a ${reference?.name ?? 'page'} vertical offset survives wrap changes',
+      () {
+        final visual = OfficeVisual(
+          kind: OfficeVisualKind.picture,
+          width: 40,
+          height: 24,
+          offsetX: 100,
+          offsetY: 72,
+          picture: PictureAdjust(
+            wrap: PictureWrap.inFront,
+            verticalReference: reference,
+          ),
+        );
+        final picture = WmlVisual(visual: visual);
+        final paragraph = WmlParagraph(
+          inlines: [
+            WmlRun(text: 'Owner'),
+            WmlRun(text: '', inlineVisual: picture),
+          ],
+        );
+        final controller = WordEditorController(
+          document: WmlDocument(
+            sections: [
+              WmlSection(
+                margins: const WmlPageMargins(
+                  left: 30,
+                  right: 36,
+                  top: 24,
+                  bottom: 30,
+                ),
+                blocks: [
+                  WmlParagraph(inlines: [WmlRun(text: 'Before')]),
+                  paragraph,
+                ],
+              ),
+            ],
+          ),
+        );
+        addTearDown(controller.dispose);
+
+        double x() => controller.documentLaidOut.pages.single.frames.single.x;
+        double y() => controller.documentLaidOut.pages.single.frames.single.y;
+        final expectedY = reference == null ? 72 : 96;
+        controller.selectVisual(picture);
+        expect(y(), expectedY);
+        controller.setSelectedPictureWrap(PictureWrap.square);
+        expect(x(), 100);
+        expect(y(), expectedY);
+        expect(
+          visual.picture.verticalReference,
+          reference ?? PictureVerticalReference.page,
+        );
+        controller.setSelectedPictureWrap(PictureWrap.behind);
+        expect(x(), 100);
+        expect(y(), expectedY);
+        controller.undo();
+        expect(y(), expectedY);
+        controller.undo();
+        expect(y(), expectedY);
+        expect(visual.picture.verticalReference, reference);
+
+        controller.nudgeSelectedVisual(dy: -5);
+        expect(y(), expectedY - 5);
+        controller.undo();
+        expect(y(), expectedY);
+      },
+    );
+  }
+
+  test('vertical and horizontal alignment detach independently when moved', () {
+    final visual = OfficeVisual(
+      kind: OfficeVisualKind.picture,
+      width: 40,
+      height: 32,
+      picture: PictureAdjust(
+        wrap: PictureWrap.square,
+        horizontalReference: PictureHorizontalReference.margin,
+        horizontalAlignment: PictureHorizontalAlignment.right,
+        verticalReference: PictureVerticalReference.margin,
+        verticalAlignment: PictureVerticalAlignment.bottom,
+      ),
+    );
+    final picture = WmlVisual(visual: visual);
+    final controller = WordEditorController(
+      document: WmlDocument(
+        sections: [
+          WmlSection(
+            pageSize: const WmlPageSize(width: 480, height: 228),
+            margins: const WmlPageMargins(
+              left: 30,
+              right: 42,
+              top: 24,
+              bottom: 38,
+            ),
+            blocks: [
+              WmlParagraph(
+                inlines: [
+                  WmlRun(text: 'Owner'),
+                  WmlRun(text: '', inlineVisual: picture),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+    addTearDown(controller.dispose);
+
+    (double, double) position() {
+      final box = controller.documentLaidOut.pages.single.frames.single;
+      return (box.x, box.y);
+    }
+
+    controller.selectVisual(picture);
+    controller.setSelectedPictureWrap(PictureWrap.inFront);
+    expect(position(), (398, 158));
+
+    controller.nudgeSelectedVisual(dx: -10);
+    expect(position(), (388, 158));
+    expect(visual.picture.horizontalAlignment, isNull);
+    expect(visual.picture.verticalAlignment, PictureVerticalAlignment.bottom);
+    controller.undo();
+
+    controller.nudgeSelectedVisual(dy: -12);
+    expect(position(), (398, 146));
+    expect(visual.offsetY, 122);
+    expect(
+      visual.picture.horizontalAlignment,
+      PictureHorizontalAlignment.right,
+    );
+    expect(visual.picture.verticalAlignment, isNull);
+    controller.undo();
+    expect(position(), (398, 158));
+    expect(visual.picture.verticalAlignment, PictureVerticalAlignment.bottom);
+    controller.redo();
+    expect(position(), (398, 146));
+    controller.undo();
+
+    controller.nudgeSelectedVisual(dx: -10, dy: -12);
+    expect(position(), (388, 146));
+    expect(visual.picture.horizontalAlignment, isNull);
+    expect(visual.picture.verticalAlignment, isNull);
+    controller.undo();
+    expect(position(), (398, 158));
+  });
+
+  test('moving and rewrapping a line-relative picture can be undone', () {
+    final visual = OfficeVisual(
+      kind: OfficeVisualKind.picture,
+      width: 40,
+      height: 24,
+      offsetX: 180,
+      picture: PictureAdjust(
+        wrap: PictureWrap.inFront,
+        verticalReference: PictureVerticalReference.line,
+        verticalAlignment: PictureVerticalAlignment.center,
+      ),
+    );
+    final picture = WmlVisual(visual: visual);
+    final paragraph = WmlParagraph(
+      properties: WmlParagraphProps(
+        lineSpacing: 18,
+        lineSpacingRule: WmlLineSpacingRule.exact,
+      ),
+      inlines: [
+        WmlRun(text: 'Before'),
+        WmlBreak(WmlBreakType.page),
+        WmlRun(text: 'After'),
+        WmlRun(text: '', inlineVisual: picture),
+      ],
+    );
+    final controller = WordEditorController(
+      document: WmlDocument(
+        sections: [
+          WmlSection(blocks: [paragraph]),
+        ],
+      ),
+    );
+    addTearDown(controller.dispose);
+
+    double y() =>
+        controller.documentLaidOut.pages.expand((page) => page.frames).single.y;
+    final start = y();
+    controller.selectVisual(picture);
+    expect(controller.caret.logicalIndex, 'BeforeAfter'.length);
+    controller.nudgeSelectedVisual(dy: 5);
+    expect(y(), start + 5);
+    expect(visual.offsetY, -7);
+    expect(visual.picture.verticalAlignment, isNull);
+    expect(visual.picture.verticalReference, PictureVerticalReference.line);
+    controller.undo();
+    expect(y(), start);
+    expect(visual.picture.verticalAlignment, PictureVerticalAlignment.center);
+
+    controller.setSelectedPictureWrap(PictureWrap.behind);
+    expect(y(), start);
+    expect(visual.picture.verticalReference, PictureVerticalReference.line);
+    controller.setSelectedPictureWrap(PictureWrap.square);
+    expect(y(), start);
+    expect(visual.picture.verticalReference, PictureVerticalReference.page);
+    expect(visual.picture.verticalAlignment, isNull);
+    controller.undo();
+    expect(y(), start);
+    expect(visual.picture.verticalReference, PictureVerticalReference.line);
+    expect(visual.picture.verticalAlignment, PictureVerticalAlignment.center);
+  });
+
+  test('moving an inside-aligned image starts from the even-page edge', () {
+    final visual = OfficeVisual(
+      kind: OfficeVisualKind.picture,
+      width: 40,
+      height: 24,
+      offsetY: 72,
+      picture: PictureAdjust(
+        wrap: PictureWrap.inFront,
+        horizontalReference: PictureHorizontalReference.margin,
+        horizontalAlignment: PictureHorizontalAlignment.inside,
+      ),
+    );
+    final picture = WmlVisual(visual: visual);
+    final owner = WmlParagraph(
+      properties: WmlParagraphProps(pageBreakBefore: true),
+      inlines: [
+        WmlRun(text: 'Owner'),
+        WmlRun(text: '', inlineVisual: picture),
+      ],
+    );
+    final controller = WordEditorController(
+      document: WmlDocument(
+        sections: [
+          WmlSection(
+            pageSize: const WmlPageSize(width: 480, height: 228),
+            margins: const WmlPageMargins(
+              left: 30,
+              right: 42,
+              top: 24,
+              bottom: 38,
+            ),
+            blocks: [
+              WmlParagraph(inlines: [WmlRun(text: 'Before')]),
+              owner,
+            ],
+          ),
+        ],
+      ),
+    );
+    addTearDown(controller.dispose);
+
+    double x() => controller.documentLaidOut.pages[1].frames.single.x;
+    controller.selectVisual(picture);
+    expect(x(), 398);
+    controller.nudgeSelectedVisual(dy: 5);
+    expect(x(), 398);
+    expect(
+      visual.picture.horizontalAlignment,
+      PictureHorizontalAlignment.inside,
+    );
+    controller.nudgeSelectedVisual(dx: -15);
+    expect(x(), 383);
+    expect(visual.offsetX, 353);
+    expect(visual.picture.horizontalAlignment, isNull);
+
+    controller.undo();
+    expect(x(), 398);
+    expect(
+      visual.picture.horizontalAlignment,
+      PictureHorizontalAlignment.inside,
+    );
+    controller.redo();
+    expect(x(), 383);
+  });
+
+  for (final alignment in [
+    null,
+    PictureHorizontalAlignment.center,
+    PictureHorizontalAlignment.outside,
+  ]) {
+    test('rewrapping a character picture preserves position ($alignment)', () {
+      final visual = OfficeVisual(
+        kind: OfficeVisualKind.picture,
+        width: 40,
+        height: 24,
+        offsetX: -42,
+        offsetY: 28,
+        picture: PictureAdjust(
+          wrap: PictureWrap.inFront,
+          horizontalReference: PictureHorizontalReference.character,
+          horizontalAlignment: alignment,
+          verticalReference: PictureVerticalReference.line,
+        ),
+      );
+      final picture = WmlVisual(visual: visual);
+      final paragraph = WmlParagraph(
+        inlines: [
+          WmlRun(text: 'Before the anchor '),
+          WmlRun(text: '', inlineVisual: picture),
+          WmlRun(text: 'After'),
+        ],
+      );
+      final controller = WordEditorController(
+        document: WmlDocument(
+          sections: [
+            WmlSection(blocks: [paragraph]),
+          ],
+        ),
+      );
+      addTearDown(controller.dispose);
+
+      (double, double) position() {
+        final box = controller.documentLaidOut.pages.single.frames.single;
+        return (box.x, box.y);
+      }
+
+      controller.selectVisual(picture);
+      final start = position();
+      final anchorX = controller
+          .documentLaidOut
+          .pages
+          .single
+          .frames
+          .single
+          .pictureHorizontalOffsetOrigin!;
+      controller.nudgeSelectedVisual(dx: -8);
+      expect(position(), (start.$1 - 8, start.$2));
+      expect(visual.offsetX, closeTo(start.$1 - 8 - anchorX, 0.001));
+      expect(visual.picture.horizontalAlignment, isNull);
+      expect(
+        visual.picture.horizontalReference,
+        PictureHorizontalReference.character,
+      );
+      controller.undo();
+      expect(position(), start);
+      expect(visual.picture.horizontalAlignment, alignment);
+
+      controller.setSelectedPictureWrap(PictureWrap.behind);
+      expect(position(), start);
+      controller.setSelectedPictureWrap(PictureWrap.square);
+      expect(position(), start);
+      expect(visual.picture.horizontalAlignment, isNull);
+      expect(
+        visual.picture.horizontalReference,
+        PictureHorizontalReference.page,
+      );
+      expect(visual.picture.verticalReference, PictureVerticalReference.page);
+      controller.undo();
+      expect(position(), start);
+      expect(visual.picture.horizontalAlignment, alignment);
+      expect(
+        visual.picture.horizontalReference,
+        PictureHorizontalReference.character,
+      );
+      expect(visual.picture.verticalReference, PictureVerticalReference.line);
+
+      controller.setSelectedPictureWrap(PictureWrap.inline);
+      expect(visual.picture.horizontalReference, isNull);
+      expect(visual.picture.horizontalAlignment, isNull);
+      controller.undo();
+      expect(position(), start);
+      expect(visual.picture.horizontalAlignment, alignment);
+      expect(
+        visual.picture.horizontalReference,
+        PictureHorizontalReference.character,
+      );
+    });
+  }
+
+  for (final reference in [
+    PictureHorizontalReference.rightMargin,
+    PictureHorizontalReference.insideMargin,
+  ]) {
+    test('a ${reference.name} picture keeps its position when edited', () {
+      final binding = reference.isBindingMargin;
+      final alignment = binding
+          ? PictureHorizontalAlignment.inside
+          : PictureHorizontalAlignment.center;
+      final visual = OfficeVisual(
+        kind: OfficeVisualKind.picture,
+        width: 40,
+        height: 24,
+        offsetY: 66,
+        picture: PictureAdjust(
+          wrap: PictureWrap.inFront,
+          horizontalReference: reference,
+          horizontalAlignment: alignment,
+        ),
+      );
+      final picture = WmlVisual(visual: visual);
+      final controller = WordEditorController(
+        document: WmlDocument(
+          sections: [
+            WmlSection(
+              pageSize: const WmlPageSize(width: 480, height: 228),
+              margins: const WmlPageMargins(
+                left: 30,
+                right: 42,
+                top: 24,
+                bottom: 38,
+              ),
+              blocks: [
+                if (binding) WmlParagraph(inlines: [WmlRun(text: 'Before')]),
+                WmlParagraph(
+                  properties: WmlParagraphProps(pageBreakBefore: binding),
+                  inlines: [
+                    WmlRun(text: 'Owner'),
+                    WmlRun(text: '', inlineVisual: picture),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+      addTearDown(controller.dispose);
+      double x() => controller.documentLaidOut.pages.last.frames.single.x;
+      final start = binding ? 440.0 : 439.0;
+      controller.selectVisual(picture);
+      expect(x(), start);
+      controller.nudgeSelectedVisual(dx: -10);
+      expect(x(), start - 10);
+      expect(visual.offsetX, start - 10 - 438);
+      expect(visual.picture.horizontalAlignment, isNull);
+      controller.setSelectedPictureWrap(PictureWrap.square);
+      expect(x(), start - 10);
+      controller.setSelectedPictureWrap(PictureWrap.inFront);
+      expect(x(), start - 10);
+      expect(
+        visual.picture.horizontalReference,
+        PictureHorizontalReference.rightMargin,
+      );
+      controller.undo();
+      controller.undo();
+      controller.undo();
+      expect(x(), start);
+      expect(visual.picture.horizontalReference, reference);
+      expect(visual.picture.horizontalAlignment, alignment);
+      controller.redo();
+      expect(x(), start - 10);
+      expect(
+        visual.picture.horizontalReference,
+        PictureHorizontalReference.rightMargin,
+      );
+    });
+  }
+
+  test(
+    'a moved paragraph-margin picture keeps its placement on save',
+    () async {
+      final visual = OfficeVisual(
+        kind: OfficeVisualKind.picture,
+        width: 40,
+        height: 24,
+        offsetY: 66,
+        imageBytes: PngBytes.rgba(
+          width: 2,
+          height: 2,
+          plot: (x, y, rgba) => rgba[3] = 255,
+        ),
+        picture: PictureAdjust(
+          wrap: PictureWrap.inFront,
+          horizontalReference: PictureHorizontalReference.paragraphStartMargin,
+          horizontalAlignment: PictureHorizontalAlignment.inside,
+        ),
+      );
+      final picture = WmlVisual(visual: visual);
+      final controller = WordEditorController(
+        document: WmlDocument(
+          sections: [
+            WmlSection(
+              pageSize: const WmlPageSize(width: 480, height: 228),
+              margins: const WmlPageMargins(
+                left: 30,
+                right: 42,
+                top: 24,
+                bottom: 38,
+              ),
+              blocks: [
+                WmlParagraph(inlines: [WmlRun(text: 'Before')]),
+                WmlParagraph(
+                  properties: WmlParagraphProps(
+                    pageBreakBefore: true,
+                    indent: const WmlIndent(left: 20, right: 50),
+                  ),
+                  inlines: [
+                    WmlRun(text: 'Owner'),
+                    WmlRun(text: '', inlineVisual: picture),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+      addTearDown(controller.dispose);
+      double x() => controller.documentLaidOut.pages.last.frames.single.x;
+      controller.selectVisual(picture);
+      expect(x(), 398);
+      controller.nudgeSelectedVisual(dx: -14);
+      expect(x(), 384);
+      expect(
+        visual.picture.horizontalReference,
+        PictureHorizontalReference.paragraphEndMargin,
+      );
+      expect(visual.offsetX, -4);
+      for (final bytes in [
+        controller.saveBytes(),
+        await controller.saveBytesAsync(),
+      ]) {
+        final doc = WordDeserializer().readBytes(bytes);
+        final box = WordLayoutEngine(
+          font: null,
+        ).layout(doc).pages.last.frames.single;
+        expect(box.x, 384);
+        expect(
+          box.visual!.picture.horizontalReference,
+          PictureHorizontalReference.column,
+        );
+      }
+      controller.undo();
+      expect(x(), 398);
+      expect(
+        visual.picture.horizontalReference,
+        PictureHorizontalReference.paragraphStartMargin,
+      );
+      expect(
+        visual.picture.horizontalAlignment,
+        PictureHorizontalAlignment.inside,
+      );
+    },
+  );
+
+  test(
+    'moving a column-aligned image uses that column and undo restores alignment',
+    () {
+      final visual = OfficeVisual(
+        kind: OfficeVisualKind.picture,
+        width: 40,
+        height: 24,
+        offsetY: 66,
+        picture: PictureAdjust(
+          wrap: PictureWrap.inFront,
+          horizontalReference: PictureHorizontalReference.column,
+          horizontalAlignment: PictureHorizontalAlignment.right,
+          horizontalAlignmentUsesParagraphIndent: true,
+        ),
+      );
+      final picture = WmlVisual(visual: visual);
+      final owner = WmlParagraph(
+        properties: WmlParagraphProps(
+          columnBreakBefore: true,
+          indent: const WmlIndent(left: 20, right: 30, firstLine: 10),
+        ),
+        inlines: [
+          WmlRun(text: 'Owner'),
+          WmlRun(text: '', inlineVisual: picture),
+        ],
+      );
+      final controller = WordEditorController(
+        document: WmlDocument(
+          sections: [
+            WmlSection(
+              pageSize: const WmlPageSize(width: 480, height: 228),
+              margins: const WmlPageMargins(
+                left: 30,
+                right: 30,
+                top: 24,
+                bottom: 38,
+              ),
+              columnCount: 2,
+              columnSpace: 20,
+              balanceColumns: false,
+              blocks: [
+                WmlParagraph(inlines: [WmlRun(text: 'Before')]),
+                owner,
+              ],
+            ),
+          ],
+        ),
+      );
+      addTearDown(controller.dispose);
+
+      double x() => controller.documentLaidOut.pages.single.frames.single.x;
+      controller.selectVisual(picture);
+      expect(x(), 380);
+      controller.nudgeSelectedVisual(dx: -15);
+      expect(x(), 365);
+      expect(visual.offsetX, 95);
+      expect(visual.picture.horizontalAlignment, isNull);
+      expect(visual.picture.horizontalAlignmentUsesParagraphIndent, isTrue);
+      expect(
+        visual.picture.horizontalReference,
+        PictureHorizontalReference.column,
+      );
+
+      controller.setSelectedPictureWrap(PictureWrap.square);
+      expect(x(), 365);
+      controller.setSelectedPictureWrap(PictureWrap.inFront);
+      expect(x(), 365);
+      expect(
+        visual.picture.horizontalReference,
+        PictureHorizontalReference.column,
+      );
+      controller.undo();
+      controller.undo();
+      controller.undo();
+      expect(x(), 380);
+      expect(
+        visual.picture.horizontalAlignment,
+        PictureHorizontalAlignment.right,
+      );
+    },
+  );
+
+  test('cell pictures can switch between inline and floating wraps', () {
+    final picture = WmlVisual(
+      visual: OfficeVisual(
+        kind: OfficeVisualKind.picture,
+        width: 24,
+        height: 36,
+        offsetX: 4,
+      ),
+    );
+    final anchor = WmlRun(text: '\uFFFC', inlineVisual: picture);
+    final paragraph = WmlParagraph(
+      inlines: [
+        anchor,
+        WmlRun(text: 'Owner'),
+      ],
+    );
+    final cell = WmlTableCell(blocks: [paragraph]);
+    final controller = WordEditorController(
+      document: WmlDocument(
+        sections: [
+          WmlSection(
+            blocks: [
+              WmlTable(
+                grid: [100],
+                rows: [
+                  WmlTableRow(cells: [cell]),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+    addTearDown(controller.dispose);
+
+    controller.selectVisual(picture);
+    controller.setSelectedPictureWrap(PictureWrap.topAndBottom);
+    expect(cell.blocks.single, same(paragraph));
+    expect(anchor.paragraphAnchoredPicture, same(picture));
+    expect(paragraph.text, 'Owner');
+    controller.previewVisualMove(-100, -100);
+    expect(picture.visual.offsetX, 0);
+    expect(
+      controller.documentLaidOut.pages.single.frames
+          .singleWhere((box) => identical(box.visual, picture.visual))
+          .isParagraphAnchoredPicture,
+      isTrue,
+    );
+
+    controller.setSelectedPictureWrap(PictureWrap.inline);
+    expect(anchor.text, '\uFFFC');
+    controller.undo();
+    expect(anchor.paragraphAnchoredPicture, same(picture));
+
+    for (final wrap in [
+      PictureWrap.square,
+      PictureWrap.tight,
+      PictureWrap.through,
+    ]) {
+      controller.setSelectedPictureWrap(wrap);
+      expect(cell.blocks.single, same(paragraph));
+      expect(anchor.paragraphAnchoredPicture, same(picture));
+      expect(
+        controller.documentLaidOut.pages.single.frames
+            .singleWhere((box) => identical(box.visual, picture.visual))
+            .isParagraphAnchoredPicture,
+        isTrue,
+      );
+    }
+    controller.setSelectedPictureWrap(PictureWrap.behind);
+    expect(cell.blocks.last, same(picture));
+    expect(
+      controller.documentLaidOut.pages.single.frames.any(
+        (box) => identical(box.visual, picture.visual),
+      ),
+      isTrue,
+    );
+    controller.undo();
+    expect(cell.blocks.single, same(paragraph));
+    expect(anchor.paragraphAnchoredPicture, same(picture));
+  });
+
   test('deleting an inline picture removes its run and undo restores it', () {
     final picture = WmlVisual(
       visual: OfficeVisual(

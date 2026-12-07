@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:quds_office_engine/quds_office_engine.dart';
 import 'package:test/test.dart';
 
@@ -48,7 +52,134 @@ XmlElement _commonFrameParent(XmlElement styles, XmlElement automatic) {
   return common;
 }
 
+WmlDocument _fixedTextBoxDocument() => WmlDocument(
+  sections: [
+    WmlSection(
+      blocks: [
+        _paragraph('Before'),
+        WmlFrame(
+          x: 82,
+          y: 120,
+          width: 190,
+          height: 75,
+          insetLeft: 9,
+          insetTop: 4,
+          insetRight: 13,
+          insetBottom: 6,
+          blocks: [_paragraph('Frame text')],
+        ),
+        _paragraph('After'),
+      ],
+    ),
+  ],
+);
+
+Uint8List _replaceInContent(Uint8List bytes, String before, String after) {
+  final input = ZipReader.fromBytes(bytes);
+  final output = ZipWriter();
+  for (final entry in input.entries) {
+    var payload = input.read(entry.fileName);
+    if (entry.fileName == 'content.xml') {
+      final original = utf8.decode(payload);
+      expect(original, contains(before));
+      payload = utf8.encode(original.replaceFirst(before, after));
+    }
+    output.addFile(
+      entry.fileName,
+      payload,
+      store: entry.fileName == 'mimetype',
+    );
+  }
+  return output.close();
+}
+
 void main() {
+  test(
+    'round trips a page-relative frame with four independent insets',
+    () async {
+      final document = _fixedTextBoxDocument();
+      final bytes = OdtDocumentWriter.writeBytes(document);
+      final reopened = await OdtDocumentReader.readBytes(bytes);
+      final blocks = reopened.sections.single.blocks;
+      expect(blocks, hasLength(3));
+      expect((blocks.first as WmlParagraph).text, 'Before');
+      expect((blocks.last as WmlParagraph).text, 'After');
+      final frame = blocks[1] as WmlFrame;
+      expect(frame.anchor, WmlFrameAnchor.page);
+      expect(frame.wrap, WmlFrameWrap.none);
+      expect([frame.x, frame.y, frame.width, frame.height], [82, 120, 190, 75]);
+      expect(
+        [frame.insetLeft, frame.insetTop, frame.insetRight, frame.insetBottom],
+        [9, 4, 13, 6],
+      );
+      expect((frame.blocks.single as WmlParagraph).text, 'Frame text');
+    },
+  );
+
+  for (final (label, before, after) in [
+    (
+      'text-relative anchor',
+      'style:horizontal-rel="page"',
+      'style:horizontal-rel="paragraph"',
+    ),
+    (
+      'linked box',
+      '<draw:text-box>',
+      '<draw:text-box draw:chain-next-name="next">',
+    ),
+    (
+      'authored host content',
+      '</draw:frame></text:p>',
+      '</draw:frame>Text in the host</text:p>',
+    ),
+    ('unbounded frame size', 'svg:width="190.00pt"', 'svg:width="9000pt"'),
+  ]) {
+    test('rejects a fixed-frame conversion with $label', () async {
+      final bytes = OdtDocumentWriter.writeBytes(_fixedTextBoxDocument());
+      await expectLater(
+        OdtDocumentReader.readBytes(_replaceInContent(bytes, before, after)),
+        throwsA(anyOf(isA<UnsupportedError>(), isA<FormatException>())),
+      );
+    });
+  }
+
+  final native = Platform.environment['CRISP_WRITER_NATIVE_FIXED_FRAMES'];
+  if (native != null) {
+    for (final wrap in [WmlFrameWrap.square, WmlFrameWrap.topBottom]) {
+      test('reads LibreOffice-resaved ${wrap.name} frame', () async {
+        final bytes = File('$native-${wrap.name}.odt').readAsBytesSync();
+        final document = await OdtDocumentReader.readBytes(bytes);
+        final section = document.sections.singleWhere(
+          (section) => section.balanceColumns == true,
+        );
+        final frame = section.blocks.first as WmlFrame;
+        expect(frame.anchor, WmlFrameAnchor.margin);
+        expect(frame.wrap, wrap);
+        expect(frame.width, closeTo(72, 0.1));
+        expect(frame.height, closeTo(36, 0.1));
+        expect(frame.insetLeft, closeTo(8, 0.1));
+        expect(frame.insetTop, closeTo(6, 0.1));
+        expect(frame.insetRight, closeTo(7, 0.1));
+        expect(frame.insetBottom, closeTo(4, 0.1));
+        expect((frame.blocks.single as WmlParagraph).text, 'Caption');
+        final page = WordLayoutEngine(font: null).layout(document).pages.single;
+        final body = page.lines
+            .where((line) => line.text.startsWith('Body'))
+            .toList();
+        expect(body.map((line) => line.text), [
+          for (var index = 1; index <= 8; index++) 'Body$index',
+        ]);
+        final left = body.where((line) => line.x < 200).toList();
+        expect(left, hasLength(wrap == WmlFrameWrap.square ? 4 : 3));
+        if (wrap == WmlFrameWrap.square) {
+          expect(left.first.x, closeTo(102, 0.1));
+        } else {
+          expect(left.first.y, closeTo(60, 0.1));
+        }
+      });
+    }
+  }
+
   test('leading and later text frames share one common graphic parent', () {
     WmlFrame frame(String mark, double y) => WmlFrame(
       x: 36,

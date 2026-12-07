@@ -79,6 +79,26 @@ void main() {
     expect(styles.format(45000.0625, 0, locale: 'de_DE'), '45000,06');
   });
 
+  test('localizes unescaped date separators while preserving literals', () {
+    final styles = SmlStyleSheet(
+      numFmts: {
+        164: 'dd/mm/yy',
+        165: 'mm/d/yy',
+        166: 'dd"/"mm"/"yy',
+        167: r'dd\/mm\/yy h:mm AM/PM',
+        168: '# ?/?',
+      },
+      cellXfsNumFmt: [164, 165, 166, 167, 168],
+    );
+    expect(styles.format(46256, 0), '22/08/26');
+    expect(styles.format(46256, 0, locale: 'de_DE'), '22.08.26');
+    expect(styles.format(46256, 0, locale: 'en_US'), '22/08/26');
+    expect(styles.format(46256, 1, locale: 'de_DE'), '08.22.26');
+    expect(styles.format(46256, 2, locale: 'de_DE'), '22/08/26');
+    expect(styles.format(46256.5, 3, locale: 'de_DE'), '22/08/26 12:00 PM');
+    expect(styles.format(1.5, 4, locale: 'de_DE'), styles.format(1.5, 4));
+  });
+
   test('built-in clock formats display time while preserving text cells', () {
     final styles = SmlStyleSheet.parse('''
 <styleSheet xmlns="${OfficeNamespaces.x}">

@@ -263,6 +263,19 @@ class WmlRun extends WmlInline {
   /// U+FFFC (Word also counts an inline picture as one character); layout
   /// gives it the picture's width and places the picture on the baseline.
   WmlVisual? inlineVisual;
+
+  /// A floating picture owned by this paragraph. Its anchor occupies no
+  /// text offsets, unlike an inline drawing's object character.
+  WmlVisual? get paragraphAnchoredPicture {
+    final picture = inlineVisual;
+    return text.isEmpty &&
+            noteRefId == null &&
+            fieldInstruction == null &&
+            picture?.visual.isPicture == true &&
+            picture!.visual.picture.wrap != PictureWrap.inline
+        ? picture
+        : null;
+  }
 }
 
 /// Class WmlComment.

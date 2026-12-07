@@ -1226,6 +1226,9 @@ class WordEditorController extends OfficeController {
     double height,
     double offsetX,
     double offsetY,
+    PictureHorizontalReference? horizontalReference,
+    PictureHorizontalAlignment? horizontalAlignment,
+    PictureVerticalAlignment? verticalAlignment,
     double rotationDeg,
     double cropLeft,
     double cropTop,
@@ -1730,6 +1733,7 @@ class WordEditorController extends OfficeController {
     final Uint8List bytes = WordSerializer().writeBytes(
       document,
       password: password,
+      paragraphMarginOffsets: documentLaidOut.paragraphMarginPictureOffsets(),
     );
     markClean();
     return bytes;
@@ -1740,7 +1744,11 @@ class WordEditorController extends OfficeController {
   Future<Uint8List> saveBytesAsync({String? password}) {
     commitPendingEdits();
     WordTableFormulas.refresh(document);
-    return OfficeIsolateSave.word(document, password: password);
+    return OfficeIsolateSave.word(
+      document,
+      password: password,
+      paragraphMarginOffsets: documentLaidOut.paragraphMarginPictureOffsets(),
+    );
   }
 
   /// Host opens web / file targets. Internal anchors stay in the editor.
@@ -7880,8 +7888,6 @@ class WordEditorController extends OfficeController {
             );
           }
           offset += inline.text.length;
-        } else if (inline is WmlBreak) {
-          offset++;
         }
       }
     }
@@ -7941,6 +7947,9 @@ class WordEditorController extends OfficeController {
       height: visual.height,
       offsetX: visual.offsetX,
       offsetY: visual.offsetY,
+      horizontalReference: visual.picture.horizontalReference,
+      horizontalAlignment: visual.picture.horizontalAlignment,
+      verticalAlignment: visual.picture.verticalAlignment,
       rotationDeg: visual.picture.rotationDeg,
       cropLeft: visual.picture.cropLeft,
       cropTop: visual.picture.cropTop,
@@ -7951,13 +7960,74 @@ class WordEditorController extends OfficeController {
 
   /// previewVisualMove API.
   void previewVisualMove(double dx, [double dy = 0]) {
-    final OfficeVisual? visual = selectedVisual?.visual;
+    final picture = selectedVisual;
+    final visual = picture?.visual;
     if (visual == null || !config.allowsMutation) {
       return;
     }
     if (visual.isPicture && visual.picture.wrap == PictureWrap.inline) return;
-    visual.offsetX = (visual.offsetX + dx).clamp(-40, 720);
-    visual.offsetY = (visual.offsetY + dy).clamp(-40, 900);
+    var x = visual.offsetX;
+    var y = visual.offsetY;
+    final adjustment = visual.picture;
+    final moveAlignedX = dx != 0 && adjustment.horizontalAlignment != null;
+    final moveAlignedY = dy != 0 && adjustment.verticalAlignment != null;
+    if (moveAlignedX || moveAlignedY) {
+      final hit = documentLaidOut.pages
+          .expand(
+            (page) => page.frames
+                .where((box) => identical(box.visual, visual))
+                .map((box) => (box, page.index)),
+          )
+          .firstOrNull;
+      if (hit case (final box, final pageIndex)) {
+        final marginY =
+            moveAlignedY &&
+            adjustment.verticalReference == PictureVerticalReference.margin;
+        var marginTop = 0.0;
+        if (marginY) {
+          final host = _inlinePictureHost(picture!);
+          final section = host == null
+              ? sectionAtCaret
+              : document.sections[document.sectionIndexOf(host.paragraph)];
+          marginTop = section.margins.top;
+        }
+        if (moveAlignedX) {
+          x = box.x - (box.pictureHorizontalOffsetOrigin ?? 0);
+          adjustment
+            ..horizontalReference = adjustment.horizontalReference?.onPage(
+              pageIndex,
+              mirrored: adjustment.horizontalAlignment?.isMirrored == true,
+            )
+            ..horizontalAlignment = null;
+        }
+        if (moveAlignedY) {
+          y = adjustment.verticalReference == PictureVerticalReference.line
+              ? adjustment.verticalAlignment!.offsetFromLineTop(box.height)
+              : box.y - marginTop;
+          adjustment.verticalAlignment = null;
+        }
+      }
+    }
+    if (dx != 0) {
+      final minX =
+          adjustment.horizontalReference == PictureHorizontalReference.character
+          ? -720.0
+          : -40.0;
+      x = (x + dx).clamp(math.min(minX, x), math.max(720.0, x));
+    }
+    if (dy != 0) {
+      y = (y + dy).clamp(math.min(-40.0, y), math.max(900.0, y));
+    }
+    if ((x < 0 || y < 0) && visual.canAnchorInTableCell) {
+      final anchor = _inlinePictureHost(picture!);
+      if (anchor?.run.paragraphAnchoredPicture != null &&
+          WordTable.locationOfParagraph(document, anchor!.paragraph) != null) {
+        x = math.max(0.0, x);
+        y = math.max(0.0, y);
+      }
+    }
+    visual.offsetX = x;
+    visual.offsetY = y;
     relayout();
     notifyListeners();
   }
@@ -8799,6 +8869,9 @@ class WordEditorController extends OfficeController {
         height == snap.height &&
         offsetX == snap.offsetX &&
         offsetY == snap.offsetY &&
+        crop.horizontalReference == snap.horizontalReference &&
+        crop.horizontalAlignment == snap.horizontalAlignment &&
+        crop.verticalAlignment == snap.verticalAlignment &&
         crop.rotationDeg == snap.rotationDeg &&
         crop.cropLeft == snap.cropLeft &&
         crop.cropTop == snap.cropTop &&
@@ -8827,6 +8900,9 @@ class WordEditorController extends OfficeController {
             ..offsetX = offsetX
             ..offsetY = offsetY;
           visual.picture
+            ..horizontalReference = crop.horizontalReference
+            ..horizontalAlignment = crop.horizontalAlignment
+            ..verticalAlignment = crop.verticalAlignment
             ..rotationDeg = crop.rotationDeg
             ..cropLeft = crop.cropLeft
             ..cropTop = crop.cropTop
@@ -8841,6 +8917,9 @@ class WordEditorController extends OfficeController {
             ..offsetX = snap.offsetX
             ..offsetY = snap.offsetY;
           visual.picture
+            ..horizontalReference = snap.horizontalReference
+            ..horizontalAlignment = snap.horizontalAlignment
+            ..verticalAlignment = snap.verticalAlignment
             ..rotationDeg = snap.rotationDeg
             ..cropLeft = snap.cropLeft
             ..cropTop = snap.cropTop
@@ -9591,7 +9670,47 @@ class WordEditorController extends OfficeController {
     final previousCaret = (caret.paragraphIndex, caret.logicalIndex);
     void Function()? changeAnchor;
     void Function()? restoreAnchor;
-    if (wrap == PictureWrap.inline && slot != null) {
+    final sharedAnchor = inlineHost?.run.paragraphAnchoredPicture != null;
+    final inBodyParagraph =
+        inlineHost != null &&
+        document.sections.any(
+          (section) => section.blocks.contains(inlineHost.paragraph),
+        );
+    final inCell =
+        inlineHost != null &&
+        !inBodyParagraph &&
+        WordTable.locationOfParagraph(document, inlineHost.paragraph) != null;
+    final canShareAnchor =
+        inlineHost != null &&
+        wrap != PictureWrap.inline &&
+        ((inBodyParagraph &&
+                inlineHost.paragraph.text.length >
+                    inlineHost.run.text.length) ||
+            (inCell && picture.visual.canAnchorInTableCellWith(wrap)));
+    if (inlineHost != null &&
+        (canShareAnchor ||
+            (sharedAnchor && (!inCell || wrap == PictureWrap.inline)))) {
+      final original = inlineHost.run.text;
+      final replacement = wrap == PictureWrap.inline ? '\uFFFC' : '';
+      if (original != replacement) {
+        final revisions = WordRevisions.capture(document);
+        changeAnchor = () {
+          WordRevisions.rebaseEdit(
+            document,
+            inlineHost.paragraph,
+            start: inlineHost.offset,
+            end: inlineHost.offset + original.length,
+            insertedLength: replacement.length,
+          );
+          inlineHost.run.text = replacement;
+          _pointCaretAtInlinePicture(picture);
+        };
+        restoreAnchor = () {
+          inlineHost.run.text = original;
+          revisions.restore(document);
+        };
+      }
+    } else if (wrap == PictureWrap.inline && slot != null) {
       final paragraph = WmlParagraph(
         inlines: [WmlRun(text: '\uFFFC', inlineVisual: picture)],
       );
@@ -9630,23 +9749,76 @@ class WordEditorController extends OfficeController {
     if (previous == wrap && changeAnchor == null && outline == null) return;
     final visual = picture.visual;
     final previousOutline = visual.picture.wrapOutline;
+    final previousReference = visual.picture.horizontalReference;
+    final previousHorizontalAlignment = visual.picture.horizontalAlignment;
+    final previousVerticalReference = visual.picture.verticalReference;
+    final previousVerticalAlignment = visual.picture.verticalAlignment;
     final previousOffset = (visual.offsetX, visual.offsetY);
-    final toPagePosition =
-        (wrap == PictureWrap.behind || wrap == PictureWrap.inFront) &&
-        previous != PictureWrap.behind &&
-        previous != PictureWrap.inFront;
-    final box = toPagePosition
+    final usedPagePosition =
+        previous == PictureWrap.behind || previous == PictureWrap.inFront;
+    final usesPagePosition =
+        wrap == PictureWrap.behind || wrap == PictureWrap.inFront;
+    final toPagePosition = usesPagePosition && !usedPagePosition;
+    final keepPagePosition =
+        usedPagePosition &&
+        !usesPagePosition &&
+        wrap != PictureWrap.inline &&
+        sharedAnchor &&
+        inBodyParagraph;
+    final detachLine =
+        previousVerticalReference == PictureVerticalReference.line &&
+        !usesPagePosition;
+    final detachCharacter =
+        previousReference == PictureHorizontalReference.character &&
+        !usesPagePosition;
+    final box =
+        toPagePosition ||
+            ((detachLine || detachCharacter) && wrap != PictureWrap.inline)
         ? documentLaidOut.pages
               .expand((page) => page.frames)
               .where((item) => identical(item.visual, visual))
               .firstOrNull
         : null;
-    final offset = box == null ? previousOffset : (box.x, box.y);
+    final toPageX =
+        toPagePosition &&
+        visual.picture.horizontalAlignment == null &&
+        previousReference != PictureHorizontalReference.column &&
+        previousReference?.isSideMargin != true &&
+        previousReference?.isParagraphMargin != true;
+    final offset = box == null
+        ? previousOffset
+        : (
+            toPageX || detachCharacter ? box.x : previousOffset.$1,
+            previousVerticalReference == null || detachLine
+                ? box.y
+                : previousOffset.$2,
+          );
     _coalescingNotifications(() {
       commands.commit(
         _CallbackCommand(
           executeFn: () {
             visual.picture.wrap = wrap;
+            if (toPageX) {
+              visual.picture.horizontalReference = null;
+            }
+            if (keepPagePosition) {
+              visual.picture.horizontalReference ??=
+                  PictureHorizontalReference.page;
+              visual.picture.verticalReference ??=
+                  PictureVerticalReference.page;
+            }
+            if (detachCharacter) {
+              visual.picture.horizontalReference = wrap == PictureWrap.inline
+                  ? null
+                  : PictureHorizontalReference.page;
+              visual.picture.horizontalAlignment = null;
+            }
+            if (detachLine) {
+              visual.picture.verticalReference = wrap == PictureWrap.inline
+                  ? null
+                  : PictureVerticalReference.page;
+              visual.picture.verticalAlignment = null;
+            }
             visual.picture.wrapOutline = outline ?? previousOutline;
             visual.offsetX = offset.$1;
             visual.offsetY = offset.$2;
@@ -9655,6 +9827,10 @@ class WordEditorController extends OfficeController {
           },
           undoFn: () {
             visual.picture.wrap = previous;
+            visual.picture.horizontalReference = previousReference;
+            visual.picture.horizontalAlignment = previousHorizontalAlignment;
+            visual.picture.verticalReference = previousVerticalReference;
+            visual.picture.verticalAlignment = previousVerticalAlignment;
             visual.picture.wrapOutline = previousOutline;
             visual.offsetX = previousOffset.$1;
             visual.offsetY = previousOffset.$2;

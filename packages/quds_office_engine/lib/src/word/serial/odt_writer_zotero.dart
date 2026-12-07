@@ -135,6 +135,7 @@ final class OdtWriterZoteroPlan {
             if (inline is WmlFieldBoundary) claimedInstructions.add(inline);
           }
         }
+        _bibliographyParagraphs.addAll(field.paragraphs);
         _sectionStarts[field.paragraphs.first] = name;
         _sectionEnds[field.paragraphs.last] = name;
       } else if (field.wholeParagraph) {
@@ -195,12 +196,17 @@ final class OdtWriterZoteroPlan {
   final _paragraphEnds = Map<WmlParagraph, String>.identity();
   final _inlineStarts = Map<WmlInline, String>.identity();
   final _inlineEnds = Map<WmlInline, String>.identity();
+  final _bibliographyParagraphs = Set<WmlParagraph>.identity();
   final _fieldNotes = Set<WmlNote>.identity();
   final _expected = <String>{};
   final _started = <String>{};
   final _ended = <String>{};
 
   bool hasFieldsInNote(WmlNote note) => _fieldNotes.contains(note);
+
+  // Bibliography sections need ordinary block ownership in ODT.
+  bool isBibliographyParagraph(WmlParagraph paragraph) =>
+      _bibliographyParagraphs.contains(paragraph);
 
   void beforeBlock(XmlWriter writer, WmlBlock block) {
     final name = block is WmlParagraph ? _sectionStarts[block] : null;

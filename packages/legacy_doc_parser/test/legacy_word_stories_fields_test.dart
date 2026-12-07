@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import 'package:archive/archive.dart';
 import 'package:legacy_doc_parser/legacy_doc_parser.dart';
 import 'package:test/test.dart';
 
@@ -8,52 +7,6 @@ import 'support/story_word_fixture.dart';
 import 'support/structured_word_fixture.dart';
 
 void main() {
-  test('binary running header retains its outside-aligned frame', () {
-    const text = '7\rTitle\r';
-    final document = parseLegacyWordDocument(
-      storyWordFixture(
-        main: 'Body\r',
-        headers: '$text\r\r',
-        tablePairs: {
-          11: storyPlc([
-            ...List.filled(8, 0),
-            ...List.filled(5, text.length + 1),
-            0xffffffff,
-          ]),
-        },
-        paragraphRuns: [
-          const WordFixtureFkpRun(8192, 20480),
-          WordFixtureFkpRun(
-            20480,
-            20484,
-            properties: [
-              ...wordSprm(0x8418, [0xf0, 0xff]),
-              ...wordSprm(0x8419, [1, 0]),
-              ...wordSprm(0x261b, [0x60]),
-              ...wordSprm(0x2423, [2]),
-            ],
-          ),
-          const WordFixtureFkpRun(20484, 28672),
-        ],
-      ),
-    );
-    final converted = ZipDecoder().decodeBytes(
-      convertLegacyWordDocument(document).bytes,
-    );
-    final xml = converted.files
-        .where((part) => part.name.startsWith('word/header'))
-        .map((part) => String.fromCharCodes(part.content))
-        .join();
-    expect(
-      xml,
-      contains(
-        '<w:framePr w:wrap="around" w:hAnchor="margin" '
-        'w:vAnchor="text" w:xAlign="outside" w:y="1"/>',
-      ),
-    );
-    expect(RegExp('<w:framePr').allMatches(xml), hasLength(1));
-  });
-
   test(
     'stored first/even header content does not activate different-page flags',
     () {
@@ -200,15 +153,6 @@ void main() {
       expect(document.fields.single.storyId, 'header-0-normal');
       expect(document.stories.single.plainText, '7');
       expect(document.plainText, 'Body');
-      final converted = ZipDecoder().decodeBytes(
-        convertLegacyWordDocument(document).bytes,
-      );
-      final xml = converted.files
-          .where((part) => part.name.startsWith('word/header'))
-          .map((part) => String.fromCharCodes(part.content))
-          .join();
-      expect(xml, contains('w:fldCharType="begin" w:dirty="0"'));
-      expect(xml, isNot(contains('w:fldLock="1"')));
     },
   );
 

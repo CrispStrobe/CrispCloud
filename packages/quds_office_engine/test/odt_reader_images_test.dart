@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:image/image.dart' as raster;
@@ -91,6 +92,573 @@ List<WmlRun> _pictures(WmlDocument document) => [
 ];
 
 void main() {
+  for (final (mode, side) in [
+    for (final side in PictureWrapSide.values) (PictureWrap.square, side),
+    (PictureWrap.topAndBottom, PictureWrapSide.bothSides),
+    (PictureWrap.behind, PictureWrapSide.bothSides),
+    (PictureWrap.inFront, PictureWrapSide.bothSides),
+  ]) {
+    test(
+      'floating ${mode.name} ${side.name} round trips with an editable anchor',
+      () async {
+        final visual = OfficeVisual(
+          kind: OfficeVisualKind.picture,
+          width: 48,
+          height: 36,
+          offsetX: 16,
+          offsetY: -3,
+          title: 'The picture',
+          imageBytes: _jpeg,
+          picture: PictureAdjust(
+            wrap: mode,
+            wrapSide: side,
+            wrapDistT: 2,
+            wrapDistB: 3,
+            wrapDistL: 4,
+            wrapDistR: 5,
+            altTitle: 'Title',
+            altDescription: 'Description',
+          ),
+        );
+        final source = WmlDocument(
+          sections: [
+            WmlSection(
+              blocks: [
+                WmlParagraph(inlines: [WmlRun(text: 'Before')]),
+                WmlVisual(visual: visual),
+                WmlParagraph(inlines: [WmlRun(text: 'After')]),
+              ],
+            ),
+          ],
+        );
+        final result = await OdtDocumentReader.readBytes(
+          OdtDocumentWriter.writeBytes(source),
+        );
+        final blocks = result.sections.single.blocks;
+        expect(blocks, hasLength(3));
+        expect((blocks.first as WmlParagraph).text, 'Before');
+        expect((blocks.last as WmlParagraph).text, 'After');
+        final picture = (blocks[1] as WmlVisual).visual;
+        expect(picture.imageBytes, orderedEquals(_jpeg));
+        expect(
+          (picture.width, picture.height, picture.offsetX, picture.offsetY),
+          (48, 36, 16, -3),
+        );
+        expect(
+          (
+            picture.title,
+            picture.picture.altTitle,
+            picture.picture.altDescription,
+          ),
+          ('The picture', 'Title', 'Description'),
+        );
+        expect((picture.picture.wrap, picture.picture.wrapSide), (mode, side));
+        if (mode == PictureWrap.square || mode == PictureWrap.topAndBottom) {
+          expect(
+            [
+              picture.picture.wrapDistT,
+              picture.picture.wrapDistB,
+              picture.picture.wrapDistL,
+              picture.picture.wrapDistR,
+            ],
+            [2, 3, 4, 5],
+          );
+        }
+      },
+    );
+  }
+
+  test('an unfilled LibreOffice frame defaults to the foreground', () async {
+    const graphic =
+        '<style:style style:name="Float" style:family="graphic">'
+        '<style:graphic-properties '
+        'xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" '
+        'style:horizontal-pos="center" style:horizontal-rel="paragraph" '
+        'style:vertical-pos="from-top" style:vertical-rel="page" '
+        'style:wrap="run-through" fo:background-color="transparent" '
+        'fo:padding="0in" draw:fill="none" draw:opacity="100%" '
+        'draw:fill-gradient-name="UnusedGradient" draw:gradient-step-count="0" '
+        'draw:fill-hatch-name="UnusedHatch" draw:fill-hatch-solid="false" '
+        'draw:fill-image-name="UnusedBitmap" style:repeat="repeat" '
+        'draw:secondary-fill-color="#729fcf"/>'
+        '</style:style>';
+    final frame = _image(
+      anchor: 'char',
+      frameAttributes: 'draw:style-name="Float" svg:y="24pt"',
+    );
+    final document = await OdtDocumentReader.readBytes(
+      _odt('<text:p>Text$frame</text:p>', styles: graphic),
+    );
+    final picture = _pictures(
+      document,
+    ).single.paragraphAnchoredPicture!.visual.picture;
+    expect(picture.wrap, PictureWrap.inFront);
+    expect(picture.horizontalReference, PictureHorizontalReference.column);
+    expect(picture.horizontalAlignment, PictureHorizontalAlignment.center);
+    await expectLater(
+      OdtDocumentReader.readBytes(
+        _odt(
+          '<text:p>Text$frame</text:p>',
+          styles: graphic.replaceFirst(
+            'draw:fill="none"',
+            'draw:fill="gradient"',
+          ),
+        ),
+      ),
+      throwsUnsupportedError,
+    );
+  });
+
+  test(
+    'a shared ODT anchor owns no text offsets and stays with its paragraph',
+    () async {
+      const graphic =
+          '<style:style style:name="Float" style:family="graphic">'
+          '<style:graphic-properties style:horizontal-pos="from-left" '
+          'style:horizontal-rel="paragraph" style:vertical-pos="from-top" '
+          'style:vertical-rel="paragraph" style:wrap="parallel"/>'
+          '</style:style><style:style style:name="Strong" style:family="text">'
+          '<style:text-properties xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" fo:font-weight="bold"/>'
+          '</style:style>';
+      final frame = _image(
+        anchor: 'paragraph',
+        frameAttributes: 'draw:style-name="Float" svg:x="0pt" svg:y="0pt"',
+      );
+      final source = _odt(
+        '<text:p>Before <text:a xlink:href="https://example.test/">'
+        '<text:span text:style-name="Strong">linked</text:span></text:a>'
+        '$frame after </text:p><text:p>Next</text:p>',
+        styles: graphic,
+      );
+      final native = Platform.environment['CRISP_WRITER_NATIVE_SHARED_PICTURE'];
+      var document = await OdtDocumentReader.readBytes(
+        native == null ? source : File(native).readAsBytesSync(),
+      );
+      for (var cycle = 0; cycle < 2; cycle++) {
+        final blocks = document.sections.single.blocks;
+        expect(blocks, hasLength(2));
+        final host = blocks.first as WmlParagraph;
+        expect(host.text, 'Before linked after');
+        expect((blocks.last as WmlParagraph).text, 'Next');
+        final runs = host.inlines.whereType<WmlRun>().toList();
+        final anchor = runs.singleWhere(
+          (run) => run.paragraphAnchoredPicture != null,
+        );
+        expect(anchor.text, isEmpty);
+        final styled = runs.singleWhere((run) => run.text == 'linked');
+        expect(styled.properties.bold, isTrue);
+        expect(
+          styled.hyperlink?.url,
+          native == null ? 'https://example.test/' : null,
+        );
+        expect(
+          runs.indexOf(anchor),
+          lessThan(runs.indexWhere((run) => run.text.contains('after'))),
+        );
+        final page = WordLayoutEngine(font: null).layout(document).pages.single;
+        final picture = page.frames.single;
+        expect(picture.visual, same(anchor.paragraphAnchoredPicture!.visual));
+        expect(
+          page.lines.first.x,
+          greaterThanOrEqualTo(picture.x + picture.width),
+        );
+        expect(page.lines.first.sourceParagraph, same(host));
+        final bytes = OdtDocumentWriter.writeBytes(document);
+        final prefix =
+            Platform.environment['CRISP_WRITER_SHARED_PICTURE_FIXTURE'];
+        if (cycle == 0 && prefix != null) {
+          // The cross-application fixture isolates picture anchoring and
+          // authored run styling from Writer's separate visited-link style.
+          final fixture = WmlDocument(
+            sections: [WmlClone.section(document.sections.single)],
+          );
+          for (final run
+              in fixture.paragraphs.first.inlines.whereType<WmlRun>()) {
+            run.hyperlink = null;
+          }
+          File(
+            '$prefix.odt',
+          ).writeAsBytesSync(OdtDocumentWriter.writeBytes(fixture));
+          SfntFont face(String suffix) => SfntFont.parse(
+            File(
+              '../quds_office_editor/fonts/LiberationSans-$suffix.ttf',
+            ).readAsBytesSync(),
+          );
+          final regular = face('Regular');
+          final fonts = OfficeFontSet(
+            primary: regular,
+            defaultFamily: 'Arial',
+            faces: [
+              OfficeFontFace(family: 'Arial', font: regular),
+              OfficeFontFace(family: 'Arial', font: face('Bold'), weight: 700),
+            ],
+          );
+          File(
+            '$prefix-crisp.pdf',
+          ).writeAsBytesSync(OfficePdfExport.word(fixture, fonts: fonts));
+        }
+        document = await OdtDocumentReader.readBytes(bytes);
+      }
+      final exchanged = WordDeserializer().readBytes(
+        WordSerializer().writeBytes(document),
+      );
+      expect(exchanged.paragraphs.first.text, 'Before linked after');
+      expect(
+        exchanged.paragraphs.first.inlines.whereType<WmlRun>().where(
+          (run) => run.paragraphAnchoredPicture != null,
+        ),
+        hasLength(1),
+      );
+      final host = document.paragraphs.first;
+      WmlRunEdit.replaceRange(host, 0, host.text.length, 'Replacement text');
+      expect(host.text, 'Replacement text');
+      expect(
+        host.inlines
+            .whereType<WmlRun>()
+            .singleWhere((run) => run.paragraphAnchoredPicture != null)
+            .text,
+        isEmpty,
+      );
+      final edited = await OdtDocumentReader.readBytes(
+        OdtDocumentWriter.writeBytes(document),
+      );
+      expect(edited.paragraphs.first.text, 'Replacement text');
+      expect(
+        edited.paragraphs.first.inlines.whereType<WmlRun>().where(
+          (run) => run.paragraphAnchoredPicture != null,
+        ),
+        hasLength(1),
+      );
+      final emptyHost = edited.paragraphs.first;
+      WmlRunEdit.replaceRange(emptyHost, 0, emptyHost.text.length, '');
+      expect(emptyHost.text, isEmpty);
+      final emptyPage = WordLayoutEngine(
+        font: null,
+      ).layout(edited).pages.single;
+      expect(emptyPage.frames, hasLength(1));
+      expect(emptyPage.lines.first.sourceParagraph, same(emptyHost));
+    },
+  );
+
+  for (final numbered in [false, true]) {
+    final kind = numbered ? 'numbered' : 'bulleted';
+    test('a $kind ODT list keeps its paragraph pictures', () async {
+      const indents = [(30.0, 14.0), (42.0, 17.0), (15.0, 14.0)];
+      const fo = 'urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0';
+      final level = numbered ? 'number' : 'bullet';
+      final marker = numbered
+          ? 'text:start-value="4" style:num-format="1" style:num-suffix="."'
+          : 'text:bullet-char="•"';
+      final frame = _image(
+        anchor: 'paragraph',
+        width: '48pt',
+        frameAttributes: 'draw:style-name="Float" svg:x="300pt" svg:y="0pt"',
+      );
+      final source = _odt(
+        '<text:list text:style-name="Items">'
+        '<text:list-item><text:p text:style-name="Item0">Before $frame after</text:p></text:list-item>'
+        '<text:list-item><text:p text:style-name="Item1">$frame</text:p></text:list-item>'
+        '<text:list-item><text:p text:style-name="Item2">Following</text:p></text:list-item>'
+        '</text:list>',
+        styles:
+            '<text:list-style style:name="Items">'
+            '<text:list-level-style-$level text:level="1" $marker>'
+            '<style:list-level-properties text:list-level-position-and-space-mode="label-alignment">'
+            '<style:list-level-label-alignment text:label-followed-by="listtab" '
+            'text:list-tab-stop-position="15pt" xmlns:fo="$fo" '
+            'fo:margin-left="18pt" fo:text-indent="-18pt"/>'
+            '</style:list-level-properties></text:list-level-style-$level>'
+            '</text:list-style>'
+            '<style:style style:name="Float" style:family="graphic">'
+            '<style:graphic-properties style:horizontal-pos="from-left" '
+            'style:horizontal-rel="paragraph" style:vertical-pos="from-top" '
+            'style:vertical-rel="paragraph" style:wrap="parallel"/>'
+            '</style:style>'
+            '${[for (final (index, (left, hanging)) in indents.indexed) '<style:style style:name="Item$index" style:family="paragraph">'
+                  '<style:paragraph-properties xmlns:fo="$fo" '
+                  'fo:margin-left="${left}pt" fo:text-indent="-${hanging}pt"/>'
+                  '</style:style>'].join()}',
+      );
+      final native =
+          Platform.environment['CRISP_WRITER_NATIVE_LIST_PICTURE_PREFIX'];
+      final document = await OdtDocumentReader.readBytes(
+        native == null ? source : File('$native-$kind.odt').readAsBytesSync(),
+      );
+      final odt = OdtDocumentWriter.writeBytes(document);
+      final reopenedOdt = await OdtDocumentReader.readBytes(odt);
+      final twiceReopenedOdt = await OdtDocumentReader.readBytes(
+        OdtDocumentWriter.writeBytes(reopenedOdt),
+      );
+      final docx = WordSerializer().writeBytes(document);
+      for (final (isOdt, reopened) in [
+        (true, document),
+        (true, reopenedOdt),
+        (true, twiceReopenedOdt),
+        (false, WordDeserializer().readBytes(docx)),
+      ]) {
+        final paragraphs = reopened.sections.single.blocks.cast<WmlParagraph>();
+        expect(paragraphs.map((p) => p.text), [
+          'Before after',
+          '',
+          'Following',
+        ]);
+        expect(
+          paragraphs.map((p) => p.properties.listLabel?.trim()),
+          numbered ? ['4.', '5.', '6.'] : ['•', '•', '•'],
+        );
+        expect(paragraphs.every((p) => p.properties.numId != null), isTrue);
+        if (isOdt) {
+          expect(
+            paragraphs.map((p) => p.properties.numId).toSet(),
+            hasLength(1),
+          );
+        }
+        for (final (index, (left, hanging)) in indents.indexed) {
+          final indent = paragraphs[index].properties.indent;
+          expect(indent.left, closeTo(left, 0.051));
+          expect(indent.hanging, closeTo(hanging, 0.051));
+        }
+        final page = WordLayoutEngine(font: null).layout(reopened).pages.single;
+        final margin = reopened.sections.single.margins.left;
+        for (final (index, (left, hanging)) in indents.indexed) {
+          final line = page.lines[index];
+          expect(line.x, closeTo(margin + left, 0.051));
+          expect(line.listMarkerX, closeTo(margin + left - hanging, 0.051));
+        }
+        expect(page.frames, hasLength(2));
+        for (final (index, box) in page.frames.indexed) {
+          final owner = paragraphs[index];
+          final run = owner.inlines.whereType<WmlRun>().singleWhere(
+            (run) => run.paragraphAnchoredPicture != null,
+          );
+          final picture = run.paragraphAnchoredPicture!.visual;
+          expect(picture.imageBytes, orderedEquals(_png));
+          expect(picture.picture.wrap, PictureWrap.square);
+          expect(box.visual, same(picture));
+          final line = page.lines.singleWhere(
+            (line) => identical(line.sourceParagraph, owner),
+          );
+          expect(line.listLabel, owner.properties.listLabel);
+          expect(box.y, closeTo(line.y, 0.1));
+        }
+      }
+      final prefix =
+          Platform.environment['CRISP_WRITER_LIST_PICTURE_FIXTURE_PREFIX'];
+      if (prefix != null) {
+        File('$prefix-$kind.odt').writeAsBytesSync(odt);
+        File('$prefix-$kind.docx').writeAsBytesSync(docx);
+        final font = SfntFont.parse(
+          File(
+            '../quds_office_editor/fonts/LiberationSans-Regular.ttf',
+          ).readAsBytesSync(),
+        );
+        File(
+          '$prefix-$kind-crisp.pdf',
+        ).writeAsBytesSync(OfficePdfExport.word(document, font: font));
+      }
+    });
+  }
+
+  for (final wrap in [PictureWrap.square, PictureWrap.topAndBottom]) {
+    test(
+      'a shared ${wrap.name} picture follows its owner onto a new page',
+      () async {
+        final picture = OfficeVisual(
+          kind: OfficeVisualKind.picture,
+          width: 72,
+          height: 36,
+          imageBytes: _png,
+          picture: PictureAdjust(wrap: wrap, wrapDistB: 4, wrapDistR: 6),
+        );
+        WmlParagraph paragraph(String text) => WmlParagraph(
+          properties: WmlParagraphProps(
+            lineSpacingRule: WmlLineSpacingRule.exact,
+            lineSpacing: 18,
+            spacingBefore: 0,
+            spacingAfter: 0,
+          ),
+          inlines: [WmlRun(text: text)],
+        );
+        final host = paragraph('Owner');
+        host.inlines.insert(
+          0,
+          WmlRun(
+            text: '',
+            inlineVisual: WmlVisual(visual: picture),
+          ),
+        );
+        final source = WmlDocument(
+          sections: [
+            WmlSection(
+              pageSize: const WmlPageSize(width: 480, height: 228),
+              margins: const WmlPageMargins(
+                left: 30,
+                right: 30,
+                top: 24,
+                bottom: 24,
+              ),
+              blocks: [
+                for (var index = 0; index < 9; index++)
+                  paragraph('Before$index'),
+                host,
+                paragraph('Following'),
+              ],
+            ),
+          ],
+        );
+        for (final document in [
+          source,
+          await OdtDocumentReader.readBytes(
+            OdtDocumentWriter.writeBytes(source),
+          ),
+        ]) {
+          final pages = WordLayoutEngine(font: null).layout(document).pages;
+          expect(pages, hasLength(2));
+          expect(pages.first.frames, isEmpty);
+          final last = pages.last;
+          final box = last.frames.single;
+          expect((box.x, box.y), (30, 24));
+          expect(last.lines.map((line) => line.text), ['Owner', 'Following']);
+          expect((
+            last.lines.first.x,
+            last.lines.first.y,
+          ), wrap == PictureWrap.square ? (108, 24) : (30, 64));
+        }
+      },
+    );
+  }
+
+  test('an ODT block picture retains its margin-relative offset', () async {
+    final picture = OfficeVisual(
+      kind: OfficeVisualKind.picture,
+      width: 40,
+      height: 36,
+      offsetX: 8,
+      imageBytes: _png,
+      picture: PictureAdjust(
+        wrap: PictureWrap.topAndBottom,
+        horizontalReference: PictureHorizontalReference.margin,
+      ),
+    );
+    final source = WmlDocument(
+      sections: [
+        WmlSection(
+          margins: const WmlPageMargins(
+            left: 30,
+            right: 30,
+            top: 24,
+            bottom: 24,
+          ),
+          blocks: [
+            WmlVisual(visual: picture),
+            WmlParagraph(inlines: [WmlRun(text: 'Following')]),
+          ],
+        ),
+      ],
+    );
+    final reopened = await OdtDocumentReader.readBytes(
+      OdtDocumentWriter.writeBytes(source),
+    );
+    final visual = reopened.sections.single.blocks
+        .whereType<WmlVisual>()
+        .single
+        .visual;
+    expect(
+      visual.picture.horizontalReference,
+      PictureHorizontalReference.margin,
+    );
+    expect(visual.offsetX, 8);
+    final page = WordLayoutEngine(font: null).layout(reopened).pages.single;
+    expect((page.frames.single.x, page.frames.single.y), (38, 24));
+    expect(page.lines.single.text, 'Following');
+  });
+
+  for (final (label, hostText, position, contour, offset) in [
+    ('unsupported character reference', '', 'char', '', '0pt'),
+    ('contour wrapping', '', 'paragraph', ' style:wrap-contour="true"', '0pt'),
+    ('oversized offset', '', 'paragraph', '', '80in'),
+  ]) {
+    test('rejects a floating picture with $label', () async {
+      const fo = 'urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0';
+      final frame = _image(
+        anchor: 'paragraph',
+        frameAttributes: 'draw:style-name="Float" svg:x="$offset" svg:y="0pt"',
+      );
+      final bytes = _odt(
+        '<text:p text:style-name="Anchor">$hostText$frame</text:p>',
+        styles:
+            '<style:style style:name="Anchor" style:family="paragraph">'
+            '<style:paragraph-properties xmlns:fo="$fo" fo:line-height="1pt" '
+            'fo:margin-top="0pt" fo:margin-bottom="0pt"/>'
+            '<style:text-properties xmlns:fo="$fo" fo:font-size="1pt"/>'
+            '</style:style>'
+            '<style:style style:name="Float" style:family="graphic">'
+            '<style:graphic-properties style:horizontal-pos="from-left" '
+            'style:horizontal-rel="$position" style:vertical-pos="from-top" '
+            'style:vertical-rel="paragraph" style:wrap="parallel"$contour/>'
+            '</style:style>',
+      );
+      await expectLater(
+        OdtDocumentReader.readBytes(bytes),
+        throwsA(anyOf(isA<UnsupportedError>(), isA<FormatException>())),
+      );
+    });
+  }
+
+  for (final (name, points, viewBox, fails) in [
+    ('bounded viewport', '10,20 40,20 40,50 10,50', '10 20 60 60', false),
+    ('self-intersection', '0,0 60,60 0,60 60,0', '0 0 60 60', true),
+    ('zero-width viewport', '0,0 60,0 60,60 0,60', '0 0 0 60', true),
+    ('nonfinite coordinates', '0,0 Infinity,0 60,60 0,60', '0 0 60 60', true),
+  ]) {
+    test('floating contour import handles $name', () async {
+      const fo = 'urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0';
+      final frame = _image(
+        anchor: 'paragraph',
+        frameAttributes: 'draw:style-name="Float" svg:x="0pt" svg:y="0pt"',
+        children:
+            '<draw:contour-polygon svg:width="2px" svg:height="3px" '
+            'svg:viewBox="$viewBox" draw:points="$points"/>',
+      );
+      final bytes = _odt(
+        '<text:p text:style-name="Anchor">$frame</text:p>',
+        styles:
+            '<style:style style:name="Anchor" style:family="paragraph">'
+            '<style:paragraph-properties xmlns:fo="$fo" fo:line-height="1pt" '
+            'fo:margin-top="0pt" fo:margin-bottom="0pt"/>'
+            '<style:text-properties xmlns:fo="$fo" fo:font-size="1pt"/>'
+            '</style:style>'
+            '<style:style style:name="Float" style:family="graphic">'
+            '<style:graphic-properties style:horizontal-pos="from-left" '
+            'style:horizontal-rel="paragraph" style:vertical-pos="from-top" '
+            'style:vertical-rel="paragraph" style:wrap="right" '
+            'style:wrap-contour="true" style:wrap-contour-mode="outside"/>'
+            '</style:style>',
+      );
+      if (fails) {
+        await expectLater(
+          OdtDocumentReader.readBytes(bytes),
+          throwsA(isA<UnsupportedError>()),
+        );
+      } else {
+        final doc = await OdtDocumentReader.readBytes(bytes);
+        final picture =
+            (doc.sections.single.blocks.single as WmlVisual).visual.picture;
+        expect(
+          (picture.wrap, picture.wrapSide),
+          (PictureWrap.tight, PictureWrapSide.right),
+        );
+        expect(picture.wrapOutline!.points, [
+          (x: 0, y: 0),
+          (x: 10800, y: 0),
+          (x: 10800, y: 10800),
+          (x: 0, y: 10800),
+          (x: 0, y: 0),
+        ]);
+      }
+    });
+  }
+
   test(
     'raw inline picture preserves bytes, extents, object name, alt and hyperlink',
     () async {
@@ -177,6 +745,445 @@ void main() {
       expect(_pictures(document).single.text, '\uFFFC');
     },
   );
+
+  test('top-and-bottom cell pictures keep their paragraph in ODT and DOCX', () async {
+    const styles =
+        '<style:style style:name="Grid" style:family="table">'
+        '<style:table-properties style:width="240pt" table:align="left"/>'
+        '</style:style>'
+        '<style:style style:name="Float" style:family="graphic">'
+        '<style:graphic-properties style:horizontal-pos="from-left" '
+        'style:horizontal-rel="paragraph" style:vertical-pos="from-top" '
+        'style:vertical-rel="paragraph" style:wrap="none" '
+        'xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" '
+        'fo:margin-bottom="6pt"/>'
+        '</style:style>';
+    final frame = _image(
+      anchor: 'paragraph',
+      frameAttributes: 'draw:style-name="Float" svg:x="4pt" svg:y="0pt"',
+    );
+    String body(String picture) =>
+        '<table:table table:style-name="Grid"><table:table-column table:number-columns-repeated="2"/>'
+        '<table:table-row><table:table-cell><text:p>Owner $picture text</text:p>'
+        '</table:table-cell><table:table-cell><text:p>Neighbor</text:p>'
+        '</table:table-cell></table:table-row>'
+        '<table:table-row><table:table-cell><text:p>$picture</text:p>'
+        '</table:table-cell><table:table-cell><text:p>Second</text:p>'
+        '</table:table-cell></table:table-row></table:table>';
+    final pixels = PngBytes.rgba(
+      width: 24,
+      height: 36,
+      plot: (x, y, rgba) {
+        rgba[0] = 68;
+        rgba[1] = 175;
+        rgba[2] = 213;
+        rgba[3] = 255;
+      },
+    );
+    final files = {'Pictures/image.png': pixels};
+    await expectLater(
+      OdtDocumentReader.readBytes(
+        _odt(
+          body(frame.replaceFirst('svg:x="4pt"', 'svg:x="-4pt"')),
+          files: files,
+          styles: styles,
+        ),
+      ),
+      throwsA(isA<UnsupportedError>()),
+    );
+    final document = await OdtDocumentReader.readBytes(
+      _odt(body(frame), styles: styles, files: files),
+    );
+    final odt = OdtDocumentWriter.writeBytes(document);
+    final docx = WordSerializer().writeBytes(document);
+    for (final reopened in [
+      document,
+      await OdtDocumentReader.readBytes(odt),
+      WordDeserializer().readBytes(docx),
+    ]) {
+      final table = reopened.sections.single.blocks
+          .whereType<WmlTable>()
+          .single;
+      final page = WordLayoutEngine(font: null).layout(reopened).pages.single;
+      final boxes = page.frames.where((box) => box.isParagraphAnchoredPicture);
+      expect(boxes, hasLength(2));
+      for (final (row, box) in boxes.indexed) {
+        final cell = table.rows[row].cells.first;
+        final owner = cell.blocks.single as WmlParagraph;
+        expect(owner.text, row == 0 ? 'Owner text' : '');
+        final anchor = owner.inlines.whereType<WmlRun>().singleWhere(
+          (run) => run.paragraphAnchoredPicture != null,
+        );
+        final picture = anchor.paragraphAnchoredPicture!.visual;
+        expect(box.visual, same(picture));
+        expect(picture.imageBytes, orderedEquals(pixels));
+        expect(picture.picture.wrap, PictureWrap.topAndBottom);
+        final line = page.lines.singleWhere(
+          (line) => identical(owner, line.sourceParagraph),
+        );
+        final neighbor = page.lines.singleWhere(
+          (line) => identical(
+            table.rows[row].cells.last.blocks.single,
+            line.sourceParagraph,
+          ),
+        );
+        expect(box.x, closeTo(line.x + 4, 0.051));
+        expect(line.y, closeTo(box.y + box.height + 6, 0.051));
+        expect(neighbor.y, closeTo(box.y, 0.051));
+        expect(box.paragraphIndex, line.paragraphIndex);
+      }
+    }
+    final prefix = Platform.environment['CRISP_WRITER_CELL_PICTURE_FIXTURE'];
+    if (prefix != null) {
+      File('$prefix.odt').writeAsBytesSync(odt);
+      File('$prefix.docx').writeAsBytesSync(docx);
+      final font = SfntFont.parse(
+        File(
+          '../quds_office_editor/fonts/LiberationSans-Regular.ttf',
+        ).readAsBytesSync(),
+      );
+      File(
+        '$prefix-crisp.pdf',
+      ).writeAsBytesSync(OfficePdfExport.word(document, font: font));
+    }
+  });
+
+  for (final wrap in [
+    PictureWrap.square,
+    PictureWrap.tight,
+    PictureWrap.through,
+  ]) {
+    test(
+      '${wrap.name} cell pictures wrap only their cell across round trips',
+      () async {
+        final image = PngBytes.rgba(
+          width: 40,
+          height: 36,
+          plot: (x, y, rgba) {
+            rgba[0] = 68;
+            rgba[1] = 175;
+            rgba[2] = 213;
+            rgba[3] = 255;
+          },
+        );
+        final picture = OfficeVisual(
+          kind: OfficeVisualKind.picture,
+          width: 40,
+          height: 36,
+          imageBytes: image,
+          picture: PictureAdjust(
+            wrap: wrap,
+            wrapDistR: 4,
+            wrapOutline: wrap == PictureWrap.square
+                ? null
+                : PictureWrapOutline(const [
+                    (x: 0, y: 0),
+                    (x: 16200, y: 0),
+                    (x: 16200, y: 21600),
+                    (x: 0, y: 21600),
+                  ]),
+          ),
+        );
+        WmlParagraph paragraph(String text) => WmlParagraph(
+          properties: WmlParagraphProps(
+            lineSpacingRule: WmlLineSpacingRule.exact,
+            lineSpacing: 18,
+            spacingBefore: 0,
+            spacingAfter: 0,
+          ),
+          inlines: [WmlRun(text: text)],
+        );
+        final owner = paragraph('Owner')
+          ..inlines.add(
+            WmlRun(
+              text: '',
+              inlineVisual: WmlVisual(visual: picture),
+            ),
+          );
+        final table = WmlTable(
+          grid: [120, 120],
+          properties: WmlTableProps(cellMargin: 0, fixedLayout: true),
+          rows: [
+            WmlTableRow(
+              cells: [
+                WmlTableCell(
+                  blocks: [owner, paragraph('Beside'), paragraph('Below')],
+                ),
+                WmlTableCell(blocks: [paragraph('Neighbor')]),
+              ],
+            ),
+          ],
+        );
+        final document = WmlDocument(
+          sections: [
+            WmlSection(blocks: [table]),
+          ],
+        );
+        final odt = OdtDocumentWriter.writeBytes(document);
+        final docx = WordSerializer().writeBytes(document);
+        for (final reopened in [
+          document,
+          await OdtDocumentReader.readBytes(odt),
+          WordDeserializer().readBytes(docx),
+        ]) {
+          final page = WordLayoutEngine(
+            font: null,
+          ).layout(reopened).pages.single;
+          final box = page.frames.singleWhere(
+            (box) => box.isParagraphAnchoredPicture,
+          );
+          expect(box.visual!.picture.wrap, wrap);
+          expect(box.visual!.imageBytes, orderedEquals(image));
+          expect(page.lines.map((line) => line.text), [
+            'Owner',
+            'Beside',
+            'Below',
+            'Neighbor',
+          ]);
+          final margin = reopened.sections.single.margins.left;
+          final wrappedX = margin + (wrap == PictureWrap.square ? 44 : 34);
+          expect(page.lines.map((line) => line.x), [
+            wrappedX,
+            wrappedX,
+            margin,
+            margin + 120,
+          ]);
+          expect(page.lines.map((line) => line.y), [
+            box.y,
+            box.y + 18,
+            box.y + 36,
+            box.y,
+          ]);
+        }
+
+        final prefix =
+            Platform.environment['CRISP_WRITER_CELL_SIDE_WRAP_FIXTURE'];
+        if (prefix != null) {
+          final stem = '$prefix-${wrap.name}';
+          File('$stem.odt').writeAsBytesSync(odt);
+          File('$stem.docx').writeAsBytesSync(docx);
+          final font = SfntFont.parse(
+            File(
+              '../quds_office_editor/fonts/LiberationSans-Regular.ttf',
+            ).readAsBytesSync(),
+          );
+          File(
+            '$stem-crisp.pdf',
+          ).writeAsBytesSync(OfficePdfExport.word(document, font: font));
+        }
+
+        // The cell border encloses the drawing even if its text ends sooner.
+        table.rows.first.cells.first.blocks.removeRange(1, 3);
+        final shortPage = WordLayoutEngine(
+          font: null,
+        ).layout(document).pages.single;
+        final cell = shortPage.frames.firstWhere(
+          (box) => box.kind == LaidOutBoxKind.tableCell,
+        );
+        final ink = shortPage.frames.singleWhere(
+          (box) => box.isParagraphAnchoredPicture,
+        );
+        expect(cell.y + cell.height, greaterThanOrEqualTo(ink.y + ink.height));
+      },
+    );
+  }
+
+  for (final wrap in [PictureWrap.topAndBottom, PictureWrap.square]) {
+    test(
+      '${wrap.name} picture follows its cell paragraph across a split row',
+      () {
+        WmlParagraph paragraph(String text) => WmlParagraph(
+          properties: WmlParagraphProps(
+            lineSpacingRule: WmlLineSpacingRule.exact,
+            lineSpacing: 18,
+            spacingBefore: 0,
+            spacingAfter: 0,
+          ),
+          inlines: [WmlRun(text: text)],
+        );
+        final picture = OfficeVisual(
+          kind: OfficeVisualKind.picture,
+          imageBytes: _png,
+          width: 24,
+          height: 36,
+          offsetY: wrap == PictureWrap.square ? 18 : 0,
+          picture: PictureAdjust(wrap: wrap, wrapDistB: 6),
+        );
+        final owner = paragraph('Owner')
+          ..inlines.add(
+            WmlRun(
+              text: '',
+              inlineVisual: WmlVisual(visual: picture),
+            ),
+          );
+        final table = WmlTable(
+          grid: [140],
+          properties: WmlTableProps(cellMargin: 0),
+          rows: [
+            WmlTableRow(
+              cells: [
+                WmlTableCell(
+                  blocks: [
+                    paragraph('First'),
+                    paragraph('Second'),
+                    owner,
+                    for (var index = 0; index < 8; index++)
+                      paragraph('Later$index'),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        );
+        final document = WmlDocument(
+          sections: [
+            WmlSection(
+              pageSize: const WmlPageSize(width: 190, height: 130),
+              margins: const WmlPageMargins(
+                left: 15,
+                top: 15,
+                right: 15,
+                bottom: 15,
+              ),
+              blocks: [paragraph('Before'), table],
+            ),
+          ],
+        );
+        final pages = WordLayoutEngine(font: null).layout(document).pages;
+        expect(pages.length, greaterThan(1));
+        expect(pages.first.lines.map((line) => line.text), contains('Second'));
+        final page = pages.singleWhere(
+          (page) => page.frames.any((box) => identical(box.visual, picture)),
+        );
+        expect(page, same(pages[1]));
+        final box = page.frames.singleWhere(
+          (box) => identical(box.visual, picture),
+        );
+        final line = page.lines.singleWhere(
+          (line) => identical(owner, line.sourceParagraph),
+        );
+        expect(box.isParagraphAnchoredPicture, isTrue);
+        if (wrap == PictureWrap.square) {
+          expect(box.y, closeTo(line.y + 18, 0.051));
+        } else {
+          expect(line.y, closeTo(box.y + box.height + 6, 0.051));
+        }
+      },
+    );
+  }
+
+  for (final firstParagraph in [false, true]) {
+    final label = firstParagraph ? 'first-paragraph' : 'cell-flow';
+    test('ODT $label retains its picture and cell constraints', () async {
+      final floatStyle =
+          '<style:style style:name="Float" style:family="graphic">'
+          '<style:graphic-properties style:horizontal-pos="from-left" '
+          'style:horizontal-rel="paragraph" style:vertical-pos="from-top" '
+          'style:vertical-rel="paragraph" style:wrap="parallel" '
+          'style:flow-with-text="true" '
+          'style:number-wrapped-paragraphs="${firstParagraph ? '1' : 'no-limit'}"/>'
+          '</style:style>';
+      final offset = firstParagraph ? 0.0 : 105.0;
+      final frame = _image(
+        anchor: 'paragraph',
+        width: '40pt',
+        frameAttributes:
+            'draw:style-name="Float" svg:x="${offset}pt" svg:y="0pt"',
+      );
+      const grid =
+          '<style:style style:name="Grid" style:family="table">'
+          '<style:table-properties style:width="240pt" table:align="left"/>'
+          '</style:style>'
+          '<style:style style:name="Body" style:family="paragraph">'
+          '<style:paragraph-properties '
+          'xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" '
+          'fo:margin-top="0pt" fo:margin-bottom="0pt" fo:line-height="18pt"/>'
+          '</style:style>';
+      final paragraphs =
+          '<text:p text:style-name="Body">$frame Owner</text:p>'
+          '<text:p text:style-name="Body">Following</text:p>'
+          '<text:p text:style-name="Body">Below</text:p>';
+      final body =
+          '<table:table table:style-name="Grid">'
+          '<table:table-column table:number-columns-repeated="2"/>'
+          '<table:table-row><table:table-cell>$paragraphs</table:table-cell>'
+          '<table:table-cell><text:p text:style-name="Body">Neighbor</text:p>'
+          '</table:table-cell></table:table-row></table:table>';
+      await expectLater(
+        OdtDocumentReader.readBytes(
+          _odt(paragraphs, styles: grid + floatStyle),
+        ),
+        throwsA(isA<UnsupportedError>()),
+      );
+      final pixels = PngBytes.rgba(
+        width: 40,
+        height: 36,
+        plot: (x, y, rgba) {
+          rgba[0] = 68;
+          rgba[1] = 175;
+          rgba[2] = 213;
+          rgba[3] = 255;
+        },
+      );
+      final document = await OdtDocumentReader.readBytes(
+        _odt(
+          body,
+          styles: grid + floatStyle,
+          files: {'Pictures/image.png': pixels},
+        ),
+      );
+      final odt = OdtDocumentWriter.writeBytes(document);
+      final package = OpcPackage.openBytes(odt);
+      final xml = package.getPart('/content.xml')!.readText();
+      expect(xml, contains('style:flow-with-text="true"'));
+      if (firstParagraph) {
+        expect(xml, contains('style:number-wrapped-paragraphs="1"'));
+      }
+      for (final source in [document, await OdtDocumentReader.readBytes(odt)]) {
+        final page = WordLayoutEngine(font: null).layout(source).pages.single;
+        final box = page.frames.singleWhere(
+          (box) => box.isParagraphAnchoredPicture,
+        );
+        final picture = box.visual!;
+        expect(picture.offsetX, offset);
+        expect(picture.picture.wrapOnlyFirstParagraph, firstParagraph);
+        expect(picture.imageBytes, orderedEquals(pixels));
+        final left = source.sections.single.margins.left;
+        expect(box.x, left + (firstParagraph ? 0 : 80));
+        expect(page.lines.map((line) => line.text), [
+          'Owner',
+          'Following',
+          'Below',
+          'Neighbor',
+        ]);
+        final wrappedX = firstParagraph
+            ? box.x + box.width + picture.picture.wrapDistR
+            : left;
+        expect(page.lines.map((line) => line.x), [
+          wrappedX,
+          left,
+          left,
+          left + 120,
+        ]);
+        expect(page.lines[1].y, box.y + (firstParagraph ? 36 : 18));
+        expect(page.lines.last.y, box.y);
+      }
+
+      final prefix = Platform.environment['CRISP_WRITER_CELL_FLOW_FIXTURE'];
+      if (prefix != null) {
+        final stem = '$prefix-$label';
+        File('$stem.odt').writeAsBytesSync(odt);
+        final font = SfntFont.parse(
+          File(
+            '../quds_office_editor/fonts/LiberationSans-Regular.ttf',
+          ).readAsBytesSync(),
+        );
+        File(
+          '$stem-crisp.pdf',
+        ).writeAsBytesSync(OfficePdfExport.word(document, font: font));
+      }
+    });
+  }
 
   test(
     'pictures in body table cells and authored notes remain independently owned',
