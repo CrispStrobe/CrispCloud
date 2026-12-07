@@ -1597,6 +1597,7 @@ class PanelNotifier extends ChangeNotifier {
             _currentDirectoryOrigin?.storageReference,
       );
     }
+    _stopLocalWatcher();
     _showingSearchResults = true;
     _fileListTitle = collection?.name ?? title;
     _fileListOrigin = mixed ? null : commonOrigin;
@@ -3617,6 +3618,7 @@ class PanelNotifier extends ChangeNotifier {
       return;
     }
     if (file.path == null && file.name.isEmpty) return;
+    _stopLocalWatcher();
     int? requestGeneration;
     List<FileItem>? previousFiles;
     var previousVerified = false;
@@ -3985,6 +3987,7 @@ class PanelNotifier extends ChangeNotifier {
   }
 
   Future<void> _loadFlatFiles() async {
+    _stopLocalWatcher();
     final roots = _flatRoots;
     final origin = captureCurrentOrigin();
     final backend = fileOperationBackend(
@@ -8333,6 +8336,7 @@ class PanelNotifier extends ChangeNotifier {
         }
         return;
       }
+      _stopLocalWatcher();
       _showingSearchResults = true;
       _fileListTitle = list.title;
       _fileListOrigin = list.origin;
