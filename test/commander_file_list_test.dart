@@ -232,6 +232,23 @@ void main() {
     return panel;
   }
 
+  test('remote refreshIfChanged skips unchanged and follows additions', () async {
+    final panel = await remote();
+    expect(
+      panel.displayedFiles?.map((file) => file.name),
+      containsAll(['a.txt', 'b.txt']),
+    );
+
+    expect(await panel.refreshIfChanged(), isFalse);
+
+    cloud.listings['/'] = ['a.txt', 'b.txt', 'c.txt'];
+    expect(await panel.refreshIfChanged(), isTrue);
+    expect(
+      panel.displayedFiles?.any((file) => file.name == 'c.txt'),
+      isTrue,
+    );
+  });
+
   test('an explicit local refresh takes priority over pending startup', () async {
     local.initialPath = Completer<String>();
     final preparationStarted = Completer<void>();

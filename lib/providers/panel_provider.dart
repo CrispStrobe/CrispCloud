@@ -4086,6 +4086,9 @@ class PanelNotifier extends ChangeNotifier {
   }
 
   String _remotePath = '/';
+  String? _remoteFingerprint;
+  String? _remoteFingerprintPath;
+  String? _remoteFingerprintStorage;
 
   List<PanelTab> get tabs => _tabs;
 
@@ -5954,9 +5957,11 @@ class PanelNotifier extends ChangeNotifier {
         _isLoading ||
         _showingSearchResults ||
         isInArchive ||
-        _isFlatView ||
-        _currentListingIsRemote()) {
+        _isFlatView) {
       return false;
+    }
+    if (_currentListingIsRemote()) {
+      return _refreshRemoteIfChanged();
     }
     final path = _localPath;
     final current = _filesFingerprint(_files);
@@ -5964,6 +5969,66 @@ class PanelNotifier extends ChangeNotifier {
     if (_isDisposed || fresh == null || fresh == current) return false;
     await refresh();
     return true;
+  }
+
+  Future<bool> _refreshRemoteIfChanged() async {
+    final path = _remotePath;
+    if (_remoteFingerprint == null || _remoteFingerprintPath != path) {
+      return false;
+    }
+    final auth = _ref.read(authProvider);
+    final selectedSource = _ref.read(panelSourceProvider(side));
+    final selected = selectedSource is RemotePanelSource
+        ? selectedSource
+        : _remoteSourceForListing();
+    final client = selected?.client ?? auth.client;
+    final providerName = selected?.providerName ?? auth.providerName;
+    if (!_isConnectedClient(client)) return false;
+    final origin = _remoteOrigin(client, providerName, path);
+    if (!origin.isCurrent || _remoteFingerprintStorage != origin.storageId) {
+      return false;
+    }
+    try {
+      final result = await client.listPath(path);
+      if (_isDisposed ||
+          !origin.isCurrent ||
+          path != _remotePath ||
+          !_currentListingIsRemote() ||
+          !_isConnectedClient(client)) {
+        return false;
+      }
+      final fingerprint = _remoteResultFingerprint(result);
+      if (fingerprint == _remoteFingerprint) return false;
+      await refresh();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  String _remoteResultFingerprint(Map<String, dynamic> result) {
+    final rows = <String>[];
+    void add(Map<String, dynamic> item, String kind, {bool file = false}) {
+      final name = item['name']?.toString() ?? '';
+      if (name.isEmpty || (!_showHiddenFiles && name.startsWith('.'))) return;
+      final date =
+          item['modificationTime'] ??
+          item['lastModified'] ??
+          item['timestamp'] ??
+          '';
+      final type = file ? (item['fileType'] ?? item['type'] ?? '') : '';
+      final size = file ? (item['size'] ?? '') : '';
+      rows.add('$kind:$name|${item['uuid'] ?? ''}|$date|$type|$size');
+    }
+
+    for (final item in (result['folders'] as List<dynamic>?) ?? const []) {
+      if (item is Map) add(Map<String, dynamic>.from(item), 'd');
+    }
+    for (final item in (result['files'] as List<dynamic>?) ?? const []) {
+      if (item is Map) add(Map<String, dynamic>.from(item), 'f', file: true);
+    }
+    rows.sort();
+    return rows.join('\u0001');
   }
 
   bool _currentListingIsRemote() {
@@ -9283,6 +9348,9 @@ class PanelNotifier extends ChangeNotifier {
       // Fetch fresh listing from remote.
       final result = await client.listPath(listingPath);
       if (!stillCurrent()) return;
+      _remoteFingerprint = _remoteResultFingerprint(result);
+      _remoteFingerprintPath = listingPath;
+      _remoteFingerprintStorage = origin.storageId;
 
       final folders =
           (result['folders'] as List<dynamic>?)?.map((item) {
