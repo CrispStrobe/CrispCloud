@@ -212,6 +212,7 @@ class PanelNotifier extends ChangeNotifier {
   Timer? _refreshDebounce;
   StreamSubscription<FileSystemEvent>? _localWatchSub;
   Timer? _localWatchDebounce;
+  Timer? _localPollTimer;
   String? _watchedLocalPath;
   late final FocusNode listFocusNode;
   bool _isDisposed = false;
@@ -6020,11 +6021,18 @@ class PanelNotifier extends ChangeNotifier {
   }
 
   void _startLocalWatcher(String path) {
-    if (kIsWeb || !FileSystemEntity.isWatchSupported) return;
-    if (_watchedLocalPath == path && _localWatchSub != null) return;
+    if (kIsWeb) return;
+    if (_watchedLocalPath == path &&
+        (_localWatchSub != null || _localPollTimer != null)) {
+      return;
+    }
     _stopLocalWatcher();
+    _watchedLocalPath = path;
+    if (!FileSystemEntity.isWatchSupported) {
+      _startLocalPolling();
+      return;
+    }
     try {
-      _watchedLocalPath = path;
       _localWatchSub = Directory(path)
           .watch(recursive: false)
           .listen(
@@ -6039,19 +6047,38 @@ class PanelNotifier extends ChangeNotifier {
             },
             onError: (Object error) {
               _log.debug('local watcher stopped: $error');
-              _stopLocalWatcher();
+              _fallbackToPolling(path);
             },
             cancelOnError: true,
           );
     } catch (error) {
       _log.debug('local watcher unavailable: $error');
-      _stopLocalWatcher();
+      _fallbackToPolling(path);
     }
+  }
+
+  /// Bounded fallback for network mounts and platforms/filesystems without
+  /// reliable directory notifications. Polling stays inactive whenever the
+  /// OS watcher is working.
+  void _startLocalPolling() {
+    if (kIsWeb || _localPollTimer != null || _watchedLocalPath == null) return;
+    _localPollTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (_watchedLocalPath == null) return;
+      unawaited(refreshIfChanged());
+    });
+  }
+
+  void _fallbackToPolling(String path) {
+    _stopLocalWatcher();
+    _watchedLocalPath = path;
+    _startLocalPolling();
   }
 
   void _stopLocalWatcher() {
     _localWatchDebounce?.cancel();
     _localWatchDebounce = null;
+    _localPollTimer?.cancel();
+    _localPollTimer = null;
     final subscription = _localWatchSub;
     _localWatchSub = null;
     _watchedLocalPath = null;
