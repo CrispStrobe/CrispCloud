@@ -156,6 +156,12 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertIn("release_publication.py prepare", jobs["create-release"])
         self.assertNotIn("gh release delete", jobs["create-release"])
 
+    def test_release_resolves_link_safety_analyzer_dependencies(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/release.yml").read_text()
+        self.assertIn("(cd packages/crisp_link_safety && dart pub get)", workflow)
+        self.assertIn("(cd packages/crisp_link_safety_flutter && flutter pub get)", workflow)
+
 
 if __name__ == "__main__":
     unittest.main()
