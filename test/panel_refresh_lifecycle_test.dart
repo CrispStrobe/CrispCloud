@@ -249,4 +249,46 @@ void main() {
       expect(notifications, greaterThan(0));
     },
   );
+
+  test('polling fallback follows disk changes without an OS watcher', () async {
+    final oldForce = PanelNotifier.debugForceLocalPolling;
+    final oldInterval = PanelNotifier.debugLocalPollInterval;
+    PanelNotifier.debugForceLocalPolling = true;
+    PanelNotifier.debugLocalPollInterval = const Duration(milliseconds: 50);
+    addTearDown(() {
+      PanelNotifier.debugForceLocalPolling = oldForce;
+      PanelNotifier.debugLocalPollInterval = oldInterval;
+    });
+
+    final directory = await Directory.systemTemp.createTemp(
+      'crispcloud-poll-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    await File('${directory.path}/one.txt').writeAsString('one');
+
+    final realLocal = _RealLocal(directory.path);
+    final realContainer = ProviderContainer(
+      overrides: [
+        authProvider.overrideWith((_) => _Auth()),
+        localFileServiceProvider.overrideWithValue(realLocal),
+      ],
+    );
+    addTearDown(realContainer.dispose);
+    final realPanel = realContainer.read(panelProvider(PanelSide.local));
+    await realPanel.navigateToPath(directory.path);
+    expect(
+      realPanel.displayedFiles?.any((file) => file.name == 'one.txt'),
+      isTrue,
+    );
+
+    await File('${directory.path}/two.txt').writeAsString('two');
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    while (realPanel.displayedFiles?.any((file) => file.name == 'two.txt') !=
+        true) {
+      if (DateTime.now().isAfter(deadline)) {
+        fail('The polling fallback did not publish two.txt.');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+  });
 }
