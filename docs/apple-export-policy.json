@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "reviewed_on": "2026-12-07",
+  "reviewed_on": "2026-12-08",
   "bundle_id": "com.CrispStrobe.cloud",
   "uses_non_exempt_encryption": false,
   "documentation": {
@@ -15,7 +15,7 @@
   },
   "inventory_sha256": "25aea175d7706f5fd1a747318d044168cb6c1a470661795ac317def88f1dbc4f",
   "pubspec_lock_sha256": "668e15ff4066331932a0dcb56e8a67b3cdc3a1d0edf4a30986506f15f6a56654",
-  "reviewed_source_sha256": "727a65504acfef1d8b378c360c908e257536ba8ef780b1a19fd840debda6c4c8",
+  "reviewed_source_sha256": "2a0cdfaa5566560d33b999266a6985b96549ab16f0c038dfbf21f543db016be0",
   "testflight": {
     "distribution_review": "no_france",
     "reference": "Reviewed external group b044f8c9-394b-47dd-a470-796fd052580a is invitation-only (publicLinkEnabled=false) and contains exactly the project owner (cstr+beta@mailbox.org), who is outside France. The previous public-link group 2649c41c-6c58-4dfd-b07a-03b2f537e73f had its public link disabled on 2026-11-08 and is not used for this release. On 2026-11-15 the existing internal group 66ef90c0-2fa6-4621-a976-c61f6573e1ca also contained exactly the same reviewed project owner. The internal tester resource ID is pinned below and membership is rechecked before assignment; this adds no recipients or public links.",
@@ -33,13 +33,13 @@
     }
   },
   "source_review": {
-    "date": "2026-12-07",
+    "date": "2026-12-08",
     "reference": "docs/crypto-source-review-2026-12-06.md",
     "inventory_unchanged": true,
     "changes": [
-      "Release 1.3.10 integration of the latest CrispOffice writer/PDF work.",
-      "Local well-formed WMF vector parser mirror patch required by the latest Office PDF code.",
-      "Recent CrispCloud navigation and watcher fixes; no crypto provider or inventory change."
+      "Final 1.3.10 panel refresh and release-gate fixes.",
+      "CrispOffice writer/PDF integration and WMF vector mirror patch.",
+      "No crypto provider or inventory change."
     ]
   }
 }
