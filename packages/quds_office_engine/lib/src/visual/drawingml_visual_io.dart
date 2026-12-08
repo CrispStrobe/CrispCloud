@@ -121,7 +121,7 @@ abstract final class DrawingmlVisualIo {
         },
       );
     }
-    if (adj.transparency > 0.001) {
+    if (adj.transparency > 0) {
       w.writeEmptyElement(
         'alphaModFix',
         prefix: 'a',

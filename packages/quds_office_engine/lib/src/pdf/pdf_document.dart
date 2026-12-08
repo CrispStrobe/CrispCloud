@@ -392,13 +392,13 @@ class PdfDocument {
         final interpolation = img.interpolate ? '/Interpolate true' : '';
         if (maskId != null && img.maskBytes != null) {
           objects.add(
-            _PdfObj.stream(
+            _PdfObj.rawStream(
               maskId,
-              img.maskBytes!,
+              PdfFlate.compressImage(img.maskBytes!),
               extra:
                   '/Type /XObject/Subtype /Image/Width ${img.width}'
                   '/Height ${img.height}/ColorSpace /DeviceGray'
-                  '/BitsPerComponent 8$interpolation',
+                  '/BitsPerComponent 8/Filter /FlateDecode$interpolation',
             ),
           );
         }
@@ -448,9 +448,11 @@ class PdfDocument {
               '/Height ${img.height}/ColorSpace /DeviceRGB'
               '/BitsPerComponent 8$smask$interpolation';
           objects.add(
-            img._flateEncoded
-                ? _PdfObj.rawStream(id, img.bytes, extra: '$extra/Filter /FlateDecode')
-                : _PdfObj.stream(id, img.bytes, extra: extra),
+            _PdfObj.rawStream(
+              id,
+              img._flateEncoded ? img.bytes : PdfFlate.compressImage(img.bytes),
+              extra: '$extra/Filter /FlateDecode',
+            ),
           );
         }
       }
@@ -959,7 +961,7 @@ class PdfEmbeddedImage {
     required this.width,
     required this.height,
     required Uint8List rgb,
-  }) : bytes = PdfFlate.compress(rgb),
+  }) : bytes = PdfFlate.compressImage(rgb),
        jpeg = false,
        maskBytes = null,
        interpolate = false,

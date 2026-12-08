@@ -1,6 +1,8 @@
 import 'dart:typed_data';
 
 import '../opc/zip/deflate_codec.dart';
+import '../opc/zip/zip_deflate.dart'
+    if (dart.library.io) '../opc/zip/zip_deflate_io.dart';
 import 'file/cos/pdf_open_error.dart';
 
 /// FlateDecode wrapper for PDF content and font streams.
@@ -14,6 +16,10 @@ abstract final class PdfFlate {
     // Wrap raw DEFLATE in a zlib container (CMF/FLG + Adler-32).
     return _zlibWrap(raw, data);
   }
+
+  /// Compresses image samples using the platform encoder when available.
+  static Uint8List compressImage(Uint8List samples) =>
+      _zlibWrap(deflateZipEntry(samples, 6), samples);
 
   /// Inflates an RFC 1950 wrapped PDF Flate stream and verifies its checksum.
   static Uint8List decompress(

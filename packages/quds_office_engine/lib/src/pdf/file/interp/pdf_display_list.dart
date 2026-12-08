@@ -45,6 +45,10 @@ class PdfDisplayList {
   /// Extractable / selectable text in visual order.
   final List<PdfTextRun> runs;
 
+  /// Selectable text. Deferred pages may prepare it without painting images.
+  List<PdfTextRun> get selectableRuns => runs;
+
+
   /// hotspots API.
   final List<PdfHotspot> hotspots;
 
@@ -56,6 +60,16 @@ class PdfDisplayList {
 
   /// Whether the page may have missing content.
   bool get failed => issues.isNotEmpty || error != null;
+
+  /// Replaces page metadata while retaining the display content.
+  PdfDisplayList withPage(PdfPageInfo page) => PdfDisplayList(
+    page: page,
+    ops: ops,
+    runs: runs,
+    hotspots: hotspots,
+    issues: issues,
+    error: error,
+  );
 
   /// plainText API.
   String get plainText {

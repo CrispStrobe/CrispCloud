@@ -24,6 +24,7 @@ Future<Object> decodeOfficeOpen(
   /// Function API.
   void Function(OfficeOpenProgress progress) emit, {
   String? formulaLocale,
+  int? initialPdfPage,
 }) async {
   /// emit API.
   emit(const OfficeOpenProgress(value: 0.16, stage: 'archive'));
@@ -33,7 +34,9 @@ Future<Object> decodeOfficeOpen(
     emit(const OfficeOpenProgress(value: 0.72, stage: 'display'));
     final PdfOpenPayload payload = PdfOpenPayload(
       file: file,
-      lists: file.displayLists(),
+      lists: initialPdfPage == null
+          ? file.displayLists()
+          : file.deferredDisplayLists(initialPage: initialPdfPage),
     );
     emit(const OfficeOpenProgress(value: 0.97, stage: 'apply'));
     return payload;

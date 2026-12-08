@@ -84,10 +84,17 @@ void main() {
       same(bold),
     );
   });
-  test('worksheet print substitutes Times for missing legacy typefaces', () {
+  test('worksheet print substitutes Times for known missing typefaces', () {
     const glyph = 0x57;
     final fonts = set();
-    for (final family in ['MS Sans Serif', 'MetaNormalLF-Roman']) {
+    for (final family in [
+      'MS Sans Serif',
+      'MetaNormalLF-Roman',
+      'San source pro',
+    ]) {
+      expect(OfficeFontSet.worksheetPrintFallbackFamilies(family), [
+        'Times New Roman',
+      ]);
       expect(fonts.faceFor(glyph, family: family), same(sans));
       expect(
         fonts.forWorksheetPrint().faceFor(glyph, family: family),

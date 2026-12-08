@@ -18,6 +18,7 @@ import '../text/pdf_cff_host.dart';
 import '../text/pdf_std14.dart';
 import '../text/pdf_text_string.dart';
 import '../text/pdf_tounicode.dart';
+import 'pdf_decoded_image_cache.dart';
 import 'pdf_display_list.dart';
 
 typedef _PageContentStream = ({int end, PdfCosRef? ref});
@@ -35,12 +36,16 @@ class PdfInterpreter {
     this.maxFormDepth = 32,
     List<PdfLayer>? layers,
     this.printing = false,
+    this.paintImages = true,
+    this.decodedImages,
     Map<int, bool>? layerStates,
   }) : _layerStatesOverride = layerStates,
        layers = layers ?? const <PdfLayer>[];
 
   /// store API.
   final PdfCosStore store;
+  final PdfDecodedImageCache? decodedImages;
+
   PdfSearchBudget? get _searchBudget => store.reader.searchBudget;
 
   static const _textOperators = {
@@ -79,11 +84,18 @@ class PdfInterpreter {
   /// Whether annotation appearances follow their print flags.
   final bool printing;
 
+  /// Whether to decode and emit image paint operations.
+  final bool paintImages;
+
+
   final Map<int, bool>? _layerStatesOverride;
 
   late final _layerStates =
       _layerStatesOverride ??
-      {for (final layer in layers) ?layer.objectId: layer.visible};
+      {
+        for (final layer in layers)
+          if (layer.matchesIntent) ?layer.objectId: layer.visible,
+      };
 
   bool _visible(PdfCos? optionalContent) =>
       optionalContent == null ||
@@ -99,10 +111,16 @@ class PdfInterpreter {
     final PdfCosDict resources =
         store.asDict(pageDict['Resources']) ?? PdfCosDict();
     final (content, streams) = _pageContent(pageDict, frame.issues);
+    final annots = _searchBudget == null
+        ? store.asArray(pageDict['Annots'])
+        : null;
+    final hasAnnotations = annots != null && annots.items.isNotEmpty;
+    if (hasAnnotations) frame.ops.add(const PdfSaveGState());
     _run(content, resources, frame, 0, pageStreams: streams);
-    if (_searchBudget == null) {
+    if (hasAnnotations) {
+      frame.finishPaintScope();
       try {
-        _paintAnnotAppearances(pageDict, frame, 0);
+        _paintAnnotAppearances(annots, frame, 0);
       } on Exception catch (error) {
         frame.recordFailure('Annotations: $error');
       }
@@ -117,34 +135,36 @@ class PdfInterpreter {
     );
   }
 
-  void _paintAnnotAppearances(PdfCosDict pageDict, _Frame frame, int depth) {
-    final PdfCosArray? arr = store.asArray(pageDict['Annots']);
-    if (arr == null) {
-      return;
-    }
-    for (final PdfCos item in arr.items) {
+  void _paintAnnotAppearances(PdfCosArray annots, _Frame page, int depth) {
+    for (final PdfCos item in annots.items) {
       final PdfCosDict? dict = store.asDict(item);
       if (dict == null || !_visible(dict['OC'])) {
         continue;
       }
-      if (printing) {
-        final flags = pdfCosInt(store.deref(dict['F'])) ?? 0;
-        // Hidden suppresses both viewing and printing. NoView applies to the
-        // viewer only, so a printable NoView annotation still has a plate.
-        if ((flags & 4) == 0 || (flags & 2) != 0) continue;
+      final flags = pdfCosInt(store.deref(dict['F'])) ?? 0;
+      // A printable NoView annotation still appears in the print job.
+      if ((flags & 2) != 0 ||
+          (printing ? (flags & 4) == 0 : (flags & 32) != 0)) {
+        continue;
       }
       final PdfCosStream? form = _annotAppearance(dict);
       if (form == null) {
         continue;
       }
       final ({double llx, double lly, double urx, double ury})? rect =
-          pdfCosRect(dict['Rect']);
+          pdfCosRect(store.asArray(dict['Rect']));
       if (rect == null) {
         continue;
       }
-      frame.save();
+      // Each appearance starts in page user space, independently of any
+      // transform or clip left active by the page content or a prior appearance.
+      final frame = _Frame(page.page, this);
       frame.ops.add(const PdfSaveGState());
-      frame.ctm.multiply(1, 0, 0, 1, rect.llx, rect.lly);
+      frame.ctm.multiply(
+        1, 0, 0, 1,
+        math.min(rect.llx, rect.urx),
+        math.min(rect.lly, rect.ury),
+      );
       final ({double llx, double lly, double urx, double ury})? box =
           pdfCosRect(form.dict['BBox']);
       if (box != null) {
@@ -182,8 +202,11 @@ class PdfInterpreter {
           annotation: item is PdfCosRef ? item : null,
         );
       }
-      frame.ops.add(const PdfRestoreGState());
-      frame.restore();
+      frame.finishPaintScope();
+      page.ops.addAll(frame.ops);
+      page.runs.addAll(frame.runs);
+      page.issues.addAll(frame.issues);
+      page.error ??= frame.error;
     }
   }
 
@@ -356,8 +379,10 @@ class PdfInterpreter {
         frame.save();
         frame.ops.add(const PdfSaveGState());
       case 'Q':
-        frame.restore();
-        frame.ops.add(const PdfRestoreGState());
+        if (frame._stack.isNotEmpty) {
+          frame.restore();
+          frame.ops.add(const PdfRestoreGState());
+        }
       case 'cm':
         if (stack.length >= 6) {
           frame.ctm.multiply(
@@ -782,7 +807,7 @@ class PdfInterpreter {
       return;
     }
     frame.recordImageActualText();
-    if (_searchBudget != null) return;
+    if (_searchBudget != null || !paintImages) return;
     _paintImage(raw, frame);
   }
 
@@ -817,6 +842,37 @@ class PdfInterpreter {
         : (a: a, b: b, c: c, d: d, tx: tx, ty: ty);
     var pw = w.isFinite && w <= 65535 ? w.round() : 0;
     var ph = h.isFinite && h <= 65535 ? h.round() : 0;
+    final opacity = (frame.fill >> 24) & 0xff;
+    final imageMask = _flag(raw.dict['ImageMask']) || _flag(raw.dict['IM']);
+    // Inline images have no reusable object identity. Stencil pixels also
+    // depend on the current fill color, which is not part of this cache key.
+    final cache = decodedStream == null && !imageMask ? decodedImages : null;
+
+    void paint(PdfDecodedImage image, {bool placeholder = false}) {
+      frame.ops.add(
+        PdfDrawImage(
+          x: x,
+          y: y,
+          width: width,
+          height: height,
+          bytes: image.bytes,
+          jpeg: image.jpeg,
+          placeholder: placeholder,
+          pixelWidth: image.width,
+          pixelHeight: image.height,
+          hasAlpha: image.hasAlpha,
+          softMaskJpeg: image.softMaskJpeg,
+          blend: frame.blend,
+          transform: transform,
+        ),
+      );
+    }
+
+    final cached = cache?.find(raw, opacity);
+    if (cached != null) {
+      paint(cached);
+      return;
+    }
     final bool bilevel = _isBilevelCodec(raw.dict);
     // Bilevel scans are cheap to decode at full size (one bit per pixel) and
     // can then be reduced before the RGBA expansion. Other images obey the
@@ -839,23 +895,19 @@ class PdfInterpreter {
     }
     if (decodedStream == null &&
         pw * ph * 3 > PdfFilters.maxDecodedBytes &&
-        (frame.fill >> 24) & 0xff == 0xff &&
+        opacity == 0xff &&
         _isUnpredictedRgb(raw.dict)) {
       try {
         final image = decodeLargePdfRgb(raw.raw, pw, ph);
-        frame.ops.add(
-          PdfDrawImage(
-            x: x,
-            y: y,
-            width: width,
-            height: height,
-            bytes: image.rgb,
-            pixelWidth: image.width,
-            pixelHeight: image.height,
-            blend: frame.blend,
-            transform: transform,
-          ),
+        final PdfDecodedImage decoded = (
+          bytes: image.rgb,
+          width: image.width,
+          height: image.height,
+          jpeg: false,
+          hasAlpha: false,
+          softMaskJpeg: null,
         );
+        paint(cache?.remember(raw, opacity, decoded) ?? decoded);
         return;
       } on Exception catch (error) {
         developer.log(
@@ -894,8 +946,6 @@ class PdfInterpreter {
         ph = th;
       }
     }
-    final bool imageMask =
-        _flag(raw.dict['ImageMask']) || _flag(raw.dict['IM']);
     final int bpc =
         pdfCosInt(raw.dict['BitsPerComponent']) ?? (imageMask ? 1 : 8);
     final bool invert = _decodeInverts(raw.dict);
@@ -916,8 +966,9 @@ class PdfInterpreter {
         final int n = _colorComponents(raw.dict);
         final bool gray = n == 1 || _isBilevelCodec(raw.dict);
         if (gray) {
-          final int bits =
-              _isBilevelCodec(raw.dict) && pixels.length == pw * ph ? 8 : bpc;
+          final int bits = _isBilevelCodec(raw.dict) && pixels.length == pw * ph
+              ? 8
+              : bpc;
           pixels = _expandGray(pixels, pw, ph, bits, invert: invert);
         } else if (n == 4 && pixels.length == pw * ph * 4) {
           pixels = _cmykToRgb(pixels, pw, ph);
@@ -937,7 +988,7 @@ class PdfInterpreter {
         frame.issues.add(PdfPageRenderIssue.imageStream);
       }
     }
-    final double ca = ((frame.fill >> 24) & 0xFF) / 255.0;
+    final ca = opacity / 255.0;
     if (!jpeg && ca < 0.999 && pixels.isNotEmpty) {
       final PdfDrawImage probe = PdfDrawImage(
         x: 0,
@@ -955,22 +1006,19 @@ class PdfInterpreter {
       hasAlpha = true;
     }
     final Uint8List? softMaskJpeg = jpeg ? _smaskJpegBytes(raw.dict) : null;
-    frame.ops.add(
-      PdfDrawImage(
-        x: x,
-        y: y,
-        width: width,
-        height: height,
-        bytes: pixels,
-        jpeg: jpeg,
-        placeholder: decoded.bytes == null || invalidDctMask || w < 1 || h < 1,
-        pixelWidth: pw,
-        pixelHeight: ph,
-        hasAlpha: hasAlpha || softMaskJpeg != null,
-        softMaskJpeg: softMaskJpeg,
-        blend: frame.blend,
-        transform: transform,
-      ),
+    final PdfDecodedImage image = (
+      bytes: pixels,
+      width: pw,
+      height: ph,
+      jpeg: jpeg,
+      hasAlpha: hasAlpha || softMaskJpeg != null,
+      softMaskJpeg: softMaskJpeg,
+    );
+    final placeholder =
+        decoded.bytes == null || invalidDctMask || w < 1 || h < 1;
+    paint(
+      placeholder ? image : cache?.remember(raw, opacity, image) ?? image,
+      placeholder: placeholder,
     );
   }
 
@@ -1718,7 +1766,7 @@ class PdfInterpreter {
     if (raw == null) return false;
     if (frame.hidden) return true;
     frame.recordImageActualText();
-    if (_searchBudget != null) return true;
+    if (_searchBudget != null || !paintImages) return true;
 
     final stream = PdfCosStream(dict, raw);
     final decoded =
@@ -2429,6 +2477,14 @@ class _Frame {
     rise = s.rise;
   }
 
+  void finishPaintScope() {
+    while (_stack.isNotEmpty) {
+      restore();
+      ops.add(const PdfRestoreGState());
+    }
+    ops.add(const PdfRestoreGState());
+  }
+
   (double, double) map(double x, double y) {
     final (double px, double py) = ctm.map(x, y);
     return (px - page.cropBox.llx, page.cropBox.ury - py);
@@ -2631,16 +2687,17 @@ class _Frame {
       final height =
           fontSize.abs() * math.sqrt(matrix.c * matrix.c + matrix.d * matrix.d);
       final advance = _textWidth(codes);
+      final angle = math.atan2(-matrix.b, matrix.a);
       textMatrix.multiply(1, 0, 0, 1, advance, 0);
       _recordText(
         text,
-        x: x - page.cropBox.llx,
-        y: page.cropBox.ury - y - height,
+        x: x - page.cropBox.llx + height * math.sin(angle),
+        y: page.cropBox.ury - y - height * math.cos(angle),
         width:
             advance.abs() *
             math.sqrt(matrix.a * matrix.a + matrix.b * matrix.b),
         height: height,
-        angle: math.atan2(-matrix.b, matrix.a),
+        angle: angle,
       );
       return;
     }
@@ -2909,8 +2966,10 @@ class _Frame {
     final double fs = fontSize == 0 ? 1 : fontSize;
     trm.multiply(fs * horizScale, 0, 0, fs, 0, rise);
     final double size = math.sqrt(trm.a * trm.a + trm.b * trm.b);
-    final double x = trm.e - page.cropBox.llx;
-    final double y = page.cropBox.ury - trm.f - size;
+    // The painter rotates about the top-left corner. Offset from the PDF
+    // baseline in the text's own perpendicular direction before painting.
+    final double x = trm.e - page.cropBox.llx - trm.b;
+    final double y = page.cropBox.ury - trm.f - trm.a;
     return (x: x, y: y, size: size < 0.2 ? fs.abs() : size);
   }
 

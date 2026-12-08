@@ -6,6 +6,137 @@ import 'package:quds_office_engine/pdf_file.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('resolves inherited form defaults and field labels', () {
+    final file = PdfFile.open(
+      _form(
+        parentExtra: '/DV (Original)',
+        fieldExtra: '/TU (Full name)',
+        agreeValue: '',
+      ),
+    );
+    final name = file.form.field('Person.Name')!;
+    expect(name.label, 'Full name');
+    expect(name.resetValue, 'Original');
+    expect(file.form.field('Agree')!.value, 'Off');
+    expect(file.form.field('Agree')!.resetValue, 'Off');
+    expect(file.form.field('Radio')!.resetValue, 'A');
+    expect(file.form.field('Person.Choice')!.resetValue, isNull);
+    name.value = name.resetValue!;
+    final reopened = PdfFile.open(
+      PdfIncrementalSave.write(originalBytes: file.originalBytes, file: file),
+    );
+    expect(reopened.form.field('Person.Name')!.value, 'Original');
+    expect(reopened.displayList(1).plainText, contains('Original'));
+  });
+
+  test('refuses ambiguous and unnamed field addresses', () {
+    final file = PdfFile.open(_form(agreeName: 'Radio'));
+    expect(
+      file.form.fields.where((field) => field.name == 'Radio'),
+      hasLength(2),
+    );
+    expect(file.form.field('Radio'), isNull);
+    expect(file.form.namedFields, isNot(contains('Radio')));
+    expect(
+      PdfXfdf.importXml(
+        file,
+        '<xfdf><field name="Radio"><value>B</value></field></xfdf>',
+      ),
+      isFalse,
+    );
+    expect(file.isDirty, isFalse);
+    expect(PdfXfdf.exportXml(file), isNot(contains('name="Radio"')));
+    final unnamed = PdfAcroForm(
+      fields: [PdfFormField(name: '', type: 'Tx')],
+    );
+    expect(unnamed.field(''), isNull);
+    expect(unnamed.namedFields, isEmpty);
+  });
+
+  test(
+    'reads nested namespaced XFDF, entities, CDATA and explicit empties',
+    () {
+      final file = PdfFile.open(_form());
+      expect(
+        PdfXfdf.importXml(file, """
+<x:xfdf xmlns:x='http://ns.adobe.com/xfdf/' xmlns:y='urn:ignore'>
+  <x:fields>
+    <x:field name='Person'>
+      <x:field name='Name'><x:value><![CDATA[ A < B ]]>&#x26; &#233;</x:value></x:field>
+      <x:field name='Choice'><x:value /></x:field>
+    </x:field>
+    <y:field name='Radio'><y:value>B</y:value></y:field>
+  </x:fields>
+</x:xfdf>
+"""),
+        isTrue,
+      );
+      expect(file.form.field('Person.Name')!.value, ' A < B & é');
+      expect(file.form.field('Person.Choice')!.value, isEmpty);
+      expect(file.form.field('Radio')!.value, 'A');
+      expect(file.dirtyPages, isEmpty);
+      expect(file.displayList(1).plainText, contains('A < B'));
+    },
+  );
+
+  test('rejects broken XFDF before applying any changes', () {
+    final file = PdfFile.open(_form());
+    const edit = '<field name="Radio"><value>B</value></field>';
+    for (final xml in [
+      '<xfdf>$edit',
+      '<xfdf>$edit</xfdf><xfdf/>',
+      '<xfdf>$edit<field name="Person.Name"><value>&missing;</value></field></xfdf>',
+      '<!DOCTYPE xfdf><xfdf>$edit</xfdf>',
+      '<xfdf xmlns="urn:other">$edit</xfdf>',
+      '<xfdf>$edit<wrong></xfdf>',
+      '<xfdf>$edit</xfdf>trailing',
+    ]) {
+      expect(PdfXfdf.importXml(file, xml), isFalse, reason: xml);
+    }
+    expect(file.form.field('Radio')!.value, 'A');
+    expect(file.isDirty, isFalse);
+  });
+
+  test('keeps form passwords out of XFDF exchange', () {
+    final file = PdfFile.open(_form(fieldExtra: '/Ff 8192'));
+    expect(file.form.field('Person.Name')!.isPassword, isTrue);
+    expect(PdfXfdf.exportXml(file), isNot(contains('name="Person.Name"')));
+    expect(
+      PdfXfdf.importXml(file, """
+<xfdf><fields><field name='Person.Name'><value>Replace</value></field></fields></xfdf>
+"""),
+      isFalse,
+    );
+    expect(file.form.field('Person.Name')!.value, 'Ada');
+  });
+
+  test('exchanges additional markup and rejects zero-area annotations', () {
+    final file = PdfFile.open(_form());
+    expect(
+      PdfXfdf.importXml(file, """
+<xfdf><annots>
+  <underline rect='40,55,10,20' page='0' color='#335599'><contents>  A &amp; B  </contents></underline>
+  <strikeout page='0' rect='20,20,60,30'/>
+  <squiggly page='0' rect='20,20,60,30'/>
+  <text page='0' rect='20,30,20,70'/>
+  <text page='-1' rect='20,20,40,40'/>
+</annots></xfdf>
+"""),
+      isTrue,
+    );
+    final copy = PdfFile.open(_form());
+    expect(PdfXfdf.importXml(copy, PdfXfdf.exportXml(file)), isTrue);
+    final markup = copy.annotsOn(0).where((annot) => annot.subtype != 'Widget');
+    expect(markup.map((annot) => annot.subtype), [
+      'Underline',
+      'StrikeOut',
+      'Squiggly',
+    ]);
+    expect(markup.first.contents, '  A & B  ');
+    expect(markup.first.color, 0xff335599);
+    expect(markup.first.rect.width, 30);
+  });
+
   test('extract retains editable shared fields and prunes missing widgets', () {
     final input = _form();
     final source = PdfFile.open(input);
@@ -194,6 +325,9 @@ Uint8List _form({
   String name = 'Ada',
   String font = 'Helvetica',
   String fieldExtra = '',
+  String parentExtra = '',
+  String agreeName = 'Agree',
+  String agreeValue = '/V /Yes',
 }) {
   final widgets = [
     '/Annots [7 0 R 10 0 R 14 0 R 20 0 R]',
@@ -212,7 +346,7 @@ Uint8List _form({
     '<< /Type /Pages /Count 3 /Kids [3 0 R 4 0 R 18 0 R] /Resources <<>> >>',
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents 16 0 R ${widgets[0]} >>',
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents 16 0 R ${widgets[1]} >>',
-    '<< /T (Person) /FT /Tx /Ff 4096 /Kids [6 0 R 14 0 R 19 0 R] >>',
+    '<< /T (Person) /FT /Tx /Ff 4096 $parentExtra /Kids [6 0 R 14 0 R 19 0 R] >>',
     '<< /Parent 5 0 R /T (Name) /V ($name) /MaxLen 30 /Kids [7 0 R 8 0 R] $fieldExtra >>',
     '<< $annotation /Rect [20 340 145 360] /Parent 6 0 R /P 3 0 R /F 4 $normal >>',
     '<< $annotation /Rect [25 300 180 323] /Parent 6 0 R /P 4 0 R /F 4 $normal >>',
@@ -230,7 +364,7 @@ Uint8List _form({
     stream(emptyAppearance, '/Type /XObject /Subtype /Form /BBox [0 0 14 14]'),
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents 16 0 R ${widgets[2]} >>',
     '<< $annotation /Rect [20 250 130 270] /Parent 5 0 R /P 18 0 R /F 4 /T (Drop) /V (Removed source page) $normal >>',
-    '<< $annotation /Rect [20 240 34 254] /P 3 0 R /F 4 /FT /Btn /T (Agree) /V /Yes /AS /Yes /AP << /N << /Yes 21 0 R /Off 17 0 R >> >> >>',
+    '<< $annotation /Rect [20 240 34 254] /P 3 0 R /F 4 /FT /Btn /T ($agreeName) $agreeValue /AS /Yes /AP << /N << /Yes 21 0 R /Off 17 0 R >> >> >>',
     stream(
       checkedAppearance,
       '/Type /XObject /Subtype /Form /BBox [0 0 14 14]',

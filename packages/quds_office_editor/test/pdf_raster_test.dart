@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -26,7 +27,7 @@ void main() {
               y: 0,
               width: 40,
               height: 40,
-              bytes: bytes,
+              bytes: bytes.asUnmodifiableView(),
               pixelWidth: width,
               pixelHeight: height,
               hasAlpha: alpha,
@@ -95,6 +96,182 @@ void main() {
       }
     });
   });
+
+  testWidgets('raw downsampling respects the budget and keeps alpha', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      final rgba = Uint8List(20 * 4);
+      rgba.setRange(0, 4, [160, 96, 32, 128]);
+      final image = await PdfRaster.decodeAsync(
+        PdfDrawImage(
+          x: 0,
+          y: 0,
+          width: 20,
+          height: 1,
+          pixelWidth: 20,
+          pixelHeight: 1,
+          hasAlpha: true,
+          bytes: rgba,
+        ),
+        maxPixels: 3,
+      );
+      try {
+        expect((image.width, image.height), (3, 1));
+        final data = (await image.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        ))!;
+        expect(Uint8List.sublistView(data, 0, 4), [80, 48, 16, 128]);
+      } finally {
+        image.dispose();
+      }
+    });
+  });
+
+  testWidgets('encoded strips stay within budget and can be cancelled', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(
+        recorder,
+      ).drawPaint(ui.Paint()..color = const ui.Color(0xff336699));
+      final picture = recorder.endRecording();
+      final source = await picture.toImage(200, 1);
+      final data = (await source.toByteData(format: ui.ImageByteFormat.png))!;
+      source.dispose();
+      picture.dispose();
+      final op = PdfDrawImage(
+        x: 0,
+        y: 0,
+        width: 200,
+        height: 1,
+        bytes: Uint8List.sublistView(data),
+      );
+      await expectLater(
+        PdfRaster.decodeAsync(op, maxPixels: 0),
+        throwsFormatException,
+      );
+      var checks = 0;
+      await expectLater(
+        PdfRaster.decodeAsync(op, stillNeeded: () => ++checks == 1),
+        throwsA(isA<PdfRasterDecodeCancelled>()),
+      );
+      final image = await PdfRaster.decodeAsync(op, maxPixels: 3);
+      try {
+        expect((image.width, image.height), (3, 1));
+      } finally {
+        image.dispose();
+      }
+    });
+  });
+
+  testWidgets('raw pixels that resemble a PNG prefix still decode as raw', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      final op = PdfDrawImage(
+        x: 0,
+        y: 0,
+        width: 3,
+        height: 1,
+        pixelWidth: 3,
+        pixelHeight: 1,
+        bytes: Uint8List.fromList([137, 80, 78, 71, 0, 1, 2, 3, 4]),
+      );
+      expect(PdfRaster.isOpaqueScan(op), isTrue);
+      final image = await PdfRaster.decodeAsync(op);
+      try {
+        final data = (await image.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        ))!;
+        expect(Uint8List.sublistView(data, 0, 8), [
+          137,
+          80,
+          78,
+          255,
+          71,
+          0,
+          1,
+          255,
+        ]);
+      } finally {
+        image.dispose();
+      }
+    });
+  });
+
+  test('raster cache keys distinguish masks and pixel interpretation', () {
+    final bytes = Uint8List(16);
+    final mask = Uint8List(4);
+    PdfDrawImage op({
+      Uint8List? softMask,
+      bool hasAlpha = false,
+      double x = 0,
+    }) => PdfDrawImage(
+      x: x,
+      y: 0,
+      width: 3,
+      height: 1,
+      pixelWidth: 3,
+      pixelHeight: 1,
+      bytes: bytes,
+      softMaskJpeg: softMask,
+      hasAlpha: hasAlpha,
+    );
+    expect(
+      PdfRaster.keyFor(op(softMask: mask)),
+      PdfRaster.keyFor(op(softMask: mask, x: 10)),
+    );
+    expect(PdfRaster.keyFor(op()), isNot(PdfRaster.keyFor(op(softMask: mask))));
+    expect(PdfRaster.keyFor(op()), isNot(PdfRaster.keyFor(op(hasAlpha: true))));
+  });
+
+  testWidgets('large JPEG mask preserves scaled pixels and can be retried', (
+    tester,
+  ) async {
+    const fixtures = 'test/fixtures/pdf_raster';
+    final op = PdfDrawImage(
+      x: 0,
+      y: 0,
+      width: 40,
+      height: 40,
+      jpeg: true,
+      pixelWidth: 768,
+      pixelHeight: 512,
+      bytes: File('$fixtures/masked-color.jpg').readAsBytesSync(),
+      softMaskJpeg: File('$fixtures/halves-mask.jpg').readAsBytesSync(),
+    );
+    await tester.runAsync(() async {
+      var checks = 0;
+      await expectLater(
+        PdfRaster.decodeAsync(op, stillNeeded: () => ++checks < 4),
+        throwsA(isA<PdfRasterDecodeCancelled>()),
+      );
+      final image = await PdfRaster.decodeAsync(op, stillNeeded: () => true);
+      try {
+        expect((image.width, image.height), (768, 512));
+        final data = (await image.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        ))!;
+        List<int> pixel(int x, int y) {
+          final offset = (y * image.width + x) * 4;
+          return List.generate(4, (channel) => data.getUint8(offset + channel));
+        }
+
+        expect(pixel(383, 256), [0, 0, 0, 0]);
+        expect(pixel(384, 256), [
+          closeTo(80, 1),
+          closeTo(48, 1),
+          closeTo(16, 1),
+          128,
+        ]);
+        expect(pixel(767, 511), pixel(384, 256));
+      } finally {
+        image.dispose();
+      }
+    });
+  }, skip: kIsWeb);
 
   testWidgets('a queued scan can be skipped and decoded on a later visit', (
     tester,

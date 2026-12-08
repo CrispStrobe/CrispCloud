@@ -1,6 +1,7 @@
 import '../formula/formula_ast.dart';
 import '../formula/formula_eval.dart';
 import '../formula/formula_refs.dart';
+import '../styles/sml_styles.dart';
 import 'sml_analysis.dart';
 import 'sml_workbook.dart';
 
@@ -10,6 +11,7 @@ class SmlConditionalStyle {
   const SmlConditionalStyle({
     this.fillRgb,
     this.fontRgb,
+    this.borders,
     this.dataBarFraction,
     this.dataBarColor,
     this.iconSetIndex,
@@ -18,6 +20,7 @@ class SmlConditionalStyle {
 
   final String? fillRgb;
   final String? fontRgb;
+  final SmlCellBorders? borders;
   final double? dataBarFraction;
   final String? dataBarColor;
   final int? iconSetIndex;
@@ -44,6 +47,21 @@ class SmlConditionalResolver {
     final order = List<int>.generate(priorities.length, (index) => index)
       ..sort((left, right) => priorities[left].compareTo(priorities[right]));
     _rules = [for (final index in order) rules[index]];
+    final styles = workbook?.styles;
+    if (styles != null) {
+      for (final rule in _rules) {
+        final id = rule.dxfId;
+        if (id == null) continue;
+        final edges = styles.differentialBordersAt(id);
+        if (edges != null &&
+            (edges.left != null ||
+                edges.top != null ||
+                edges.right != null ||
+                edges.bottom != null)) {
+          _ruleBorders[rule] = edges;
+        }
+      }
+    }
   }
 
   final SmlWorksheet sheet;
@@ -53,8 +71,12 @@ class SmlConditionalResolver {
   final DateTime Function() _now;
   final _ConditionalFormulas _formulas;
   late final List<SmlConditionalRule> _rules;
+  final _ruleBorders = <SmlConditionalRule, SmlCellBorders>{};
   final _styles = <(int, int), SmlConditionalStyle>{};
   final _aggregates = <SmlConditionalRule, _ConditionalAggregate>{};
+
+  /// Whether any candidate rule can paint a border.
+  bool get hasBorders => _ruleBorders.isNotEmpty;
 
   /// Shared with XLSX serialization so missing/duplicate/invalid priorities
   /// have the same deterministic precedence before and after a save.
@@ -97,6 +119,7 @@ class SmlConditionalResolver {
     return _styles.putIfAbsent(key, () {
       String? fill;
       String? font;
+      SmlCellBorders? borders;
       double? dataBarFraction;
       String? dataBarColor;
       int? iconSetIndex;
@@ -126,12 +149,21 @@ class SmlConditionalResolver {
         if (!matches(rule, cell)) continue;
         if (rule.fillRgb.isNotEmpty) fill ??= rule.fillRgb;
         if (rule.fontRgb.isNotEmpty) font ??= rule.fontRgb;
+        if (_ruleBorders[rule] case final edges?) {
+          borders = (
+            left: borders?.left ?? edges.left,
+            top: borders?.top ?? edges.top,
+            right: borders?.right ?? edges.right,
+            bottom: borders?.bottom ?? edges.bottom,
+          );
+        }
         if (rule.stopIfTrue) break;
       }
       if (candidate == null) return const SmlConditionalStyle();
       return SmlConditionalStyle(
         fillRgb: fill,
         fontRgb: font,
+        borders: borders,
         dataBarFraction: dataBarFraction,
         dataBarColor: dataBarColor,
         iconSetIndex: iconSetIndex,
@@ -307,10 +339,16 @@ class SmlConditionalResolver {
         return rule.kind == SmlConditionalKind.equal ? equal : !equal;
       case SmlConditionalKind.between:
       case SmlConditionalKind.notBetween:
-        final lower = _number(formula(rule.formula));
-        final upper = _number(formula(rule.formula2));
-        if (number == null || lower == null || upper == null) return false;
-        final between = number >= lower && number <= upper;
+        final first = _number(formula(rule.formula) ?? 0);
+        final second = _number(formula(rule.formula2) ?? 0);
+        if (first == null || second == null) return false;
+        final (lower, upper) = first <= second
+            ? (first, second)
+            : (second, first);
+        final fromLower = _compareOrderedCellValues(value, lower);
+        final fromUpper = _compareOrderedCellValues(value, upper);
+        if (fromLower == null || fromUpper == null) return false;
+        final between = fromLower >= 0 && fromUpper <= 0;
         return rule.kind == SmlConditionalKind.between ? between : !between;
       case SmlConditionalKind.contains:
         return text.toLowerCase().contains(rule.formula.toLowerCase());
@@ -425,8 +463,8 @@ class SmlConditionalResolver {
     // whose contents look numeric. Treating text as a number loses this order.
     if (left is String && right is num && right.isFinite) return 1;
     if (right is String && left is num && left.isFinite) return -1;
-    final a = _number(left);
-    final b = _number(right);
+    final a = _number(left ?? 0);
+    final b = _number(right ?? 0);
     if (a == null || b == null) return null;
     return a == b ? 0 : a.compareTo(b);
   }

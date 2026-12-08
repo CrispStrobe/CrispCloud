@@ -9,6 +9,6 @@ class PdfOpenPayload {
   /// file API.
   final PdfFile file;
 
-  /// lists API.
+  /// Page metadata and paint lists, which may be interpreted on demand.
   final List<PdfDisplayList> lists;
 }

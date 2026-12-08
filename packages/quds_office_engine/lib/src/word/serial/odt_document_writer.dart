@@ -2279,12 +2279,52 @@ abstract final class OdtDocumentWriter {
             ? 'char'
             : 'paragraph',
       );
-      if (floatingStyle != null) {
-        w.writeAttribute('draw:style-name', floatingStyle);
-        if (visual.picture.horizontalAlignment == null) {
+      final adjustment = visual.picture;
+      final style =
+          floatingStyle ??
+          (visual.isPicture ? layout.inlinePictureStyle(adjustment) : null);
+      if (style != null) w.writeAttribute('draw:style-name', style);
+      final rotation = adjustment.rotationDeg.remainder(360);
+      final inlineRotation = inline && floatingStyle == null;
+      if (rotation.isFinite &&
+          rotation != 0 &&
+          (inlineRotation || floatingStyle != null)) {
+        final radians = rotation * math.pi / 180;
+        final cosine = math.cos(radians);
+        final sine = math.sin(radians);
+        final cx = visual.width / 2;
+        final cy = visual.height / 2;
+        final angle = (-radians).toStringAsFixed(13);
+        if (inlineRotation) {
+          // An as-character frame is positioned by the text baseline.
+          // Rotate about the frame center without translating its anchor.
+          w.writeAttribute(
+            'draw:transform',
+            'translate (${(-cx).toStringAsFixed(6)}pt ${(-cy).toStringAsFixed(6)}pt) '
+                'rotate ($angle) '
+                'translate (${cx.toStringAsFixed(6)}pt ${cy.toStringAsFixed(6)}pt)',
+          );
+        } else {
+          // An aligned axis gets its position from the graphic style.
+          final offsetX = adjustment.horizontalAlignment == null
+              ? visual.offsetX
+              : 0;
+          final offsetY = adjustment.verticalAlignment == null
+              ? visual.offsetY
+              : 0;
+          final x = offsetX + cx - cosine * cx + sine * cy;
+          final y = offsetY + cy - sine * cx - cosine * cy;
+          w.writeAttribute(
+            'draw:transform',
+            'rotate ($angle) '
+                'translate (${x.toStringAsFixed(6)}pt ${y.toStringAsFixed(6)}pt)',
+          );
+        }
+      } else if (floatingStyle != null) {
+        if (adjustment.horizontalAlignment == null) {
           w.writeAttribute('svg:x', '${visual.offsetX.toStringAsFixed(2)}pt');
         }
-        if (visual.picture.verticalAlignment == null) {
+        if (adjustment.verticalAlignment == null) {
           final offsetY = lineRelative && visual.offsetY != 0
               ? -visual.offsetY
               : visual.offsetY;
@@ -3625,6 +3665,22 @@ class _OdtSectionStart {
         };
 }
 
+String _pictureAppearanceAttributes(PictureAdjust picture) {
+  final mirror = switch ((picture.flipH, picture.flipV)) {
+    (false, false) => null,
+    (true, false) => 'horizontal',
+    (false, true) => 'vertical',
+    (true, true) => 'horizontal vertical',
+  };
+  final properties = StringBuffer();
+  if (mirror != null) properties.write(' style:mirror="$mirror"');
+  if (picture.transparency > 0) {
+    final opacity = (1 - picture.transparency.clamp(0, 1)) * 100;
+    properties.write(' draw:image-opacity="${opacity.toStringAsFixed(6)}%"');
+  }
+  return properties.toString();
+}
+
 class _OdtLayout {
   _OdtLayout(
     this.document, {
@@ -4141,6 +4197,21 @@ class _OdtLayout {
   }
 
   static const _contourPictureParentStyle = 'QudsPictureContour';
+  final _inlinePictureStyles = <String, String>{};
+
+  String? inlinePictureStyle(PictureAdjust picture) {
+    final properties = _pictureAppearanceAttributes(picture);
+    if (properties.isEmpty) return null;
+    return _inlinePictureStyles.putIfAbsent(properties, () {
+      final name = 'InlinePicture${_inlinePictureStyles.length + 1}';
+      _styleBuffers.add(
+        '<style:style style:name="$name" style:family="graphic">'
+        '<style:graphic-properties$properties/></style:style>',
+      );
+      return name;
+    });
+  }
+
   final _floatingPictureStyles = <String, String>{};
   bool _hasPictureContours = false;
 
@@ -4215,6 +4286,7 @@ class _OdtLayout {
       'style:vertical-pos="$verticalPosition" style:vertical-rel="$verticalRelation" '
       'style:wrap="$wrap" draw:fill="none"',
     );
+    properties.write(_pictureAppearanceAttributes(picture));
     if (inTableCell) {
       properties.write(' style:flow-with-text="true"');
       if (picture.wrapOnlyFirstParagraph &&

@@ -43,6 +43,14 @@ void main() {
     );
   });
 
+  test('EMF print sampling uses DIB pixel centers inside its canvas', () {
+    final preview = OfficeEmfBitmap.decodePreview(
+      _emfWithBackground(wideDib: true),
+    )!;
+    expect(preview.dib, (x: 1, y: 1, width: 2, height: 2));
+    expect(preview.samplePrintDib(), [128, 128, 128]);
+  });
+
   test(
     'workbook saves the original EMF and prints the actual small anchor',
     () {
@@ -248,11 +256,12 @@ void main() {
 Uint8List _emfWithBackground({
   int partialWidth = 2,
   int partialBrush = 0x80000000,
+  bool wideDib = false,
 }) {
   const header = 88;
   const selectSize = 12;
   const fillSize = 100;
-  final original = _emf();
+  final original = _emf(wideDib: wideDib);
   final bytes = Uint8List(original.length + 2 * (selectSize + fillSize));
   bytes.setRange(0, header, original);
   final data = ByteData.sublistView(bytes);
@@ -281,9 +290,10 @@ Uint8List _emfWithBackground({
   return bytes;
 }
 
-Uint8List _emf() {
+Uint8List _emf({bool wideDib = false}) {
   const header = 88;
-  const copy = 128;
+  final bitmapLength = wideDib ? 16 : 8;
+  final copy = 120 + bitmapLength;
   const eof = 20;
   final bytes = Uint8List(header + copy + eof);
   final data = ByteData.sublistView(bytes);
@@ -305,21 +315,27 @@ Uint8List _emf() {
   record(1, copy);
   record(6, 1);
   record(7, 1);
-  record(10, 1);
+  record(10, wideDib ? 2 : 1);
   record(11, 2);
   record(12, 80);
   record(13, 40);
   record(14, 120);
-  record(15, 8);
+  record(15, bitmapLength);
   record(17, 0x00cc0020);
-  record(18, 1);
+  record(18, wideDib ? 2 : 1);
   record(19, 2);
   dword(header + 80, 40);
-  dword(header + 84, 1);
+  dword(header + 84, wideDib ? 2 : 1);
   dword(header + 88, 2);
   word(header + 92, 1);
   word(header + 94, 24);
-  bytes.setRange(header + 120, header + 128, [255, 0, 0, 0, 0, 0, 255, 0]);
+  bytes.setRange(
+    header + 120,
+    header + copy,
+    wideDib
+        ? [255, 0, 0, 255, 255, 255, 0, 0, 0, 0, 255, 0, 255, 0, 0, 0]
+        : [255, 0, 0, 0, 0, 0, 255, 0],
+  );
   dword(header + copy, 14);
   dword(header + copy + 4, eof);
   dword(header + copy + 16, eof);

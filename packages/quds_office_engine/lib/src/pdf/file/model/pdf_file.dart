@@ -10,9 +10,11 @@ import '../cos/pdf_store.dart';
 import '../cos/pdf_xref.dart';
 import '../crypto/pdf_security.dart';
 import '../decode/pdf_cms.dart';
+import '../interp/pdf_decoded_image_cache.dart';
 import '../interp/pdf_display_list.dart';
 import '../interp/pdf_interpreter.dart';
 import '../io/pdf_form_preview.dart';
+import '../io/pdf_markup_appearance.dart';
 import '../tools/pdf_page_graft.dart';
 import 'pdf_annot.dart';
 import 'pdf_extra.dart';
@@ -21,11 +23,19 @@ import 'pdf_metadata_xmp.dart';
 import 'pdf_optional_content.dart';
 import 'pdf_page_info.dart';
 
+part 'pdf_deferred_display_list.dart';
 part 'pdf_struct_tree.dart';
+part 'pdf_layer_configurations.dart';
 part 'pdf_signature_policy.dart';
 
 /// Opened PDF file (ISO 32000). Parallel to OOXML models — not the writer.
 class PdfFile {
+  /// Maximum supported number of pages in a PDF.
+  static const maxPageCount = 10000;
+
+  /// Maximum supported size of a PDF in bytes.
+  static const maxSourceBytes = 256 * 1024 * 1024;
+
   /// PdfFile API.
   PdfFile._({
     required this.originalBytes,
@@ -44,6 +54,7 @@ class PdfFile {
     required this.pagesObjectId,
     required this.infoObjectId,
     required this.layers,
+    required this._layerCatalog,
     required this.embeddedFiles,
     this.structTree,
     this.viewerPrefs = const PdfViewerPrefs(),
@@ -92,6 +103,18 @@ class PdfFile {
 
   /// Optional content groups.
   List<PdfLayer> layers;
+  _LayerCatalog _layerCatalog;
+  var _activeLayerConfiguration = 0;
+
+  /// Available optional-content configurations in document order.
+  List<PdfLayerConfiguration> get layerConfigurations => _layerCatalog.options;
+
+  /// Index of the active view configuration. Zero is the document default.
+  int get activeLayerConfiguration => _activeLayerConfiguration;
+
+  /// Layer rows in the active configuration's display order.
+  List<PdfLayerOrderEntry> get layerOrder =>
+      _layerCatalog.order(_activeLayerConfiguration);
 
   /// Embedded files (not loaded until listed).
   List<PdfEmbeddedFile> embeddedFiles;
@@ -115,6 +138,7 @@ class PdfFile {
   final List<PdfRedactRect> redactions = <PdfRedactRect>[];
 
   final List<PdfPageRec> _pages;
+  final _decodedImages = PdfDecodedImageCache();
   _NamedPdfDestinations _namedDestinations;
   var _nextAnnotId = 1;
 
@@ -144,7 +168,7 @@ class PdfFile {
 
   /// open API.
   static PdfFile open(Uint8List bytes, {String? password}) {
-    if (bytes.length > 256 * 1024 * 1024) {
+    if (bytes.length > maxSourceBytes) {
       throw const PdfOpenException(PdfOpenError.limit, 'File too large');
     }
     final Uint8List source = _trimLeadingNoise(bytes);
@@ -196,7 +220,7 @@ class PdfFile {
     }
     final List<PdfPageRec> pages = <PdfPageRec>[];
     _walkPages(store, catalog['Pages'], pages, _Inherit.empty, 0);
-    if (pages.length > 10000) {
+    if (pages.length > maxPageCount) {
       throw const PdfOpenException(PdfOpenError.limit, 'Too many pages');
     }
     final pageLabelRanges = _readPageLabelRanges(store, catalog, pages.length);
@@ -213,6 +237,7 @@ class PdfFile {
     final PdfCos? rootRef = xref.trailer['Root'];
     final PdfCos? pagesRef = catalog['Pages'];
     final PdfCos? infoRef = xref.trailer['Info'];
+    final layerCatalog = _LayerCatalog.read(store, catalog);
     final PdfFile file = PdfFile._(
       originalBytes: source,
       version: version,
@@ -229,7 +254,8 @@ class PdfFile {
       catalogObjectId: rootRef is PdfCosRef ? rootRef.id : 1,
       pagesObjectId: pagesRef is PdfCosRef ? pagesRef.id : 0,
       infoObjectId: infoRef is PdfCosRef ? infoRef.id : null,
-      layers: _readLayers(store, catalog),
+      layers: layerCatalog.activate(0),
+      layerCatalog: layerCatalog,
       embeddedFiles: _readEmbedded(store, catalog),
       structTree: _PdfStructTreeReader.read(store, catalog, pages),
       viewerPrefs: _readViewerPrefs(store, catalog),
@@ -270,7 +296,7 @@ class PdfFile {
     final interpreter = PdfInterpreter(
       store,
       maxFormDepth: 8,
-      layers: _readLayers(store, catalog),
+      layers: _LayerCatalog.read(store, catalog).activate(0),
     );
     final out = StringBuffer();
     for (final page in pages) {
@@ -299,21 +325,89 @@ class PdfFile {
   /// pageCount API.
   int get pageCount => _pages.length;
 
-  /// Resolves an exact displayed label or a one-based physical page number.
-  /// Duplicate labels resolve to their first page. Set [physical] to accept
-  /// page numbers without looking up labels.
-  int? resolvePageLabel(String input, {bool physical = false}) {
+  /// Physical indices whose printed page label matches the supplied text.
+  /// An exact label takes priority over a match after trimming pasted spaces.
+  Iterable<int> matchingPageLabels(String input) sync* {
     final trimmed = input.trim();
-    if (trimmed.isEmpty) return null;
-    if (!physical) {
-      final index = _pages.indexWhere((page) => page.info.label == input);
-      if (index >= 0) return index;
+    if (trimmed.isEmpty) return;
+    var found = false;
+    for (final (index, page) in _pages.indexed) {
+      if (page.info.label == input) {
+        found = true;
+        yield index;
+      }
     }
-    if (!RegExp(r'^[0-9]+$').hasMatch(trimmed)) return null;
-    final number = int.tryParse(trimmed);
+    if (!found && input != trimmed) {
+      for (final (index, page) in _pages.indexed) {
+        if (page.info.label == trimmed) yield index;
+      }
+    }
+  }
+
+  /// Resolves a displayed label or a one-based physical page number.
+  /// Duplicate labels resolve to their first page for callers needing a
+  /// single result. Use [matchingPageLabels] to present all candidates.
+  int? resolvePageLabel(String input, {bool physical = false}) {
+    if (!physical) {
+      final match = matchingPageLabels(input).firstOrNull;
+      if (match != null) return match;
+    }
+    final number = _parsePageNumber(input);
     return number != null && number >= 1 && number <= pageCount
         ? number - 1
         : null;
+  }
+
+  /// Resolves an explicit signed offset from a zero-based physical page.
+  int? resolveRelativePage(String input, {required int from}) {
+    if (from < 0 || from >= pageCount) return null;
+    final step = _parsePageNumber(input, relative: true);
+    return step != null && step >= -from && step < pageCount - from
+        ? from + step
+        : null;
+  }
+
+  static int? _parsePageNumber(String input, {bool relative = false}) {
+    final normalized = String.fromCharCodes(
+      input.trim().runes.map(
+        (rune) => switch (rune) {
+          >= 0x0660 && <= 0x0669 => rune - 0x0660 + 0x30,
+          >= 0x06f0 && <= 0x06f9 => rune - 0x06f0 + 0x30,
+          0x2212 => 0x2d,
+          _ => rune,
+        },
+      ),
+    );
+    final pattern = relative ? _relativePageNumber : _absolutePageNumber;
+    return pattern.hasMatch(normalized) ? int.tryParse(normalized) : null;
+  }
+
+  static final _absolutePageNumber = RegExp(r'^[0-9]+$');
+  static final _relativePageNumber = RegExp(r'^[+-][0-9]+$');
+
+  /// Finds named local destinations from the name tree and legacy dictionary.
+  /// Prefix matches precede substring matches. Checks up to 256 matching
+  /// entries so malformed destinations cannot overwhelm the search.
+  Iterable<({String name, PdfDestination destination})> findNamedDestinations(
+    String input,
+  ) sync* {
+    final query = input.trim().toLowerCase();
+    var remaining = 256;
+    for (final prefix in [true, false]) {
+      for (final name in _namedDestinations.names) {
+        final folded = name.toLowerCase();
+        if (prefix
+            ? !folded.startsWith(query)
+            : folded.startsWith(query) || !folded.contains(query)) {
+          continue;
+        }
+        if (remaining-- == 0) return;
+        if (resolveNamedDestination(name) case final destination?) {
+          yield (name: name, destination: destination);
+        }
+      }
+      if (query.isEmpty) return;
+    }
   }
 
   /// Resolves a named destination to a page and view in this document.
@@ -628,14 +722,16 @@ class PdfFile {
   /// annotsOn API.
   List<PdfAnnot> annotsOn(int index) {
     final annots = _pages[index].annots;
-    if (layers.isEmpty ||
-        !annots.any((annot) => annot.optionalContent != null)) {
+    if (annots.every(
+      (annot) => annot.flags & 34 == 0 && annot.optionalContent == null,
+    )) {
       return annots;
     }
-    final states = {for (final layer in layers) ?layer.objectId: layer.visible};
+    final states = _visibleLayerStates();
     return [
       for (final annot in annots)
-        if (pdfOptionalContentVisible(store, annot.optionalContent, states))
+        if (annot.flags & 34 == 0 &&
+            pdfOptionalContentVisible(store, annot.optionalContent, states))
           annot,
     ];
   }
@@ -645,7 +741,7 @@ class PdfFile {
       _displayList(pageIndex, printing: false);
 
   /// Paint operations for a permitted print job. Applies printable
-  /// annotation flags and the default configuration's print usage rules.
+  /// annotation flags and the active configuration's print usage rules.
   PdfDisplayList printDisplayList(int pageIndex) {
     if (printQuality == PdfPrintQuality.denied || redactions.isNotEmpty) {
       throw UnsupportedError('This PDF does not permit printing');
@@ -654,12 +750,16 @@ class PdfFile {
     return _displayList(pageIndex, printing: true);
   }
 
-  PdfDisplayList _displayList(int pageIndex, {required bool printing}) {
+  PdfDisplayList _displayList(
+    int pageIndex, {
+    required bool printing,
+    bool paintImages = true,
+  }) {
     final index = pageIndex.clamp(0, _pages.length - 1);
     final PdfPageRec rec = _pages[index];
     final List<PdfHotspot> spots = <PdfHotspot>[
       for (final PdfAnnot annot
-          in printing ? const <PdfAnnot>[] : annotsOn(index))
+          in printing || !paintImages ? const <PdfAnnot>[] : annotsOn(index))
         if (annot.uri != null ||
             annot.goToPage != null ||
             annot.layerAction != null)
@@ -694,8 +794,14 @@ class PdfFile {
         preview,
         layers: layers,
         printing: printing,
+        paintImages: paintImages,
+        decodedImages: identical(preview, store) ? _decodedImages : null,
         layerStates: printing ? _printLayerStates() : null,
-      ).interpret(page: rec.info, pageDict: rec.dict, hotspots: spots);
+      ).interpret(
+        page: rec.info,
+        pageDict: _annotationPage(rec),
+        hotspots: spots,
+      );
     } on Exception catch (error) {
       return PdfDisplayList(
         page: rec.info,
@@ -710,37 +816,47 @@ class PdfFile {
     }
   }
 
+  PdfCosDict _annotationPage(PdfPageRec rec) {
+    bool needsMarkup(PdfAnnot annot) =>
+        !annot.hasAppearance && PdfMarkupAppearance.supports(annot.subtype);
+    if (!rec.dirty && !rec.annots.any(needsMarkup)) return rec.dict;
+    final items = <PdfCos>[];
+    for (final annot in rec.annots) {
+      final ref = switch (annot.objectId) {
+        final int id => PdfCosRef(id, store.xref.entries[id]?.gen ?? 0),
+        _ => null,
+      };
+      if (needsMarkup(annot) && annot.rect.width > 0 && annot.rect.height > 0) {
+        items.add(
+          PdfCosDict({
+            'Rect': PdfMarkupAppearance.annotationRect(
+              annot.rect,
+              rec.info.cropBox,
+            ),
+            'F': PdfCosInt(annot.flags),
+            'OC': ?annot.optionalContent,
+            'AP': PdfCosDict({'N': PdfMarkupAppearance.draw(annot)}),
+          }),
+        );
+      } else if (ref != null) {
+        items.add(ref);
+      } else if (annot.directSource case final source?) {
+        items.add(source);
+      }
+    }
+    return PdfCosDict({...rec.dict.values, 'Annots': PdfCosArray(items)});
+  }
+
+  Map<int, bool> _visibleLayerStates() => {
+    for (final layer in layers)
+      if (layer.matchesIntent) ?layer.objectId: layer.visible,
+  };
+
   Map<int, bool> _printLayerStates() {
-    final states = {for (final layer in layers) ?layer.objectId: layer.visible};
-    if (states.isEmpty) return states;
-    final catalog = store.asDict(store.xref.trailer['Root']);
-    final properties = store.asDict(catalog?['OCProperties']);
-    final config = store.asDict(properties?['D']);
-    final applications = store.asArray(config?['AS'])?.items ?? const [];
-    for (final item in applications) {
-      final application = store.asDict(item);
-      if (pdfCosName(store.deref(application?['Event'])) != 'Print' ||
-          !(store
-                  .asArray(application?['Category'])
-                  ?.items
-                  .any((value) => pdfCosName(store.deref(value)) == 'Print') ??
-              false)) {
-        continue;
-      }
-      final configured = application?['OCGs'];
-      final groups =
-          store.asArray(configured)?.items ??
-          (configured == null
-              ? store.asArray(properties?['OCGs'])?.items ?? const <PdfCos>[]
-              : const <PdfCos>[]);
-      for (final group in groups) {
-        if (group is! PdfCosRef || !states.containsKey(group.id)) continue;
-        final dictionary = store.asDict(group);
-        final usage = store.asDict(dictionary?['Usage']);
-        final print = store.asDict(usage?['Print']);
-        final state = pdfCosName(store.deref(print?['PrintState']));
-        if (state == 'ON' || state == 'OFF') states[group.id] = state == 'ON';
-      }
+    final states = _visibleLayerStates();
+    final overrides = _layerCatalog.usage(_activeLayerConfiguration, 'Print');
+    for (final entry in overrides.entries) {
+      if (states.containsKey(entry.key)) states[entry.key] = entry.value;
     }
     return states;
   }
@@ -749,6 +865,25 @@ class PdfFile {
   List<PdfDisplayList> displayLists() => <PdfDisplayList>[
     for (int i = 0; i < _pages.length; i++) displayList(i),
   ];
+
+  /// Creates page lists whose geometry is available before interpreting
+  /// content. Optionally prepares the page where the viewer will start.
+  List<PdfDisplayList> deferredDisplayLists({int? initialPage}) {
+    final first = initialPage == null || _pages.isEmpty
+        ? null
+        : initialPage.clamp(0, _pages.length - 1);
+    return [
+      for (var index = 0; index < _pages.length; index++)
+        if (index == first)
+          displayList(index)
+        else
+          deferredDisplayList(index),
+    ];
+  }
+
+  /// One page with geometry available before its content is interpreted.
+  DeferredPdfDisplayList deferredDisplayList(int index) =>
+      DeferredPdfDisplayList._(file: this, page: _pages[index].info);
 
   /// addAnnot API.
   PdfAnnot addAnnot(int pageIndex, PdfAnnot annot) {
@@ -766,6 +901,7 @@ class PdfFile {
       destination: annot.destination,
       ink: annot.ink,
       fieldName: annot.fieldName,
+      flags: annot.flags,
     );
     rec.annots.add(next);
     rec.dirty = true;
@@ -777,8 +913,17 @@ class PdfFile {
     final PdfPageRec rec = _pages[pageIndex.clamp(0, _pages.length - 1)];
     final int before = rec.annots.length;
     rec.annots.removeWhere((PdfAnnot a) => a.id == annotId);
-    rec.dirty = rec.annots.length != before;
-    return rec.dirty;
+    if (rec.annots.length == before) return false;
+    rec.dirty = true;
+    return true;
+  }
+
+  /// Restores an annotation removed by an edit, with its original identity.
+  void restoreAnnot(int pageIndex, int index, PdfAnnot annot) {
+    final rec = _pages[pageIndex];
+    if (rec.annots.any((existing) => existing.id == annot.id)) return;
+    rec.annots.insert(index.clamp(0, rec.annots.length), annot);
+    rec.dirty = true;
   }
 
   /// markDirty API.
@@ -1122,6 +1267,7 @@ class PdfFile {
     originalBytes = src.originalBytes;
     version = src.version;
     store = src.store;
+    _decodedImages.clear();
     _namedDestinations = src._namedDestinations;
     info = src.info;
     _sourceInfo = src._sourceInfo;
@@ -1137,6 +1283,8 @@ class PdfFile {
     pagesObjectId = src.pagesObjectId;
     infoObjectId = src.infoObjectId;
     layers = src.layers;
+    _layerCatalog = src._layerCatalog;
+    _activeLayerConfiguration = src._activeLayerConfiguration;
     embeddedFiles = src.embeddedFiles;
     structTree = src.structTree;
     viewerPrefs = src.viewerPrefs;
@@ -1199,6 +1347,24 @@ class PdfFile {
     ]);
   }
 
+  /// Applies a configuration to the current view without editing the PDF.
+  bool selectLayerConfiguration(int index) {
+    if (index < 0 ||
+        index >= layerConfigurations.length ||
+        index == _activeLayerConfiguration) {
+      return false;
+    }
+    layers = _layerCatalog.activate(index, previous: index == 0 ? const [] : layers);
+    _activeLayerConfiguration = index;
+    return true;
+  }
+
+  /// Whether a manual toggle can change a layer without violating its policy.
+  bool canSetLayerVisible(int objectId, bool visible) {
+    final layer = layers.where((item) => item.objectId == objectId).firstOrNull;
+    return layer != null && _canChangeLayer(layer, visible);
+  }
+
   /// Updates a manually selectable layer and its radio peers.
   bool setLayerVisible(int objectId, bool visible) {
     final layer = layers
@@ -1213,7 +1379,7 @@ class PdfFile {
       index < layers.length &&
       _changeLayer(layers[index], visible, manual: true);
 
-  /// Restore the default visibility of all optional content groups.
+  /// Restore the visibility established when the active configuration loaded.
   bool resetLayers() {
     var changed = false;
     for (final layer in layers) {
@@ -1250,13 +1416,26 @@ class PdfFile {
     return changed;
   }
 
+  bool _canChangeLayer(PdfLayer layer, bool visible) =>
+      !layer.locked &&
+      layer.matchesIntent &&
+      (!visible ||
+          layer.radioGroups.isEmpty ||
+          !layers.any(
+            (peer) =>
+                !identical(peer, layer) &&
+                peer.locked &&
+                peer.visible &&
+                peer.radioGroups.any(layer.radioGroups.contains),
+          ));
+
   bool _changeLayer(
     PdfLayer layer,
     bool visible, {
     required bool manual,
     bool preserveRadio = true,
   }) {
-    if (manual && layer.locked) return false;
+    if (manual && !_canChangeLayer(layer, visible)) return false;
     final peers = visible && preserveRadio && layer.radioGroups.isNotEmpty
         ? [
             for (final peer in layers)
@@ -1266,7 +1445,6 @@ class PdfFile {
                 peer,
           ]
         : const <PdfLayer>[];
-    if (manual && peers.any((peer) => peer.locked)) return false;
     final changed = layer.visible != visible || peers.isNotEmpty;
     for (final peer in peers) {
       peer.visible = false;
@@ -1599,7 +1777,7 @@ class PdfFile {
   }) {
     final budget = store.reader.searchBudget;
     budget?.steps();
-    if (depth > 64 || out.length > 10000) {
+    if (depth > 64 || out.length > maxPageCount) {
       throw const PdfOpenException(PdfOpenError.limit);
     }
     final PdfCosDict? dict = store.asDict(node);
@@ -2057,9 +2235,9 @@ class PdfFile {
         continue;
       }
       final ({double llx, double lly, double urx, double ury})? r = pdfCosRect(
-        dict['Rect'],
+        store.asArray(dict['Rect']),
       );
-      if (r == null) {
+      if (r == null || ![r.llx, r.lly, r.urx, r.ury].every((v) => v.isFinite)) {
         continue;
       }
       final PdfLinkAction action = _dest(
@@ -2072,6 +2250,8 @@ class PdfFile {
       final double llx = r.llx < r.urx ? r.llx : r.urx;
       final double urx = r.llx < r.urx ? r.urx : r.llx;
       final double lly = r.lly < r.ury ? r.lly : r.ury;
+      final opacity = pdfCosNumber(store.deref(dict['CA']));
+      final color = _annotRgb(store, dict) ?? 0xFFFFE066;
       final double ury = r.lly < r.ury ? r.ury : r.lly;
       out.add(
         PdfAnnot(
@@ -2084,7 +2264,14 @@ class PdfFile {
             height: ury - lly,
           ),
           contents: pdfCosText(dict['Contents']) ?? '',
-          color: _annotRgb(store, dict) ?? 0xFFFFE066,
+          color: opacity != null && opacity.isFinite
+              ? (color & 0xFFFFFF) | ((opacity.clamp(0, 1) * 255).round() << 24)
+              : color,
+          quads: _annotationQuads(store, dict['QuadPoints'], crop),
+          ink: _annotationInk(store, dict['InkList'], crop),
+          flags: pdfCosInt(store.deref(dict['F'])) ?? 0,
+          hasAppearance: _hasNormalAppearance(store, dict),
+          directSource: item is PdfCosDict ? item : null,
           uri: action.uri,
           destination: action.destination,
           layerAction: subtype == 'Link'
@@ -2096,6 +2283,86 @@ class PdfFile {
       );
     }
     return out;
+  }
+
+  static bool _hasNormalAppearance(PdfCosStore store, PdfCosDict dict) {
+    final appearance = store.asDict(dict['AP']);
+    final normal = store.deref(appearance?['N']);
+    return normal is PdfCosStream ||
+        normal is PdfCosDict &&
+            normal.values.values.any(
+              (value) => store.deref(value) is PdfCosStream,
+            );
+  }
+
+  static List<double>? _annotationCoordinates(
+    PdfCosStore store,
+    PdfCos? value,
+  ) {
+    final coordinates = store.asArray(value)?.items;
+    if (coordinates == null || coordinates.length > 32768) return null;
+    final result = <double>[];
+    for (final item in coordinates) {
+      final number = pdfCosNumber(store.deref(item));
+      if (number == null || !number.isFinite) return null;
+      result.add(number);
+    }
+    return result;
+  }
+
+  static List<PdfQuad> _annotationQuads(
+    PdfCosStore store,
+    PdfCos? value,
+    PdfBox crop,
+  ) {
+    final coords = _annotationCoordinates(store, value);
+    if (coords == null || coords.length % 8 != 0) return const [];
+    final quads = <PdfQuad>[];
+    for (var i = 0; i < coords.length; i += 8) {
+      final dx = coords[i + 2] - coords[i];
+      final dy = coords[i + 3] - coords[i + 1];
+      final bottomDirection =
+          (coords[i + 6] - coords[i + 4]) * dx +
+          (coords[i + 7] - coords[i + 5]) * dy;
+      final right = bottomDirection >= 0 ? i + 6 : i + 4;
+      final left = bottomDirection >= 0 ? i + 4 : i + 6;
+      quads.add(
+        PdfQuad(
+          x1: coords[i] - crop.llx,
+          y1: crop.ury - coords[i + 1],
+          x2: coords[i + 2] - crop.llx,
+          y2: crop.ury - coords[i + 3],
+          x3: coords[right] - crop.llx,
+          y3: crop.ury - coords[right + 1],
+          x4: coords[left] - crop.llx,
+          y4: crop.ury - coords[left + 1],
+        ),
+      );
+    }
+    return quads;
+  }
+
+  static List<List<PdfPoint>> _annotationInk(
+    PdfCosStore store,
+    PdfCos? value,
+    PdfBox crop,
+  ) {
+    final items = store.asArray(value)?.items;
+    if (items == null) return const [];
+    final strokes = <List<PdfPoint>>[];
+    var remaining = 16384;
+    for (final item in items.take(1024)) {
+      final points = _annotationCoordinates(store, item);
+      if (points == null || points.length < 4 || points.length.isOdd) continue;
+      final count = points.length ~/ 2;
+      if (count > remaining) break;
+      remaining -= count;
+      strokes.add([
+        for (var i = 0; i < points.length; i += 2)
+          PdfPoint(points[i] - crop.llx, crop.ury - points[i + 1]),
+      ]);
+    }
+    return strokes;
   }
 
   static PdfLayerAction? _readLayerAction(PdfCosStore store, PdfCos? value) {
@@ -2193,7 +2460,7 @@ class PdfFile {
         ].join('.');
         final properties = <String, PdfCos>{
           ...inherited,
-          for (final key in ['FT', 'Ff', 'V', 'Opt', 'MaxLen'])
+          for (final key in ['FT', 'Ff', 'V', 'DV', 'Opt', 'MaxLen'])
             if (store.deref(field[key]) case final PdfCos value
                 when value is! PdfCosNull)
               key: value,
@@ -2259,12 +2526,18 @@ class PdfFile {
                       .map((item) => pdfCosText(store.deref(item)))
                       .nonNulls
                       .join(', ')
+                : type == 'Btn'
+                ? 'Off'
                 : '');
+        final defaultValue = properties['DV'];
+        final maxLength = pdfCosInt(properties['MaxLen']);
         form.fields.add(
           PdfFormField(
             name: name,
             type: type,
             value: text,
+            defaultValue: pdfCosText(defaultValue) ?? pdfCosName(defaultValue),
+            label: pdfCosText(store.deref(field['TU'])) ?? '',
             exportValue:
                 widgets.expand((widget) => widget.onStates).firstOrNull ?? '',
             options: options
@@ -2277,7 +2550,7 @@ class PdfFile {
             multiline: flags & 4096 != 0,
             readOnly: flags & 1 != 0,
             hasActions: hasActions || hasWidgetActions || form.hasXfa,
-            maxLength: pdfCosInt(properties['MaxLen']),
+            maxLength: maxLength != null && maxLength > 0 ? maxLength : null,
             widgets: List.unmodifiable(widgets),
             pageIndex: widgets.firstOrNull?.pageIndex ?? 0,
             objectId: node is PdfCosRef ? node.id : null,
@@ -2336,51 +2609,6 @@ class PdfFile {
     );
   }
 
-  static List<PdfLayer> _readLayers(PdfCosStore store, PdfCosDict catalog) {
-    final PdfCosDict? oc = store.asDict(catalog['OCProperties']);
-    if (oc == null) {
-      return <PdfLayer>[];
-    }
-    final PdfCosArray? occds = store.asArray(oc['OCGs']);
-    final PdfCosDict? config = store.asDict(oc['D']);
-    Set<int> ids(PdfCos? value) => {
-      for (final item in store.asArray(value)?.items ?? const [])
-        if (item is PdfCosRef) item.id,
-    };
-    final baseOn = pdfCosName(store.deref(config?['BaseState'])) != 'OFF';
-    final on = ids(config?['ON']);
-    final off = ids(config?['OFF']);
-    final locked = ids(config?['Locked']);
-    final radio = <int, Set<int>>{};
-    final groups = store.asArray(config?['RBGroups'])?.items ?? const [];
-    for (final (index, group) in groups.indexed) {
-      for (final id in ids(group)) {
-        (radio[id] ??= {}).add(index);
-      }
-    }
-    final List<PdfLayer> out = <PdfLayer>[];
-    if (occds == null) {
-      return out;
-    }
-    for (final PdfCos item in occds.items) {
-      final PdfCosDict? dict = store.asDict(item);
-      if (dict == null) {
-        continue;
-      }
-      final int? id = item is PdfCosRef ? item.id : null;
-      out.add(
-        PdfLayer(
-          name: pdfCosText(store.deref(dict['Name'])) ?? 'Layer',
-          visible: (baseOn || on.contains(id)) && !off.contains(id),
-          objectId: id,
-          locked: locked.contains(id),
-          radioGroups: Set.unmodifiable(radio[id] ?? const <int>{}),
-        ),
-      );
-    }
-    return out;
-  }
-
   static List<PdfEmbeddedFile> _readEmbedded(
     PdfCosStore store,
     PdfCosDict catalog,
@@ -2415,6 +2643,10 @@ class _NamedPdfDestinations {
   final PdfCosDict catalog;
   late final PdfCosDict? _legacy = store.asDict(catalog['Dests']);
   late final Map<String, PdfCos> _entries = _readNameTree();
+  late final List<String> names = {
+    ..._entries.keys,
+    ...?_legacy?.values.keys.take(32768),
+  }.where((name) => name.isNotEmpty).toList()..sort();
 
   PdfCos? lookup(String name, {required bool preferTree}) {
     if (name.isEmpty) return null;

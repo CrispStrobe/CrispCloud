@@ -144,6 +144,22 @@ void main() {
     expect(() => PdfImageArchive.writePages([]), throwsFormatException);
   });
 
+  test('archive stops reading pages once the PDF page limit is reached', () {
+    final page = PdfImageArchive.encodePage(
+      width: 1,
+      height: 1,
+      rgba: Uint8List(4),
+    );
+    Iterable<PdfImageArchivePage> pages() sync* {
+      for (var index = 0; index <= PdfFile.maxPageCount; index++) {
+        yield page;
+      }
+      fail('Read continued after the PDF page limit');
+    }
+
+    expect(() => PdfImageArchive.writePages(pages()), throwsFormatException);
+  });
+
   test('archive keeps clipped web and internal links with archival flags', () {
     final first = PdfImageArchive.encodePage(
       width: 2,

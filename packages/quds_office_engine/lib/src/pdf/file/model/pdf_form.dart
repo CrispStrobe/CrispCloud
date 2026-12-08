@@ -23,6 +23,8 @@ class PdfFormField {
     required this.name,
     required this.type,
     String value = '',
+    this.defaultValue,
+    this.label = '',
     this.exportValue = '',
     this.options = const <String>[],
     List<String>? optionValues,
@@ -46,6 +48,18 @@ class PdfFormField {
 
   /// value API.
   String value;
+
+  /// Inherited author-supplied reset value, when present.
+  final String? defaultValue;
+
+  /// Alternate user-facing field name.
+  final String label;
+
+  /// Reset target for fields supported by the passive editor.
+  String? get resetValue {
+    final target = defaultValue ?? (type == 'Btn' ? 'Off' : '');
+    return acceptsValue(target) ? target : null;
+  }
 
   /// exportValue API.
   String exportValue;
@@ -162,13 +176,30 @@ class PdfAcroForm {
   /// `/XFA` is present. Deprecated; extract nothing from the packet.
   final bool hasXfa;
 
-  /// field API.
-  PdfFormField? field(String name) {
-    for (final PdfFormField item in fields) {
-      if (item.name == name) {
-        return item;
+  /// Fields that can be addressed unambiguously by their qualified names.
+  Map<String, PdfFormField> get namedFields {
+    final unique = <String, PdfFormField>{};
+    final seen = <String>{};
+    for (final item in fields) {
+      if (item.name.isEmpty) continue;
+      if (seen.add(item.name)) {
+        unique[item.name] = item;
+      } else {
+        unique.remove(item.name);
       }
     }
-    return null;
+    return unique;
+  }
+
+  /// Looks up a field only if its name identifies a single field.
+  PdfFormField? field(String name) {
+    if (name.isEmpty) return null;
+    PdfFormField? match;
+    for (final item in fields) {
+      if (item.name != name) continue;
+      if (match != null) return null;
+      match = item;
+    }
+    return match;
   }
 }

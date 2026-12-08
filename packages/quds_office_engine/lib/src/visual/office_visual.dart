@@ -2352,7 +2352,7 @@ class OfficeVisual {
 
   /// bumpTransparency API.
   void bumpTransparency(double delta) {
-    picture.transparency = (picture.transparency + delta).clamp(0.0, 0.85);
+    picture.transparency = (picture.transparency + delta).clamp(0.0, 1.0);
   }
 
   /// toggleFlipH API.

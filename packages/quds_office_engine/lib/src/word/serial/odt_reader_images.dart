@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../../builders/image_fit.dart';
@@ -147,13 +148,18 @@ final class OdtReaderImages {
     bool floating = false,
     bool inTableCell = false,
   }) {
+    final transform = frame.getAttribute('transform', namespaceUri: _draw);
+    final inlineRotation = !floating && transform != null;
+    if (!floating &&
+        !{
+          null,
+          '0',
+        }.contains(frame.getAttribute('z-index', namespaceUri: _draw))) {
+      _unsupported();
+    }
     _attributes(frame, {
       odfTextNamespace: {'anchor-type'},
-      _draw: {
-        'name',
-        'style-name',
-        if (floating) ...{'z-index', 'text-style-name'},
-      },
+      _draw: {'name', 'style-name', 'transform', 'z-index', 'text-style-name'},
       _svg: {
         'width',
         'height',
@@ -212,8 +218,8 @@ final class OdtReaderImages {
     }
     if (image == null) _unsupported();
     final contourMode =
-        adjustment?.wrap == PictureWrap.tight ||
-        adjustment?.wrap == PictureWrap.through;
+        adjustment.wrap == PictureWrap.tight ||
+        adjustment.wrap == PictureWrap.through;
     if (contourMode != (contour != null)) _unsupported();
     _attributes(image, {
       _xlink: {'href', 'type', 'show', 'actuate'},
@@ -223,7 +229,7 @@ final class OdtReaderImages {
     if (!_xmlWhitespace(image.text)) _unsupported();
     if (fallback.isNotEmpty) {
       // LibreOffice saves an empty fallback paragraph under the raster.
-      if (!floating || fallback.length != 1) _unsupported();
+      if (fallback.length != 1) _unsupported();
       final paragraph = fallback.single;
       if (paragraph.namespaceUri != odfTextNamespace ||
           paragraph.localName != 'p' ||
@@ -267,26 +273,49 @@ final class OdtReaderImages {
         'ODT picture MIME type does not match its bytes.',
       );
     }
-    visual.title =
-        frame.getAttribute('name', namespaceUri: _draw) ?? title ?? '';
-    if (adjustment != null) {
+    visual
+      ..title = frame.getAttribute('name', namespaceUri: _draw) ?? title ?? ''
+      ..picture.flipH = adjustment.flipH
+      ..picture.flipV = adjustment.flipV
+      ..picture.transparency = adjustment.transparency;
+    if (inlineRotation) {
+      visual.picture.rotationDeg = _readInlineRotation(
+        transform,
+        width,
+        height,
+      );
+    }
+    if (floating) {
       final outline = contour == null ? null : _readContour(contour, visual);
       final x = frame.getAttribute('x', namespaceUri: _svg);
-      if (adjustment.horizontalAlignment == null) {
-        visual.offsetX = _floatingLength(x, signed: true);
-      } else if (x != null) {
-        // A stored coordinate is ignored by positional alignment.
-        _floatingLength(x, signed: true);
-      }
       final y = frame.getAttribute('y', namespaceUri: _svg);
-      if (adjustment.verticalAlignment == null) {
-        final offset = _floatingLength(y, signed: true);
-        visual.offsetY =
-            adjustment.verticalReference == PictureVerticalReference.line
-            ? -offset
-            : offset;
-      } else if (y != null) {
-        _floatingLength(y, signed: true);
+      if (transform != null) {
+        if (x != null || y != null) _unsupported();
+        final (rotation, offsetX, offsetY) = _readRotation(
+          transform,
+          width,
+          height,
+        );
+        visual
+          ..offsetX = adjustment.horizontalAlignment == null ? offsetX : 0
+          ..offsetY = adjustment.verticalAlignment == null ? offsetY : 0
+          ..picture.rotationDeg = rotation;
+      } else {
+        if (adjustment.horizontalAlignment == null) {
+          visual.offsetX = _floatingLength(x, signed: true);
+        } else if (x != null) {
+          // A stored coordinate is ignored by positional alignment.
+          _floatingLength(x, signed: true);
+        }
+        if (adjustment.verticalAlignment == null) {
+          final offset = _floatingLength(y, signed: true);
+          visual.offsetY =
+              adjustment.verticalReference == PictureVerticalReference.line
+              ? -offset
+              : offset;
+        } else if (y != null) {
+          _floatingLength(y, signed: true);
+        }
       }
       visual.picture
         ..wrap = adjustment.wrap
@@ -313,7 +342,7 @@ final class OdtReaderImages {
     return visual;
   }
 
-  PictureAdjust? _graphicStyle(
+  PictureAdjust _graphicStyle(
     String? name, {
     required bool floating,
     required bool inTableCell,
@@ -539,9 +568,6 @@ final class OdtReaderImages {
       oneOf(_fo, 'border', {'none'});
       oneOf(_fo, 'background-color', {'transparent'});
       zeroLength(_fo, 'padding');
-      oneOf(_draw, 'wrap-influence-on-position', {'once-concurrent'});
-      oneOf(_loext, 'decorative', {'false'});
-      oneOf(_loext, 'allow-overlap', {'true'});
       final margin = take(_fo, 'margin');
       double distance(String side) {
         final value = take(_fo, 'margin-$side') ?? margin;
@@ -579,18 +605,21 @@ final class OdtReaderImages {
             ..wrapDistR = distance('right');
     } else {
       if ((horizontal != null || horizontalRelative != null) &&
-          !(inheritedAnchor == 'paragraph' &&
-              horizontal == 'center' &&
-              horizontalRelative == 'paragraph')) {
+          !(horizontalRelative == 'paragraph' &&
+              (horizontal == 'from-left' ||
+                  (inheritedAnchor == 'paragraph' &&
+                      horizontal == 'center')))) {
         _unsupported();
       }
       if ((vertical != null || verticalRelative != null) &&
           !(inheritedAnchor == 'paragraph' &&
               vertical == 'top' &&
-              verticalRelative == 'paragraph')) {
+              verticalRelative == 'paragraph') &&
+          !(vertical == 'top' && verticalRelative == 'baseline')) {
         _unsupported();
       }
       oneOf(_style, 'wrap', {'dynamic', 'none'});
+      oneOf(_style, 'run-through', {'background'});
       oneOf(_style, 'wrap-contour', {'false'});
       for (final side in ['top', 'bottom', 'left', 'right']) {
         zeroLength(_fo, 'margin-$side');
@@ -613,9 +642,22 @@ final class OdtReaderImages {
       '0',
       if (cellFloat) ...{'true', '1'},
     });
+    oneOf(_draw, 'wrap-influence-on-position', {'once-concurrent'});
+    oneOf(_loext, 'decorative', {'false'});
+    oneOf(_loext, 'allow-overlap', {'true'});
     oneOf(_fo, 'wrap-option', {'no-wrap'});
 
-    oneOf(_style, 'mirror', {'none'});
+    final mirror = take(
+      _style,
+      'mirror',
+    )?.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final (flipH, flipV) = switch (mirror) {
+      null || 'none' => (false, false),
+      'horizontal' => (true, false),
+      'vertical' => (false, true),
+      'horizontal vertical' || 'vertical horizontal' => (true, true),
+      _ => _unsupported(),
+    };
     final clip = take(_fo, 'clip');
     if (clip != null) {
       final match = RegExp(r'^rect\(([^()]*)\)$').firstMatch(clip);
@@ -628,11 +670,22 @@ final class OdtReaderImages {
       oneOf(_draw, channel, {'0%'});
     }
     oneOf(_draw, 'gamma', {'100%'});
-    oneOf(_draw, 'image-opacity', {'100%'});
+    final opacity = take(_draw, 'image-opacity')?.trim() ?? '100%';
+    if (opacity.length > 32 ||
+        !RegExp(r'^\+?(?:\d+(?:\.\d*)?|\.\d+)%$').hasMatch(opacity)) {
+      _unsupported();
+    }
+    final opacityPercent = double.parse(
+      opacity.substring(0, opacity.length - 1),
+    );
+    if (opacityPercent > 100) _unsupported();
     oneOf(_draw, 'color-inversion', {'false'});
     oneOf(_draw, 'color-mode', {'standard'});
     if (values.isNotEmpty) _unsupported();
-    return adjustment;
+    return (adjustment ?? PictureAdjust())
+      ..flipH = flipH
+      ..flipV = flipV
+      ..transparency = 1 - opacityPercent / 100;
   }
 
   static PictureWrapOutline _readContour(
@@ -723,6 +776,65 @@ final class OdtReaderImages {
             ),
         ]) ??
         _unsupported();
+  }
+
+  static double _readInlineRotation(String value, double width, double height) {
+    if (value.length > 200) _unsupported();
+    const length = r'([^\s(),]+)';
+    final match = RegExp(
+      '^translate\\s*\\(\\s*$length[\\s,]+$length\\s*\\)\\s*'
+      r'rotate\s*\(\s*([+\-.\deE]+)\s*\)\s*'
+      'translate\\s*\\(\\s*$length[\\s,]+$length\\s*\\)\$',
+    ).firstMatch(value.trim());
+    if (match == null) _unsupported();
+    final centers = [-width / 2, -height / 2, width / 2, height / 2];
+    for (final (index, group) in [1, 2, 4, 5].indexed) {
+      final point = OdtReaderStyles.lengthPoints(
+        match[group]!,
+        allowNegative: true,
+      );
+      // LibreOffice rounds frame dimensions separately from the transform.
+      if ((point - centers[index]).abs() > 0.02) _unsupported();
+    }
+    final angle = double.tryParse(match[3]!);
+    if (angle == null || !angle.isFinite || angle.abs() > 2 * math.pi + 1e-8) {
+      _unsupported();
+    }
+    return -angle * 180 / math.pi;
+  }
+
+  static (double, double, double) _readRotation(
+    String value,
+    double width,
+    double height,
+  ) {
+    if (value.length > 128) _unsupported();
+    final match = RegExp(
+      r'^rotate\s*\(\s*([+\-.\deE]+)\s*\)\s*'
+      r'translate\s*\(\s*([^\s(),]+)[\s,]+([^\s(),]+)\s*\)$',
+    ).firstMatch(value.trim());
+    if (match == null) _unsupported();
+    final angle = double.tryParse(match[1]!);
+    if (angle == null || !angle.isFinite || angle.abs() > 2 * math.pi + 1e-8) {
+      _unsupported();
+    }
+    final radians = -angle;
+    final cosine = math.cos(radians);
+    final sine = math.sin(radians);
+    final cx = width / 2;
+    final cy = height / 2;
+    final x =
+        OdtReaderStyles.lengthPoints(match[2]!, allowNegative: true) -
+        (cx - cosine * cx + sine * cy);
+    final y =
+        OdtReaderStyles.lengthPoints(match[3]!, allowNegative: true) -
+        (cy - sine * cx - cosine * cy);
+    if (x.abs() > 4000.000001 || y.abs() > 4000.000001) {
+      throw const FormatException(
+        'ODT floating picture length is out of bounds.',
+      );
+    }
+    return (radians * 180 / math.pi, x, y);
   }
 
   static double _floatingLength(String? value, {bool signed = false}) {

@@ -6,12 +6,32 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart' show compute, kIsWeb;
 import 'package:quds_office_engine/pdf_file.dart';
 
+/// Source data and interpretation needed to reuse a decoded PDF image.
+typedef PdfRasterKey = ({
+  Uint8List bytes,
+  Uint8List? mask,
+  bool jpeg,
+  bool hasAlpha,
+  int width,
+  int height,
+});
+
 /// Decodes PDF image XObjects for [ui.Canvas] (JPEG, PNG, or raw RGB).
 abstract final class PdfRaster {
   static const _maxImagePixels = 32 * 1024 * 1024;
   static const _hardMaxImagePixels = 128 * 1024 * 1024;
   static const _workerPixelThreshold = 512 * 512;
-  static Future<void> _rawPixelWorker = Future<void>.value();
+  static Future<void> _pixelWorker = Future<void>.value();
+
+  /// Identity of a decoded image, independent of its page placement.
+  static PdfRasterKey keyFor(PdfDrawImage image) => (
+    bytes: image.bytes,
+    mask: image.softMaskJpeg,
+    jpeg: image.jpeg,
+    hasAlpha: image.hasAlpha,
+    width: image.pixelWidth,
+    height: image.pixelHeight,
+  );
 
   /// Invokes [onReady] when a viewer image decodes successfully.
   static void decode(PdfDrawImage op, void Function(ui.Image image) onReady) {
@@ -19,29 +39,38 @@ abstract final class PdfRaster {
   }
 
   /// Resolves an entire image before a print or other single-pass paint.
-  /// If [stillNeeded] returns false, a queued native raw conversion can skip
-  /// its work and complete with [PdfRasterDecodeCancelled].
+  /// Queued native pixel work can stop with [PdfRasterDecodeCancelled]
+  /// when [stillNeeded] returns false.
   static Future<ui.Image> decodeAsync(
     PdfDrawImage op, {
     int maxPixels = _maxImagePixels,
     bool Function()? stillNeeded,
   }) async {
+    if (maxPixels <= 0) {
+      throw const FormatException('PDF image pixel budget exhausted');
+    }
+    _checkNeeded(stillNeeded);
     if (op.placeholder || op.bytes.isEmpty) {
       throw const FormatException('PDF image is unavailable');
     }
     if (op.jpeg || _isPng(op.bytes)) {
       final image = await _decodeEncoded(op.bytes, maxPixels);
-      final maskBytes = op.softMaskJpeg;
-      if (!op.jpeg || maskBytes == null || maskBytes.isEmpty) return image;
+      var returnSource = false;
       try {
-        final mask = await _decodeEncoded(maskBytes, _maxImagePixels);
+        _checkNeeded(stillNeeded);
+        final maskBytes = op.softMaskJpeg;
+        if (!op.jpeg || maskBytes == null || maskBytes.isEmpty) {
+          returnSource = true;
+          return image;
+        }
+        final mask = await _decodeEncoded(maskBytes, maxPixels);
         try {
-          return await _composeJpegSoftMask(image, mask);
+          return await _composeJpegSoftMask(image, mask, stillNeeded);
         } finally {
           mask.dispose();
         }
       } finally {
-        image.dispose();
+        if (!returnSource) image.dispose();
       }
     }
 
@@ -52,32 +81,88 @@ abstract final class PdfRaster {
     if (op.bytes.length < count * (op.hasAlpha ? 4 : 3)) {
       throw const FormatException('Incomplete PDF image pixels');
     }
-    final pixels = (bytes: op.bytes, count: count, hasAlpha: op.hasAlpha);
+    final target = _targetSize(width, height, maxPixels);
+    final pixels = (
+      bytes: op.bytes,
+      width: width,
+      height: height,
+      targetWidth: target.$1,
+      targetHeight: target.$2,
+      hasAlpha: op.hasAlpha,
+    );
     final Uint8List rgba;
     if (!kIsWeb && count >= _workerPixelThreshold) {
       // Scans can require tens of megabytes of pixel conversion. Serialize
       // large jobs to limit concurrent buffer copies when a page loads images.
-      final work = _rawPixelWorker.then((_) {
-        if (stillNeeded?.call() == false) {
-          throw const PdfRasterDecodeCancelled();
-        }
-        return compute(_convertRawPixels, pixels, debugLabel: 'PDF raw pixels');
-      });
-      _rawPixelWorker = work.then<void>((_) {}, onError: (Object _) {});
-      rgba = await work;
-      if (stillNeeded?.call() == false) {
-        throw const PdfRasterDecodeCancelled();
-      }
+      rgba = await _queuePixelWork(
+        () => compute(_convertRawPixels, pixels, debugLabel: 'PDF raw pixels'),
+        stillNeeded,
+      );
+      _checkNeeded(stillNeeded);
     } else {
       rgba = _convertRawPixels(pixels);
     }
-    return _decodeRaw(rgba, width, height);
+    return _decodeRaw(rgba, target.$1, target.$2);
+  }
+
+  static Future<T> _queuePixelWork<T>(
+    Future<T> Function() run,
+    bool Function()? stillNeeded,
+  ) {
+    final work = _pixelWorker.then((_) {
+      _checkNeeded(stillNeeded);
+      return run();
+    });
+    _pixelWorker = work.then<void>((_) {}, onError: (Object _) {});
+    return work;
+  }
+
+  static void _checkNeeded(bool Function()? stillNeeded) {
+    if (stillNeeded?.call() == false) {
+      throw const PdfRasterDecodeCancelled();
+    }
   }
 
   static Uint8List _convertRawPixels(
-    ({Uint8List bytes, int count, bool hasAlpha}) pixels,
+    ({
+      Uint8List bytes,
+      int width,
+      int height,
+      int targetWidth,
+      int targetHeight,
+      bool hasAlpha,
+    })
+    pixels,
   ) {
-    final (:bytes, :count, :hasAlpha) = pixels;
+    final (:bytes, :width, :height, :targetWidth, :targetHeight, :hasAlpha) =
+        pixels;
+    if (width == targetWidth && height == targetHeight) {
+      return _convertFullSizePixels(bytes, width * height, hasAlpha);
+    }
+    final channels = hasAlpha ? 4 : 3;
+    final rgba = Uint8List(targetWidth * targetHeight * 4);
+    var out = 0;
+    for (var y = 0; y < targetHeight; y++) {
+      final row = (y * height ~/ targetHeight) * width * channels;
+      for (var x = 0; x < targetWidth; x++) {
+        final source = row + (x * width ~/ targetWidth) * channels;
+        rgba[out] = bytes[source];
+        rgba[out + 1] = bytes[source + 1];
+        rgba[out + 2] = bytes[source + 2];
+        final alpha = hasAlpha ? bytes[source + 3] : 255;
+        rgba[out + 3] = alpha;
+        if (hasAlpha) _premultiply(rgba, out, alpha);
+        out += 4;
+      }
+    }
+    return rgba;
+  }
+
+  static Uint8List _convertFullSizePixels(
+    Uint8List bytes,
+    int count,
+    bool hasAlpha,
+  ) {
     if (hasAlpha) {
       final rgba = Uint8List.fromList(
         Uint8List.sublistView(bytes, 0, count * 4),
@@ -100,9 +185,7 @@ abstract final class PdfRaster {
   static void _checkDimensions(int width, int height) {
     // The decoder downsamples encoded images to [maxPixels], but still reject
     // hostile dimensions that would overflow the target-size arithmetic.
-    if (width <= 0 ||
-        height <= 0 ||
-        width > _hardMaxImagePixels ~/ height) {
+    if (width <= 0 || height <= 0 || width > _hardMaxImagePixels ~/ height) {
       throw const FormatException('PDF image dimensions are out of range');
     }
   }
@@ -113,6 +196,9 @@ abstract final class PdfRaster {
       final descriptor = await ui.ImageDescriptor.encoded(buffer);
       try {
         _checkDimensions(descriptor.width, descriptor.height);
+        if (descriptor.width * descriptor.height <= maxPixels) {
+          return await _decodeFrame(descriptor);
+        }
         final (int targetWidth, int targetHeight) = _targetSize(
           descriptor.width,
           descriptor.height,
@@ -177,42 +263,79 @@ abstract final class PdfRaster {
   /// allocating a full-resolution RGBA image.
   static (int, int) _targetSize(int width, int height, int maxPixels) {
     final total = width * height;
-    if (total <= maxPixels) return (0, 0);
+    if (total <= maxPixels) return (width, height);
     final scale = math.sqrt(maxPixels / total);
-    return (
-      (width * scale).floor().clamp(1, width),
-      (height * scale).floor().clamp(1, height),
+    final scaledWidth = (width * scale).floor().clamp(1, maxPixels);
+    final scaledHeight = (height * scale).floor().clamp(
+      1,
+      maxPixels ~/ scaledWidth,
     );
+    return (scaledWidth, scaledHeight);
   }
 
   static Future<ui.Image> _composeJpegSoftMask(
     ui.Image color,
     ui.Image mask,
+    bool Function()? stillNeeded,
   ) async {
-    final colorData = await color.toByteData(
-      format: ui.ImageByteFormat.rawRgba,
-    );
-    final maskData = await mask.toByteData(format: ui.ImageByteFormat.rawRgba);
-    if (colorData == null || maskData == null) {
-      throw const FormatException('PDF image mask is unavailable');
+    final useWorker =
+        !kIsWeb && color.width * color.height >= _workerPixelThreshold;
+
+    Future<Uint8List> compose() async {
+      final colorData = await color.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      final maskData = await mask.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      if (colorData == null || maskData == null) {
+        throw const FormatException('PDF image mask is unavailable');
+      }
+      _checkNeeded(stillNeeded);
+      final pixels = (
+        rgb: Uint8List.sublistView(colorData),
+        mask: Uint8List.sublistView(maskData),
+        width: color.width,
+        height: color.height,
+        maskWidth: mask.width,
+        maskHeight: mask.height,
+      );
+      if (!useWorker) return _applyJpegSoftMask(pixels);
+      return compute(_applyJpegSoftMask, pixels, debugLabel: 'PDF JPEG mask');
     }
-    final width = color.width;
-    final height = color.height;
-    final maskWidth = mask.width;
-    final maskHeight = mask.height;
-    final rgb = Uint8List.sublistView(colorData);
-    final gray = Uint8List.sublistView(maskData);
+
+    _checkNeeded(stillNeeded);
+    final rgba = useWorker
+        ? await _queuePixelWork(compose, stillNeeded)
+        : await compose();
+    _checkNeeded(stillNeeded);
+    return _decodeRaw(rgba, color.width, color.height);
+  }
+
+  static Uint8List _applyJpegSoftMask(
+    ({
+      Uint8List rgb,
+      Uint8List mask,
+      int width,
+      int height,
+      int maskWidth,
+      int maskHeight,
+    })
+    pixels,
+  ) {
+    final (:rgb, :mask, :width, :height, :maskWidth, :maskHeight) = pixels;
+    var offset = 0;
     for (var y = 0; y < height; y++) {
-      final maskY = y * maskHeight ~/ height;
+      final maskRow = (y * maskHeight ~/ height) * maskWidth * 4;
       for (var x = 0; x < width; x++) {
-        final maskX = x * maskWidth ~/ width;
-        final offset = (y * width + x) * 4;
-        final alpha = gray[(maskY * maskWidth + maskX) * 4];
+        final maskColumn = x * maskWidth ~/ width;
+        final alpha = mask[maskRow + maskColumn * 4];
         _premultiply(rgb, offset, alpha);
         rgb[offset + 3] = alpha;
+        offset += 4;
       }
     }
-    return _decodeRaw(rgb, width, height);
+    return rgb;
   }
 
   // PDF raster bytes use straight alpha. Flutter's raw codec expects
@@ -240,10 +363,14 @@ abstract final class PdfRaster {
       bytes[0] == 137 &&
       bytes[1] == 80 &&
       bytes[2] == 78 &&
-      bytes[3] == 71;
+      bytes[3] == 71 &&
+      bytes[4] == 13 &&
+      bytes[5] == 10 &&
+      bytes[6] == 26 &&
+      bytes[7] == 10;
 }
 
-/// A pending raw image decode skipped after it left the viewport.
+/// A pending pixel conversion skipped after it left the viewport.
 final class PdfRasterDecodeCancelled implements Exception {
   const PdfRasterDecodeCancelled();
 }

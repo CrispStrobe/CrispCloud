@@ -102,7 +102,9 @@ def convert(soffice, work, *sources):
 
 
 def check_column_positions(crisp, native, expected_words, pdftotext, *,
-                           column_split=None, distinguish_columns=False, tolerance=0.5):
+                           column_split=None, distinguish_columns=False,
+                           tolerance=0.5, inline_prefix_widths=None,
+                           expected_x_offsets=None):
     def page_positions(page):
         words = [
             (word.text, float(word.attrib["xMin"]), float(word.attrib["yMin"]))
@@ -125,7 +127,13 @@ def check_column_positions(crisp, native, expected_words, pdftotext, *,
         positions = {}
         for (_, y), words in columns.items():
             text = " ".join(token for _, value in sorted(words) for token in value.split())
-            positions[text] = (min(x for x, _ in words), y)
+            x = min(x for x, _ in words)
+            # PDF text extraction may report an inline image marker and its
+            # following text in a single bounding box.
+            if inline_prefix_widths and text.startswith("\ufffc"):
+                text = text[1:].lstrip()
+                x += inline_prefix_widths[text]
+            positions[text] = (x, y)
         return positions
 
     def positions(pdf):
@@ -142,9 +150,9 @@ def check_column_positions(crisp, native, expected_words, pdftotext, *,
     ):
         assert actual.keys() == expected.keys() == words
         assert all(
-            abs(a - b) <= tolerance
-            for key, actual_point in actual.items()
-            for a, b in zip(actual_point, expected[key])
+            abs(x - (expected[key][0] + (expected_x_offsets or {}).get(key, 0))) <= tolerance
+            and abs(y - expected[key][1]) <= tolerance
+            for key, (x, y) in actual.items()
         ), (actual, expected)
 
 
@@ -625,7 +633,7 @@ def verify_nested_lists(args, work):
     print("Both readers match nested list text and marker positions within 0.2 pt.", flush=True)
 
 
-def picture_ink_regions(pdf, pdftoppm, page=1):
+def page_pixels(pdf, pdftoppm, page=1):
     ppm = subprocess.check_output(
         [pdftoppm, "-r", "144", "-f", str(page), "-l", str(page), "-singlefile", str(pdf)],
         timeout=60,
@@ -634,9 +642,17 @@ def picture_ink_regions(pdf, pdftoppm, page=1):
     assert magic == b"P6" and maximum == b"255", pdf
     width, height = map(int, dimensions.split())
     assert len(pixels) == width * height * 3, pdf
+    return width, height, pixels
+
+
+def picture_ink_regions(
+    pdf, pdftoppm, page=1, *, colors=((68, 175, 213), (67, 175, 213)),
+):
+    width, _, pixels = page_pixels(pdf, pdftoppm, page)
     points = []
     # Writer can encode a fixture as JPEG, shifting red by one level.
-    for color in (bytes((68, 175, 213)), bytes((67, 175, 213))):
+    for rgb in colors:
+        color = bytes(rgb)
         offset = pixels.find(color)
         while offset >= 0:
             if offset % 3 == 0:
@@ -653,6 +669,78 @@ def picture_ink_regions(pdf, pdftoppm, page=1):
         else:
             regions.append((min(xs), y, max(xs), y))
     return regions
+
+
+def verify_odt_picture_flips(args, work):
+    source = Path(f"{args.prefix}-inline-horizontal.odt").resolve(strict=True)
+    convert(args.soffice, work, source)
+    crisp = source.with_name(f"{source.stem}-crisp.pdf")
+    native = work / f"{source.stem}.pdf"
+    for rgb in ((68, 175, 213), (183, 175, 213), (68, 53, 213), (183, 53, 213)):
+        crisp_region, = picture_ink_regions(crisp, args.pdftoppm, colors=(rgb,))
+        native_region, = picture_ink_regions(native, args.pdftoppm, colors=(rgb,))
+        assert all(abs(a - b) <= 2 for a, b in zip(crisp_region, native_region)), (
+            rgb, crisp_region, native_region,
+        )
+    print("Matched all four quadrants of the horizontally flipped inline picture.", flush=True)
+
+
+def verify_odt_picture_opacity(args, work):
+    inline_samples = ((140, 55), (180, 55), (140, 81), (180, 81))
+    fixtures = (
+        ("inline-opacity", 0.5, inline_samples),
+        ("floating-opacity", 0.75, ((330, 127), (375, 127), (330, 152), (375, 152))),
+        ("invisible-opacity", 0, inline_samples),
+    )
+    sources = [
+        Path(f"{args.prefix}-{label}.odt").resolve(strict=True)
+        for label, _, _ in fixtures
+    ]
+    convert(args.soffice, work, *sources)
+    source_pixels = (
+        (68, 175, 213, 255), (183, 175, 213, 255),
+        (68, 53, 213, 128), (183, 53, 213, 128),
+    )
+    for source, (_, opacity, samples) in zip(sources, fixtures):
+        for pdf in (
+            source.with_name(f"{source.stem}-crisp.pdf"),
+            work / f"{source.stem}.pdf",
+        ):
+            width, height, pixels = page_pixels(pdf, args.pdftoppm)
+            assert (width, height) == (432, 456), (pdf, width, height)
+            for (x, y), (*rgb, alpha) in zip(samples, source_pixels):
+                coverage = opacity * alpha / 255
+                expected = tuple(round(v * coverage + 255 * (1 - coverage)) for v in rgb)
+                offset = (y * width + x) * 3
+                rendered = tuple(pixels[offset:offset + 3])
+                assert all(abs(a - b) <= 2 for a, b in zip(rendered, expected)), (
+                    pdf, x, y, rendered, expected,
+                )
+            if opacity == 0:
+                # Check the whole inline frame and its edges for placeholder ink.
+                white_row = bytes([255]) * (3 * (213 - 129))
+                for y in range(46, 98):
+                    start = (y * width + 129) * 3
+                    assert pixels[start:start + len(white_row)] == white_row, (pdf, y)
+        print(f"Matched picture opacity and PNG alpha for {source.name}.", flush=True)
+
+
+def verify_picture_tone(args):
+    fixtures = {
+        "png": ((103, 194, 255), (178, 224, 255)),
+        "jpeg": ((0, 1, 78), (64, 35, 0)),
+    }
+    for extension, expected in fixtures.items():
+        pdf = Path(f"{args.prefix}-{extension}.pdf").resolve(strict=True)
+        width, _, pixels = page_pixels(pdf, args.pdftoppm)
+        # Sample each half away from the seam and the picture border.
+        for x, rgb in zip((180, 260), expected):
+            offset = (180 * width + x) * 3
+            rendered = tuple(pixels[offset:offset + 3])
+            assert all(abs(a - b) <= 2 for a, b in zip(rendered, rgb)), (
+                pdf, x, rendered, rgb,
+            )
+        print(f"Matched adjusted picture colors in {pdf.name}.", flush=True)
 
 
 def verify_cell_pictures(args, work):
@@ -799,8 +887,112 @@ def verify_line_picture_anchors(args, work):
 
 def verify_wrapped_line_picture_anchors(args, work):
     verify_picture_positions(
-        args, work, ["square", "character", "tight", "through", "top-bottom"],
+        args, work, ["square", "character", "tight", "through", "top-bottom",
+                     "owner-square", "owner-tight", "owner-through",
+                     "prior-square", "prior-tight", "prior-through"],
         text_words={"Lead", "Anchor", "Next", "Around", "Clear", "Tail", "Following"},
+    )
+
+
+def verify_rebreak_prior_lines(args, work):
+    verify_picture_positions(
+        args, work, ["square", "tight", "through"],
+        text_words={"One two three", "four five six seven eight", "Anchor", "Tail"},
+        group_text_lines=True,
+    )
+
+
+def verify_variable_earlier_wrap(args, work):
+    # LibreOffice adds a row for the mixed-font ODT fixture. Its DOCX
+    # renderer redistributes the same row heights as CrispOffice.
+    verify_picture_positions(
+        args, work, ["variable"], formats=("docx",),
+        text_words={"One two three", "BOLD", "four five six", "Anchor", "Tail"},
+        group_text_lines=True,
+    )
+
+
+def verify_measured_picture_wrap(args, work):
+    verify_picture_positions(
+        args, work, ["square", "tight", "through", "top-bottom", "exact"],
+        text_words={"Anchor", "Tall", "Tail"},
+    )
+    verify_picture_positions(
+        args, work, ["wide-word"], text_words={"Anchor", "WIDEWORD", "Tail"},
+    )
+
+
+def verify_pinned_earlier_wrap(args, work):
+    words = {"One two three", "four five six seven", "Pinned",
+             "Eight nine ten red", "green blue plum", "Anchor", "Tail"}
+    for suffix in ("docx", "odt"):
+        sources = [
+            Path(f"{args.prefix}-{variant}.{suffix}").resolve(strict=True)
+            for variant in (
+                "pinned", "inline", "following", "safe", "safe-right",
+                "safe-largest", "safe-top-bottom",
+            )
+        ]
+        folder = work / suffix
+        folder.mkdir()
+        convert(args.soffice, folder, *sources)
+        for source in sources:
+            crisp = source.with_name(f"{source.stem}-crisp.pdf")
+            native = folder / f"{source.stem}.pdf"
+            following = source.stem.endswith("-following")
+            safe = source.stem.endswith((
+                "-safe", "-safe-right", "-safe-largest", "-safe-top-bottom",
+            ))
+            expected_x_offsets = {}
+            picture_shift = 0
+            for options in ({}, {"colors": ((161, 53, 71),)}):
+                bounds = []
+                for pdf in (crisp, native):
+                    regions = picture_ink_regions(pdf, args.pdftoppm, **options)
+                    assert regions, (pdf, options)
+                    bounds.append((
+                        min(region[0] for region in regions), regions[0][1],
+                        max(region[2] for region in regions), regions[-1][3],
+                    ))
+                if (following or safe) and suffix == "docx" and options:
+                    # LibreOffice's DOCX importer can leave this later
+                    # exclusion at its original x. Compare the picture's
+                    # size and Tail's position relative to its right edge.
+                    left, top, right, bottom = bounds[1]
+                    dx = bounds[0][0] - left
+                    bounds[1] = (left + dx, top, right + dx, bottom)
+                    picture_shift = dx / 2
+                    if following:
+                        expected_x_offsets["Tail"] = picture_shift
+                assert all(abs(a - b) <= 2 for a, b in zip(*bounds)), (source, bounds)
+            check_column_positions(
+                crisp, native, [words], args.pdftotext,
+                tolerance=0.25 if following else 0.2, column_split=0.0,
+                inline_prefix_widths={"Pinned": 10} if source.stem.endswith("-inline") else None,
+                expected_x_offsets=expected_x_offsets,
+            )
+            if picture_shift:
+                shifted = "the character picture and Tail" if following else "the character picture"
+                print(f"{source.name} matches with a horizontal shift of "
+                      f"{picture_shift:g} pt for {shifted}.", flush=True)
+            else:
+                print(f"Matched the text and both pictures for {source.name}.", flush=True)
+
+
+def verify_earlier_wrap_row_count(args, work):
+    verify_picture_positions(
+        args, work, ["increase"], formats=("docx",),
+        text_words={"One two", "three four", "TALL BOLD", "Anchor", "Tail"},
+        group_text_lines=True,
+    )
+
+
+def verify_character_anchor_line_wrap(args, work):
+    verify_picture_positions(
+        args, work, ["square", "tight", "through"],
+        text_words={"Lead", "Anchor Alpha", "Bravo Charlie", "Next",
+                    "Around", "Clear", "Tail"},
+        group_text_lines=True,
     )
 
 
@@ -937,7 +1129,7 @@ def verify_column_picture_alignment(args, work):
 def verify_picture_positions(
     args, work, variants, *, text_words=None, separate_odt_preview=False, pages=1,
     docx_text_exceptions=(), formats=("odt", "docx"), picture_pages=None,
-    empty_picture_pages=(),
+    empty_picture_pages=(), group_text_lines=False,
 ):
     for suffix in formats:
         folder = work / suffix
@@ -957,6 +1149,7 @@ def verify_picture_positions(
                 check_column_positions(
                     crisp, native, [text_words] * pages,
                     args.pdftotext, tolerance=0.2,
+                    column_split=0.0 if group_text_lines else None,
                 )
             for page in picture_pages or range(1, pages + 1):
                 crisp_regions = picture_ink_regions(crisp, args.pdftoppm, page)
@@ -996,6 +1189,17 @@ def main():
     mode.add_argument("--horizontal-picture-alignment", action="store_true", help="check left, center and right pictures relative to the page and margins")
     mode.add_argument("--vertical-picture-anchors", action="store_true", help="check page- and margin-relative vertical offsets across picture wrap modes")
     mode.add_argument("--vertical-picture-alignment", action="store_true", help="check top, center and bottom pictures relative to the page and margins")
+    mode.add_argument("--measured-picture-wrap", action="store_true", help="check tall text flowing around a picture below its anchor")
+    mode.add_argument("--odt-picture-opacity", action="store_true", help="compare partially and fully transparent ODT pictures")
+    mode.add_argument("--picture-tone", action="store_true", help="check adjusted PNG and JPEG colors on Word print PDFs")
+    mode.add_argument("--odt-picture-flips", action="store_true", help="compare a horizontally flipped inline ODT picture")
+    mode.add_argument("--aligned-odt-rotation", action="store_true", help="compare surrounding text for aligned rotated ODT pictures")
+    mode.add_argument("--rotated-top-bottom-wrap", action="store_true", help="compare rotated picture wrap to a flat rectangle at the same bounds")
+    mode.add_argument("--pinned-earlier-wrap", action="store_true", help="check reflow before and after another picture's anchor row")
+    mode.add_argument("--earlier-wrap-row-count", action="store_true", help="check additional rows above a fixed picture anchor")
+    mode.add_argument("--variable-earlier-wrap", action="store_true", help="check the redistribution of row heights above a picture")
+    mode.add_argument("--rebreak-prior-lines", action="store_true", help="check reflow above a picture while its anchor stays on the same row")
+    mode.add_argument("--character-anchor-line-wrap", action="store_true", help="check the wrap of the line that contains a character-relative picture")
     mode.add_argument("--wrapped-line-picture-anchors", action="store_true", help="check wraps around a picture positioned from its anchor line")
     mode.add_argument("--line-picture-anchors", action="store_true", help="check offsets and alignment of pictures anchored to a text line")
     mode.add_argument("--facing-picture-alignment", action="store_true", help="check inside and outside picture alignment on three facing pages")
@@ -1018,6 +1222,9 @@ def main():
     mode.add_argument("--shared-picture", action="store_true", help="check the picture anchored in authored text")
     parser.add_argument("prefix", type=Path, help="CRISP_WRITER_COLUMN_RULE_FIXTURE path")
     args = parser.parse_args()
+    if args.picture_tone:
+        verify_picture_tone(args)
+        return
     crisp = Path(f"{args.prefix}-crisp.pdf")
     with tempfile.TemporaryDirectory(prefix="crisp-writer-column-rule-live-") as directory:
         work = Path(directory)
@@ -1031,6 +1238,51 @@ def main():
             return
         if args.vertical_picture_alignment:
             verify_vertical_picture_alignment(args, work)
+            return
+        if args.measured_picture_wrap:
+            verify_measured_picture_wrap(args, work)
+            return
+        if args.odt_picture_opacity:
+            verify_odt_picture_opacity(args, work)
+            return
+        if args.odt_picture_flips:
+            verify_odt_picture_flips(args, work)
+            return
+        if args.aligned_odt_rotation:
+            sources = [
+                Path(f"{args.prefix}-{variant}.odt").resolve(strict=True)
+                for variant in ("horizontal-alignment", "vertical-alignment", "both-alignments")
+            ]
+            convert(args.soffice, work, *sources)
+            for source in sources:
+                check_column_positions(
+                    source.with_name(f"{source.stem}-crisp.pdf"),
+                    work / f"{source.stem}.pdf",
+                    [{"Anchor", "Before", "Beside", "Following", "Tail"}],
+                    args.pdftotext, tolerance=0.25,
+                )
+                print(f"Matched surrounding text for {source.name}.", flush=True)
+            return
+        if args.rotated_top_bottom_wrap:
+            verify_picture_positions(
+                args, work, ["upright"], formats=("docx",),
+                text_words={"Anchor", "Next", "Tail"},
+            )
+            return
+        if args.pinned_earlier_wrap:
+            verify_pinned_earlier_wrap(args, work)
+            return
+        if args.earlier_wrap_row_count:
+            verify_earlier_wrap_row_count(args, work)
+            return
+        if args.variable_earlier_wrap:
+            verify_variable_earlier_wrap(args, work)
+            return
+        if args.rebreak_prior_lines:
+            verify_rebreak_prior_lines(args, work)
+            return
+        if args.character_anchor_line_wrap:
+            verify_character_anchor_line_wrap(args, work)
             return
         if args.wrapped_line_picture_anchors:
             verify_wrapped_line_picture_anchors(args, work)

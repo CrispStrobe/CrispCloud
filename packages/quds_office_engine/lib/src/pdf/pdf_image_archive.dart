@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'file/model/pdf_file.dart';
 import 'file/model/pdf_page_info.dart';
 import 'pdf_canvas.dart';
 import 'pdf_document.dart';
@@ -12,11 +13,16 @@ final class PdfImageArchivePage {
   const PdfImageArchivePage._(this._page);
 
   final PdfPage _page;
+
+  int get encodedImageBytes => _page.images.single.bytes.length;
 }
 
 /// Writes a rendered PDF/A-2b document from decoded sRGB pixels, with optional
 /// links, bookmarks, and page labels.
 abstract final class PdfImageArchive {
+  static bool supportsPageSize(num width, num height) =>
+      width >= 3 && width <= 14400 && height >= 3 && height <= 14400;
+
   /// Writes a single scan as a PDF/A-2b document.
   static Uint8List write({
     required int width,
@@ -58,12 +64,7 @@ abstract final class PdfImageArchive {
     final scale = (72 / 150).clamp(minimumScale, maximumScale);
     final pageWidth = pageSize?.width ?? width * scale;
     final pageHeight = pageSize?.height ?? height * scale;
-    if (!pageWidth.isFinite ||
-        !pageHeight.isFinite ||
-        pageWidth < 3 ||
-        pageHeight < 3 ||
-        pageWidth > 14400 ||
-        pageHeight > 14400) {
+    if (!supportsPageSize(pageWidth, pageHeight)) {
       throw const FormatException(
         'Archive page dimensions are outside PDF/A limits',
       );
@@ -109,7 +110,16 @@ abstract final class PdfImageArchive {
     List<PdfOutlineItem> outlines = const [],
     PdfDocInfo? properties,
   }) {
-    final source = pages.map((p) => p._page).toList(growable: false);
+    final source = <PdfPage>[];
+    var encodedBytes = 0;
+    for (final page in pages) {
+      encodedBytes += page.encodedImageBytes;
+      if (source.length == PdfFile.maxPageCount ||
+          encodedBytes > PdfFile.maxSourceBytes) {
+        throw const FormatException('Archive exceeds PDF size limits');
+      }
+      source.add(page._page);
+    }
     if (source.isEmpty) {
       throw const FormatException('Archive requires at least one image');
     }
@@ -141,7 +151,11 @@ abstract final class PdfImageArchive {
       );
     }
     document.outlines.addAll(_archiveOutlines(outlines, source));
-    return document.save(options: const PdfSaveOptions(pdfA: true));
+    final bytes = document.save(options: const PdfSaveOptions(pdfA: true));
+    if (bytes.length > PdfFile.maxSourceBytes) {
+      throw const FormatException('Archive exceeds PDF size limits');
+    }
+    return bytes;
   }
 
   static String _archiveProperty(String? value) {

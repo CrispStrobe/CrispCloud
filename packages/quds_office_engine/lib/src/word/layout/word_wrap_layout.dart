@@ -148,6 +148,11 @@ bool _floatingPictureTopBottom(LaidOutBox box) =>
     (box.isParagraphAnchoredPicture ||
         box.visual?.picture.hasFixedVerticalReference == true);
 
+double _wrapExclusionTop(LaidOutBox box) {
+  final picture = box.frame == null ? box.visual?.picture : null;
+  return box.y + (box._wrapGeometry?.top ?? 0) - (picture?.wrapDistT ?? 0);
+}
+
 /// Exclude already anchored frames and pictures from subsequent body flow.
 ///
 /// Square wrap uses the widest remaining interval (direction breaks ties).
@@ -162,11 +167,15 @@ _WrapBand _frameWrapBand(
   required double height,
   required bool rightToLeft,
   double minimumWidth = 12,
+  bool enforceWrapSide = false,
+  _WrapInterval? unwrappedArea,
 }) {
   final right = left + width;
+  final referenceLeft = unwrappedArea?.left ?? left;
+  final referenceRight = unwrappedArea?.right ?? right;
   var top = y;
   while (true) {
-    var intervals = <_WrapInterval>[(left: left, right: right)];
+    List<_WrapInterval>? intervals;
     var nextBottom = double.infinity;
     for (final box in frames) {
       if (!_excludesWordText(box) || box.width <= 0 || box.height <= 0) {
@@ -179,18 +188,20 @@ _WrapBand _frameWrapBand(
       final distanceBottom = picture?.wrapDistB ?? 0;
       final geometry = box._wrapGeometry;
       final contour = geometry?.contour;
-      var boxTop = box.y + (geometry?.top ?? 0);
-      var boxBottom = box.y + (geometry?.bottom ?? box.height);
-      boxTop -= distanceTop;
-      boxBottom += distanceBottom;
+      final boxTop = box.y + (geometry?.top ?? 0) - distanceTop;
+      final boxBottom =
+          box.y + (geometry?.bottom ?? box.height) + distanceBottom;
       if (boxBottom <= top + 0.001 || boxTop >= top + height - 0.001) {
         continue;
       }
 
       if (box.frame?.wrap == WmlFrameWrap.topBottom ||
           _floatingPictureTopBottom(box)) {
-        if (box.x + box.width > left && box.x < right) {
-          intervals.clear();
+        final boxLeft = box.x + (geometry?.left ?? 0);
+        final boxRight = box.x + (geometry?.right ?? box.width);
+        if (boxRight > referenceLeft + 0.001 &&
+            boxLeft < referenceRight - 0.001) {
+          intervals = const [];
           nextBottom = math.min(nextBottom, boxBottom);
         }
         continue;
@@ -215,39 +226,58 @@ _WrapBand _frameWrapBand(
         contourLeft = occupied.map((band) => band.left).reduce(math.min);
         contourRight = occupied.map((band) => band.right).reduce(math.max);
       }
-      if (contourRight <= left || contourLeft >= right) continue;
-      nextBottom = math.min(nextBottom, boxBottom);
       final side = picture?.wrapSide ?? PictureWrapSide.bothSides;
+      if (side == PictureWrapSide.largest &&
+          (contourRight <= referenceLeft || contourLeft >= referenceRight)) {
+        continue;
+      }
       final useLeft =
           side == PictureWrapSide.left ||
           side == PictureWrapSide.largest &&
-              contourLeft - left >= right - contourRight;
+              contourLeft - referenceLeft >= referenceRight - contourRight;
       final useRight =
           side == PictureWrapSide.right ||
           side == PictureWrapSide.largest && !useLeft;
+      // A committed band can be narrower than the text area used to pick
+      // the wrapping side. A picture outside the band can still forbid it.
+      if ((contourRight <= left && (!enforceWrapSide || !useLeft)) ||
+          (contourLeft >= right && (!enforceWrapSide || !useRight))) {
+        continue;
+      }
+      nextBottom = math.min(nextBottom, boxBottom);
+      var remaining = intervals ?? [(left: left, right: right)];
       if (occupied != null &&
           picture?.wrap == PictureWrap.through &&
           !useLeft &&
           !useRight) {
         for (final band in occupied) {
-          intervals = _excludeWrapInterval(intervals, band);
+          remaining = _excludeWrapInterval(remaining, band);
         }
       } else {
-        intervals = _excludeWrapInterval(intervals, (
+        remaining = _excludeWrapInterval(remaining, (
           left: useRight ? left : contourLeft,
           right: useLeft ? right : contourRight,
         ));
       }
+      intervals = remaining;
     }
-    intervals.sort((a, b) {
-      final byWidth = (b.right - b.left).compareTo(a.right - a.left);
-      if (byWidth != 0) return byWidth;
-      return rightToLeft ? b.left.compareTo(a.left) : a.left.compareTo(b.left);
-    });
-    if (intervals.isNotEmpty &&
-        intervals.first.right - intervals.first.left >= minimumWidth - 0.001) {
-      final chosen = intervals.first;
-      return (left: chosen.left, width: chosen.right - chosen.left, y: top);
+    if (intervals == null) return (left: left, width: width, y: top);
+    _WrapInterval? widest;
+    var widestWidth = 0.0;
+    for (final interval in intervals) {
+      final intervalWidth = interval.right - interval.left;
+      if (widest == null ||
+          intervalWidth > widestWidth ||
+          intervalWidth == widestWidth &&
+              (rightToLeft
+                  ? interval.left > widest.left
+                  : interval.left < widest.left)) {
+        widest = interval;
+        widestWidth = intervalWidth;
+      }
+    }
+    if (widest != null && widestWidth >= minimumWidth - 0.001) {
+      return (left: widest.left, width: widestWidth, y: top);
     }
     if (!nextBottom.isFinite) return (left: left, width: width, y: top);
     top = nextBottom;

@@ -133,6 +133,7 @@ class OfficeFontSet {
       switch (family.trim().toLowerCase()) {
         '-webkit-standard' ||
         'ms sans serif' ||
+        'san source pro' ||
         'metanormallf-roman' => const ['Times New Roman'],
         _quotedHelveticaNeue => const ['Times New Roman', 'Helvetica'],
         _quotedGoogleSansText => const ['Helvetica'],
@@ -242,6 +243,7 @@ class OfficeFontSet {
         final replacement = switch (requested) {
           '-webkit-standard' => 'times new roman',
           'ms sans serif' ||
+          'san source pro' ||
           'metanormallf-roman' when _worksheetPrint => 'times new roman',
           // Pasted browser styles can leave the quotes in the font name.
           // The native worksheet printer substitutes different faces by weight.

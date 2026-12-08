@@ -4093,6 +4093,36 @@ class PanelNotifier extends ChangeNotifier {
   String? _remoteFingerprintPath;
   String? _remoteFingerprintStorage;
 
+  /// Stable signature of the panel state that can change browser-menu
+  /// availability. Transient refresh and preview notifications deliberately
+  /// stay out of it so a native menu does not close while it is open.
+  String get menuRevision {
+    final selected = selection.map((file) => file.path ?? file.name).toList()
+      ..sort();
+    final listingReady =
+        !isInArchive &&
+        !_showingSearchResults &&
+        !_isFlatView &&
+        _pendingTabStorage == null &&
+        _verifiedListingGeneration == _listingGeneration &&
+        _currentDirectoryOrigin != null;
+    return <Object?>[
+      files?.length,
+      displayedFiles?.length,
+      listingReady,
+      isPagedCollection,
+      canNavigateBack,
+      canNavigateForward,
+      canReopenClosedTab,
+      tabs.length,
+      activeTabId,
+      activeTab?.isProtected,
+      isTypeahead,
+      cursorItem?.path ?? cursorItem?.name,
+      ...selected,
+    ].join('\u0000');
+  }
+
   List<PanelTab> get tabs => _tabs;
 
   /// A saved location can be a drop destination only when it identifies a real

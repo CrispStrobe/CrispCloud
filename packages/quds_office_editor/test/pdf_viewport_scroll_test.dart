@@ -30,6 +30,24 @@ class _CountingPages extends ListBase<PdfDisplayList> {
   void operator []=(int index, PdfDisplayList value) => _pages[index] = value;
 }
 
+class _TextReadPage extends PdfDisplayList {
+  _TextReadPage(int index, PdfBox box)
+    : super(
+        page: PdfPageInfo(index: index, mediaBox: box, cropBox: box),
+        runs: const [
+          PdfTextRun(text: 'Sample', x: 15, y: 30, width: 60, height: 12),
+        ],
+      );
+
+  var textReads = 0;
+
+  @override
+  List<PdfTextRun> get selectableRuns {
+    textReads++;
+    return super.selectableRuns;
+  }
+}
+
 class _PaintProbe extends SingleChildRenderObjectWidget {
   const _PaintProbe({required this.onPaint, required super.child});
 
@@ -98,6 +116,50 @@ Future<void> _waitForRaster(WidgetTester tester, bool Function() ready) async {
 }
 
 void main() {
+  testWidgets('painting a wide selection reads only nearby text', (
+    tester,
+  ) async {
+    const box = PdfBox(llx: 0, lly: 0, urx: 300, ury: 400);
+    final pages = List.generate(120, (i) => _TextReadPage(i, box));
+    final selection = const PdfTextSelection(
+      anchor: PdfTextHit(page: 0, run: 0, offset: 0),
+      extent: PdfTextHit(page: 119, run: 0, offset: 6),
+    );
+    final viewport = VirtualViewport(
+      origin: Offset(0, PdfPageLayout.stackTop(pages, 40, 1)),
+    );
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: PdfCanvasView(
+          lists: pages,
+          viewport: viewport,
+          scale: 1,
+          config: const OfficeSurfaceConfig(),
+          selection: selection,
+        ),
+      ),
+    );
+    expect(pages[40].textReads, 1);
+    expect(pages[20].textReads, 0);
+    expect(pages[90].textReads, 0);
+
+    await _scroll(
+      tester,
+      const Offset(0, 40),
+      kind: PointerDeviceKind.trackpad,
+    );
+    expect(pages[40].textReads, 1);
+    await _scroll(
+      tester,
+      const Offset(0, 6000),
+      kind: PointerDeviceKind.trackpad,
+    );
+    expect(pages.skip(45).take(20).any((page) => page.textReads > 0), isTrue);
+    expect(pages[20].textReads, 0);
+    expect(pages[90].textReads, 0);
+  });
+
   for (final horizontal in [false, true]) {
     testWidgets(
       'large PDF scroll reads only nearby pages (horizontal: $horizontal)',

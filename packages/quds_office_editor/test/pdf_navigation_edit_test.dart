@@ -175,6 +175,9 @@ void main() {
       final pageOrigin = editor.viewport.origin;
       final lists = editor.lists;
       final original = lists[2];
+      final paintedOps = original.ops;
+      final paintedRuns = original.runs;
+      expect((lists[1] as DeferredPdfDisplayList).isResolved, isFalse);
       expect(_labels(file), ['iv', '2', '3', '4']);
 
       bool renamePages() => editor.setPageLabelRange(
@@ -188,8 +191,9 @@ void main() {
       expect(_labels(file), ['iv', 'آماده V', 'آماده VI', '4']);
       expect(editor.lists, same(lists));
       expect(editor.lists[2].page.label, 'آماده VI');
-      expect(editor.lists[2].ops, same(original.ops));
-      expect(editor.lists[2].runs, same(original.runs));
+      expect(editor.lists[2].ops, same(paintedOps));
+      expect(editor.lists[2].runs, same(paintedRuns));
+      expect((editor.lists[1] as DeferredPdfDisplayList).isResolved, isFalse);
       expect(editor.viewport.origin, pageOrigin);
       expect(editor.canGoBack, isTrue);
 

@@ -8,6 +8,7 @@ Future<Object?> officeTrySpawnOpen({
   required String? password,
   required String kind,
   String? formulaLocale,
+  int? initialPdfPage,
 
   /// Function API.
   void Function(OfficeOpenProgress progress)? onProgress,

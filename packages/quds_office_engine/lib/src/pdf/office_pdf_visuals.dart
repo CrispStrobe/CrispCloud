@@ -23,6 +23,14 @@ typedef PdfChartText =
       String? family,
     );
 
+/// Returns and registers a picture resource for the current page.
+typedef PdfPictureResolver =
+    PdfEmbeddedImage? Function(
+      Uint8List bytes,
+      PictureAdjust picture,
+      bool interpolateAlpha,
+    );
+
 /// Paints [OfficeVisual] charts, diagrams, and pictures onto a PDF page.
 abstract final class OfficePdfVisuals {
   /// paint API.
@@ -43,6 +51,7 @@ abstract final class OfficePdfVisuals {
     )
     drawText,
     String Function()? nextImageName,
+    PdfPictureResolver? resolvePicture,
     ChartTextMeasure? measureChartText,
     PdfChartText? drawChartText,
     PdfChartText? drawWorksheetPiePercentage,
@@ -63,6 +72,7 @@ abstract final class OfficePdfVisuals {
           images,
           drawText,
           nextImageName,
+          resolvePicture,
           interpolatePictureAlpha,
           alternateSvg,
         );
@@ -210,6 +220,32 @@ abstract final class OfficePdfVisuals {
     return (x: x + 10, y: y + 22, w: w - 20, h: h - 40);
   }
 
+  /// Builds an image resource from original pixels and authored tone.
+  static PdfEmbeddedImage? embedPicture(
+    Uint8List bytes,
+    PictureAdjust picture, {
+    required String Function() nextName,
+    required bool interpolateAlpha,
+    bool reuseAcrossPages = false,
+  }) {
+    final raster = PdfImageCodec.decode(
+      bytes,
+      brightness: picture.brightness,
+      contrast: picture.contrast,
+    );
+    if (raster == null) return null;
+    return PdfEmbeddedImage(
+      name: nextName(),
+      width: raster.width,
+      height: raster.height,
+      bytes: raster.jpegBytes ?? raster.rgb,
+      jpeg: raster.isJpeg,
+      maskBytes: raster.alpha,
+      interpolate: interpolateAlpha && raster.alpha != null,
+      reuseAcrossPages: reuseAcrossPages,
+    );
+  }
+
   static void _picture(
     PdfCanvas canvas,
     double x,
@@ -220,6 +256,7 @@ abstract final class OfficePdfVisuals {
     List<PdfEmbeddedImage> images,
     void Function(String, double, double, double, String) drawText,
     String Function()? nextImageName,
+    PdfPictureResolver? resolvePicture,
     bool interpolateAlpha,
     Uint8List? alternateSvg,
   ) {
@@ -246,7 +283,21 @@ abstract final class OfficePdfVisuals {
         return;
       }
     }
+    final PdfEmbeddedImage? image;
     if (bytes == null) {
+      image = null;
+    } else if (resolvePicture != null) {
+      image = resolvePicture(bytes, adj, interpolateAlpha);
+    } else {
+      image = embedPicture(
+        bytes,
+        adj,
+        nextName: nextImageName ?? () => 'Im${images.length + 1}',
+        interpolateAlpha: interpolateAlpha,
+      );
+      if (image != null) images.add(image);
+    }
+    if (image == null) {
       canvas.fillRect(x, y, w, h, 'F3F6FB');
       canvas.strokeRect(x, y, w, h, '8FAADC');
       drawText(
@@ -258,31 +309,7 @@ abstract final class OfficePdfVisuals {
       );
       return;
     }
-    final PdfRaster? raster = PdfImageCodec.decode(bytes);
-    if (raster == null) {
-      canvas.fillRect(x, y, w, h, 'F3F6FB');
-      canvas.strokeRect(x, y, w, h, '8FAADC');
-      drawText(
-        visual.title.isEmpty ? 'Picture' : visual.title,
-        x + 8,
-        y + h / 2,
-        11,
-        '595959',
-      );
-      return;
-    }
-    final String name = nextImageName?.call() ?? 'Im${images.length + 1}';
-    images.add(
-      PdfEmbeddedImage(
-        name: name,
-        width: raster.width,
-        height: raster.height,
-        bytes: raster.jpegBytes ?? raster.rgb,
-        jpeg: raster.isJpeg,
-        maskBytes: raster.alpha,
-        interpolate: interpolateAlpha && raster.alpha != null,
-      ),
-    );
+    final name = image.name;
     if (adj.shadow) {
       canvas.save();
       canvas.setFillColor('B0B0B0');
@@ -290,7 +317,7 @@ abstract final class OfficePdfVisuals {
       canvas.fill();
       canvas.restore();
     }
-    if (adj.transparency > 0.001) {
+    if (adj.transparency > 0) {
       canvas.save();
       canvas.setAlpha(1 - adj.transparency);
     }
@@ -316,7 +343,7 @@ abstract final class OfficePdfVisuals {
     } else {
       canvas.drawImage(name, x, y, w, h);
     }
-    if (adj.transparency > 0.001) {
+    if (adj.transparency > 0) {
       // Picture transparency affects its pixels, not the authored border.
       // Restore the caller's state rather than assuming it was fully opaque.
       canvas.restore();

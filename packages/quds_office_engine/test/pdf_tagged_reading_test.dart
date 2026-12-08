@@ -6,6 +6,30 @@ import 'package:quds_office_engine/pdf_file.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('page projection keeps local replacement and spans across pages', () {
+    final file = PdfFile.open(_fixture());
+    final first = PdfReadingSpan(0, 0, file.displayList(0).runs.first);
+    final second = PdfReadingSpan(1, 0, file.displayList(1).runs.first);
+    PdfReadingBlock replacement(String text, List<PdfReadingSpan> spans) =>
+        PdfReadingBlock(
+          text: text,
+          role: 'Span',
+          language: '',
+          pageIndex: 0,
+          spans: spans,
+          isReplacement: true,
+        );
+
+    final crossPage = replacement('Whole phrase', [first, second]);
+    expect(crossPage.textOnPage(0), first.run.text);
+    expect(crossPage.textOnPage(1), second.run.text);
+    expect(crossPage.textOnPage(2), isEmpty);
+    expect(replacement('Spoken', [first]).textOnPage(0), 'Spoken');
+    expect(replacement('', [first, second]).textOnPage(0), isEmpty);
+    expect(replacement('Alt', []).textOnPage(0), 'Alt');
+    expect(replacement('Alt', []).textOnPage(1), isEmpty);
+  });
+
   test(
     'follows heading and paragraph tags across pages and retains uncovered text',
     () {

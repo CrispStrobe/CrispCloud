@@ -54,6 +54,162 @@ void main() {
     },
   );
 
+  test('selects an authored configuration without changing the saved PDF', () {
+    final bytes = layerFixture();
+    final source = PdfFile.open(bytes);
+    expect(source.layerConfigurations.map((item) => item.name), [
+      '',
+      'Details view',
+    ]);
+    expect(source.selectLayerConfiguration(-1), isFalse);
+    expect(source.selectLayerConfiguration(4), isFalse);
+    expect(source.selectLayerConfiguration(0), isFalse);
+    expect(source.selectLayerConfiguration(1), isTrue);
+    expect(source.activeLayerConfiguration, 1);
+    expect(source.layers.map((item) => item.visible), [false, true, false]);
+    expect(_text(source, 0), contains('Detail first'));
+    expect(_text(source, 0), isNot(contains('Base first')));
+    expect(source.displayList(0).hotspots, hasLength(2));
+    expect(source.isDirty, isFalse);
+    expect(PdfIncrementalSave.write(originalBytes: bytes, file: source), bytes);
+    expect(source.selectLayerConfiguration(0), isTrue);
+    expect(source.layers.map((item) => item.visible), [true, false, false]);
+    expect(source.layers.last.locked, isTrue);
+  });
+
+  test(
+    'unchanged base keeps prior states and reset restores active defaults',
+    () {
+      final source = PdfFile.open(
+        layerFixture(
+          alternates:
+              '<< /Name (Keep current) /BaseState /Unchanged /ON [9 0 R] >>',
+        ),
+      );
+      expect(source.setLayerVisible(8, true), isTrue);
+      expect(source.selectLayerConfiguration(1), isTrue);
+      expect(source.layers.map((item) => item.visible), [false, true, true]);
+      expect(source.layers[1].radioGroups, {0});
+      expect(source.layers[2].locked, isFalse);
+      expect(source.setLayerVisible(7, true), isTrue);
+      expect(source.layers.map((item) => item.visible), [true, false, true]);
+      expect(source.resetLayers(), isTrue);
+      expect(source.layers.map((item) => item.visible), [false, true, true]);
+      expect(source.resetLayers(), isFalse);
+      expect(source.activeLayerConfiguration, 1);
+    },
+  );
+
+  test('uses active locks and respects an explicit empty radio group list', () {
+    final source = PdfFile.open(
+      layerFixture(
+        alternates: '''
+      << /BaseState /OFF /ON [8 0 R] /Locked [8 0 R] >>
+      << /BaseState /OFF /ON [8 0 R] /RBGroups [] >>
+    ''',
+      ),
+    );
+    expect(source.selectLayerConfiguration(1), isTrue);
+    expect(source.canSetLayerVisible(7, true), isFalse);
+    expect(source.setLayerVisible(7, true), isFalse);
+    expect(source.canSetLayerVisible(8, false), isFalse);
+    expect(source.setLayerVisible(9, true), isTrue);
+    expect(source.selectLayerConfiguration(2), isTrue);
+    expect(source.layers[1].radioGroups, isEmpty);
+    expect(source.setLayerVisible(7, true), isTrue);
+    expect(source.layers.map((item) => item.visible), [true, true, false]);
+  });
+
+  test(
+    'display order retains headings and child layers and omits unlisted groups',
+    () {
+      final source = PdfFile.open(
+        layerFixture(
+          orderOverride: '[7 0 R [7 0 R [8 0 R]] [(Options) 9 0 R] 8 0 R]',
+          alternates: '''
+        << /Name (Partial) /Order [9 0 R] >>
+        << /Name (Empty) /Order [] >>
+        << /Name (Inherited) >>
+      ''',
+        ),
+      );
+      final [root, heading] = source.layerOrder;
+      expect(root.objectId, 7);
+      expect(root.children.single.objectId, 8);
+      expect(heading.label, 'Options');
+      expect(heading.children.single.objectId, 9);
+      expect(source.selectLayerConfiguration(1), isTrue);
+      expect(source.layerOrder.single.objectId, 9);
+      expect(source.layers, hasLength(3));
+      expect(source.selectLayerConfiguration(2), isTrue);
+      expect(source.layerOrder, isEmpty);
+      expect(source.selectLayerConfiguration(3), isTrue);
+      expect(source.layerOrder.map((item) => item.objectId), [7, null]);
+    },
+  );
+
+  test('broken and cyclic layer order never recurses indefinitely', () {
+    final source = PdfFile.open(layerFixture(cyclicOrder: true));
+    expect(source.layerOrder, isEmpty);
+    expect(_text(source, 0), contains('Base first'));
+    final malformed = PdfFile.open(
+      layerFixture(groupRefs: '7 0 R 8 0 R 8 0 R'),
+    );
+    expect(malformed.layers.map((item) => item.objectId), [7, 8]);
+  });
+
+  test(
+    'view rules affect opening and reset while print uses its own active rule',
+    () {
+      final source = PdfFile.open(
+        layerFixture(
+          extraDefault:
+              '/AS [<< /Event /View /Category [/View] /OCGs [8 0 R] >>]',
+          detailUsage:
+              '/View << /ViewState /ON >> /Print << /PrintState /ON >>',
+          alternates: '''
+        << /BaseState /OFF /AS [<< /Event /Print /Category [/Print] /OCGs [8 0 R] >>] >>
+        << /BaseState /OFF >>
+      ''',
+        ),
+      );
+      expect(source.layers[1].visible, isTrue);
+      expect(source.setLayerVisible(8, false), isTrue);
+      expect(source.resetLayers(), isTrue);
+      expect(source.layers[1].visible, isTrue);
+      expect(source.selectLayerConfiguration(1), isTrue);
+      expect(_text(source, 0), isNot(contains('Detail first')));
+      expect(source.printDisplayList(0).plainText, contains('Detail first'));
+      expect(_text(source, 0), isNot(contains('Detail first')));
+      expect(source.selectLayerConfiguration(2), isTrue);
+      expect(
+        source.printDisplayList(0).plainText,
+        isNot(contains('Detail first')),
+      );
+    },
+  );
+
+  test('intent controls optional page content and matching annotations', () {
+    final source = PdfFile.open(
+      layerFixture(
+        detailIntent: '/Intent /Design',
+        alternates:
+            '<< /BaseState /OFF /Intent [/Design] >> << /BaseState /OFF /Intent [] >>',
+      ),
+    );
+    expect(source.layers[1].matchesIntent, isFalse);
+    expect(source.canSetLayerVisible(8, true), isFalse);
+    expect(_text(source, 0), contains('Detail first'));
+    expect(source.displayList(0).hotspots, hasLength(2));
+    expect(source.selectLayerConfiguration(1), isTrue);
+    expect(source.layers[1].matchesIntent, isTrue);
+    expect(_text(source, 0), isNot(contains('Detail first')));
+    expect(source.displayList(0).hotspots, hasLength(1));
+    expect(source.selectLayerConfiguration(2), isTrue);
+    expect(_text(source, 0), contains('Detail first'));
+    expect(_text(source, 0), contains('Base first'));
+  });
+
   test('organizer retains policies and declared groups across copies', () {
     final input = layerFixture();
     final source = PdfFile.open(input);
@@ -241,6 +397,10 @@ Uint8List layerFixture({
   String? extraDefault,
   bool thirdInPage = false,
   bool cyclicOrder = false,
+  String? orderOverride,
+  String alternates = '<< /Name (Details view) /BaseState /OFF /ON [8 0 R] >>',
+  String detailUsage = '/Print << /PrintState /ON >>',
+  String detailIntent = '',
 }) {
   final regular = extraDefault != '';
   String line(String name, int y) =>
@@ -258,13 +418,15 @@ Uint8List layerFixture({
   final bodies = [
     '<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [$groupRefs] /D << '
         '/BaseState /OFF /ON [7 0 R] /RBGroups [[7 0 R 8 0 R]] '
-        '${cyclicOrder
+        '${orderOverride != null
+            ? '/Order $orderOverride'
+            : cyclicOrder
             ? '/Order [17 0 R]'
             : regular
             ? '/Order [[(Layer controls) 7 0 R 8 0 R 9 0 R]] /Locked [9 0 R]'
             : ''} '
         '/AS [<< /Event /Print /Category [/Print] /OCGs [8 0 R] >>] '
-        '${extraDefault ?? ""} >> /Configs [<< /Name (Details view) /BaseState /OFF /ON [8 0 R] >>] >> >>',
+        '${extraDefault ?? ""} >> /Configs [$alternates] >> >>',
     '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 220] /Contents 5 0 R '
         '/Annots [13 0 R 14 0 R] /Resources << /Font << /F1 6 0 R >> '
@@ -275,7 +437,7 @@ Uint8List layerFixture({
     _stream('', page),
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     '<< /Type /OCG /Name (Base) >>',
-    '<< /Type /OCG /Name (Details) /Usage << /Print << /PrintState /ON >> >> >>',
+    '<< /Type /OCG /Name (Details) $detailIntent /Usage << $detailUsage >> >>',
     '<< /Type /OCG /Name (Fixed) >>',
     '<< /Type /OCMD /VE [/And 7 0 R [/Not 8 0 R]] /OCGs [7 0 R 8 0 R] /P /AllOn >>',
     '<< /Type /OCMD /OCGs 8 0 R /P /AllOff >>',

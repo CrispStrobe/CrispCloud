@@ -76,16 +76,19 @@ abstract final class OfficeIsolateOpen {
     return raw as SmlWorkbook;
   }
 
-  /// Opens a PDF file and builds display lists.
+  /// Opens a PDF file and builds display lists. With [initialPage], only that
+  /// page is interpreted on open and the others load on demand.
   static Future<PdfOpenPayload> pdf(
     Uint8List bytes, {
     String? password,
+    int? initialPage,
     void Function(OfficeOpenProgress progress)? onProgress,
   }) async {
     final Object raw = await _open(
       bytes: bytes,
       password: password,
       kind: 'pdf',
+      initialPdfPage: initialPage,
       onProgress: onProgress,
     );
     if (raw is PdfOpenPayload) {
@@ -114,6 +117,7 @@ abstract final class OfficeIsolateOpen {
     required String? password,
     required String kind,
     String? formulaLocale,
+    int? initialPdfPage,
     void Function(OfficeOpenProgress progress)? onProgress,
   }) async {
     onProgress?.call(const OfficeOpenProgress(value: 0.06, stage: 'archive'));
@@ -122,6 +126,7 @@ abstract final class OfficeIsolateOpen {
       password: password,
       kind: kind,
       formulaLocale: formulaLocale,
+      initialPdfPage: initialPdfPage,
       onProgress: onProgress,
     );
     if (isolated != null) {
@@ -133,6 +138,7 @@ abstract final class OfficeIsolateOpen {
       kind,
       onProgress,
       formulaLocale: formulaLocale,
+      initialPdfPage: initialPdfPage,
     );
   }
 }
@@ -145,6 +151,7 @@ Future<Object> _openCurrentIsolate(
   /// Function API.
   void Function(OfficeOpenProgress progress)? onProgress, {
   String? formulaLocale,
+  int? initialPdfPage,
 }) async {
   /// call API.
   onProgress?.call(const OfficeOpenProgress(value: 0.2, stage: 'archive'));
@@ -156,6 +163,7 @@ Future<Object> _openCurrentIsolate(
     kind,
     (OfficeOpenProgress p) => onProgress?.call(p),
     formulaLocale: formulaLocale,
+    initialPdfPage: initialPdfPage,
   );
 
   /// call API.

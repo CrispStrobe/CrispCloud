@@ -5,6 +5,7 @@ import '../../../fonts/font_subsetter.dart';
 import '../../../fonts/sfnt_parser.dart';
 import '../model/pdf_file.dart';
 import '../model/pdf_page_info.dart';
+import '../text/pdf_std14.dart';
 import 'pdf_page_graft.dart';
 import 'pdf_page_organizer.dart';
 import 'pdf_page_view.dart';
@@ -144,10 +145,12 @@ abstract final class PdfToolbox {
   static List<Uint8List> split(Uint8List bytes, PdfSplitSpec spec) {
     final PdfFile file = PdfFile.open(bytes);
     final List<List<int>> groups = _splitGroups(file, spec);
-    return <Uint8List>[
+    final outputs = <Uint8List>[
       for (final List<int> group in groups)
         if (group.isNotEmpty) _one(_fromIndices(file, group, 0)),
     ];
+    if (outputs.isEmpty) throw ArgumentError('split selected no pages');
+    return outputs;
   }
 
   /// Keeps [order] (0-based, duplicates allowed) and drops the rest.
@@ -245,37 +248,28 @@ abstract final class PdfToolbox {
     List<String> ranges = const <String>[],
     Uint8List? fontBytes,
   }) {
-    final double size = fontSize < 6 ? 6 : fontSize;
-    if (fontBytes == null) {
-      final String literal = _pdfLiteral(text);
-      if (literal.isEmpty) {
-        throw ArgumentError('stamp text is empty');
-      }
-      return _decorate(
-        bytes,
-        ranges: ranges,
-        overlay: (PdfPageInfo page, int index, int count) {
-          final double width = size * 0.5 * literal.length;
-          final double x = page.cropBox.llx + (page.cropBox.width - width) / 2;
-          final double y = page.cropBox.lly + page.cropBox.height / 2;
-          return _overlay(literal, size, x, y);
-        },
-        opacity: opacity,
-      );
+    if (!fontSize.isFinite || !opacity.isFinite) {
+      throw ArgumentError('Stamp font size and opacity must be finite');
     }
-    final _EmbeddedStamp face = _EmbeddedStamp(fontBytes, text);
-    if (face.hex(text).isEmpty) {
+    final double size = fontSize < 6 ? 6 : fontSize;
+    final value = text.trim();
+    final face = fontBytes == null ? null : _EmbeddedStamp(fontBytes, [value]);
+    if (face == null ? _pdfLiteral(value).isEmpty : face.hex(value).isEmpty) {
       throw ArgumentError('stamp text is empty');
     }
     return _decorate(
       bytes,
       ranges: ranges,
-      embeddedFont: face.bytes,
-      overlay: (PdfPageInfo page, int index, int count) {
-        final double width = face.width(text, size);
-        final double x = page.cropBox.llx + (page.cropBox.width - width) / 2;
-        final double y = page.cropBox.lly + page.cropBox.height / 2;
-        return face.overlay(text, size, x, y);
+      embeddedFont: face?.bytes,
+      overlay: (page, _, _) {
+        final width = _textWidth(value, size, face);
+        return _paintText(
+          value,
+          size,
+          (page.width - width) / 2,
+          page.height / 2,
+          face,
+        );
       },
       opacity: opacity,
     );
@@ -295,69 +289,51 @@ abstract final class PdfToolbox {
     List<String> ranges = const <String>[],
     Uint8List? fontBytes,
   }) {
-    final _EmbeddedStamp? face = fontBytes == null
+    if (batesDigits > 32) {
+      throw ArgumentError('Bates padding must be at most 32 digits');
+    }
+    final prefix = bates.trim();
+    final heading = header.trim();
+    final face = fontBytes == null
         ? null
-        : _EmbeddedStamp(
-            fontBytes,
-            '$pattern $bates $header 0123456789/',
-          );
+        : _EmbeddedStamp(fontBytes, [pattern, prefix, heading, '0123456789-/']);
     return _decorate(
       bytes,
       ranges: ranges,
       embeddedFont: face?.bytes,
-      overlay: (PdfPageInfo page, int index, int count) {
-        final int shown = start + index;
-        final String rawLabel = pattern
+      overlay: (page, index, count) {
+        final shown = start + index;
+        final label = pattern
             .replaceAll('{n}', '$shown')
             .replaceAll('{N}', '$count');
-        final String label = face == null ? _pdfLiteral(rawLabel) : rawLabel;
-        final double size = 10;
-        final double width = face == null
-            ? size * 0.5 * label.length
-            : face.width(label, size);
-        final double x = page.cropBox.llx + (page.cropBox.width - width) / 2;
-        final double y = page.cropBox.lly + 28;
-        final StringBuffer ops = StringBuffer(
-          face == null
-              ? _overlay(label, size, x, y)
-              : face.overlay(label, size, x, y),
+        const size = 10.0;
+        final width = _textWidth(label, size, face);
+        final ops = StringBuffer(
+          _paintText(label, size, (page.width - width) / 2, 28, face),
         );
-        if (bates.trim().isNotEmpty) {
-          final String rawMark =
-              '${bates.trim()}-${shown.toString().padLeft(batesDigits < 1 ? 1 : batesDigits, '0')}';
-          final String mark = face == null ? _pdfLiteral(rawMark) : rawMark;
-          final double markWidth = face == null
-              ? size * 0.52 * mark.length
-              : face.width(mark, 9);
-          final double bx = page.cropBox.urx - 36 - markWidth;
-          final double by = page.cropBox.ury - 36;
+        if (prefix.isNotEmpty) {
+          final mark =
+              '$prefix-${shown.toString().padLeft(batesDigits < 1 ? 1 : batesDigits, '0')}';
+          final markWidth = _textWidth(mark, 9, face);
           ops.write(
-            face == null
-                ? _overlay(mark, 9, bx, by)
-                : face.overlay(mark, 9, bx, by),
+            _paintText(
+              mark,
+              9,
+              page.width - 36 - markWidth,
+              page.height - 36,
+              face,
+            ),
           );
         }
-        if (header.trim().isNotEmpty) {
-          final String head = face == null ? _pdfLiteral(header) : header;
-          if (head.isNotEmpty) {
-            ops.write(
-              face == null
-                  ? _overlay(head, 10, page.cropBox.llx + 36, page.cropBox.ury - 36)
-                  : face.overlay(
-                      head,
-                      10,
-                      page.cropBox.llx + 36,
-                      page.cropBox.ury - 36,
-                    ),
-            );
-          }
+        if (heading.isNotEmpty) {
+          ops.write(_paintText(heading, size, 36, page.height - 36, face));
         }
         return ops.toString();
       },
     );
   }
 
-  /// Insets CropBox. Does not rewrite the content stream or MediaBox.
+  /// Insets the visible edges by the given PDF points, preserving MediaBox.
   static Uint8List crop(
     Uint8List bytes, {
     double left = 0,
@@ -366,8 +342,13 @@ abstract final class PdfToolbox {
     double top = 0,
     List<String> ranges = const <String>[],
   }) {
-    if (left < 0 || bottom < 0 || right < 0 || top < 0) {
-      throw ArgumentError('crop insets are not negative');
+    if ([
+      left,
+      bottom,
+      right,
+      top,
+    ].any((inset) => !inset.isFinite || inset < 0)) {
+      throw ArgumentError('Crop insets must be finite and nonnegative');
     }
     final PdfFile file = PdfFile.open(bytes);
     final Set<int> chosen = ranges.isEmpty
@@ -379,17 +360,37 @@ abstract final class PdfToolbox {
             ))
               ...group,
           };
-    return _one(<PdfGraftSlot>[
-      for (int i = 0; i < file.pageCount; i++)
-        PdfGraftSlot.page(
-          file,
-          i,
-          cropLeft: chosen.contains(i) ? left : 0,
-          cropBottom: chosen.contains(i) ? bottom : 0,
-          cropRight: chosen.contains(i) ? right : 0,
-          cropTop: chosen.contains(i) ? top : 0,
-        ),
+    return _one([
+      for (var index = 0; index < file.pageCount; index++)
+        if (chosen.contains(index))
+          _cropVisibleEdges(file, index, left, bottom, right, top)
+        else
+          PdfGraftSlot.page(file, index),
     ]);
+  }
+
+  static PdfGraftSlot _cropVisibleEdges(
+    PdfFile file,
+    int index,
+    double left,
+    double bottom,
+    double right,
+    double top,
+  ) {
+    final (l, b, r, t) = switch (file.pageAt(index).rotate) {
+      90 => (top, left, bottom, right),
+      180 => (right, top, left, bottom),
+      270 => (bottom, right, top, left),
+      _ => (left, bottom, right, top),
+    };
+    return PdfGraftSlot.page(
+      file,
+      index,
+      cropLeft: l,
+      cropBottom: b,
+      cropRight: r,
+      cropTop: t,
+    );
   }
 
   static Uint8List _decorate(
@@ -415,7 +416,10 @@ abstract final class PdfToolbox {
           file,
           i,
           overlay: chosen.contains(i)
-              ? overlay(file.pageAt(i), i, file.pageCount)
+              ? _orientOverlay(
+                  file.pageAt(i),
+                  overlay(file.pageAt(i), i, file.pageCount),
+                )
               : null,
           overlayOpacity: opacity,
           embeddedFont: chosen.contains(i) ? embeddedFont : null,
@@ -423,21 +427,59 @@ abstract final class PdfToolbox {
     ]);
   }
 
-  static String _overlay(String literal, double size, double x, double y) {
-    return 'q /QzG gs 0.35 0.35 0.35 rg BT /QzF $size Tf 1 0 0 1 $x $y Tm ($literal) Tj ET Q\n';
+  static String _orientOverlay(PdfPageInfo page, String content) {
+    if (content.isEmpty) return content;
+    final crop = page.cropBox;
+    final matrix = switch (page.rotate) {
+      90 => '0 1 -1 0 ${crop.urx} ${crop.lly}',
+      180 => '-1 0 0 -1 ${crop.urx} ${crop.ury}',
+      270 => '0 -1 1 0 ${crop.llx} ${crop.ury}',
+      _ => '1 0 0 1 ${crop.llx} ${crop.lly}',
+    };
+    return 'q $matrix cm\n$content Q\n';
+  }
+
+  static double _textWidth(String text, double size, _EmbeddedStamp? face) {
+    if (face != null) return face.width(text, size);
+    var units = 0;
+    for (final rune in text.runes) {
+      final byte = PdfStd14.winAnsiByte(rune);
+      if (byte != null) units += PdfStd14.width('Helvetica', byte);
+    }
+    return units * size / 1000;
+  }
+
+  static String _paintText(
+    String text,
+    double size,
+    double x,
+    double y,
+    _EmbeddedStamp? face,
+  ) {
+    final encoded = face == null ? _pdfLiteral(text) : face.hex(text);
+    if (encoded.isEmpty) return '';
+    final operand = face == null ? '($encoded)' : '<$encoded>';
+    final actualText = face == null
+        ? ''
+        : '/Span << /ActualText <FEFF${text.codeUnits.map((unit) => unit.toRadixString(16).padLeft(4, '0')).join()}> >> BDC\n';
+    final endActualText = face == null ? '' : ' EMC';
+    return '${actualText}q /QzG gs 0.35 0.35 0.35 rg BT /QzF $size Tf '
+        '1 0 0 1 $x $y Tm $operand Tj ET Q$endActualText\n';
   }
 
   static String _pdfLiteral(String text) {
-    final String trimmed = text.trim();
-    final StringBuffer out = StringBuffer();
-    for (final int unit in trimmed.codeUnits) {
-      if (unit < 32 || unit > 126) {
-        continue;
+    final out = StringBuffer();
+    for (final rune in text.runes) {
+      final byte = PdfStd14.winAnsiByte(rune);
+      if (byte == null) continue;
+      if (byte == 0x28 || byte == 0x29 || byte == 0x5C) {
+        out.writeCharCode(0x5C);
       }
-      if (unit == 0x28 || unit == 0x29 || unit == 0x5C) {
-        out.write('\\');
+      if (byte > 0x7E) {
+        out.write('\\${byte.toRadixString(8).padLeft(3, '0')}');
+      } else {
+        out.writeCharCode(byte);
       }
-      out.writeCharCode(unit);
     }
     return out.toString();
   }
@@ -477,21 +519,24 @@ abstract final class PdfToolbox {
 
   /// Resolves a 1-based range group against [pageCount].
   static List<int> resolveRange(String spec, int pageCount) {
-    if (pageCount < 1) {
-      throw ArgumentError('file has no pages');
+    if (pageCount < 1 || pageCount > maxOrganizedPages) {
+      throw ArgumentError(
+        'Page count must be between 1 and $maxOrganizedPages',
+      );
     }
-    final String raw = spec.trim();
+    final raw = _normalizeRange(spec.trim());
     if (raw.isEmpty) {
       return <int>[for (int i = 0; i < pageCount; i++) i];
     }
     final List<int> out = <int>[];
     for (final String part in raw.split(',')) {
       final String token = part.trim();
-      if (token.isEmpty) {
-        continue;
+      if (token.isEmpty || token == '-') {
+        throw ArgumentError('Empty page range');
       }
       final int dash = token.indexOf('-');
       if (dash < 0) {
+        _checkPageLimit(out.length + 1);
         out.add(_oneBased(token, pageCount) - 1);
         continue;
       }
@@ -502,14 +547,34 @@ abstract final class PdfToolbox {
       if (end < start) {
         throw ArgumentError('range $token is reversed; use reverse()');
       }
+      _checkPageLimit(out.length + end - start + 1);
       for (int page = start; page <= end; page++) {
         out.add(page - 1);
       }
     }
-    if (out.isEmpty) {
-      throw ArgumentError('range "$spec" selected no pages');
-    }
     return out;
+  }
+
+  static String _normalizeRange(String value) {
+    final out = StringBuffer();
+    for (final rune in value.runes) {
+      out.writeCharCode(switch (rune) {
+        >= 0x0660 && <= 0x0669 => rune - 0x0660 + 0x30,
+        >= 0x06F0 && <= 0x06F9 => rune - 0x06F0 + 0x30,
+        0x060C => 0x2C,
+        0x2013 || 0x2014 => 0x2D,
+        _ => rune,
+      });
+    }
+    return out.toString();
+  }
+
+  static void _checkPageLimit(int count) {
+    if (count > maxOrganizedPages) {
+      throw ArgumentError(
+        'A PDF output can contain at most $maxOrganizedPages pages',
+      );
+    }
   }
 
   static List<PdfGraftSlot> _slots(List<PdfPageSource> sources) {
@@ -517,6 +582,7 @@ abstract final class PdfToolbox {
     for (final PdfPageSource source in sources) {
       final PdfFile file = PdfFile.open(source.bytes);
       for (final List<int> group in _groups(file, source)) {
+        _checkPageLimit(slots.length + group.length);
         slots.addAll(_fromIndices(file, group, source.rotate));
       }
     }
@@ -526,21 +592,14 @@ abstract final class PdfToolbox {
     return slots;
   }
 
-  static List<List<int>> _groups(PdfFile file, PdfPageSource source) {
+  static Iterable<List<int>> _groups(PdfFile file, PdfPageSource source) sync* {
     final List<String> specs = source.ranges.isEmpty
         ? const <String>['']
         : source.ranges;
-    return <List<int>>[
-      for (final String spec in specs)
-        _maybeReverse(resolveRange(spec, file.pageCount), source.reverse),
-    ];
-  }
-
-  static List<int> _maybeReverse(List<int> pages, bool reverse) {
-    if (!reverse) {
-      return pages;
+    for (final spec in specs) {
+      final indices = resolveRange(spec, file.pageCount);
+      yield source.reverse ? indices.reversed.toList(growable: false) : indices;
     }
-    return pages.reversed.toList(growable: false);
   }
 
   static List<PdfGraftSlot> _fromIndices(
@@ -570,7 +629,8 @@ abstract final class PdfToolbox {
           <int>[for (int i = 1; i < n; i += 2) i],
         ];
       case PdfSplitKind.every:
-        final int chunk = spec.chunk < 1 ? 1 : spec.chunk;
+        final chunk = spec.chunk;
+        if (chunk < 1) throw ArgumentError('Split size must be positive');
         final List<List<int>> groups = <List<int>>[];
         for (int i = 0; i < n; i += chunk) {
           final int end = i + chunk > n ? n : i + chunk;
@@ -578,21 +638,19 @@ abstract final class PdfToolbox {
         }
         return groups;
       case PdfSplitKind.bookmarks:
-        final List<int> marks = <int>[];
+        final pages = <int>{};
         void walk(PdfOutlineNode? node) {
           if (node == null) {
             return;
           }
           final int? page = node.pageIndex;
-          if (page != null && page >= 0 && page < n && !marks.contains(page)) {
-            marks.add(page);
-          }
+          if (page != null && page >= 0 && page < n) pages.add(page);
           for (final PdfOutlineNode child in node.children) {
             walk(child);
           }
         }
         walk(file.outline);
-        marks.sort();
+        final marks = pages.toList()..sort();
         if (marks.isEmpty || marks.first != 0) {
           marks.insert(0, 0);
         }
@@ -613,25 +671,32 @@ abstract final class PdfToolbox {
   }
 
   static int _oneBased(String token, int pageCount) {
-    final int? page = int.tryParse(token);
+    final page = RegExp(r'^[0-9]+$').hasMatch(token)
+        ? int.tryParse(token)
+        : null;
     if (page == null || page < 1 || page > pageCount) {
       throw ArgumentError('page $token is outside 1-$pageCount');
     }
     return page;
   }
 
-  static Uint8List _one(List<PdfGraftSlot> slots) => PdfPageGraft.write(slots);
+  static Uint8List _one(List<PdfGraftSlot> slots) {
+    _checkPageLimit(slots.length);
+    return PdfPageGraft.write(slots);
+  }
 }
 
 class _EmbeddedStamp {
-  _EmbeddedStamp(Uint8List fontBytes, String sample)
-    : font = SfntFont.parse(fontBytes),
-      subset = FontSubsetter(SfntFont.parse(fontBytes)).subset(
-        <int>{
-          for (final ShapedChar char in ArabicShaper.shape(sample))
-            char.codePoint,
-        },
-      );
+  factory _EmbeddedStamp(Uint8List fontBytes, List<String> samples) {
+    final font = SfntFont.parse(fontBytes);
+    final subset = FontSubsetter(font).subset({
+      for (final sample in samples)
+        for (final char in ArabicShaper.shape(sample)) char.codePoint,
+    });
+    return _EmbeddedStamp._(font, subset);
+  }
+
+  _EmbeddedStamp._(this.font, this.subset);
 
   final SfntFont font;
   final FontSubset subset;
@@ -660,13 +725,5 @@ class _EmbeddedStamp {
       w += font.advanceWidth(old) * size / font.unitsPerEm * char.advanceFactor;
     }
     return w;
-  }
-
-  String overlay(String text, double size, double x, double y) {
-    final String glyphs = hex(text);
-    if (glyphs.isEmpty) {
-      return '';
-    }
-    return 'q /QzG gs 0.35 0.35 0.35 rg BT /QzF $size Tf 1 0 0 1 $x $y Tm <$glyphs> Tj ET Q\n';
   }
 }

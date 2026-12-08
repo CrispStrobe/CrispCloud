@@ -1,9 +1,13 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:image/image.dart' as img;
 import 'package:jbig2/jbig2.dart' as jb;
 import 'package:quds_office_engine/pdf_file.dart';
+import 'package:quds_office_engine/src/opc/zip/crc32.dart';
 import 'package:quds_office_engine/src/pdf/file/decode/pdf_filters.dart';
+import 'package:quds_office_engine/src/pdf/file/interp/pdf_decoded_image_cache.dart';
+import 'package:quds_office_engine/src/pdf/pdf_canvas.dart';
 import 'package:quds_office_engine/src/pdf/pdf_document.dart';
 import 'package:quds_office_engine/src/pdf/pdf_image.dart';
 import 'package:quds_office_engine/src/pdf/pdf_stream.dart';
@@ -94,7 +98,264 @@ void _expectSolid(Uint8List? pixels, List<int> rgb) {
   }
 }
 
+Uint8List _pngFixture(
+  List<int> data, {
+  int colorType = 2,
+  int bitDepth = 8,
+  bool interlaced = false,
+  List<int>? palette,
+  List<int>? transparency,
+  bool corruptChecksum = false,
+}) {
+  final out = BytesBuilder()..add([137, 80, 78, 71, 13, 10, 26, 10]);
+  void chunk(String tag, List<int> bytes) {
+    final payload = Uint8List.fromList([...ascii.encode(tag), ...bytes]);
+    final length = ByteData(4)..setUint32(0, bytes.length);
+    final crc = ByteData(4)..setUint32(0, Crc32.compute(payload));
+    out
+      ..add(length.buffer.asUint8List())
+      ..add(payload)
+      ..add(crc.buffer.asUint8List());
+  }
+
+  chunk('IHDR', [
+    0,
+    0,
+    0,
+    2,
+    0,
+    0,
+    0,
+    1,
+    bitDepth,
+    colorType,
+    0,
+    0,
+    interlaced ? 1 : 0,
+  ]);
+  if (palette != null) chunk('PLTE', palette);
+  if (transparency != null) chunk('tRNS', transparency);
+  final idat = PdfFlate.compress(data);
+  if (corruptChecksum) idat[idat.length - 1] ^= 1;
+  final split = idat.length ~/ 2;
+  chunk('IDAT', Uint8List.sublistView(idat, 0, split));
+  chunk('IDAT', Uint8List.sublistView(idat, split));
+  chunk('IEND', []);
+  return out.takeBytes();
+}
+
 void main() {
+  test(
+    'repeated PDF images share samples across pages with the same opacity',
+    () {
+      final image = PdfEmbeddedImage(
+        name: 'SharedLogo',
+        width: 1,
+        height: 1,
+        bytes: Uint8List.fromList([112, 90, 43]),
+        maskBytes: Uint8List.fromList([200]),
+        reuseAcrossPages: true,
+      );
+      final document = PdfDocument();
+      for (final (placement, opacity) in [
+        (12.0, 1.0),
+        (24.0, 0.5),
+        (36.0, 1.0),
+      ]) {
+        final canvas = PdfCanvas(72, 72)
+          ..setAlpha(opacity)
+          ..drawImage(image.name, placement, 16, 8, 8);
+        document.addPage(
+          PdfPage(
+            width: 72,
+            height: 72,
+            content: canvas.toStream(),
+            images: [image],
+            extGStates: canvas.alphaStates,
+          ),
+        );
+      }
+
+      final file = PdfFile.open(document.save());
+      final marks = [
+        for (var index = 0; index < file.pageCount; index++)
+          file.displayList(index).ops.whereType<PdfDrawImage>().single,
+      ];
+      expect(marks.map((image) => image.x), [12, 24, 36]);
+      expect(marks.map((image) => image.bytes.last), [200, 100, 200]);
+      expect(marks[0].bytes, same(marks[2].bytes));
+      expect(marks[0].bytes, isNot(same(marks[1].bytes)));
+      expect(
+        file.printDisplayList(0).ops.whereType<PdfDrawImage>().single.bytes,
+        same(marks[0].bytes),
+      );
+      expect(() => marks[0].bytes[0] = 0, throwsUnsupportedError);
+    },
+  );
+
+  test('PDF image cache evicts old samples and skips oversize images', () {
+    final cache = PdfDecodedImageCache(maxBytes: 6, maxEntries: 3);
+    PdfCosStream source() => PdfCosStream(PdfCosDict(), Uint8List(0));
+    PdfDecodedImage samples(int size) => (
+      bytes: Uint8List(size),
+      width: size ~/ 3,
+      height: 1,
+      jpeg: false,
+      hasAlpha: false,
+      softMaskJpeg: null,
+    );
+    final first = source();
+    final second = source();
+    final third = source();
+    cache.remember(first, 255, samples(3));
+    cache.remember(second, 255, samples(3));
+    expect(cache.find(first, 255), isNotNull);
+    cache.remember(third, 255, samples(3));
+    expect(cache.find(first, 255), isNotNull);
+    expect(cache.find(second, 255), isNull);
+
+    final large = source();
+    cache.remember(large, 255, samples(9));
+    expect(cache.find(large, 255), isNull);
+    expect(cache.find(third, 255), isNotNull);
+    cache.clear();
+    expect(cache.find(first, 255), isNull);
+  });
+
+  test('PDF image compression round trips RGB samples losslessly', () {
+    final samples = Uint8List(96 * 64 * 3);
+    for (var i = 0; i < samples.length; i++) {
+      samples[i] = (i ~/ 3 + i % 3 * 31) & 255;
+    }
+    final encoded = PdfFlate.compressImage(samples);
+    expect(encoded.length, lessThan(samples.length));
+    expect(PdfFlate.decompress(encoded), samples);
+  });
+
+  test('PNG RGB and RGBA reconstruct all five scanline filters', () {
+    for (final channels in [3, 4]) {
+      final image = img.Image(width: 11, height: 7, numChannels: channels);
+      final expectedRgb = <int>[];
+      final expectedAlpha = <int>[];
+      for (final pixel in image) {
+        final r = (230 + pixel.x * 31 + pixel.y * 11) & 255;
+        final g = (12 + pixel.x * 5 + pixel.y * 53) & 255;
+        final b = (75 + pixel.x * pixel.y * 41) & 255;
+        final a = (40 + pixel.x * 29 + pixel.y * 51) & 255;
+        pixel.setRgba(r, g, b, a);
+        expectedRgb.addAll([r, g, b]);
+        expectedAlpha.add(a);
+      }
+      for (final filter in img.PngFilter.values) {
+        final bytes = img.encodePng(image, filter: filter);
+        final raster = PdfImageCodec.decodePng(bytes)!;
+        expect((raster.width, raster.height), (11, 7));
+        expect(raster.rgb, expectedRgb, reason: filter.name);
+        expect(
+          raster.alpha,
+          channels == 4 ? expectedAlpha : null,
+          reason: filter.name,
+        );
+      }
+    }
+  });
+
+  test('PNG scanline decoder retains indexed, grayscale and keyed alpha', () {
+    final fixtures = [
+      (
+        _pngFixture([0, 10, 80], colorType: 0, transparency: [0, 10]),
+        [10, 10, 10, 80, 80, 80],
+        [0, 255],
+      ),
+      (
+        _pngFixture(
+          [0, 10, 20, 30, 10, 20, 45],
+          transparency: [0, 10, 0, 20, 0, 30],
+        ),
+        [10, 20, 30, 10, 20, 45],
+        [0, 255],
+      ),
+      (
+        _pngFixture(
+          [0, 1, 0],
+          colorType: 3,
+          palette: [5, 15, 25, 30, 40, 50],
+          transparency: [75],
+        ),
+        [30, 40, 50, 5, 15, 25],
+        [255, 75],
+      ),
+      (
+        _pngFixture([0, 10, 93, 80, 134], colorType: 4),
+        [10, 10, 10, 80, 80, 80],
+        [93, 134],
+      ),
+    ];
+    for (final (png, rgb, alpha) in fixtures) {
+      final raster = PdfImageCodec.decodePng(png)!;
+      expect(raster.rgb, rgb);
+      expect(raster.alpha, alpha);
+    }
+  });
+
+  test('PNG fallback normalizes packed, 16-bit and interlaced samples', () {
+    final packed = PdfImageCodec.decodePng(
+      _pngFixture([0, 0x40], colorType: 0, bitDepth: 1),
+    )!;
+    expect(packed.rgb, [0, 0, 0, 255, 255, 255]);
+    expect(packed.alpha, isNull);
+
+    final wideSamples = PdfImageCodec.decodePng(
+      _pngFixture(
+        [
+          0,
+          17,
+          17,
+          153,
+          153,
+          255,
+          255,
+          128,
+          128,
+          0,
+          0,
+          34,
+          34,
+          68,
+          68,
+          255,
+          255,
+        ],
+        colorType: 6,
+        bitDepth: 16,
+      ),
+    )!;
+    expect(wideSamples.rgb, [17, 153, 255, 0, 34, 68]);
+    expect(wideSamples.alpha, [128, 255]);
+
+    final interlaced = PdfImageCodec.decodePng(
+      _pngFixture([0, 10, 20, 30, 0, 40, 50, 60], interlaced: true),
+    )!;
+    expect(interlaced.rgb, [10, 20, 30, 40, 50, 60]);
+    expect(interlaced.alpha, isNull);
+  });
+
+  test(
+    'PNG scanline decoder rejects bad filters, lengths and zlib checksums',
+    () {
+      const row = [0, 10, 20, 30, 40, 50, 60];
+      expect(PdfImageCodec.decodePng(_pngFixture(row)), isNotNull);
+      for (final png in [
+        _pngFixture(row, corruptChecksum: true),
+        _pngFixture(row.sublist(0, row.length - 1)),
+        _pngFixture([...row, 70]),
+        _pngFixture([5, ...row.skip(1)]),
+      ]) {
+        expect(PdfImageCodec.decodePng(png), isNull);
+      }
+    },
+  );
+
   test('inline image framing preserves delimiter-like binary payload bytes', () {
     const samples = [32, 69, 73, 32, 128, 37];
     for (final (filter, payload) in [

@@ -1,5 +1,9 @@
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quds_office_editor/quds_office_editor.dart';
 
@@ -22,6 +26,110 @@ void main() {
     expect(controller.pageCount, 1);
     expect(find.byType(PdfCanvasView), findsOneWidget);
     controller.dispose();
+  });
+
+  testWidgets('viewer interprets visible pages as it navigates', (
+    tester,
+  ) async {
+    final doc = PdfDocument();
+    for (var index = 0; index < 12; index++) {
+      final canvas = PdfCanvas(300, 400);
+      canvas.showLatin(
+        x: 10,
+        y: 20,
+        fontSize: 12,
+        text: 'Page $index',
+        color: '1565C0',
+      );
+      canvas.endText();
+      doc.addPage(PdfPage(width: 300, height: 400, content: canvas.toStream()));
+    }
+    final controller = PdfViewerController.fromBytes(doc.save());
+    final pages = controller.lists.cast<DeferredPdfDisplayList>();
+    expect(pages.every((list) => !list.isResolved), isTrue);
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: QudsPdfViewer(controller: controller),
+      ),
+    );
+    expect(pages[0].isResolved, isTrue);
+    expect(pages[5].isResolved, isFalse);
+    expect(pages[10].isResolved, isFalse);
+    controller.goToPage(10);
+    await tester.pump();
+    expect(pages[10].isResolved, isTrue);
+    expect(pages[10].plainText, 'Page 10');
+    expect(pages[5].isResolved, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+  });
+
+  test('changing a thumbnail source does not interpret unseen PDF pages', () {
+    final doc = PdfDocument();
+    for (var index = 0; index < 2; index++) {
+      final canvas = PdfCanvas(300, 400)..fillRect(5, 5, 10, 10, '1565C0');
+      doc.addPage(PdfPage(width: 300, height: 400, content: canvas.toStream()));
+    }
+    final pages = PdfFile.open(
+      doc.save(),
+    ).deferredDisplayLists().cast<DeferredPdfDisplayList>();
+    final thumb = RenderPdfPageThumb(
+      list: pages.first,
+      selected: false,
+      annots: const [],
+    );
+    addTearDown(thumb.dispose);
+    thumb.list = pages.last;
+    expect(pages.every((page) => !page.isResolved), isTrue);
+  });
+
+  testWidgets('constrained thumbnails fit the page and avoid link tints', (
+    tester,
+  ) async {
+    final document = PdfDocument();
+    final canvas = PdfCanvas(100, 100)..fillRect(20, 70, 60, 25, 'C80000');
+    document.addPage(
+      PdfPage(width: 100, height: 100, content: canvas.toStream()),
+    );
+    final file = PdfFile.open(document.save());
+    final link = PdfAnnot(
+      id: 1,
+      subtype: 'Link',
+      rect: const PdfRect(x: 0, y: 0, width: 100, height: 100),
+      color: 0xff00ff00,
+    );
+    final key = GlobalKey();
+    await tester.pumpWidget(
+      Center(
+        child: RepaintBoundary(
+          key: key,
+          child: SizedBox(
+            width: 100,
+            height: 40,
+            child: PdfPageThumb(list: file.displayList(0), annots: [link]),
+          ),
+        ),
+      ),
+    );
+    final raster = await tester.runAsync(() async {
+      final image =
+          await (key.currentContext!.findRenderObject()
+                  as RenderRepaintBoundary)
+              .toImage();
+      try {
+        return await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      } finally {
+        image.dispose();
+      }
+    });
+    List<int> pixel(int x, int y) => [
+      for (var index = 0; index < 4; index++)
+        raster!.getUint8((y * 100 + x) * 4 + index),
+    ];
+    expect(pixel(50, 33), [200, 0, 0, 255]);
+    expect(pixel(50, 10), [255, 255, 255, 255]);
+    expect(pixel(15, 33), [255, 255, 255, 255]);
   });
 
   test('editor highlight then save grows the package', () {
@@ -404,6 +512,171 @@ void main() {
     expect(boxes, hasLength(3));
     expect(boxes.every((({int page, Rect rect}) box) => box.page == 0), isTrue);
     expect(boxes[1].rect.width, greaterThan(200));
+  });
+
+  test('page-limited selection keeps whole-document drag geometry', () {
+    const box = PdfBox(llx: 0, lly: 0, urx: 300, ury: 400);
+    final pages = List.generate(
+      4,
+      (i) => PdfDisplayList(
+        page: PdfPageInfo(index: i, mediaBox: box, cropBox: box),
+        runs: const [
+          PdfTextRun(text: 'alpha', x: 10, y: 12, width: 50, height: 12),
+          PdfTextRun(text: 'beta', x: 10, y: 24, width: 40, height: 12),
+        ],
+      ),
+    );
+    for (final selection in const [
+      PdfTextSelection(
+        anchor: PdfTextHit(page: 3, run: 1, offset: 2),
+        extent: PdfTextHit(page: 1, run: 0, offset: 2),
+      ),
+      PdfTextSelection(
+        anchor: PdfTextHit(page: 1, run: 0, offset: 0),
+        extent: PdfTextHit(page: 3, run: 1, offset: 4),
+      ),
+      PdfTextSelection(
+        anchor: PdfTextHit(page: 2, run: 0, offset: 1),
+        extent: PdfTextHit(page: 2, run: 0, offset: 4),
+      ),
+    ]) {
+      final all = selection.boxes(pages);
+      expect(all, isNotEmpty);
+      for (var page = 0; page < pages.length; page++) {
+        expect(
+          selection.boxes(pages, page: page),
+          all.where((box) => box.page == page).toList(),
+        );
+      }
+    }
+  });
+
+  test('find and select all leave offscreen picture pages deferred', () {
+    final doc = PdfDocument();
+    for (var index = 0; index < 3; index++) {
+      final canvas = PdfCanvas(300, 400)
+        ..drawImage('Scan', 12, 40, 280, 300)
+        ..showLatin(
+          x: 10,
+          y: 20,
+          fontSize: 12,
+          text: 'Scan page $index',
+          color: '1565C0',
+        );
+      doc.addPage(
+        PdfPage(
+          width: 300,
+          height: 400,
+          content: canvas.toStream(),
+          images: [
+            PdfEmbeddedImage(
+              name: 'Scan',
+              width: 1,
+              height: 1,
+              bytes: Uint8List.fromList([0, index * 50, 25]),
+            ),
+          ],
+        ),
+      );
+    }
+    final controller = PdfEditorController.fromBytes(doc.save());
+    addTearDown(controller.dispose);
+    final pages = controller.lists.cast<DeferredPdfDisplayList>();
+    final marks = controller.find('page 2');
+    expect(marks.single.page, 2);
+    expect(marks.single.rects, isNotEmpty);
+    expect(pages.every((page) => !page.isResolved), isTrue);
+    controller.selectAll();
+    expect(controller.copySelection(), contains('Scan page 1'));
+    expect(pages.every((page) => !page.isResolved), isTrue);
+    expect(controller.find('scan page').map((mark) => mark.page), [0, 1, 2]);
+    final beforePaint = controller.find('page 1').single.rects;
+    expect(pages[1].ops, isNotEmpty);
+    expect(controller.find('page 1').single.rects, beforePaint);
+    controller.deletePageAt(0);
+    expect(controller.find('page 0'), isEmpty);
+    expect(controller.find('page 1').single.page, 0);
+  });
+
+  test('find maps supplementary characters and text across line breaks', () {
+    const box = PdfBox(llx: 0, lly: 0, urx: 300, ury: 400);
+    final list = PdfDisplayList(
+      page: const PdfPageInfo(index: 0, mediaBox: box, cropBox: box),
+      runs: const [
+        PdfTextRun(text: 'a😀B', x: 10, y: 10, width: 40, height: 12),
+        PdfTextRun(
+          text: 'Cat',
+          x: 10,
+          y: 24,
+          width: 30,
+          height: 12,
+          breakBefore: true,
+        ),
+      ],
+    );
+    final session = PdfFind();
+    expect(session.find([list], '😀').single.rects, [
+      const Rect.fromLTWH(20, 10, 20, 12),
+    ]);
+    final crossing = session.find([list], 'b\ncat').single;
+    expect(crossing.firstRun, 0);
+    expect(crossing.lastRun, 1);
+    expect(crossing.rects, [
+      const Rect.fromLTWH(40, 10, 10, 12),
+      const Rect.fromLTWH(10, 24, 30, 12),
+    ]);
+    expect(session.find([list], 'cat').single.preview, 'a😀b cat');
+  });
+
+  testWidgets('viewer keeps search results stable when navigating hits', (
+    tester,
+  ) async {
+    const box = PdfBox(llx: 0, lly: 0, urx: 300, ury: 400);
+    final controller = PdfViewerController(
+      lists: List.generate(
+        4,
+        (page) => PdfDisplayList(
+          page: PdfPageInfo(index: page, mediaBox: box, cropBox: box),
+          runs: [
+            if (page != 1)
+              const PdfTextRun(
+                text: 'sample sample',
+                x: 10,
+                y: 20,
+                width: 120,
+                height: 12,
+              ),
+          ],
+        ),
+      ),
+    );
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: QudsPdfViewer(controller: controller),
+      ),
+    );
+    final snapshot = controller.find('sample') as PdfFindResults;
+    final canvas = find.byType(PdfCanvasView);
+    await tester.pump();
+    expect(tester.widget<PdfCanvasView>(canvas).findMarks, same(snapshot));
+    expect(snapshot.indicesOnPage(0), [0, 1]);
+    expect(snapshot.indicesOnPage(1), isEmpty);
+    expect(snapshot.indicesOnPage(2), [2, 3]);
+    expect(snapshot.indicesOnPage(3), [4, 5]);
+    expect(snapshot.indicesOnPage(4), isEmpty);
+    expect(controller.findPrevious()?.page, 3);
+    await tester.pump();
+    expect(tester.widget<PdfCanvasView>(canvas).findIndex, 5);
+    expect(tester.widget<PdfCanvasView>(canvas).findMarks, same(snapshot));
+
+    controller.find('nomatch');
+    await tester.pump();
+    expect(tester.widget<PdfCanvasView>(canvas).findMarks, isEmpty);
+    expect(tester.widget<PdfCanvasView>(canvas).findIndex, -1);
+    expect(snapshot.indicesOnPage(3), [4, 5]);
+    expect(() => snapshot.clear(), throwsUnsupportedError);
   });
 
   test('find highlights the matching span on its page only', () {

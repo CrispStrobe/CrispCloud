@@ -24,6 +24,27 @@ typedef SmlCellBorders = ({
   SmlBorderEdge? bottom,
 });
 
+/// A native cell fill with a visual appearance beyond a single color.
+sealed class SmlNativeCellFill {
+  const SmlNativeCellFill();
+}
+
+/// SpreadsheetML's light downward diagonal hatch.
+final class SmlLightDownFill extends SmlNativeCellFill {
+  const SmlLightDownFill(this.foreground, this.background);
+
+  final String foreground;
+  final String background;
+}
+
+/// A linear gradient in normalized cell coordinates.
+final class SmlLinearCellFill extends SmlNativeCellFill {
+  const SmlLinearCellFill(this.degrees, this.stops);
+
+  final double degrees;
+  final List<({double offset, int rgb})> stops;
+}
+
 /// The font used by the built-in Normal cell style for column dimensions.
 ///
 /// Sizes are typographic points, while column metrics are measured at 96 dpi.
@@ -73,6 +94,7 @@ class SmlStyleSheet {
   final Map<int, int> _xfBases = {};
   final List<SmlCellBorders> _borders = [];
   final List<SmlCellBorders?> _dxfBorders = [];
+  final Map<int, SmlNativeCellFill> _nativeCellFills = {};
   final List<int> _cellXfsBorderIds = [];
   final List<String?> _verticalAlignments = [];
   final List<int> _textRotations = [];
@@ -366,6 +388,58 @@ class SmlStyleSheet {
           foreground: foreground.isEmpty ? '000000' : foreground,
           background: background.isEmpty ? 'FFFFFF' : background,
         );
+      }
+      if (pattern != null &&
+          _attribute(pattern, 'patternType') == 'lightDown') {
+        sheet._nativeCellFills[sheet.fillRgbs.length] = SmlLightDownFill(
+          foreground.isEmpty ? '000000' : foreground,
+          background.isEmpty ? 'FFFFFF' : background,
+        );
+      }
+      final gradient = fill.firstChild('gradientFill', namespaceUri: namespace);
+      if (gradient != null &&
+          (_attribute(gradient, 'type') ?? 'linear') == 'linear') {
+        final degrees = double.tryParse(_attribute(gradient, 'degree') ?? '0');
+        final stops = <({double offset, int rgb})>[];
+        for (final stop in gradient.childrenNamed(
+          'stop',
+          namespaceUri: namespace,
+        )) {
+          final position = double.tryParse(_attribute(stop, 'position') ?? '');
+          final rgb = int.tryParse(
+            color(stop.firstChild('color', namespaceUri: namespace)),
+            radix: 16,
+          );
+          if (position == null ||
+              !position.isFinite ||
+              position < 0 ||
+              position > 1 ||
+              rgb == null ||
+              stops.length >= 32) {
+            stops.clear();
+            break;
+          }
+          stops.add((offset: (position * 1e7).round() / 1e7, rgb: rgb));
+        }
+        stops.sort((a, b) => a.offset.compareTo(b.offset));
+        if (degrees != null &&
+            degrees.isFinite &&
+            stops.length >= 2 &&
+            !stops.indexed.any(
+              (entry) =>
+                  entry.$1 > 0 && entry.$2.offset == stops[entry.$1 - 1].offset,
+            )) {
+          if (stops.first.offset > 0) {
+            stops.insert(0, (offset: 0.0, rgb: stops.first.rgb));
+          }
+          if (stops.last.offset < 1) {
+            stops.add((offset: 1.0, rgb: stops.last.rgb));
+          }
+          sheet._nativeCellFills[sheet.fillRgbs.length] = SmlLinearCellFill(
+            degrees % 360,
+            List.unmodifiable(stops),
+          );
+        }
       }
       sheet.fillRgbs.add(foreground.isNotEmpty ? foreground : background);
     }
@@ -809,6 +883,12 @@ class SmlStyleSheet {
   ({String foreground, String background})? gray125At(int styleIndex) {
     if (styleIndex < 0 || styleIndex >= cellXfsFillId.length) return null;
     return _gray125Fills[cellXfsFillId[styleIndex]];
+  }
+
+  /// Returns a supported hatch or gradient from the imported style.
+  SmlNativeCellFill? nativeCellFillAt(int styleIndex) {
+    if (styleIndex < 0 || styleIndex >= cellXfsFillId.length) return null;
+    return _nativeCellFills[cellXfsFillId[styleIndex]];
   }
 
   /// fontAt API.

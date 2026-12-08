@@ -12,6 +12,7 @@ Future<Object?> officeTrySpawnOpen({
   required String? password,
   required String kind,
   String? formulaLocale,
+  int? initialPdfPage,
 
   /// Function API.
   void Function(OfficeOpenProgress progress)? onProgress,
@@ -25,6 +26,7 @@ Future<Object?> officeTrySpawnOpen({
       password,
       kind,
       formulaLocale,
+      initialPdfPage,
     ]);
   } on IsolateSpawnException {
     return null;
@@ -115,6 +117,7 @@ void _openIsolateWorker(List<Object?> args) async {
       (OfficeOpenProgress p) =>
           port.send(<Object?>['progress', p.value, p.stage, p.detail]),
       formulaLocale: args[4] as String?,
+      initialPdfPage: args[5] as int?,
     );
     try {
       if (kind == 'word-document' || kind == 'pdf') {

@@ -365,9 +365,7 @@ abstract final class PaintOfficeVisual {
       ..filterQuality = FilterQuality.high
       ..isAntiAlias = true
       ..blendMode = BlendMode.srcOver;
-    if (adj.brightness.abs() > 0.01 ||
-        (adj.contrast - 1).abs() > 0.01 ||
-        adj.transparency > 0.001) {
+    if (adj.brightness != 0 || adj.contrast != 1 || adj.transparency > 0) {
       final double k = adj.contrast;
       final double b = adj.brightness * 255;
       paint.colorFilter = ColorFilter.matrix(<double>[

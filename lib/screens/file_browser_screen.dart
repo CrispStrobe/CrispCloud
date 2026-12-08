@@ -149,6 +149,7 @@ import '../providers/browser_menu_provider.dart';
 import '../providers/custom_command_provider.dart';
 import '../widgets/browser_menu_editor.dart';
 import '../widgets/configurable_browser_menu.dart';
+import '../widgets/stable_platform_menu_bar.dart';
 import '../widgets/windows_platform_menu_bar.dart';
 
 class FileBrowserScreen extends ConsumerStatefulWidget {
@@ -266,19 +267,21 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
 
   @override
   Widget build(BuildContext context) {
-    ref.watch(shortcutBindingsProvider);
+    final shortcutBindings = ref.watch(shortcutBindingsProvider);
     final activeSide = ref.watch(activePanelProvider);
     // Menus reflect the same current input and tab ownership as shortcuts.
-    ref.watch(panelProvider(activeSide));
-    ref.watch(
-      panelProvider(
-        activeSide == PanelSide.local ? PanelSide.remote : PanelSide.local,
-      ),
+    // Select only the stable menu-facing state: a preview or background
+    // refresh must not rebuild and close an open native menu.
+    final localMenuRevision = ref.watch(
+      panelProvider(PanelSide.local).select((panel) => panel.menuRevision),
+    );
+    final remoteMenuRevision = ref.watch(
+      panelProvider(PanelSide.remote).select((panel) => panel.menuRevision),
     );
     ref.watch(focusAreaProvider);
     ref.watch(terminalInputFocusedProvider);
     final menuStore = ref.watch(browserMenuStoreProvider);
-    ref.watch(customToolbarCommandServiceProvider);
+    final commandService = ref.watch(customToolbarCommandServiceProvider);
     final l = AppLocalizations.of(context)!;
     final OfficeEditorMenuActions? officeEditor = ref.watch(
       officeEditorMenuProvider,
@@ -296,9 +299,32 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
     );
     final TerminalMenuActions? terminal = ref.watch(terminalMenuProvider);
     final DocumentMenuActions? document = ref.watch(documentMenuProvider);
+    final printing = ref.watch(documentPrintProvider);
+    final workspaceSession = ref.watch(documentWorkspaceSessionProvider);
     final auth = ref.watch(authProvider);
     final showPreview = ref.watch(showPreviewProvider);
     ref.watch(synchronizedBrowsingProvider);
+    final menuRevision = <Object?>[
+      activeSide.name,
+      localMenuRevision,
+      remoteMenuRevision,
+      identityHashCode(menuStore.layout),
+      identityHashCode(officeEditor),
+      identityHashCode(imageEditor),
+      identityHashCode(pdfEditor),
+      identityHashCode(ebookEditor),
+      identityHashCode(codeEditor),
+      identityHashCode(mediaEditor),
+      identityHashCode(terminal),
+      identityHashCode(document),
+      identityHashCode(printing),
+      identityHashCode(workspaceSession),
+      Localizations.localeOf(context).languageCode,
+      identityHashCode(shortcutBindings),
+      identityHashCode(commandService),
+      for (final command in commandService.commands)
+        '${command.id}:${command.label}',
+    ].join('|');
     // layoutPresetProvider kept for persistence but no longer drives layout.
     // Layout is now controlled by showDualPanelProvider + showTreeSidebarProvider.
 
@@ -458,7 +484,8 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
 
     // macOS: wrap with native menu bar
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS) {
-      return PlatformMenuBar(
+      return StablePlatformMenuBar(
+        revision: menuRevision,
         menus: _buildMacMenus(
           context,
           ref,

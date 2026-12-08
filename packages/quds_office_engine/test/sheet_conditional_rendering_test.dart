@@ -612,6 +612,54 @@ void main() {
   });
 
   test(
+    'numeric between rules order bounds and distinguish blanks from text',
+    () {
+      final sheet = SmlWorksheet(name: 'Data', sheetId: 1);
+      final cells = [
+        SmlCell(ref: SmlCellRef.parse('A1')),
+        sheet.cellA1('A2')..value = '',
+        sheet.cellA1('A3')..value = '0',
+        sheet.cellA1('A4')..value = 0,
+        sheet.cellA1('A5')..value = 1,
+        sheet.cellA1('A6')..value = 2,
+        sheet.cellA1('A7')..value = -1,
+      ];
+      for (final (first, second) in [
+        ('2', '0'),
+        ('0', '2'),
+        ('2', r'$B$1'),
+        (r'$B$1', '2'),
+      ]) {
+        for (final kind in [
+          SmlConditionalKind.between,
+          SmlConditionalKind.notBetween,
+        ]) {
+          final rule = SmlConditionalRule(
+            range: SmlRange.parse('A1:A7'),
+            kind: kind,
+            formula: first,
+            formula2: second,
+          );
+          final expected = [true, false, false, true, true, true, false];
+          expect(
+            [for (final cell in cells) rule.matches(cell, sheet)],
+            kind == SmlConditionalKind.between
+                ? expected
+                : expected.map((match) => !match),
+          );
+        }
+      }
+      final greater = SmlConditionalRule(
+        range: SmlRange.parse('A1'),
+        kind: SmlConditionalKind.greaterThan,
+        formula: '-1',
+      );
+      expect(greater.matches(cells.first, sheet), isTrue);
+      expect(sheet.cellOrNull(SmlCellRef.parse('B1')), isNull);
+    },
+  );
+
+  test(
     'numeric equality compares values and legacy bare text remains usable',
     () {
       final sheet = SmlWorksheet(name: 'Data', sheetId: 1);

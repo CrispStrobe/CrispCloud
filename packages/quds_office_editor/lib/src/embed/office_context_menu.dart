@@ -553,7 +553,9 @@ abstract final class OfficeContextMenu {
         icon: Icons.select_all,
         shortcut: 'Ctrl+A',
         enabled: controller.lists.any(
-          (PdfDisplayList list) => list.runs.isNotEmpty,
+          (list) =>
+              (list is DeferredPdfDisplayList && !list.isResolved) ||
+              list.runs.isNotEmpty,
         ),
       ),
       OfficeContextAction(

@@ -218,13 +218,8 @@ class SheetPrintShape {
         paint.childElements.isNotEmpty) {
       return null;
     }
-    final value = paint.getAttribute('val', namespaceUri: '');
-    final color = switch (paint.localName) {
-      'schemeClr' when value == 'dk1' => themeColors.firstOrNull ?? '000000',
-      'srgbClr' => value,
-      _ => null,
-    };
-    if (color == null || !_rgb.hasMatch(color)) return null;
+    final color = _textboxColor(paint, _themePalette(themeColors));
+    if (color == null) return null;
 
     final transform = properties.firstChild('xfrm', namespaceUri: a);
     final rotation = transform?.getAttribute('rot', namespaceUri: '');
@@ -505,30 +500,7 @@ class SheetPrintShape {
       return value != null && value >= 0 ? value / 12700 : fallback;
     }
 
-    const names = [
-      'dk1',
-      'lt1',
-      'dk2',
-      'lt2',
-      'accent1',
-      'accent2',
-      'accent3',
-      'accent4',
-      'accent5',
-      'accent6',
-      'hlink',
-      'folHlink',
-    ];
-    final palette = {
-      'dk1': '000000',
-      'lt1': 'FFFFFF',
-      for (
-        var index = 0;
-        index < names.length && index < themeColors.length;
-        index++
-      )
-        names[index]: themeColors[index],
-    };
+    final palette = _themePalette(themeColors);
     if (grouped) {
       palette.addAll({
         'bg1': palette['lt1']!,
@@ -617,6 +589,33 @@ class SheetPrintShape {
       lineSpacingReduction: percentage(autofit, 'lnSpcReduction', 0),
       paragraphs: paragraphs,
     );
+  }
+
+  static Map<String, String> _themePalette(List<String> themeColors) {
+    const names = [
+      'dk1',
+      'lt1',
+      'dk2',
+      'lt2',
+      'accent1',
+      'accent2',
+      'accent3',
+      'accent4',
+      'accent5',
+      'accent6',
+      'hlink',
+      'folHlink',
+    ];
+    return {
+      'dk1': '000000',
+      'lt1': 'FFFFFF',
+      for (
+        var index = 0;
+        index < names.length && index < themeColors.length;
+        index++
+      )
+        names[index]: themeColors[index],
+    };
   }
 
   static String? _textboxColor(

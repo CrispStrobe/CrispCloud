@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:image/image.dart' as raster;
@@ -92,6 +93,476 @@ List<WmlRun> _pictures(WmlDocument document) => [
 ];
 
 void main() {
+  for (final (label, inline, flipH, flipV, rotation, transparency) in [
+    ('inline-horizontal', true, true, false, 0.0, 0.0),
+    ('floating-vertical', false, false, true, 0.0, 0.0),
+    ('inline-both-rotated', true, true, true, 90.0, 0.0),
+    ('floating-both-rotated', false, true, true, -30.0, 0.0),
+    ('inline-opacity', true, false, false, 0.0, 0.5),
+    ('floating-opacity', false, false, false, 0.0, 0.25),
+    ('invisible-opacity', true, false, false, 0.0, 1.0),
+    ('flipped-opacity', true, true, false, 0.0, 0.00025),
+  ]) {
+    final hasOpacity = transparency > 0;
+    final effect = hasOpacity ? 'picture opacity' : 'picture flips';
+    test('ODT preserves $label $effect', () async {
+      final image = PngBytes.rgba(
+        width: 40,
+        height: 24,
+        plot: (x, y, rgba) {
+          rgba[0] = x < 20 ? 68 : 183;
+          rgba[1] = y < 12 ? 175 : 53;
+          rgba[2] = 213;
+          rgba[3] = hasOpacity && y >= 12 ? 128 : 255;
+        },
+      );
+      final picture = OfficeVisual(
+        kind: OfficeVisualKind.picture,
+        width: 40,
+        height: 24,
+        offsetX: inline ? 0 : 125,
+        offsetY: inline ? 0 : 35,
+        imageBytes: image,
+        picture: PictureAdjust(
+          wrap: inline ? PictureWrap.inline : PictureWrap.inFront,
+          flipH: flipH,
+          flipV: flipV,
+          rotationDeg: rotation,
+          transparency: transparency,
+          horizontalReference: inline
+              ? null
+              : PictureHorizontalReference.column,
+          verticalReference: inline ? null : PictureVerticalReference.line,
+        ),
+      );
+      WmlRun text(String value) => WmlRun(
+        text: value,
+        properties: WmlRunProps(
+          asciiFont: 'Liberation Sans',
+          fontSizeHalfPoints: 22,
+        ),
+      );
+      final source = WmlDocument(
+        sections: [
+          WmlSection(
+            pageSize: const WmlPageSize(width: 216, height: 228),
+            margins: const WmlPageMargins(
+              left: 30,
+              right: 30,
+              top: 24,
+              bottom: 38,
+            ),
+            blocks: [
+              WmlParagraph(
+                properties: WmlParagraphProps(
+                  lineSpacingRule: WmlLineSpacingRule.exact,
+                  lineSpacing: 30,
+                  spacingBefore: 0,
+                  spacingAfter: 0,
+                ),
+                inlines: [
+                  text('Before '),
+                  WmlRun(
+                    text: inline ? '\uFFFC' : '',
+                    inlineVisual: WmlVisual(visual: picture),
+                  ),
+                  text(inline ? ' After' : 'After'),
+                ],
+              ),
+            ],
+          ),
+        ],
+      );
+      final bytes = OdtDocumentWriter.writeBytes(source);
+      final opened = await OdtDocumentReader.readBytes(bytes);
+      for (final document in [
+        opened,
+        await OdtDocumentReader.readBytes(OdtDocumentWriter.writeBytes(opened)),
+        WordDeserializer().readBytes(WordSerializer().writeBytes(opened)),
+      ]) {
+        final saved = _pictures(document).single.inlineVisual!.visual;
+        expect(saved.imageBytes, image);
+        expect(saved.picture.transparency, closeTo(transparency, 0.00001));
+        expect((saved.picture.flipH, saved.picture.flipV), (flipH, flipV));
+        expect(saved.picture.rotationDeg, closeTo(rotation, 0.0001));
+        expect(
+          saved.picture.wrap,
+          inline ? PictureWrap.inline : PictureWrap.inFront,
+        );
+      }
+      final resaved =
+          Platform.environment[hasOpacity
+              ? 'CRISP_WRITER_ODT_OPACITY_RESAVED'
+              : 'CRISP_WRITER_ODT_FLIP_RESAVED'];
+      if (resaved != null &&
+          (label == 'inline-horizontal' || label == 'inline-opacity')) {
+        final imported = await OdtDocumentReader.readBytes(
+          File('$resaved-$label.odt').readAsBytesSync(),
+        );
+        final saved = _pictures(imported).single.inlineVisual!.visual;
+        expect(saved.picture.flipH, flipH);
+        expect(saved.picture.flipV, flipV);
+        expect(saved.picture.transparency, closeTo(transparency, 0.00001));
+        expect(saved.picture.wrap, PictureWrap.inline);
+        expect(saved.width, closeTo(40, 0.1));
+        expect(saved.height, closeTo(24, 0.1));
+      }
+      final fixture =
+          Platform.environment[hasOpacity
+              ? 'CRISP_WRITER_ODT_OPACITY_FIXTURE'
+              : 'CRISP_WRITER_ODT_FLIP_FIXTURE'];
+      if (fixture != null || transparency == 1) {
+        final font = SfntFont.parse(
+          File(
+            '../quds_office_editor/fonts/LiberationSans-Regular.ttf',
+          ).readAsBytesSync(),
+        );
+        final pdf = OfficePdfExport.word(opened, font: font);
+        if (transparency == 1) {
+          final display = PdfFile.open(pdf).displayList(0);
+          expect(display.error, isNull);
+          expect(display.ops.whereType<PdfStrokePath>(), isEmpty);
+          expect(display.ops.whereType<PdfFillPath>(), hasLength(1));
+          expect(display.plainText, isNot(contains('\uFFFC')));
+          expect(display.plainText, contains('Before'));
+          expect(display.plainText, contains('After'));
+        }
+        if (fixture != null) {
+          File('$fixture-$label.odt').writeAsBytesSync(bytes);
+          File('$fixture-$label-crisp.pdf').writeAsBytesSync(pdf);
+        }
+      }
+    });
+  }
+
+  test(
+    'ODT validates picture opacity and applies child style overrides',
+    () async {
+      Uint8List withOpacity(String value) => _odt(
+        '<text:p>${_image(frameAttributes: 'draw:style-name="Child"')}</text:p>',
+        styles:
+            '<style:style style:name="Parent" style:family="graphic">'
+            '<style:graphic-properties draw:image-opacity="25.5%"/>'
+            '</style:style>'
+            '<style:style style:name="Child" style:family="graphic" '
+            'style:parent-style-name="Parent">'
+            '<style:graphic-properties $value/>'
+            '</style:style>',
+      );
+      for (final (attributes, transparency) in [
+        ('', 0.745),
+        ('draw:image-opacity="100%"', 0.0),
+      ]) {
+        final document = await OdtDocumentReader.readBytes(
+          withOpacity(attributes),
+        );
+        final picture = _pictures(document).single.inlineVisual!.visual.picture;
+        expect(picture.transparency, closeTo(transparency, 0.00001));
+      }
+      for (final invalid in ['-1%', '100.1%', 'NaN%', '0.5']) {
+        await expectLater(
+          OdtDocumentReader.readBytes(
+            withOpacity('draw:image-opacity="$invalid"'),
+          ),
+          throwsA(isA<UnsupportedError>()),
+          reason: invalid,
+        );
+      }
+    },
+  );
+
+  test('ODT rejects page-dependent picture flips', () async {
+    final bytes = _odt(
+      '<text:p>${_image(frameAttributes: 'draw:style-name="G"')}</text:p>',
+      styles:
+          '<style:style style:name="G" style:family="graphic">'
+          '<style:graphic-properties style:mirror="horizontal-on-even vertical"/>'
+          '</style:style>',
+    );
+    await expectLater(
+      OdtDocumentReader.readBytes(bytes),
+      throwsA(isA<UnsupportedError>()),
+    );
+  });
+
+  for (final (label, angle) in [('quarter', 90.0), ('signed', -35.0)]) {
+    test('an ODT inline picture round trips with $label rotation', () async {
+      final visual = OfficeVisual(
+        kind: OfficeVisualKind.picture,
+        width: 8,
+        height: 24,
+        imageBytes: PngBytes.rgba(
+          width: 8,
+          height: 24,
+          plot: (x, y, rgba) {
+            rgba[0] = 68;
+            rgba[1] = 175;
+            rgba[2] = 213;
+            rgba[3] = 255;
+          },
+        ),
+        picture: PictureAdjust(rotationDeg: angle, altTitle: 'Inline picture'),
+      );
+      final author = WmlDocument(
+        sections: [
+          WmlSection(
+            pageSize: const WmlPageSize(width: 216, height: 228),
+            margins: const WmlPageMargins(
+              left: 30,
+              right: 30,
+              top: 24,
+              bottom: 38,
+            ),
+            blocks: [
+              WmlParagraph(
+                inlines: [
+                  WmlRun(text: 'Before '),
+                  WmlRun(
+                    text: '\uFFFC',
+                    inlineVisual: WmlVisual(visual: visual),
+                  ),
+                  WmlRun(text: ' After'),
+                ],
+              ),
+            ],
+          ),
+        ],
+      );
+      final bytes = OdtDocumentWriter.writeBytes(author);
+      final opened = await OdtDocumentReader.readBytes(bytes);
+      final font = SfntFont.parse(
+        File(
+          '../quds_office_editor/fonts/LiberationSans-Regular.ttf',
+        ).readAsBytesSync(),
+      );
+      for (final document in [
+        opened,
+        await OdtDocumentReader.readBytes(OdtDocumentWriter.writeBytes(opened)),
+        WordDeserializer().readBytes(WordSerializer().writeBytes(opened)),
+      ]) {
+        final saved = _pictures(document).single.inlineVisual!.visual;
+        expect(saved.picture.wrap, PictureWrap.inline);
+        expect(saved.picture.rotationDeg, closeTo(angle, 0.0001));
+        expect(saved.picture.altTitle, 'Inline picture');
+        expect((saved.width, saved.height), (8, 24));
+        expect((saved.offsetX, saved.offsetY), (0, 0));
+        final page = WordLayoutEngine(font: font).layout(document).pages.single;
+        final row = page.lines.single;
+        final glyph = row.glyphs.singleWhere(
+          (g) => g.glyph.codePoint == 0xFFFC,
+        );
+        final picture = page.frames.single;
+        final radians = angle * math.pi / 180;
+        final cosine = math.cos(radians).abs();
+        final sine = math.sin(radians).abs();
+        final width = 8 * cosine + 24 * sine;
+        final height = 8 * sine + 24 * cosine;
+        expect(row.text, 'Before \uFFFC After');
+        expect(glyph.advance, closeTo(width, 0.001));
+        expect(
+          picture.x + (picture.width - width) / 2,
+          closeTo(glyph.x, 0.001),
+        );
+        expect(
+          picture.y + (picture.height + height) / 2,
+          closeTo(glyph.y, 0.001),
+        );
+      }
+      final resaved =
+          Platform.environment['CRISP_WRITER_INLINE_ROTATION_RESAVED'];
+      if (resaved != null) {
+        final bytes = File('$resaved-$label.odt').readAsBytesSync();
+        final document = await OdtDocumentReader.readBytes(bytes);
+        final picture = _pictures(document).single.inlineVisual!.visual;
+        expect(picture.picture.rotationDeg % 360, closeTo(angle % 360, 0.001));
+        expect(picture.picture.wrap, PictureWrap.inline);
+        expect(picture.width, closeTo(8, 0.04));
+        expect(picture.height, closeTo(24, 0.04));
+      }
+      final fixture =
+          Platform.environment['CRISP_WRITER_INLINE_ROTATION_FIXTURE'];
+      if (fixture != null) {
+        File('$fixture-$label.odt').writeAsBytesSync(bytes);
+        File(
+          '$fixture-$label-crisp.pdf',
+        ).writeAsBytesSync(OfficePdfExport.word(opened, font: font));
+      }
+    });
+  }
+
+  for (final (label, angle, wrap, horizontal, vertical) in [
+    ('clockwise', 30.0, PictureWrap.inFront, null, null),
+    ('counterclockwise', -30.0, PictureWrap.square, null, null),
+    ('quarter-turn', 90.0, PictureWrap.topAndBottom, null, null),
+    (
+      'horizontal-alignment',
+      30.0,
+      PictureWrap.inFront,
+      PictureHorizontalAlignment.center,
+      null,
+    ),
+    (
+      'vertical-alignment',
+      -30.0,
+      PictureWrap.inFront,
+      null,
+      PictureVerticalAlignment.center,
+    ),
+    (
+      'both-alignments',
+      90.0,
+      PictureWrap.inFront,
+      PictureHorizontalAlignment.center,
+      PictureVerticalAlignment.center,
+    ),
+  ]) {
+    test('an ODT floating picture retains its $label rotation', () async {
+      final visual = OfficeVisual(
+        kind: OfficeVisualKind.picture,
+        width: 48,
+        height: 24,
+        offsetX: 34,
+        offsetY: 43,
+        imageBytes: PngBytes.rgba(
+          width: 48,
+          height: 24,
+          plot: (x, y, rgba) {
+            rgba[0] = 68;
+            rgba[1] = 175;
+            rgba[2] = 213;
+            rgba[3] = 255;
+          },
+        ),
+        picture: PictureAdjust(
+          wrap: wrap,
+          rotationDeg: angle,
+          horizontalReference: PictureHorizontalReference.column,
+          horizontalAlignment: horizontal,
+          verticalAlignment: vertical,
+          verticalReference: vertical == null
+              ? PictureVerticalReference.line
+              : PictureVerticalReference.page,
+          wrapDistT: 0,
+          wrapDistB: 3,
+          wrapDistL: 0,
+          wrapDistR: 6,
+          altTitle: 'Editable rotation',
+        ),
+      );
+      final author = WmlDocument(
+        sections: [
+          WmlSection(
+            pageSize: const WmlPageSize(width: 216, height: 228),
+            margins: const WmlPageMargins(
+              left: 30,
+              right: 30,
+              top: 24,
+              bottom: 38,
+            ),
+            blocks: [
+              WmlParagraph(
+                properties: WmlParagraphProps(
+                  lineSpacingRule: WmlLineSpacingRule.exact,
+                  lineSpacing: 18,
+                  spacingBefore: 0,
+                  spacingAfter: 0,
+                ),
+                inlines: [
+                  WmlRun(
+                    text: '',
+                    inlineVisual: WmlVisual(visual: visual),
+                  ),
+                  WmlRun(
+                    text: 'Anchor\nBefore\nBeside\nFollowing\nTail',
+                    properties: WmlRunProps(
+                      asciiFont: 'Liberation Sans',
+                      fontSizeHalfPoints: 22,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
+      );
+      final bytes = OdtDocumentWriter.writeBytes(author);
+      final opened = await OdtDocumentReader.readBytes(bytes);
+      final native = WordSerializer().writeBytes(opened);
+      final font = SfntFont.parse(
+        File(
+          '../quds_office_editor/fonts/LiberationSans-Regular.ttf',
+        ).readAsBytesSync(),
+      );
+      for (final document in [
+        opened,
+        await OdtDocumentReader.readBytes(OdtDocumentWriter.writeBytes(opened)),
+        WordDeserializer().readBytes(native),
+      ]) {
+        final saved = _pictures(document).single.inlineVisual!.visual;
+        expect(saved.picture.rotationDeg, closeTo(angle, 0.0001));
+        expect(saved.picture.wrap, wrap);
+        expect(saved.picture.altTitle, 'Editable rotation');
+        expect(saved.picture.horizontalAlignment, horizontal);
+        expect(saved.picture.verticalAlignment, vertical);
+        expect(saved.offsetX, closeTo(horizontal == null ? 34 : 0, 0.001));
+        expect(saved.offsetY, closeTo(vertical == null ? 43 : 0, 0.001));
+        expect((saved.width, saved.height), (48, 24));
+        final frame = WordLayoutEngine(
+          font: font,
+        ).layout(document).pages.single.frames.single;
+        expect(frame.x, closeTo(horizontal == null ? 64 : 84, 0.01));
+        expect(frame.y, closeTo(vertical == null ? 67 : 102, 0.01));
+      }
+      final resaved = Platform.environment['CRISP_WRITER_ODT_ROTATION_RESAVED'];
+      if (resaved != null) {
+        final nativeBytes = File('$resaved-$label.odt').readAsBytesSync();
+        final nativeDocument = await OdtDocumentReader.readBytes(nativeBytes);
+        final picture = _pictures(nativeDocument).single.inlineVisual!.visual;
+        expect(picture.picture.rotationDeg, closeTo(angle, 0.001));
+        expect(picture.picture.horizontalAlignment, horizontal);
+        expect(picture.picture.verticalAlignment, vertical);
+        expect(picture.offsetX, closeTo(horizontal == null ? 34 : 0, 0.08));
+        expect(picture.offsetY, closeTo(vertical == null ? 43 : 0, 0.08));
+        expect(picture.picture.wrap, wrap);
+      }
+      final fixture = Platform.environment['CRISP_WRITER_ODT_ROTATION_FIXTURE'];
+      if (fixture != null) {
+        File('$fixture-$label.odt').writeAsBytesSync(bytes);
+        File(
+          '$fixture-$label-crisp.pdf',
+        ).writeAsBytesSync(OfficePdfExport.word(opened, font: font));
+      }
+    });
+  }
+
+  for (final attributes in [
+    'draw:transform="scale (2 2) translate (20pt 30pt)"',
+    'draw:transform="rotate (1e999) translate (20pt 30pt)"',
+    'draw:transform="rotate (1) translate (9000pt 30pt)"',
+    'draw:transform="rotate (1) translate (20pt 30pt)" svg:x="20pt"',
+  ]) {
+    test('rejects unsupported floating picture transform: $attributes', () async {
+      final image = _image(
+        anchor: 'char',
+        frameAttributes: 'draw:style-name="Float" $attributes',
+      );
+      await expectLater(
+        OdtDocumentReader.readBytes(
+          _odt(
+            '<text:p>${image}Anchor</text:p>',
+            styles:
+                '<style:style style:name="Float" style:family="graphic">'
+                '<style:graphic-properties style:horizontal-pos="from-left" '
+                'style:horizontal-rel="paragraph" style:vertical-pos="from-top" '
+                'style:vertical-rel="line" style:wrap="parallel"/>'
+                '</style:style>',
+          ),
+        ),
+        throwsA(anyOf(isA<UnsupportedError>(), isA<FormatException>())),
+      );
+    });
+  }
+
   for (final (mode, side) in [
     for (final side in PictureWrapSide.values) (PictureWrap.square, side),
     (PictureWrap.topAndBottom, PictureWrapSide.bothSides),

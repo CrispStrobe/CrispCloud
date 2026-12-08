@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:ui' show Rect;
 
 import 'package:quds_office_engine/quds_office_engine.dart';
@@ -29,29 +30,79 @@ class PdfFindMark {
   final String preview;
 }
 
+/// A stable snapshot of search hits in page order.
+final class PdfFindResults extends UnmodifiableListView<PdfFindMark> {
+  /// Snapshots [marks], which must be sorted by ascending page index.
+  PdfFindResults.ordered(Iterable<PdfFindMark> marks)
+    : super(List<PdfFindMark>.of(marks)) {
+    assert(_inPageOrder());
+  }
+
+  bool _inPageOrder() {
+    for (var i = 1; i < length; i++) {
+      if (this[i - 1].page > this[i].page) return false;
+    }
+    return true;
+  }
+
+  /// Indices of hits on [page], in their original navigation order.
+  Iterable<int> indicesOnPage(int page) sync* {
+    var first = 0;
+    var end = length;
+    while (first < end) {
+      final mid = first + ((end - first) >> 1);
+      if (this[mid].page < page) {
+        first = mid + 1;
+      } else {
+        end = mid;
+      }
+    }
+    for (
+      var index = first;
+      index < length && this[index].page == page;
+      index++
+    ) {
+      yield index;
+    }
+  }
+}
+
 /// Display-list search. Matches the text the viewer can select, including a
 /// span that crosses several runs, and folds Arabic presentation forms.
-abstract final class PdfFind {
+final class PdfFind {
+  /// Creates a search session that reuses folded text for the viewer's pages.
+  PdfFind();
+
+  // Weak keys release the text when a page replaces or drops its runs.
+  final _pageText = Expando<String>();
+
   /// Every match of [query] in [lists], in reading order.
-  static List<PdfFindMark> search(List<PdfDisplayList> lists, String query) {
+  static List<PdfFindMark> search(List<PdfDisplayList> lists, String query) =>
+      PdfFind().find(lists, query);
+
+  /// Every match of [query] in [lists], in reading order.
+  List<PdfFindMark> find(List<PdfDisplayList> lists, String query) {
     final String needle = fold(query);
     if (needle.isEmpty) {
       return const <PdfFindMark>[];
     }
     final List<PdfFindMark> hits = <PdfFindMark>[];
     for (int page = 0; page < lists.length; page++) {
-      final List<PdfTextRun> runs = lists[page].runs;
+      final list = lists[page];
+      final List<PdfTextRun> runs = list.selectableRuns;
       if (runs.isEmpty) {
         continue;
       }
-      final _Haystack hay = _Haystack.of(runs);
+      final String folded = _foldedPage(list, runs);
+      _Haystack? hay;
       var from = 0;
-      while (from <= hay.folded.length - needle.length) {
-        final int at = hay.folded.indexOf(needle, from);
+      while (from <= folded.length - needle.length) {
+        final int at = folded.indexOf(needle, from);
         if (at < 0) {
           break;
         }
         final int end = at + needle.length;
+        hay ??= _Haystack(folded, _positions(runs));
         final List<Rect> rects = hay.rects(runs, at, end);
         if (rects.isNotEmpty) {
           hits.add(
@@ -70,16 +121,51 @@ abstract final class PdfFind {
     return hits;
   }
 
+  String _foldedPage(PdfDisplayList list, List<PdfTextRun> runs) {
+    // Callers can supply ordinary display lists with mutable run lists.
+    if (list is! DeferredPdfDisplayList) {
+      return _foldRuns(runs);
+    }
+    return _pageText[runs] ??= _foldRuns(runs);
+  }
+
   /// Case-fold and map Arabic presentation forms to isolated letters.
   static String fold(String text) {
-    final StringBuffer out = StringBuffer();
-    for (final int cp in text.runes) {
-      for (final int folded in _foldCodePoint(cp)) {
-        out.writeCharCode(folded);
-      }
-    }
-    return out.toString();
+    final buffer = StringBuffer();
+    _writeFolded(text, buffer);
+    return buffer.toString();
   }
+}
+
+typedef _SourcePosition = ({int run, int start, int end});
+
+String _foldRuns(List<PdfTextRun> runs) {
+  final folded = StringBuffer();
+  for (final run in runs) {
+    if (folded.isNotEmpty && run.breakBefore) {
+      folded.writeCharCode(0x0A);
+    }
+    _writeFolded(run.text, folded);
+  }
+  return folded.toString();
+}
+
+/// Build a UTF-16 position map only for pages with a hit in this query.
+List<_SourcePosition> _positions(List<PdfTextRun> runs) {
+  final map = <_SourcePosition>[];
+  for (var index = 0; index < runs.length; index++) {
+    final run = runs[index];
+    if (map.isNotEmpty && run.breakBefore) {
+      map.add((run: index, start: 0, end: 1));
+    }
+    _writeFolded(run.text, null, (start, end, length) {
+      final position = (run: index, start: start, end: end);
+      for (var i = 0; i < length; i++) {
+        map.add(position);
+      }
+    });
+  }
+  return map;
 }
 
 class _Haystack {
@@ -87,31 +173,8 @@ class _Haystack {
 
   final String folded;
 
-  /// Folded index → (run, code-unit offset in that run).
-  final List<({int run, int offset})> map;
-
-  static _Haystack of(List<PdfTextRun> runs) {
-    final StringBuffer folded = StringBuffer();
-    final List<({int run, int offset})> map = <({int run, int offset})>[];
-    for (int r = 0; r < runs.length; r++) {
-      final PdfTextRun run = runs[r];
-      if (folded.isNotEmpty && run.breakBefore) {
-        folded.write('\n');
-        map.add((run: r, offset: 0));
-      }
-      var unit = 0;
-      for (final int cp in run.text.runes) {
-        final int width = cp > 0xFFFF ? 2 : 1;
-        final List<int> chars = _foldCodePoint(cp);
-        for (int i = 0; i < chars.length; i++) {
-          folded.writeCharCode(chars[i]);
-          map.add((run: r, offset: unit));
-        }
-        unit += width;
-      }
-    }
-    return _Haystack(folded.toString(), map);
-  }
+  /// Folded UTF-16 index to source run and code-unit range.
+  final List<_SourcePosition> map;
 
   List<Rect> rects(List<PdfTextRun> runs, int from, int to) {
     if (map.isEmpty || from >= to || runs.isEmpty) {
@@ -121,20 +184,20 @@ class _Haystack {
     final int last = (to - 1).clamp(0, map.length - 1);
     final List<Rect> out = <Rect>[];
     var run = map[start].run;
-    var a = map[start].offset;
-    var b = a + 1;
+    var a = map[start].start;
+    var b = map[start].end;
     for (int i = start + 1; i <= last; i++) {
-      final ({int run, int offset}) at = map[i];
+      final at = map[i];
       if (at.run == run) {
-        if (at.offset + 1 > b) {
-          b = at.offset + 1;
+        if (at.end > b) {
+          b = at.end;
         }
         continue;
       }
       out.add(PdfTextSelection.sliceRect(runs[run], a, b));
       run = at.run;
-      a = at.offset;
-      b = at.offset + 1;
+      a = at.start;
+      b = at.end;
     }
     if (run >= 0 && run < runs.length) {
       out.add(PdfTextSelection.sliceRect(runs[run], a, b));
@@ -154,15 +217,28 @@ class _Haystack {
   }
 }
 
-List<int> _foldCodePoint(int cp) {
-  if (_isMark(cp) || cp == 0x0640 || cp == 0x200C || cp == 0x200D) {
-    return const <int>[];
+void _writeFolded(
+  String text,
+  StringBuffer? buffer, [
+  void Function(int start, int end, int length)? record,
+]) {
+  var offset = 0;
+  for (final cp in text.runes) {
+    final end = offset + (cp > 0xFFFF ? 2 : 1);
+    if (!_isMark(cp) && cp != 0x0640 && cp != 0x200C && cp != 0x200D) {
+      final alef = _lamAlef(cp);
+      if (alef >= 0) {
+        buffer?.writeCharCode(0x0644);
+        buffer?.writeCharCode(_foldLetter(alef));
+        record?.call(offset, end, 2);
+      } else {
+        final letter = _foldLetter(cp);
+        buffer?.writeCharCode(letter);
+        record?.call(offset, end, letter > 0xFFFF ? 2 : 1);
+      }
+    }
+    offset = end;
   }
-  final int alef = _lamAlef(cp);
-  if (alef >= 0) {
-    return <int>[0x0644, _foldLetter(alef)];
-  }
-  return <int>[_foldLetter(cp)];
 }
 
 int _foldLetter(int cp) {

@@ -127,8 +127,8 @@ abstract final class PdfPageGraft {
     bool organize = false,
     bool forPrinting = false,
   }) {
-    if (slots.isEmpty) {
-      throw ArgumentError('at least one page is required');
+    if (slots.isEmpty || slots.length > PdfFile.maxPageCount) {
+      throw ArgumentError('A PDF output needs 1–${PdfFile.maxPageCount} pages');
     }
     if (slots.any((slot) => slot.file?.redactions.isNotEmpty == true)) {
       throw UnsupportedError(
@@ -157,10 +157,7 @@ abstract final class PdfPageGraft {
             : asm.page(slot, reserved?[index]),
       );
     }
-    final sources = {
-      if (organize)
-        for (final slot in slots) ?slot.file,
-    };
+    final sources = {for (final slot in slots) ?slot.file};
     final version = sources.any(_requiresPdf2) ? '2.0' : '1.7';
     return asm.finish(kids, version, sources);
   }
@@ -267,7 +264,7 @@ class _Assembler {
     }
     final String? overlay = slot.overlay;
     if (overlay != null && overlay.isNotEmpty) {
-      _appendOverlay(cloned, overlay, slot.overlayOpacity, slot);
+      _appendOverlay(cloned, rec.info, overlay, slot);
     }
     final placement = slot.placement;
     if (placement != null) _placeOnPaper(cloned, rec.info, placement);
@@ -414,8 +411,6 @@ class _Assembler {
       _put(PdfCosStream(PdfCosDict(), Uint8List.fromList(ascii.encode(text)))),
     );
 
-    final contents = page['Contents'];
-    final streams = contents is PdfCosRef ? _bodies[contents.id] : contents;
     final matrix = [
       a * scale,
       b * scale,
@@ -431,7 +426,7 @@ class _Assembler {
         '$matrix cm ${n(crop.llx)} ${n(crop.lly)} ${n(crop.width)} '
         '${n(crop.height)} re W n\n',
       ),
-      if (streams is PdfCosArray) ...streams.items else ?contents,
+      ..._pageContents(page),
       stream(
         placement.border
             ? 'Q q 0 G 0.6 w ${n(inset)} ${n(inset)} '
@@ -506,6 +501,14 @@ class _Assembler {
   }
 
   int blank(PdfGraftSlot slot, int? reserved) {
+    if (!slot.width.isFinite ||
+        !slot.height.isFinite ||
+        slot.width < 1 ||
+        slot.height < 1 ||
+        slot.width > 14400 ||
+        slot.height > 14400) {
+      throw ArgumentError('Blank page dimensions must be 1–14400 points');
+    }
     final int contentId = _next++;
     _bodies[contentId] = PdfCosStream(
       PdfCosDict(<String, PdfCos>{}),
@@ -663,7 +666,9 @@ class _Assembler {
   }
 
   int? _stampFontId;
-  int? _embeddedFontId;
+  final _embeddedFontIds = Map<Uint8List, int>.identity();
+  int? _savePageState;
+  int? _restorePageState;
 
   int _embedFace(Uint8List bytes) {
     final SfntFont face = SfntFont.parse(bytes);
@@ -734,12 +739,22 @@ class _Assembler {
         slot.cropTop == 0) {
       return;
     }
+    if ([
+      slot.cropLeft,
+      slot.cropBottom,
+      slot.cropRight,
+      slot.cropTop,
+    ].any((inset) => !inset.isFinite || inset < 0)) {
+      throw ArgumentError('Crop insets must be finite and nonnegative');
+    }
     final PdfBox box = info.cropBox;
     final double llx = box.llx + slot.cropLeft;
     final double lly = box.lly + slot.cropBottom;
     final double urx = box.urx - slot.cropRight;
     final double ury = box.ury - slot.cropTop;
-    if (urx - llx < 1 || ury - lly < 1) {
+    if (![llx, lly, urx, ury].every((coordinate) => coordinate.isFinite) ||
+        urx - llx < 1 ||
+        ury - lly < 1) {
       throw ArgumentError('crop leaves no visible page');
     }
     page['CropBox'] = PdfCosArray(<PdfCos>[
@@ -752,53 +767,76 @@ class _Assembler {
 
   void _appendOverlay(
     PdfCosDict page,
+    PdfPageInfo info,
     String overlay,
-    double opacity,
     PdfGraftSlot slot,
   ) {
-    final PdfCosDict resources = _privateDict(page, 'Resources');
-    final PdfCosDict fonts = _privateDict(resources, 'Font');
-    final Uint8List? embedded = slot.embeddedFont;
-    if (embedded != null) {
-      _embeddedFontId ??= _embedFace(embedded);
-      fonts['QzF'] = PdfCosRef(_embeddedFontId!);
-    } else {
-      _stampFontId ??= _put(
-        PdfCosDict(<String, PdfCos>{
-          'Type': const PdfCosName('Font'),
-          'Subtype': const PdfCosName('Type1'),
-          'BaseFont': const PdfCosName('Helvetica'),
+    if (!slot.overlayOpacity.isFinite) {
+      throw ArgumentError('Overlay opacity must be finite');
+    }
+    final embedded = slot.embeddedFont;
+    final font = embedded == null
+        ? (_stampFontId ??= _put(
+            PdfCosDict({
+              'Type': const PdfCosName('Font'),
+              'Subtype': const PdfCosName('Type1'),
+              'BaseFont': const PdfCosName('Helvetica'),
+              'Encoding': const PdfCosName('WinAnsiEncoding'),
+            }),
+          ))
+        : _embeddedFontIds.putIfAbsent(embedded, () => _embedFace(embedded));
+    final alpha = slot.overlayOpacity.clamp(0.0, 1.0);
+    final form = _put(
+      PdfCosStream(
+        PdfCosDict({
+          'Type': const PdfCosName('XObject'),
+          'Subtype': const PdfCosName('Form'),
+          'BBox': _box(info.mediaBox),
+          'Resources': PdfCosDict({
+            'Font': PdfCosDict({'QzF': PdfCosRef(font)}),
+            'ExtGState': PdfCosDict({
+              'QzG': PdfCosDict({
+                'Type': const PdfCosName('ExtGState'),
+                'ca': PdfCosReal(alpha),
+                'CA': PdfCosReal(alpha),
+              }),
+            }),
+          }),
         }),
-      );
-      fonts['QzF'] = PdfCosRef(_stampFontId!);
-    }
-    final double alpha = opacity.clamp(0.0, 1.0);
-    final int gs = _put(
-      PdfCosDict(<String, PdfCos>{
-        'Type': const PdfCosName('ExtGState'),
-        'ca': PdfCosReal(alpha),
-        'CA': PdfCosReal(alpha),
-      }),
+        Uint8List.fromList(utf8.encode(overlay)),
+      ),
     );
-    final PdfCosDict states = _privateDict(resources, 'ExtGState');
-    states['QzG'] = PdfCosRef(gs);
-    final int contentId = _put(
-      PdfCosStream(PdfCosDict(), Uint8List.fromList(utf8.encode(overlay))),
-    );
-    final PdfCos? existing = page['Contents'];
-    if (existing == null) {
-      page['Contents'] = PdfCosRef(contentId);
-      return;
+    final resources = _privateDict(page, 'Resources');
+    final xObjects = _privateDict(resources, 'XObject');
+    var name = 'QzOverlay';
+    for (var suffix = 1; xObjects[name] != null; suffix++) {
+      name = 'QzOverlay$suffix';
     }
-    if (existing is PdfCosArray) {
-      page['Contents'] = PdfCosArray(<PdfCos>[
-        ...existing.items,
-        PdfCosRef(contentId),
-      ]);
-      return;
-    }
-    page['Contents'] = PdfCosArray(<PdfCos>[existing, PdfCosRef(contentId)]);
+    xObjects[name] = PdfCosRef(form);
+    final contents = _pageContents(page);
+    final paint = _overlayStream('q /$name Do Q\n');
+    page['Contents'] = contents.isEmpty
+        ? PdfCosRef(paint)
+        : PdfCosArray([
+            PdfCosRef(_savePageState ??= _overlayStream('q\n')),
+            ...contents,
+            PdfCosRef(_restorePageState ??= _overlayStream('Q\n')),
+            PdfCosRef(paint),
+          ]);
   }
+
+  /// Page content streams execute as one sequence, even through an indirect array.
+  List<PdfCos> _pageContents(PdfCosDict page) {
+    final content = page['Contents'];
+    final resolved = content is PdfCosRef ? _bodies[content.id] : content;
+    if (resolved is PdfCosArray) return resolved.items;
+    if (resolved is PdfCosStream && content != null) return [content];
+    return const [];
+  }
+
+  int _overlayStream(String source) => _put(
+    PdfCosStream(PdfCosDict(), Uint8List.fromList(ascii.encode(source))),
+  );
 
   PdfCosDict _privateDict(PdfCosDict parent, String key) {
     final PdfCosDict source = _asDict(parent[key]) ?? PdfCosDict();

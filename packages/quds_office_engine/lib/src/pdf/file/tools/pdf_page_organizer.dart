@@ -42,7 +42,7 @@ class PdfOrganizedPage {
 }
 
 abstract final class PdfPageOrganizer {
-  static const maxPages = 10000;
+  static const maxPages = PdfFile.maxPageCount;
 
   /// Validates a source that is about to contribute pages or properties.
   static void checkSource(PdfFile source) {

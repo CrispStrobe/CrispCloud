@@ -50,6 +50,72 @@ Future<(int, int)> _topAndBottom(
 }
 
 void main() {
+  for (final thumbnail in [false, true]) {
+    testWidgets(
+      'shared bytes keep distinct alpha modes (thumbnail: $thumbnail)',
+      (tester) async {
+        const box = PdfBox(llx: 0, lly: 0, urx: 100, ury: 100);
+        final bytes = Uint8List.fromList([230, 28, 17, 0]);
+        PdfDrawImage image(double y, {required bool alpha}) => PdfDrawImage(
+          x: 0,
+          y: y,
+          width: 100,
+          height: 50,
+          bytes: bytes,
+          pixelWidth: 1,
+          pixelHeight: 1,
+          hasAlpha: alpha,
+        );
+        final page = PdfDisplayList(
+          page: const PdfPageInfo(index: 0, mediaBox: box, cropBox: box),
+          ops: [image(0, alpha: false), image(50, alpha: true)],
+        );
+        final top = thumbnail
+            ? 0
+            : PdfPageLayout.stackTop([page], 0, 1).round();
+        final key = GlobalKey();
+        var rendered = false;
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Center(
+              child: RepaintBoundary(
+                key: key,
+                child: SizedBox(
+                  width: 100,
+                  height: 100.0 + top,
+                  child: thumbnail
+                      ? PdfPageThumb(list: page)
+                      : PdfCanvasView(
+                          lists: [page],
+                          viewport: VirtualViewport(),
+                          scale: 1,
+                          config: const OfficeSurfaceConfig(),
+                          showScrollIndicators: false,
+                          onRender: (_) => rendered = true,
+                        ),
+                ),
+              ),
+            ),
+          ),
+        );
+        final boundary =
+            key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+        await tester.runAsync(() async {
+          late (int, int) colors;
+          final timeout = DateTime.now().add(const Duration(seconds: 8));
+          do {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            await tester.pump();
+            colors = await _topAndBottom(boundary, top);
+          } while ((!thumbnail && !rendered || colors.$1 != 0xe61c11) &&
+              DateTime.now().isBefore(timeout));
+          expect(colors, (0xe61c11, 0xffffff));
+        });
+      },
+    );
+  }
+
   for (final preview in [false, true]) {
     testWidgets(
       'rotated and flipped pixels in ${preview ? 'the print preview' : 'the PDF canvas raster'}',

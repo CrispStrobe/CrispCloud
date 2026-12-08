@@ -567,6 +567,82 @@ void main() {
     expect(payload.lists, isNotEmpty);
   });
 
+  test('isolate PDF open interprets only the selected initial page', () async {
+    final doc = PdfDocument();
+    for (var index = 0; index < 6; index++) {
+      final canvas = PdfCanvas(300 + index.toDouble(), 400);
+      canvas.showLatin(
+        x: 10,
+        y: 20,
+        fontSize: 12,
+        text: 'Page $index',
+        color: '1565C0',
+      );
+      canvas.endText();
+      doc.addPage(PdfPage(
+        width: 300 + index.toDouble(),
+        height: 400,
+        content: canvas.toStream(),
+      ));
+    }
+    final opened = await OfficeIsolateOpen.pdf(doc.save(), initialPage: 3);
+    expect(opened.lists.map((list) => list.page.width),
+        [300, 301, 302, 303, 304, 305]);
+    expect(opened.lists[3].plainText, 'Page 3');
+    final deferred = opened.lists.whereType<DeferredPdfDisplayList>().toList();
+    expect(deferred.map((list) => list.page.index), [0, 1, 2, 4, 5]);
+    expect(deferred.every((list) => !list.isResolved), isTrue);
+    final list = deferred.first;
+    final relabeled = list.withPage(PdfPageInfo(
+      index: 0,
+      mediaBox: list.page.mediaBox,
+      cropBox: list.page.cropBox,
+      label: 'i',
+    )) as DeferredPdfDisplayList;
+    expect(relabeled.page.label, 'i');
+    expect(relabeled.isResolved, isFalse);
+    expect(relabeled.plainText, 'Page 0');
+    expect(relabeled.isResolved, isTrue);
+    expect(list.isResolved, isFalse);
+    expect(deferred.last.isResolved, isFalse);
+  });
+
+  test('deferred PDF text retains image ActualText and run geometry', () {
+    final canvas = PdfCanvas(300, 400)
+      ..showLatin(x: 10, y: 25, fontSize: 12, text: 'Before', color: '1565C0')
+      ..beginActualText('Diagram caption')
+      ..drawImage('Diagram', 18, 30, 80, 60)
+      ..endActualText()
+      ..showLatin(x: 10, y: 100, fontSize: 12, text: 'After', color: '1565C0');
+    final document = PdfDocument()
+      ..addPage(PdfPage(
+        width: 300,
+        height: 400,
+        content: canvas.toStream(),
+        images: [
+          PdfEmbeddedImage(
+            name: 'Diagram',
+            width: 1,
+            height: 1,
+            bytes: Uint8List.fromList([20, 40, 100]),
+          ),
+        ],
+      ));
+    final file = PdfFile.open(document.save());
+    final page = file.deferredDisplayLists().single as DeferredPdfDisplayList;
+    final runs = page.selectableRuns;
+    expect(runs.map((run) => run.text), ['Before', 'Diagram caption', 'After']);
+    expect(page.selectableRuns, same(runs));
+    expect(page.isResolved, isFalse);
+
+    (String, double, double, double, double, bool) geometry(PdfTextRun run) =>
+        (run.text, run.x, run.y, run.width, run.height, run.breakBefore);
+    expect(page.runs.map(geometry), runs.map(geometry));
+    expect(page.ops.whereType<PdfDrawImage>(), hasLength(1));
+    expect(page.isResolved, isTrue);
+    expect(page.selectableRuns, same(page.runs));
+  });
+
   test('encrypted Rev2 opens with password and fails without', () {
     final Uint8List bytes = encryptedRev2Pdf('secret');
     expect(

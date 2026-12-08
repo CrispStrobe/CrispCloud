@@ -4,7 +4,10 @@ import 'dart:typed_data';
 import 'package:quds_office_engine/pdf_file.dart';
 import 'package:test/test.dart';
 
-Uint8List _printAppearancePdf({bool automaticUsage = true}) {
+Uint8List _printAppearancePdf({
+  bool automaticUsage = true,
+  String printCategories = '/Print',
+}) {
   const resources = '/Resources<</Font<</F1 6 0 R>>>>';
   const form = '/Type/XObject /Subtype/Form /BBox[0 0 135 20] $resources';
   String stream(String operators, [String dictionary = '']) =>
@@ -15,7 +18,7 @@ Uint8List _printAppearancePdf({bool automaticUsage = true}) {
   String text(String value, int y) => 'BT /F1 12 Tf 0 $y Td ($value) Tj ET';
   final usage = automaticUsage
       ? '/AS[<</Event/View /Category[/Print] /OCGs[7 0 R]>>'
-            '<</Event/Print /Category[/Print]>>]'
+            '<</Event/Print /Category[$printCategories]>>]'
       : '';
   final objects = [
     '<</Type/Catalog /Pages 2 0 R /OCProperties<</OCGs[7 0 R 8 0 R 9 0 R] '
@@ -83,6 +86,14 @@ void main() {
     expect(file.setLayerVisible(9, false), isTrue);
     expect(file.printDisplayList(0).plainText, isNot(contains('Manual layer')));
     expect(() => file.printDisplayList(1), throwsRangeError);
+  });
+
+  test('print state remains usable in a combined usage category list', () {
+    final file = PdfFile.open(
+      _printAppearancePdf(printCategories: '/Print /Zoom'),
+    );
+    expect(file.printDisplayList(0).plainText, contains('Print layer'));
+    expect(file.printDisplayList(0).plainText, isNot(contains('Screen layer')));
   });
 
   test('without an automatic print rule current layer visibility is used', () {

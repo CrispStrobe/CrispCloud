@@ -182,16 +182,16 @@ void main() {
 
       editor.config = const OfficeSurfaceConfig();
       final revisionBeforeLoad = editor.contentRevision;
-      var sawPendingHistory = false;
+      var sawLoadedDocument = false;
       editor.addListener(() {
-        if (!identical(editor.file, file) && editor.commands.canRedo) {
-          sawPendingHistory = true;
-          expect(editor.canRedo, isFalse);
-          editor.redo();
-        }
+        if (identical(editor.file, file)) return;
+        sawLoadedDocument = true;
+        expect(editor.commands.canRedo, isFalse);
+        expect(editor.canRedo, isFalse);
+        expect(editor.isDirty, isFalse);
       });
       await editor.loadBytesAsync(_fixture(title: 'Next PDF'));
-      expect(sawPendingHistory, isTrue);
+      expect(sawLoadedDocument, isTrue);
       expect(editor.file, isNot(same(file)));
       expect(editor.contentRevision, greaterThan(revisionBeforeLoad));
       expect(editor.canUndo, isFalse);

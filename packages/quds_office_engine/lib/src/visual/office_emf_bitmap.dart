@@ -13,6 +13,18 @@ abstract final class OfficeEmfBitmap {
   static ({int width, int height, Uint8List rgb, Uint8List? alpha})? decode(
     Uint8List bytes,
   ) {
+    final preview = decodePreview(bytes);
+    if (preview == null) return null;
+    return (
+      width: preview.width,
+      height: preview.height,
+      rgb: preview.rgb,
+      alpha: preview.alpha,
+    );
+  }
+
+  /// Decodes the preview and retains the DIB placement within its canvas.
+  static OfficeEmfPreview? decodePreview(Uint8List bytes) {
     if (!hasSignature(bytes) || bytes.length > 16 * 1024 * 1024) return null;
     final data = ByteData.sublistView(bytes);
     int unsigned(int offset) => data.getUint32(offset, Endian.little);
@@ -208,6 +220,61 @@ abstract final class OfficeEmfBitmap {
         alpha?[pixel] = 255;
       }
     }
-    return (width: width, height: height, rgb: rgb, alpha: alpha);
+    return OfficeEmfPreview._(width, height, rgb, alpha, background, (
+      x: bitmap.x,
+      y: bitmap.y,
+      width: bitmap.width,
+      height: bitmapHeight,
+    ));
+  }
+}
+
+/// A bounded static bitmap and its original placement within an EMF canvas.
+final class OfficeEmfPreview {
+  const OfficeEmfPreview._(
+    this.width,
+    this.height,
+    this.rgb,
+    this.alpha,
+    this.background,
+    this.dib,
+  );
+
+  final int width;
+  final int height;
+  final Uint8List rgb;
+  final Uint8List? alpha;
+  final int? background;
+  final ({int x, int y, int width, int height}) dib;
+
+  /// Samples the DIB at the next smaller pixel grid used for print previews.
+  Uint8List samplePrintDib() {
+    final outputWidth = dib.width - 1;
+    final outputHeight = dib.height - 1;
+    if (outputWidth < 1 || outputHeight < 1) return Uint8List(0);
+    final output = Uint8List(outputWidth * outputHeight * 3);
+    final dx = dib.width / outputWidth;
+    final dy = dib.height / outputHeight;
+    for (var y = 0; y < outputHeight; y++) {
+      final sampleY = (y + .5) * dy - .5;
+      final top = sampleY.floor();
+      final ty = sampleY - top;
+      for (var x = 0; x < outputWidth; x++) {
+        final sampleX = (x + .5) * dx - .5;
+        final left = sampleX.floor();
+        final tx = sampleX - left;
+        final source = ((dib.y + top) * width + dib.x + left) * 3;
+        final destination = (y * outputWidth + x) * 3;
+        for (var channel = 0; channel < 3; channel++) {
+          final i = source + channel;
+          final j = i + width * 3;
+          final upper = rgb[i] + (rgb[i + 3] - rgb[i]) * tx;
+          final lower = rgb[j] + (rgb[j + 3] - rgb[j]) * tx;
+          output[destination + channel] = (upper + (lower - upper) * ty)
+              .round();
+        }
+      }
+    }
+    return output;
   }
 }

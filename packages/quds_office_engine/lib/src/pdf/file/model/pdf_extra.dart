@@ -46,6 +46,7 @@ class PdfLayer {
     this.objectId,
     this.locked = false,
     this.radioGroups = const {},
+    this.matchesIntent = true,
   }) : visibleByDefault = visible;
 
   /// name API.
@@ -54,17 +55,41 @@ class PdfLayer {
   /// visible API.
   bool visible;
 
-  /// Initial visibility from the document's default configuration.
+  /// Visibility when the active configuration was applied.
   final bool visibleByDefault;
 
   /// Whether this layer is fixed for manual viewer toggles.
   final bool locked;
 
-  /// Radio groups to which this layer belongs in the default configuration.
+  /// Radio groups to which this layer belongs in the active configuration.
   final Set<int> radioGroups;
+
+  /// Whether this layer affects rendering in the current configuration.
+  final bool matchesIntent;
 
   /// objectId API.
   final int? objectId;
+}
+
+/// A PDF-authored layer configuration that can be selected in the viewer.
+class PdfLayerConfiguration {
+  const PdfLayerConfiguration({required this.name, this.creator = ''});
+
+  final String name;
+  final String creator;
+}
+
+/// One row of the layer panel: a heading or a selectable group with children.
+class PdfLayerOrderEntry {
+  const PdfLayerOrderEntry({
+    this.objectId,
+    this.label = '',
+    this.children = const [],
+  });
+
+  final int? objectId;
+  final String label;
+  final List<PdfLayerOrderEntry> children;
 }
 
 /// Embedded file from the `/EmbeddedFiles` name tree.

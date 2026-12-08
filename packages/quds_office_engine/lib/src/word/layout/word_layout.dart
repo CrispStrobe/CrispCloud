@@ -168,7 +168,7 @@ class LaidOutLine {
     required this.justification,
     this.paragraphIndex = 0,
     this.listLabel,
-    this.listMarkerX = 0,
+    double listMarkerX = 0,
     this.isParagraphStart = false,
     this.isFooter = false,
     this.overlayText,
@@ -184,13 +184,19 @@ class LaidOutLine {
     this.tocLeader = false,
     this.hyperlink,
     this.justificationRatio = 0,
-    this.boxX = 0,
-    this.boxWidth = 0,
+    double boxX = 0,
+    double boxWidth = 0,
     this.isRepeatedTableHeader = false,
     this.horizontalScale = 1,
     // A named parameter cannot be private; y moves only in layout.
     // ignore: prefer_initializing_formals
-  }) : _y = y;
+  }) : _y = y,
+       // ignore: prefer_initializing_formals
+       _listMarkerX = listMarkerX,
+       // ignore: prefer_initializing_formals
+       _boxX = boxX,
+       // ignore: prefer_initializing_formals
+       _boxWidth = boxWidth;
 
   /// Exact model paragraph for this layout story, independent of body indexes.
   final WmlParagraph? sourceParagraph;
@@ -323,7 +329,8 @@ class LaidOutLine {
   final String? listLabel;
 
   /// Page X of the list marker (hanging indent / RTL-aware).
-  final double listMarkerX;
+  double get listMarkerX => _listMarkerX;
+  double _listMarkerX;
 
   /// isParagraphStart API.
   final bool isParagraphStart;
@@ -362,10 +369,36 @@ class LaidOutLine {
   final double justificationRatio;
 
   /// Page X of the paragraph content box (column / cell / frame origin).
-  final double boxX;
+  double get boxX => _boxX;
+  double _boxX;
 
   /// Width of the paragraph content box, before first-line indent.
-  final double boxWidth;
+  double get boxWidth => _boxWidth;
+  double _boxWidth;
+
+  double _xInWrapBand(_WrapBand band) =>
+      band.left +
+      switch (justification) {
+        WmlJustification.center => (band.width - width) / 2,
+        WmlJustification.right => band.width - width,
+        _ => 0.0,
+      };
+
+  void _moveToWrapBand(_WrapBand band, {required bool rightToLeft}) {
+    final newX = _xInWrapBand(band);
+    final dx = newX - x;
+    for (final glyph in glyphs) {
+      glyph.x += dx;
+    }
+    x = newX;
+    if (listLabel != null) {
+      _listMarkerX += rightToLeft
+          ? band.left + band.width - (_boxX + _boxWidth)
+          : band.left - _boxX;
+    }
+    _boxX = band.left;
+    _boxWidth = band.width;
+  }
 
   /// Stretches word spaces so the line fills [targetWidth], capping extreme
   /// gaps so narrow columns stay readable (soft justify when stretch is huge).
@@ -4055,9 +4088,28 @@ class WordLayoutEngine {
       }
     }
     final displayLabels = labels;
+    Map<OfficeVisual, ({double width, double height})>? rotatedInlineSizes;
+    ({double width, double height}) inlineFootprint(OfficeVisual picture) {
+      final angle = picture.picture.rotationDeg;
+      if (!picture.isPicture || !angle.isFinite || angle.abs() <= 0.05) {
+        return (width: picture.width, height: picture.height);
+      }
+      return (rotatedInlineSizes ??= {}).putIfAbsent(picture, () {
+        final radians = angle * math.pi / 180;
+        final cosine = math.cos(radians).abs();
+        final sine = math.sin(radians).abs();
+        return (
+          width: cosine * picture.width + sine * picture.height,
+          height: sine * picture.width + cosine * picture.height,
+        );
+      });
+    }
+
     double widthAt(int cp, int offset) {
       final OfficeVisual? picture = inlinePictures?[offset];
-      if (picture != null) return math.min(picture.width, maxWidth);
+      if (picture != null) {
+        return math.min(inlineFootprint(picture).width, maxWidth);
+      }
       final props = propsAt(offset);
       return _advanceOf(
         cp,
@@ -4487,17 +4539,16 @@ class WordLayoutEngine {
       };
     }
 
-    double inlinePictureHeight(OfficeVisual picture, double width) =>
-        picture.width > width
-        ? picture.height * width / picture.width
-        : picture.height;
-
     double pictureHeightOn(BrokenLine line) {
       var tallest = 0.0;
       for (final ShapedGlyph g in line.glyphs) {
         final OfficeVisual? picture = inlinePictures?[g.logicalIndex];
         if (picture != null) {
-          tallest = math.max(tallest, inlinePictureHeight(picture, maxWidth));
+          final footprint = inlineFootprint(picture);
+          final scale = footprint.width > maxWidth
+              ? maxWidth / footprint.width
+              : 1.0;
+          tallest = math.max(tallest, footprint.height * scale);
         }
       }
       return tallest;
@@ -4741,6 +4792,477 @@ class WordLayoutEngine {
     var columnBreakOffset = planUnequalColumns
         ? planColumn(flow, wrappedOffset, lineNumber)
         : null;
+    ({double x, double scale, double width}) horizontalLine(
+      BrokenLine line,
+      double left,
+      double width,
+    ) {
+      final scale = fitText && line.width > width ? width / line.width : 1.0;
+      final fittedWidth = line.width * scale;
+      final x =
+          left +
+          switch (paragraph.properties.justification) {
+            WmlJustification.center => (width - fittedWidth) / 2,
+            WmlJustification.right => width - fittedWidth,
+            _ => 0.0,
+          };
+      return (x: x, scale: scale, width: fittedWidth);
+    }
+
+    List<LaidOutGlyph> placeGlyphs(
+      BrokenLine line,
+      double x,
+      double scale,
+      double baseline,
+    ) {
+      var gx = x;
+      final List<LaidOutGlyph> glyphs = <LaidOutGlyph>[];
+      // Mark attachment can replace a shaped glyph object. Track display
+      // offsets by source ownership rather than that transient identity.
+      final displayOffsets = <int, int>{};
+      for (final ShapedGlyph g in line.glyphs) {
+        final WmlRunProps props = propsAt(sourceStyleOffset(g));
+        final double baseSize = props.fontSizePoints;
+        final sourceRun = runIndex.at(g.logicalIndex);
+        final comments = sourceRun?.commentIds;
+        final display = g.isDiscretionaryHyphen
+            ? null
+            : displayLabels?[g.logicalIndex];
+        final double size =
+            baseSize * props.vertAlign.fontScale * (display?.scale ?? 1);
+        glyphs.add(
+          LaidOutGlyph(
+            glyph: g,
+            // The visible break has separate source ownership.
+            displayText: g.isDiscretionaryHyphen ? '-' : display?.text,
+            displayOffset: displayOffsets[g.logicalIndex] ?? 0,
+            sourceEnd: g.isDiscretionaryHyphen
+                ? g.logicalIndex + (g.sourceLength ?? 0)
+                : display?.end,
+            actualText: g.isDiscretionaryHyphen
+                ? (g.sourceLength == 0 ? '' : '\u00ad')
+                : display != null && !display.note
+                ? text.substring(g.logicalIndex, display.end)
+                : null,
+            x: gx + g.paintDx * scale,
+            y: baseline + props.baselineShift - g.paintDy,
+            color: props.color,
+            fontSize: size,
+            bold: props.bold,
+            underline: props.underline,
+            italic: props.italic,
+            kerning:
+                (props.kerningHalfPoints ?? 0) > 0 &&
+                size * 2 >= props.kerningHalfPoints!,
+            strike: props.strike,
+            highlight: WmlHighlight.toRgb(props.highlight) ?? props.highlight,
+            fontFamily: OfficeTypeface.familyForRun(
+              props,
+              g.codePoint == 0 && display == null
+                  ? _sourceCodePoint(text, g.logicalIndex)
+                  : g.codePoint,
+            ),
+            vertAlign: props.vertAlign,
+            positionHalfPoints: props.positionHalfPoints,
+            hyperlink: runIndex.linkAt(g.logicalIndex, sourceRun),
+            commentIds: comments == null || comments.isEmpty
+                ? null
+                : List<int>.of(comments),
+            advance: g.advance * scale,
+            paintDx: g.paintDx * scale,
+            paintDy: g.paintDy,
+          ).._baselineShift = props.baselineShift,
+        );
+        if (display != null) {
+          displayOffsets[g.logicalIndex] =
+              (displayOffsets[g.logicalIndex] ?? 0) +
+              (g.codePoint > 0xffff ? 2 : 1);
+        }
+        gx += g.advance * scale;
+      }
+      return glyphs;
+    }
+
+    LaidOutLine provisionalAnchorLine(BrokenLine line, _WrapBand band) {
+      final geometry = horizontalLine(line, band.left, band.width);
+      return LaidOutLine(
+        glyphs: placeGlyphs(line, geometry.x, geometry.scale, 0),
+        x: geometry.x,
+        y: band.y,
+        width: geometry.width,
+        height: 0,
+        pageIndex: 0,
+        justification: paragraph.properties.justification,
+        paragraphIndex: paragraphIndex,
+        justificationRatio: line.justificationRatio,
+      )..applyJustification(targetWidth: band.width);
+    }
+
+    final bool paraRtl =
+        paragraph.properties.rightToLeft == true ||
+        paragraph.properties.bidiBaseLevel == 1;
+    var wrapStart = current.length;
+    bool canReachEarlierLine(OfficeVisual picture) {
+      final adjust = picture.picture;
+      if (!_wrapsPicture(picture) && adjust.wrap != PictureWrap.topAndBottom) {
+        return false;
+      }
+      if (adjust.verticalReference != PictureVerticalReference.line ||
+          adjust.rotationDeg != 0) {
+        return true;
+      }
+      final offset =
+          adjust.verticalAlignment?.offsetFromLineTop(picture.height) ??
+          picture.offsetY;
+      return offset < adjust.wrapDistT;
+    }
+
+    final trackWrapOffsets =
+        !fitText &&
+        dropWidth == 0 &&
+        lineAnchors?.any((anchor) => canReachEarlierLine(anchor.picture)) ==
+            true;
+    final wrapOffsets = trackWrapOffsets ? <int>[] : null;
+    Map<LaidOutLine, List<int>>? attachedPictureIndices;
+    Set<LaidOutLine>? protectedWrapLines;
+
+    void startWrapFragment() {
+      wrapStart = current.length;
+      wrapOffsets?.clear();
+      attachedPictureIndices?.clear();
+      protectedWrapLines?.clear();
+    }
+
+    ({double leading, double ascent}) lineBaseline(BrokenLine line) {
+      final pictureAscent =
+          paragraph.properties.lineSpacingRule == WmlLineSpacingRule.exact
+          ? 0.0
+          : pictureHeightOn(line);
+      final ascent = math.max(textAscentOn(line), pictureAscent);
+      // Word places fixed-spacing text at 80% of the line box, independent
+      // of the face's descender or the run's point size.
+      final leading = switch (paragraph.properties.lineSpacingRule) {
+        WmlLineSpacingRule.exact => lineHeight * 0.8 - ascent,
+        WmlLineSpacingRule.atLeast =>
+          textHeightOfLine(line) - metricsOn(line).height,
+        WmlLineSpacingRule.auto => 0.0,
+      };
+      return (leading: leading, ascent: ascent);
+    }
+
+    double wrapLeft(bool first) =>
+        lineOrigin + textLeft + (first ? firstLineShift : 0);
+
+    _WrapBand earlierWrapBand({
+      required bool first,
+      required double y,
+      required double height,
+    }) => _frameWrapBand(
+      currentFrames,
+      left: wrapLeft(first),
+      width: first ? firstLineWidth : maxWidth,
+      y: y,
+      height: height,
+      rightToLeft: paragraph.properties.bidiBaseLevel == 1,
+    );
+
+    bool isReplayBoundary(LaidOutLine line) =>
+        line.glyphs.isEmpty ||
+        line.overlayText != null ||
+        line.tocTargetParagraph != null ||
+        line.tocLeader ||
+        protectedWrapLines?.contains(line) == true;
+
+    int? rebreakEarlierLines(int first, int stop) {
+      final offsets = wrapOffsets;
+      final breaker = wrapBreaker;
+      if (offsets == null || breaker == null) return null;
+
+      final proposals =
+          <({BrokenLine line, _WrapBand band, double height, int start})>[];
+      var offset = offsets[first - wrapStart];
+      final end = offsets[stop - wrapStart];
+      final paragraphStart = current[first].isParagraphStart;
+      var y = current[first].y;
+      final stopY = current[stop].y;
+      // Preserve the text range and vertical extent before the next row that
+      // must stay in place, whether it owns this picture or another object.
+      bool containsBand(_WrapBand actual, _WrapBand chosen) =>
+          actual.y == chosen.y &&
+          actual.left <= chosen.left + 0.001 &&
+          actual.left + actual.width >= chosen.left + chosen.width - 0.001;
+
+      while (offset < end && y < stopY) {
+        final isFirst = paragraphStart && proposals.isEmpty;
+        _WrapBand bandAt(double height) =>
+            earlierWrapBand(first: isFirst, y: y, height: height);
+        final sample = current[math.min(first + proposals.length, stop - 1)];
+        var band = bandAt(sample.height);
+        if (band.y != y) return null;
+        var candidate = breaker.breakNext(start: offset, maxWidth: band.width);
+        var height = heightOfLine(candidate.line);
+        if (height != sample.height) {
+          final measured = bandAt(height);
+          if (!containsBand(measured, band)) {
+            if (measured.y != y) return null;
+            band = measured;
+            candidate = breaker.breakNext(start: offset, maxWidth: band.width);
+            height = heightOfLine(candidate.line);
+            if (!containsBand(bandAt(height), band)) return null;
+          }
+        }
+        if (candidate.nextOffset <= offset ||
+            candidate.nextOffset > end ||
+            candidate.line.glyphs.isEmpty ||
+            candidate.line.width > band.width + 0.001 ||
+            !height.isFinite ||
+            height <= 0) {
+          return null;
+        }
+        proposals.add((
+          line: candidate.line,
+          band: band,
+          height: height,
+          start: offset,
+        ));
+        offset = candidate.nextOffset;
+        y += height;
+        if (y > stopY + 0.001) return null;
+      }
+      if (offset != end || (y - stopY).abs() > 0.001) return null;
+
+      final replacement = <LaidOutLine>[];
+      for (final (index, proposal) in proposals.indexed) {
+        final line = proposal.line;
+        final band = proposal.band;
+        final geometry = horizontalLine(line, band.left, band.width);
+        final baseline = lineBaseline(line);
+        replacement.add(
+          LaidOutLine(
+            glyphs: placeGlyphs(
+              line,
+              geometry.x,
+              geometry.scale,
+              band.y + baseline.leading + baseline.ascent,
+            ),
+            x: geometry.x,
+            y: band.y,
+            width: geometry.width,
+            height: proposal.height,
+            pageIndex: idx,
+            justification: paragraph.properties.justification,
+            paragraphIndex: paragraphIndex,
+            listLabel: listLabel,
+            listMarkerX: listLabel == null
+                ? 0
+                : paraRtl
+                ? band.left + band.width + 2
+                : band.left - markerSlot,
+            isParagraphStart: paragraphStart && index == 0,
+            sourceText: sourceText ?? text,
+            sourceParagraph: paragraph,
+            justificationRatio: line.justificationRatio,
+            boxX: band.left,
+            boxWidth: band.width,
+          )..applyJustification(targetWidth: band.width),
+        );
+      }
+      current.replaceRange(first, stop, replacement);
+      offsets.replaceRange(
+        first - wrapStart,
+        stop - wrapStart,
+        proposals.map((proposal) => proposal.start),
+      );
+      lineNumber += replacement.length - (stop - first);
+      return first + replacement.length;
+    }
+
+    void wrapEarlierLines(double top) {
+      var first = current.length - 1;
+      while (first > wrapStart &&
+          current[first - 1].y + current[first - 1].height > top) {
+        first--;
+      }
+      double? committedBottom;
+      bool exclusionReachesPlacedText(int index) {
+        final box = currentFrames[index];
+        if (!_excludesWordText(box)) return false;
+        // Exclusions that reach already placed text need a second check,
+        // including where text was placed in an earlier column.
+        committedBottom ??= current.fold<double>(
+          current.last.y + current.last.height,
+          (bottom, line) => math.max(bottom, line.y + line.height),
+        );
+        return _wrapExclusionTop(box) < committedBottom! - 0.001;
+      }
+
+      bool canMoveExclusion(
+        LaidOutBox shifted,
+        LaidOutLine owner,
+        _WrapBand ownerBand,
+      ) {
+        final picture = shifted.visual!.picture;
+        final needsFullWidth =
+            _floatingPictureTopBottom(shifted) ||
+            picture.wrapSide == PictureWrapSide.largest;
+        final boxes = [shifted];
+        final top = _wrapExclusionTop(shifted);
+        final bottom =
+            shifted.y +
+            (shifted._wrapGeometry?.bottom ?? shifted.height) +
+            picture.wrapDistB;
+        for (final (index, row) in current.indexed) {
+          if (row.glyphs.isEmpty ||
+              row.y + row.height <= top + 0.001 ||
+              row.y >= bottom - 0.001) {
+            continue;
+          }
+          // List markers can occupy space outside the row's text area.
+          if (row.isParagraphStart && row.listLabel != null) return false;
+          final left = identical(row, owner)
+              ? ownerBand.left
+              : row.boxWidth > 0
+              ? row.boxX
+              : row.x;
+          final width = identical(row, owner)
+              ? ownerBand.width
+              : row.boxWidth > 0
+              ? row.boxWidth
+              : row.width;
+          if (width <= 0) continue;
+          _WrapInterval? unwrappedArea;
+          if (needsFullWidth) {
+            // Top and Bottom clears the whole area. Largest Side also uses
+            // the unwrapped width when deciding which side is available.
+            // This fragment is the one whose original width is known.
+            if (index < wrapStart) return false;
+            final first = row.isParagraphStart;
+            final left = wrapLeft(first);
+            unwrappedArea = (
+              left: left,
+              right: left + (first ? firstLineWidth : maxWidth),
+            );
+          }
+          final clear = _frameWrapBand(
+            boxes,
+            left: left,
+            width: width,
+            y: row.y,
+            height: row.height,
+            rightToLeft: false,
+            minimumWidth: width,
+            enforceWrapSide: true,
+            unwrappedArea: unwrappedArea,
+          );
+          if (clear.y != row.y ||
+              (clear.left - left).abs() > 0.001 ||
+              clear.width < width - 0.001) {
+            return false;
+          }
+        }
+        return true;
+      }
+
+      void moveEarlierLine(
+        LaidOutLine line,
+        _WrapBand band,
+        List<int>? attached, {
+        bool checkPlacedText = false,
+      }) {
+        final dx = line._xInWrapBand(band) - line.x;
+        if (attached != null && dx != 0) {
+          final replacements = <(int, LaidOutBox)>[];
+          for (final index in attached) {
+            final box = currentFrames[index];
+            if (!box.isParagraphAnchoredPicture) continue;
+            final shifted = _paragraphPictureBox(
+              box.visual!,
+              flow!,
+              line.y,
+              indent: paragraph.properties.indent,
+              characterX: box.pictureHorizontalOffsetOrigin! + dx,
+            );
+            if (checkPlacedText &&
+                exclusionReachesPlacedText(index) &&
+                !canMoveExclusion(shifted, line, band)) {
+              return;
+            }
+            replacements.add((index, shifted));
+          }
+          for (final (index, box) in replacements) {
+            currentFrames[index] = box;
+          }
+          for (final index in attached) {
+            final box = currentFrames[index];
+            if (!box.isParagraphAnchoredPicture) box.x += dx;
+          }
+        }
+        line._moveToWrapBand(band, rightToLeft: paraRtl);
+      }
+
+      _WrapBand bandFor(LaidOutLine line) => earlierWrapBand(
+        first: line.isParagraphStart,
+        y: line.y,
+        height: line.height,
+      );
+
+      List<LaidOutLine>? deferred;
+      var replayStart = first;
+      var triedRebreak = false;
+      for (var i = first; i < current.length - 1; i++) {
+        final earlier = current[i];
+        final boundary = wrapOffsets != null && isReplayBoundary(earlier);
+        if (boundary) {
+          replayStart = i + 1;
+          triedRebreak = false;
+        }
+        final attached = attachedPictureIndices?[earlier];
+        if (earlier.glyphs.isEmpty) continue;
+        if (attached?.any(exclusionReachesPlacedText) == true) {
+          (deferred ??= []).add(earlier);
+          continue;
+        }
+        final band = bandFor(earlier);
+        if (band.y != earlier.y) continue;
+        if (band.width < earlier.width) {
+          if (wrapOffsets != null && !boundary && !triedRebreak) {
+            triedRebreak = true;
+            var stop = i + 1;
+            while (stop < current.length - 1 &&
+                !isReplayBoundary(current[stop])) {
+              stop++;
+            }
+            final next = rebreakEarlierLines(replayStart, stop);
+            if (next != null) {
+              i = next - 1;
+              replayStart = next;
+            }
+          }
+        } else if (band.left != earlier.boxX ||
+            band.width != earlier.boxWidth) {
+          moveEarlierLine(earlier, band, attached);
+        }
+      }
+
+      // Other rows have already wrapped around the new picture. Use their
+      // resulting text areas to check the proposed exclusion before moving it.
+      if (deferred != null) {
+        for (final earlier in deferred) {
+          final band = bandFor(earlier);
+          if (band.y == earlier.y &&
+              band.width >= earlier.width &&
+              (band.left != earlier.boxX || band.width != earlier.boxWidth)) {
+            moveEarlierLine(
+              earlier,
+              band,
+              attachedPictureIndices?[earlier],
+              checkPlacedText: true,
+            );
+          }
+        }
+      }
+    }
+
     while (wrapBreaker == null
         ? lineNumber < broken.length
         : wrappedOffset < text.length ||
@@ -4763,6 +5285,7 @@ class WordLayoutEngine {
         lineOrigin = flow.originX;
         cursorY = paraTop = flow.y;
         lineStart = current.length;
+        startWrapFragment();
         isFirstFragment = false;
         segmentStartLine = lineNumber;
         fragmentStart = wrappedOffset;
@@ -4814,36 +5337,136 @@ class WordLayoutEngine {
             (tentativePictures.isEmpty
                 ? currentFrames
                 : [...currentFrames, ...tentativePictures]);
-        var band = wrapsFrames
-            ? _frameWrapBand(
-                wrapBoxes,
-                left: left,
-                width: available,
-                y: cursorY,
-                height: lineHeight,
-                rightToLeft: rtl,
-              )
-            : (left: left, width: available, y: cursorY);
-        var candidate =
-            plannedLines?.remove(wrappedOffset) ??
-            breaker.breakNext(start: wrappedOffset, maxWidth: band.width);
-        // An unbreakable word must clear the frame before using the ordinary
-        // oversized-word behavior; it must not paint through a narrow band.
-        if (candidate.line.width > band.width + 0.001 &&
-            band.width < available) {
-          band = _frameWrapBand(
+        var band = (left: left, width: available, y: cursorY);
+        ({BrokenLine line, int nextOffset}) candidate;
+        if (wrapsFrames && wrapBoxes.isNotEmpty) {
+          var height = lineHeight;
+          _WrapBand bandAt(double minimumWidth) => _frameWrapBand(
             wrapBoxes,
-            left: lineOrigin + textLeft + shift,
+            left: left,
             width: available,
             y: cursorY,
-            height: lineHeight,
+            height: height,
             rightToLeft: rtl,
-            minimumWidth: candidate.line.width.clamp(12.0, available),
+            minimumWidth: minimumWidth,
           );
+
+          band = bandAt(12);
           candidate = breaker.breakNext(
             start: wrappedOffset,
             maxWidth: band.width,
           );
+          while (true) {
+            // Clear the frame when a word cannot fit beside it.
+            if (candidate.line.width > band.width + 0.001 &&
+                band.width < available) {
+              band = bandAt(candidate.line.width.clamp(12.0, available));
+              candidate = breaker.breakNext(
+                start: wrappedOffset,
+                maxWidth: band.width,
+              );
+            }
+            // Large runs and inline pictures can extend past the nominal row
+            // and into a float. Use the actual height to find a clear band.
+            final measuredHeight = heightOfLine(candidate.line);
+            if (!(measuredHeight > height)) break;
+            height = measuredHeight;
+            final measuredBand = bandAt(12);
+            if (measuredBand.width != band.width) {
+              candidate = breaker.breakNext(
+                start: wrappedOffset,
+                maxWidth: measuredBand.width,
+              );
+            }
+            band = measuredBand;
+          }
+        } else {
+          candidate =
+              plannedLines?.remove(wrappedOffset) ??
+              breaker.breakNext(start: wrappedOffset, maxWidth: available);
+        }
+        // A picture can wrap its own line if the adjusted line still
+        // contains the anchor and the resulting picture leaves its band free.
+        if (flow != null &&
+            lineAnchors != null &&
+            nextLineAnchor < lineAnchors.length) {
+          bool containsAnchor(int end, int offset) =>
+              offset < end ||
+              (offset == end && end == fragmentEnd && !wrappedFinalEmptyLine);
+          List<({int offset, int breaks, OfficeVisual picture})>? candidates;
+          var hasCharacterPosition = false;
+          for (var i = nextLineAnchor; i < lineAnchors.length; i++) {
+            final anchor = lineAnchors[i];
+            if (anchor.breaks > nextFlowBreak ||
+                !containsAnchor(candidate.nextOffset, anchor.offset)) {
+              break;
+            }
+            if (_wrapsPicture(anchor.picture)) {
+              (candidates ??= []).add(anchor);
+              hasCharacterPosition |=
+                  anchor.picture.picture.horizontalReference ==
+                  PictureHorizontalReference.character;
+            }
+          }
+          if (candidates case final ownAnchors?) {
+            _WrapBand bandAroundAnchors(BrokenLine line, _WrapBand placement) {
+              LaidOutLine? provisional;
+              final pictures = [
+                ...wrapBoxes,
+                for (final anchor in ownAnchors)
+                  _paragraphPictureBox(
+                    anchor.picture,
+                    flow,
+                    placement.y,
+                    indent: paragraph.properties.indent,
+                    characterX:
+                        anchor.picture.picture.horizontalReference ==
+                            PictureHorizontalReference.character
+                        ? _pictureAnchorX(
+                            provisional ??= provisionalAnchorLine(
+                              line,
+                              placement,
+                            ),
+                            anchor.offset,
+                          )
+                        : null,
+                  ),
+              ];
+              return _frameWrapBand(
+                pictures,
+                left: left,
+                width: available,
+                y: placement.y,
+                height: heightOfLine(line),
+                rightToLeft: rtl,
+              );
+            }
+
+            final narrowed = bandAroundAnchors(candidate.line, band);
+            if (narrowed.y == band.y &&
+                (narrowed.left != band.left || narrowed.width < band.width)) {
+              final wrapped = breaker.breakNext(
+                start: wrappedOffset,
+                maxWidth: narrowed.width,
+              );
+              if (containsAnchor(wrapped.nextOffset, ownAnchors.last.offset) &&
+                  wrapped.line.width <= narrowed.width + 0.001 &&
+                  heightOfLine(wrapped.line) <= heightOfLine(candidate.line)) {
+                // Character-relative geometry can move during the rebreak.
+                // Accept the line only if its chosen band is still clear.
+                final resolved = hasCharacterPosition
+                    ? bandAroundAnchors(wrapped.line, narrowed)
+                    : narrowed;
+                if (resolved.y == narrowed.y &&
+                    resolved.left <= narrowed.left + 0.001 &&
+                    resolved.left + resolved.width >=
+                        narrowed.left + narrowed.width - 0.001) {
+                  band = narrowed;
+                  candidate = wrapped;
+                }
+              }
+            }
+          }
         }
         cursorY = band.y;
         lineLeft = band.left;
@@ -4882,6 +5505,7 @@ class WordLayoutEngine {
             cursorY = flow.y;
             idx = flow.pageIndex;
             lineOrigin = flow.originX;
+            startWrapFragment();
             segmentStartLine = lineNumber;
             if (trackColumnFragments) {
               lineStart = current.length;
@@ -4939,6 +5563,7 @@ class WordLayoutEngine {
           cursorY = flow.y;
           idx = flow.pageIndex;
           lineOrigin = flow.originX;
+          startWrapFragment();
           if (trackColumnFragments) {
             lineStart = current.length;
             paraTop = cursorY;
@@ -4975,107 +5600,19 @@ class WordLayoutEngine {
         currentFrames.addAll(tentativePictures);
         tentativePictures = const [];
       }
-      final double x0 = wrapBreaker == null
+      final x0 = wrapBreaker == null
           ? lineOrigin + textLeft + (lineNumber == 0 ? firstLineShift : 0)
           : lineLeft;
-      final scale = fitText && line.width > lineWidth
-          ? lineWidth / line.width
-          : 1.0;
-      final fittedWidth = line.width * scale;
-      double x = x0;
-      if (paragraph.properties.justification == WmlJustification.center) {
-        x += (lineWidth - fittedWidth) / 2;
-      } else if (paragraph.properties.justification == WmlJustification.right) {
-        x += lineWidth - fittedWidth;
-      }
-      var gx = x;
-      final double pictureAscent =
-          paragraph.properties.lineSpacingRule == WmlLineSpacingRule.exact
-          ? 0.0
-          : pictureHeightOn(line);
-      final double baselineAscent = math.max(textAscentOn(line), pictureAscent);
-      final naturalHeight = metricsOn(line).height;
-      // With default paragraph text alignment Word positions fixed-spacing
-      // text at 80% of the line box, independent of run font/size. Native Word
-      // probes cover 8–24pt text in four families and 10–120pt fixed spacing.
-      // Do not derive this baseline by subtracting one face's descender.
-      final baselineLeading = switch (paragraph.properties.lineSpacingRule) {
-        WmlLineSpacingRule.exact => lineHeight * 0.8 - baselineAscent,
-        WmlLineSpacingRule.atLeast => heightOfLine(line) - naturalHeight,
-        WmlLineSpacingRule.auto => 0.0,
-      };
-      final List<LaidOutGlyph> glyphs = <LaidOutGlyph>[];
-      // Mark attachment can replace a shaped glyph object. Track display
-      // offsets by source ownership rather than that transient identity.
-      final displayOffsets = <int, int>{};
-      for (final ShapedGlyph g in line.glyphs) {
-        final WmlRunProps props = propsAt(sourceStyleOffset(g));
-        final double baseSize = props.fontSizePoints;
-        final sourceRun = runIndex.at(g.logicalIndex);
-        final comments = sourceRun?.commentIds;
-        final display = g.isDiscretionaryHyphen
-            ? null
-            : displayLabels?[g.logicalIndex];
-        final double size =
-            baseSize * props.vertAlign.fontScale * (display?.scale ?? 1);
-        glyphs.add(
-          LaidOutGlyph(
-            glyph: g,
-            // The visible break has separate source ownership.
-            displayText: g.isDiscretionaryHyphen ? '-' : display?.text,
-            displayOffset: displayOffsets[g.logicalIndex] ?? 0,
-            sourceEnd: g.isDiscretionaryHyphen
-                ? g.logicalIndex + (g.sourceLength ?? 0)
-                : display?.end,
-            actualText: g.isDiscretionaryHyphen
-                ? (g.sourceLength == 0 ? '' : '\u00ad')
-                : display != null && !display.note
-                ? text.substring(g.logicalIndex, display.end)
-                : null,
-            x: gx + g.paintDx * scale,
-            y:
-                cursorY +
-                baselineLeading +
-                baselineAscent +
-                props.baselineShift -
-                g.paintDy,
-            color: props.color,
-            fontSize: size,
-            bold: props.bold,
-            underline: props.underline,
-            italic: props.italic,
-            kerning:
-                (props.kerningHalfPoints ?? 0) > 0 &&
-                size * 2 >= props.kerningHalfPoints!,
-            strike: props.strike,
-            highlight: WmlHighlight.toRgb(props.highlight) ?? props.highlight,
-            fontFamily: OfficeTypeface.familyForRun(
-              props,
-              g.codePoint == 0 && display == null
-                  ? _sourceCodePoint(text, g.logicalIndex)
-                  : g.codePoint,
-            ),
-            vertAlign: props.vertAlign,
-            positionHalfPoints: props.positionHalfPoints,
-            hyperlink: runIndex.linkAt(g.logicalIndex, sourceRun),
-            commentIds: comments == null || comments.isEmpty
-                ? null
-                : List<int>.of(comments),
-            advance: g.advance * scale,
-            paintDx: g.paintDx * scale,
-            paintDy: g.paintDy,
-          ).._baselineShift = props.baselineShift,
-        );
-        if (display != null) {
-          displayOffsets[g.logicalIndex] =
-              (displayOffsets[g.logicalIndex] ?? 0) +
-              (g.codePoint > 0xffff ? 2 : 1);
-        }
-        gx += g.advance * scale;
-      }
-      final bool paraRtl =
-          paragraph.properties.rightToLeft == true ||
-          paragraph.properties.bidiBaseLevel == 1;
+      final (x: x, scale: scale, width: fittedWidth) = horizontalLine(
+        line,
+        x0,
+        lineWidth,
+      );
+      final (leading: baselineLeading, ascent: baselineAscent) = lineBaseline(
+        line,
+      );
+      final baseline = cursorY + baselineLeading + baselineAscent;
+      final glyphs = placeGlyphs(line, x, scale, baseline);
       final double markerX = listLabel == null
           ? 0
           : (paraRtl ? lineLeft + lineWidth + 2 : lineLeft - markerSlot);
@@ -5130,6 +5667,10 @@ class WordLayoutEngine {
         laid._baseline = (leading: baselineLeading, ascent: baselineAscent);
       }
       current.add(laid);
+      wrapOffsets?.add(wrappedOffset);
+      if (wrapOffsets != null && noteIds.isNotEmpty) {
+        (protectedWrapLines ??= {}).add(laid);
+      }
       if (lineAnchors != null && nextLineAnchor < lineAnchors.length) {
         final isLastLine = wrapBreaker == null
             ? lineNumber + 1 == broken.length
@@ -5141,6 +5682,7 @@ class WordLayoutEngine {
             : broken[lineNumber + 1].logicalStart;
         // A zero-width anchor at a soft-wrap boundary follows the next line.
         // On an authored break, the source run's order decides which side owns it.
+        var wrapTop = double.infinity;
         while (nextLineAnchor < lineAnchors.length) {
           final anchor = lineAnchors[nextLineAnchor];
           if (anchor.breaks > nextFlowBreak ||
@@ -5148,36 +5690,59 @@ class WordLayoutEngine {
               (anchor.offset == end && !isLastLine)) {
             break;
           }
-          currentFrames.add(
-            _paragraphPictureBox(
-              anchor.picture,
-              flow!,
-              cursorY,
-              indent: paragraph.properties.indent,
-              characterX:
-                  anchor.picture.picture.horizontalReference ==
-                      PictureHorizontalReference.character
-                  ? _pictureAnchorX(laid, anchor.offset)
-                  : null,
-            ),
+          if (wrapOffsets != null) {
+            (protectedWrapLines ??= {}).add(laid);
+          }
+          final adjustment = anchor.picture.picture;
+          final fromCharacter =
+              adjustment.horizontalReference ==
+              PictureHorizontalReference.character;
+          if (fromCharacter) {
+            ((attachedPictureIndices ??= {})[laid] ??= []).add(
+              currentFrames.length,
+            );
+          }
+          final box = _paragraphPictureBox(
+            anchor.picture,
+            flow!,
+            cursorY,
+            indent: paragraph.properties.indent,
+            characterX: fromCharacter
+                ? _pictureAnchorX(laid, anchor.offset)
+                : null,
           );
+          currentFrames.add(box);
+          if (_excludesWordText(box)) {
+            wrapTop = math.min(wrapTop, _wrapExclusionTop(box));
+          }
           nextLineAnchor++;
         }
+        if (wrapTop < laid.y) wrapEarlierLines(wrapTop);
       }
       if (inlinePictures != null) {
         for (final LaidOutGlyph placed in laid.glyphs) {
           final OfficeVisual? picture =
               inlinePictures[placed.glyph.logicalIndex];
           if (picture == null) continue;
-          final double width = math.min(picture.width, lineWidth);
-          final double height = inlinePictureHeight(picture, lineWidth);
+          if (wrapOffsets != null) {
+            (protectedWrapLines ??= {}).add(laid);
+          }
+          if (lineAnchors != null && wrapsFrames) {
+            ((attachedPictureIndices ??= {})[laid] ??= []).add(
+              currentFrames.length,
+            );
+          }
+          final footprint = inlineFootprint(picture);
+          final scale = footprint.width > lineWidth
+              ? lineWidth / footprint.width
+              : 1.0;
           currentFrames.add(
             _visualBox(
               picture,
-              placed.x,
-              cursorY + baselineAscent - height,
-              width,
-              height,
+              placed.x + (footprint.width - picture.width) * scale / 2,
+              baseline - (footprint.height + picture.height) * scale / 2,
+              picture.width * scale,
+              picture.height * scale,
             ),
           );
         }
@@ -7334,11 +7899,16 @@ class WordLayoutEngine {
           : y,
       absolute ? section.pageSize.height : section.contentHeight,
     );
-    final double width = picture.width.clamp(math.min(24, maxWidth), maxWidth);
-    final double height = picture.height.clamp(
-      math.min(24, maxHeight),
-      maxHeight,
-    );
+    double fitExtent(double size, double limit) {
+      // Small pictures keep their authored footprint, including for wrap.
+      if (picture.isPicture && size > 0) {
+        return math.min(size, limit);
+      }
+      return size.clamp(math.min(24, limit), limit);
+    }
+
+    final width = fitExtent(picture.width, maxWidth);
+    final height = fitExtent(picture.height, maxHeight);
     final x = _pictureX(
       picture,
       horizontalOrigin,
@@ -7479,8 +8049,8 @@ class WordLayoutEngine {
       y: y,
       width: width,
       height: height,
-      fillColor: 'FFFFFF',
-      strokeColor: '8FAADC',
+      fillColor: visual.isPicture ? null : 'FFFFFF',
+      strokeColor: visual.isPicture ? '' : '8FAADC',
       kind: visual.isDiagram
           ? LaidOutBoxKind.diagram
           : visual.kind == OfficeVisualKind.picture

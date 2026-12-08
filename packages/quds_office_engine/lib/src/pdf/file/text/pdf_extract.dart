@@ -170,17 +170,30 @@ final class PdfReadingBlock {
   /// Structure ActualText, alternate text, or an object reference label.
   final bool isReplacement;
 
+  /// Reading text associated with a single physical page.
+  String textOnPage(int page) {
+    if (spans.isEmpty) return pageIndex == page ? text : '';
+    if (spans.every((span) => span.pageIndex == page)) return text;
+    return _selectedText(
+      (span) => span.pageIndex == page ? (0, span.run.text.length) : null,
+    );
+  }
+
   /// Extracts the selected slices, whose offsets are UTF-16 code units.
   ///
   /// A whole replacement applies only when all of its source spans are fully
   /// selected. A partial selection keeps its source characters. A literal
   /// empty replacement suppresses source text in reading-order copy.
-  String selectedText((int, int)? Function(int pageIndex, int runIndex) range) {
+  String selectedText(
+    (int, int)? Function(int pageIndex, int runIndex) range,
+  ) => _selectedText((span) => range(span.pageIndex, span.runIndex));
+
+  String _selectedText((int, int)? Function(PdfReadingSpan) range) {
     if (spans.isEmpty || isReplacement && text.isEmpty) return '';
     final excerpts = <(PdfReadingSpan, String)>[];
     var complete = true;
     for (final span in spans) {
-      final match = range(span.pageIndex, span.runIndex);
+      final match = range(span);
       final source = span.run.text;
       if (match == null || match.$1 >= match.$2) {
         complete = false;

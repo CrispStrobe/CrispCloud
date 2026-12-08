@@ -41,7 +41,7 @@ Future<Uint8List> rasterizePdfLowResolutionPrintPage(
 
   const maxDecodedImagePixels = 32 * 1024 * 1024;
   var remainingImagePixels = maxDecodedImagePixels;
-  final images = Map<PdfDrawImage, ui.Image>.identity();
+  final images = <PdfRasterKey, ui.Image>{};
   final fonts = Set<Uint8List>.identity();
   try {
     for (final op in list.ops) {
@@ -49,12 +49,14 @@ Future<Uint8List> rasterizePdfLowResolutionPrintPage(
         final bytes = op.fontBytes;
         if (bytes != null) fonts.add(bytes);
       }
-      if (op is PdfDrawImage && !images.containsKey(op)) {
+      if (op is PdfDrawImage) {
+        final key = PdfRaster.keyFor(op);
+        if (images.containsKey(key)) continue;
         final image = await PdfRaster.decodeAsync(
           op,
           maxPixels: remainingImagePixels,
         );
-        images[op] = image;
+        images[key] = image;
         remainingImagePixels -= image.width * image.height;
       }
     }
@@ -72,7 +74,11 @@ Future<Uint8List> rasterizePdfLowResolutionPrintPage(
       canvas.clipRect(bounds);
       canvas.scale(rasterWidth / page.width, rasterHeight / page.height);
       applyPdfPageRotation(canvas, page);
-      PaintPdfDisplayList.paint(canvas, list, resolveImage: (op) => images[op]);
+      PaintPdfDisplayList.paint(
+        canvas,
+        list,
+        resolveImage: (op) => images[PdfRaster.keyFor(op)],
+      );
     } on Object {
       recorder.endRecording().dispose();
       rethrow;

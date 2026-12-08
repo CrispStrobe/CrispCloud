@@ -8,6 +8,7 @@ import '../model/pdf_file.dart';
 import '../model/pdf_form.dart';
 import '../model/pdf_page_info.dart';
 import 'pdf_appearance.dart';
+import 'pdf_markup_appearance.dart';
 import 'pdf_metadata_save.dart';
 import 'pdf_navigation_save.dart';
 
@@ -85,31 +86,35 @@ abstract final class PdfIncrementalSave {
           annots.add(ref(annot.objectId!));
           continue;
         }
-        final int apStart = next;
-        final PdfAppearanceBundle ap = annot.subtype == 'FreeText'
-            ? PdfAppearance.text(
-                startId: apStart,
-                width: annot.rect.width,
-                height: annot.rect.height,
-                text: annot.contents,
-                colorArgb: annot.color,
-                font: file.appearanceFont,
-                rtl: _looksRtl(annot.contents),
-              )
-            : PdfAppearance.text(
-                startId: apStart,
-                width: annot.rect.width,
-                height: annot.rect.height,
-                text: '',
-                colorArgb: annot.color,
-              );
-        next = ap.nextId;
-        for (final PdfAppearanceObj obj in ap.objects) {
-          writeBytes(obj.id, obj.body);
+        if (annot.directSource case final source?) {
+          final id = next++;
+          writeBytes(id, PdfCosWrite.encode(source));
+          annots.add(PdfCosRef(id));
+          continue;
         }
-        final int id = next++;
+        final int apId;
+        if (PdfMarkupAppearance.supports(annot.subtype)) {
+          apId = next++;
+          writeBytes(apId, PdfCosWrite.encode(PdfMarkupAppearance.draw(annot)));
+        } else {
+          final ap = PdfAppearance.text(
+            startId: next,
+            width: annot.rect.width,
+            height: annot.rect.height,
+            text: annot.subtype == 'FreeText' ? annot.contents : '',
+            colorArgb: annot.color,
+            font: file.appearanceFont,
+            rtl: _looksRtl(annot.contents),
+          );
+          apId = ap.formId;
+          next = ap.nextId;
+          for (final obj in ap.objects) {
+            writeBytes(obj.id, obj.body);
+          }
+        }
+        final id = next++;
         annots.add(PdfCosRef(id));
-        writeObj(id, _annotDict(annot, ap.formId, rec.info.cropBox));
+        writeObj(id, _annotDict(annot, apId, rec.info.cropBox));
       }
 
       var id = rec.objectId;
@@ -362,22 +367,26 @@ abstract final class PdfIncrementalSave {
     final StringBuffer buf = StringBuffer(
       '<</Type /Annot/Subtype /${annot.subtype}'
       '/Rect [$llx $lly $urx $ury]'
-      '/C [${_rgb(annot.color)}]',
+      '/C [${_rgb(annot.color)}]/F ${annot.flags}',
     );
+    if (annot.color >>> 24 < 255) {
+      buf.write('/CA ${(annot.color >>> 24) / 255}');
+    }
     if (annot.contents.isNotEmpty) {
       buf.write('/Contents ${_pdfText(annot.contents)}');
     }
     if (annot.uri != null) {
       buf.write('/A <</S /URI/URI ${_lit(annot.uri!)}>>');
     }
-    if (annot.quads.isNotEmpty) {
+    final quads = PdfMarkupAppearance.quadsFor(annot);
+    if (quads.isNotEmpty) {
       buf.write('/QuadPoints [');
-      for (final PdfQuad q in annot.quads) {
+      for (final PdfQuad q in quads) {
         buf.write(
           '${q.x1 + crop.llx} ${crop.ury - q.y1} '
           '${q.x2 + crop.llx} ${crop.ury - q.y2} '
-          '${q.x3 + crop.llx} ${crop.ury - q.y3} '
-          '${q.x4 + crop.llx} ${crop.ury - q.y4} ',
+          '${q.x4 + crop.llx} ${crop.ury - q.y4} '
+          '${q.x3 + crop.llx} ${crop.ury - q.y3} ',
         );
       }
       buf.write(']');
@@ -387,7 +396,7 @@ abstract final class PdfIncrementalSave {
       for (final List<PdfPoint> stroke in annot.ink) {
         buf.write('[');
         for (final PdfPoint p in stroke) {
-          buf.write('${p.x} ${p.y} ');
+          buf.write('${p.x + crop.llx} ${crop.ury - p.y} ');
         }
         buf.write(']');
       }

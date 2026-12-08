@@ -24,8 +24,25 @@ typedef PdfOcrWordRange = ({double start, double end});
 
 /// Adds an invisible, searchable text layer as a new PDF revision.
 abstract final class PdfOcrTextLayer {
-  // These markers are forbidden as ToUnicode destinations in PDF/A-2 and -3.
-  static final _encodingMarkers = RegExp('[\u0000\uFEFF\uFFFE]');
+  // Exclude controls and Unicode markers that cannot carry OCR text.
+  static final _encodingMarkers = RegExp(
+    r'[\x00-\x08\x0E-\x1F\x7F-\x9F\uFEFF\uFFFE]',
+  );
+  static final _lineBreaks = RegExp(r'[\t-\r]+');
+  static const _minNumber = .000001;
+  static const _maxNumber = 1e21;
+
+  /// Whether this new page-content revision is permitted for [file].
+  static bool canWrite(PdfFile file) {
+    if (!file.canEditNavigation) return false;
+    final store = file.store;
+    return !file.form.fields.any((field) {
+      final id = field.objectId;
+      if (field.type != 'Sig' || id == null) return false;
+      final dictionary = store.asDict(PdfCosRef(id));
+      return store.asDict(dictionary?['V']) != null;
+    });
+  }
 
   static Uint8List write(
     Uint8List original,
@@ -36,7 +53,7 @@ abstract final class PdfOcrTextLayer {
     final store = file.store;
     final trailer = store.xref.trailer;
     final previous = store.reader.findLastStartXref();
-    if (file.encrypted || previous < 0 || trailer['Root'] is! PdfCosRef) {
+    if (!canWrite(file) || previous < 0 || trailer['Root'] is! PdfCosRef) {
       throw StateError('PDF cannot accept an incremental OCR layer');
     }
 
@@ -44,34 +61,22 @@ abstract final class PdfOcrTextLayer {
     final encoding = <int, int>{};
     for (final entry in pages.entries) {
       RangeError.checkValidIndex(entry.key, file.pageRecs, 'page');
+      final seen = <(String, double, double, double, double, double)>{};
       for (final line in entry.value) {
-        final text = line.text.replaceAll(_encodingMarkers, '');
-        if (text.trim().isEmpty ||
-            ![
-              line.x,
-              line.y,
-              line.dx,
-              line.dy,
-              line.height,
-            ].every((v) => v.isFinite) ||
-            line.height <= 0 ||
-            (line.dx == 0 && line.dy == 0)) {
+        final clean = _cleanLine(line);
+        if (clean == null ||
+            !seen.add((
+              clean.text,
+              clean.x,
+              clean.y,
+              clean.dx,
+              clean.dy,
+              clean.height,
+            ))) {
           continue;
         }
-        (lines[entry.key] ??= []).add(
-          text == line.text
-              ? line
-              : (
-                  text: text,
-                  x: line.x,
-                  y: line.y,
-                  dx: line.dx,
-                  dy: line.dy,
-                  height: line.height,
-                  words: line.words,
-                ),
-        );
-        for (final rune in text.runes) {
+        (lines[entry.key] ??= []).add(clean);
+        for (final rune in clean.text.runes) {
           encoding.putIfAbsent(rune, () => encoding.length + 1);
         }
       }
@@ -148,8 +153,10 @@ abstract final class PdfOcrTextLayer {
         final b = line.dy / width;
         for (final (text, start, end) in _spans(line)) {
           // The CID font assigns an advance of one em to each character.
-          final scale =
-              100 * width * (end - start) / (line.height * text.runes.length);
+          final scale = math.max(
+            _minNumber,
+            100 * width * (end - start) / (line.height * text.runes.length),
+          );
           final x = line.x + line.dx * start;
           final y = line.y + line.dy * start;
           content.writeln(
@@ -172,7 +179,7 @@ abstract final class PdfOcrTextLayer {
         prefix,
         if (array != null)
           ...array.items
-        else if (existing != null && existing is! PdfCosNull)
+        else if (existing != null && store.deref(existing) is PdfCosStream)
           existing,
         PdfCosRef(stream(ascii.encode(content.toString()))),
       ]);
@@ -195,8 +202,7 @@ abstract final class PdfOcrTextLayer {
     final updatedTrailer = PdfCosDict({
       'Size': PdfCosInt(next),
       'Prev': PdfCosInt(previous),
-      for (final key in ['Root', 'Info', 'ID'])
-        key: ?trailer[key],
+      for (final key in ['Root', 'Info', 'ID']) key: ?trailer[key],
     });
     body
       ..add(ascii.encode('${xref}trailer\n'))
@@ -206,6 +212,40 @@ abstract final class PdfOcrTextLayer {
           ..add(original)
           ..add(body.takeBytes()))
         .takeBytes();
+  }
+
+  static PdfOcrLine? _cleanLine(PdfOcrLine line) {
+    final text = line.text
+        .replaceAll(_encodingMarkers, '')
+        .replaceAll(_lineBreaks, ' ')
+        .trim();
+    final points = [
+      line.x,
+      line.y,
+      line.dx,
+      line.dy,
+      line.x + line.dx,
+      line.y + line.dy,
+      line.height,
+    ];
+    if (text.isEmpty ||
+        points.any((value) => !value.isFinite || value.abs() >= _maxNumber) ||
+        line.height < _minNumber) {
+      return null;
+    }
+    final width = math.sqrt(line.dx * line.dx + line.dy * line.dy);
+    if (width < _minNumber || 100 * width / line.height >= _maxNumber) {
+      return null;
+    }
+    return (
+      text: text,
+      x: line.x,
+      y: line.y,
+      dx: line.dx,
+      dy: line.dy,
+      height: line.height,
+      words: line.words,
+    );
   }
 
   static List<(String, double, double)> _spans(PdfOcrLine line) {
@@ -227,7 +267,7 @@ abstract final class PdfOcrTextLayer {
           range.start < 0 ||
           range.end > 1 ||
           range.end <= range.start ||
-          (index > 0 && range.start <= previousEnd)) {
+          (index > 0 && range.start < previousEnd)) {
         return fullLine;
       }
       if (index > 0) {
@@ -252,7 +292,7 @@ abstract final class PdfOcrTextLayer {
   }
 
   static String _number(double value) {
-    if (!value.isFinite || value.abs() >= 1e21) {
+    if (!value.isFinite || value.abs() >= _maxNumber) {
       throw ArgumentError.value(value, 'value', 'Invalid text geometry');
     }
     return value.toStringAsFixed(6);

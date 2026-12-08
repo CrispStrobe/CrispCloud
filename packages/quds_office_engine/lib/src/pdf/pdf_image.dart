@@ -2,8 +2,9 @@ import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
 
-import '../opc/zip/deflate_codec.dart';
 import '../visual/office_emf_bitmap.dart';
+
+import 'pdf_png_inflate.dart' if (dart.library.io) 'pdf_png_inflate_io.dart';
 
 import 'pdf_print_color_profile_stub.dart'
     if (dart.library.io) 'pdf_print_color_profile_io.dart';
@@ -45,8 +46,39 @@ abstract final class PdfImageCodec {
   /// Maximum source pixels decoded into an RGB buffer (32 MP ≈ 96 MiB RGB).
   static const int maxPixels = 32 * 1024 * 1024;
 
-  /// decode API.
-  static PdfRaster? decode(Uint8List bytes) {
+  /// Prepares an image for embedding. Tone changes affect RGB samples only,
+  /// leaving the source bytes and any per-pixel alpha untouched.
+  static PdfRaster? decode(
+    Uint8List bytes, {
+    double brightness = 0,
+    double contrast = 1,
+  }) {
+    final raster = _decodeSource(bytes);
+    if (raster == null ||
+        (brightness == 0 && contrast == 1) ||
+        !brightness.isFinite ||
+        !contrast.isFinite) {
+      return raster;
+    }
+    final rgb = raster.isJpeg ? _decodeJpegRgb(raster) : raster.rgb;
+    if (rgb == null) return raster;
+    final offset = brightness * 255;
+    final tone = Uint8List.fromList([
+      for (var value = 0; value < 256; value++)
+        (value * contrast + offset).clamp(0, 255).round(),
+    ]);
+    for (var i = 0; i < rgb.length; i++) {
+      rgb[i] = tone[rgb[i]];
+    }
+    return PdfRaster(
+      width: raster.width,
+      height: raster.height,
+      rgb: rgb,
+      alpha: raster.alpha,
+    );
+  }
+
+  static PdfRaster? _decodeSource(Uint8List bytes) {
     final raster = decodePng(bytes) ?? decodeJpeg(bytes);
     if (raster != null) return raster;
     final emf = OfficeEmfBitmap.decode(bytes);
@@ -57,6 +89,32 @@ abstract final class PdfImageCodec {
       rgb: emf.rgb,
       alpha: emf.alpha,
     );
+  }
+
+  static Uint8List? _decodeJpegRgb(PdfRaster raster) {
+    try {
+      var jpeg = raster.jpegBytes!;
+      final exif = img.decodeJpgExif(jpeg);
+      final orientation = exif?.imageIfd.orientation ?? 1;
+      if (exif != null && orientation >= 2 && orientation <= 8) {
+        // Direct PDF embedding paints the JPEG samples in file order. Keep
+        // their placement stable when this image switches to decoded RGB.
+        exif.imageIfd.orientation = 1;
+        final normalized = img.injectJpgExif(jpeg, exif);
+        if (normalized == null) return null;
+        jpeg = normalized;
+      }
+      final image = img.decodeJpg(jpeg, maxPixels: maxPixels);
+      if (image == null ||
+          image.width != raster.width ||
+          image.height != raster.height) {
+        return null;
+      }
+      final rgb = image.getBytes(order: img.ChannelOrder.rgb);
+      return rgb.length == raster.width * raster.height * 3 ? rgb : null;
+    } on Exception {
+      return null;
+    }
   }
 
   /// decodeJpeg API.
@@ -221,18 +279,21 @@ abstract final class PdfImageCodec {
 
   /// decodePng API.
   static PdfRaster? decodePng(Uint8List bytes) {
-    final ({int width, int height})? size = _pngSize(bytes);
+    final ({int width, int height})? size = pngSize(bytes);
     if (size == null ||
         size.width > 65535 ||
         size.height > 65535 ||
         size.width * size.height > maxPixels) {
       return null;
     }
-    final raster = _decodePngCore(bytes);
-    return raster ?? _decodePngWithPackage(bytes);
+    if (bytes.length < 33 || _u32(bytes, 8) != 13) return null;
+    // The package decoder handles packed samples, 16-bit samples and Adam7.
+    if (bytes[24] != 8 || bytes[28] != 0) return _decodePngWithPackage(bytes);
+    return _decodePngCore(bytes, size.width, size.height);
   }
 
-  static ({int width, int height})? _pngSize(Uint8List bytes) {
+  /// Reads the declared PNG dimensions without decoding pixels.
+  static ({int width, int height})? pngSize(Uint8List bytes) {
     if (bytes.length < 24 ||
         bytes[0] != 0x89 ||
         bytes[1] != 0x50 ||
@@ -254,7 +315,9 @@ abstract final class PdfImageCodec {
 
   static PdfRaster? _decodePngWithPackage(Uint8List bytes) {
     try {
-      final decoded = img.decodePng(bytes);
+      final decoded = img.PngDecoder(
+        maxPixels: maxPixels,
+      ).decode(bytes, frame: 0);
       if (decoded == null ||
           decoded.width <= 0 ||
           decoded.height <= 0 ||
@@ -262,7 +325,7 @@ abstract final class PdfImageCodec {
         return null;
       }
       final rgba = decoded
-          .convert(numChannels: 4)
+          .convert(format: img.Format.uint8, numChannels: 4)
           .getBytes(order: img.ChannelOrder.rgba);
       final pixelCount = decoded.width * decoded.height;
       final rgb = Uint8List(pixelCount * 3);
@@ -278,188 +341,163 @@ abstract final class PdfImageCodec {
         width: decoded.width,
         height: decoded.height,
         rgb: rgb,
-        alpha: alpha,
+        alpha: alpha.any((value) => value != 255) ? alpha : null,
       );
     } on Object {
       return null;
     }
   }
 
-  static PdfRaster? _decodePngCore(Uint8List bytes) {
-    if (bytes.length < 33 ||
-        bytes[0] != 0x89 ||
-        bytes[1] != 0x50 ||
-        bytes[2] != 0x4E ||
-        bytes[3] != 0x47) {
-      return null;
-    }
-    var offset = 8;
-    var width = 0;
-    var height = 0;
-    var bitDepth = 8;
-    var colorType = 2;
-    final BytesBuilder idat = BytesBuilder(copy: false);
-    List<int>? palette;
-    List<int>? trns;
+  static PdfRaster? _decodePngCore(Uint8List bytes, int width, int height) {
+    final colorType = bytes[25];
+    final channels = switch (colorType) {
+      0 || 3 => 1,
+      2 => 3,
+      4 => 2,
+      6 => 4,
+      _ => 0,
+    };
+    if (channels == 0 || bytes[26] != 0 || bytes[27] != 0) return null;
+
+    final idat = BytesBuilder(copy: false);
+    Uint8List? palette;
+    Uint8List? transparency;
+    var offset = 33; // First chunk following IHDR.
     while (offset + 12 <= bytes.length) {
-      final int len = _u32(bytes, offset);
-      final String type = String.fromCharCodes(
-        bytes.sublist(offset + 4, offset + 8),
-      );
-      final int dataAt = offset + 8;
-      if (dataAt + len + 4 > bytes.length) {
-        break;
+      final length = _u32(bytes, offset);
+      final dataAt = offset + 8;
+      if (length < 0 || dataAt + length + 4 > bytes.length) return null;
+      final end = dataAt + length;
+      final type = _u32(bytes, offset + 4);
+      if (type == 0x49454e44) break; // IEND
+      switch (type) {
+        case 0x504c5445: // PLTE
+          palette = Uint8List.sublistView(bytes, dataAt, end);
+        case 0x74524e53: // tRNS
+          transparency = Uint8List.sublistView(bytes, dataAt, end);
+        case 0x49444154: // IDAT
+          idat.add(Uint8List.sublistView(bytes, dataAt, end));
       }
-      final Uint8List data = bytes.sublist(dataAt, dataAt + len);
-      if (type == 'IHDR') {
-        width = _u32(data, 0);
-        height = _u32(data, 4);
-        bitDepth = data[8];
-        colorType = data[9];
-        if (data.length > 12 && data[12] != 0) {
-          // Adam7 is decoded by the package fallback below.
-          return null;
-        }
-      } else if (type == 'PLTE') {
-        palette = data;
-      } else if (type == 'tRNS') {
-        trns = data;
-      } else if (type == 'IDAT') {
-        idat.add(data);
-      } else if (type == 'IEND') {
-        break;
-      }
-      offset = dataAt + len + 4;
+      offset = end + 4;
     }
-    if (width <= 0 ||
-        height <= 0 ||
-        bitDepth != 8 ||
-        width > 65535 ||
-        height > 65535 ||
-        width * height > maxPixels) {
-      return null;
-    }
-    final int channelsForLimit = switch (colorType) {
-      0 => 1,
-      2 => 3,
-      3 => 1,
-      4 => 2,
-      6 => 4,
-      _ => 0,
-    };
-    if (channelsForLimit == 0) return null;
-    final int expectedRaw = width * height * channelsForLimit + height;
-    final Uint8List compressed = idat.takeBytes();
-    if (compressed.length < 6) {
-      return null;
-    }
-    final Uint8List raw;
-    try {
-      raw = RawDeflate.inflate(
-        compressed.sublist(2, compressed.length - 4),
-        maxOutputBytes: expectedRaw,
-      );
-    } on ZipDeflateException {
-      return null;
-    }
-    final int channels = switch (colorType) {
-      0 => 1,
-      2 => 3,
-      3 => 1,
-      4 => 2,
-      6 => 4,
-      _ => 0,
-    };
-    if (channels == 0) {
-      return null;
-    }
-    final int stride = width * channels;
-    final Uint8List rgb = Uint8List(width * height * 3);
-    final bool keyed =
-        trns != null && (colorType == 0 || colorType == 2 || colorType == 3);
-    final Uint8List? alpha = (colorType == 4 || colorType == 6 || keyed)
+
+    final stride = width * channels;
+    final scanline = stride + 1;
+    final raw = inflatePngData(idat.takeBytes(), height * scanline);
+    if (raw == null) return null;
+
+    final rgb = Uint8List(width * height * 3);
+    final keyed =
+        transparency != null &&
+        (colorType == 0 || colorType == 2 || colorType == 3);
+    final alpha = (colorType == 4 || colorType == 6 || keyed)
         ? Uint8List(width * height)
         : null;
-    final List<int> prev = List<int>.filled(stride, 0);
-    var src = 0;
-    var dst = 0;
-    var dstA = 0;
-    for (int y = 0; y < height; y++) {
-      if (src >= raw.length) {
-        return null;
-      }
-      final int filter = raw[src++];
-      if (src + stride > raw.length) {
-        return null;
-      }
-      final List<int> row = List<int>.filled(stride, 0);
-      for (int x = 0; x < stride; x++) {
-        final int cur = raw[src++];
-        final int a = x >= channels ? row[x - channels] : 0;
-        final int b = prev[x];
-        final int c = x >= channels ? prev[x - channels] : 0;
-        row[x] =
-            (cur +
-                switch (filter) {
-                  1 => a,
-                  2 => b,
-                  3 => (a + b) >> 1,
-                  4 => _paeth(a, b, c),
-                  _ => 0,
-                }) &
-            0xFF;
-      }
-      for (int x = 0; x < width; x++) {
-        late int r, g, b;
-        switch (colorType) {
-          case 0:
-            r = g = b = row[x];
-            if (alpha != null && keyed && trns.length >= 2) {
-              alpha[dstA++] = row[x] == trns[1] ? 0 : 255;
-            }
-          case 2:
-            r = row[x * 3];
-            g = row[x * 3 + 1];
-            b = row[x * 3 + 2];
-            if (alpha != null && keyed && trns.length >= 6) {
-              final bool match = r == trns[1] && g == trns[3] && b == trns[5];
-              alpha[dstA++] = match ? 0 : 255;
-            }
-          case 3:
-            final int idx = row[x] * 3;
-            if (palette == null || idx + 2 >= palette.length) {
-              r = g = b = 0;
-            } else {
-              r = palette[idx];
-              g = palette[idx + 1];
-              b = palette[idx + 2];
-            }
-            if (alpha != null && keyed) {
-              alpha[dstA++] = row[x] < trns.length ? trns[row[x]] : 255;
-            }
-          case 4:
-            r = g = b = row[x * 2];
-            alpha?[dstA++] = row[x * 2 + 1];
-          case 6:
-            r = row[x * 4];
-            g = row[x * 4 + 1];
-            b = row[x * 4 + 2];
-            alpha?[dstA++] = row[x * 4 + 3];
-          default:
-            r = g = b = 0;
+    for (var y = 0; y < height; y++) {
+      final row = y * scanline + 1;
+      final previous = y == 0 ? null : row - scanline;
+      if (!_unfilterPngRow(raw, row, stride, channels, previous)) return null;
+      var dst = y * width * 3;
+      var dstA = y * width;
+      if (colorType == 2) {
+        rgb.setRange(dst, dst + stride, raw, row);
+        if (keyed) {
+          if (transparency.length != 6) return null;
+          for (var x = row; x < row + stride; x += 3) {
+            final match =
+                raw[x] == _u16(transparency, 0) &&
+                raw[x + 1] == _u16(transparency, 2) &&
+                raw[x + 2] == _u16(transparency, 4);
+            alpha![dstA++] = match ? 0 : 255;
+          }
         }
-        rgb[dst++] = r;
-        rgb[dst++] = g;
-        rgb[dst++] = b;
+        continue;
       }
-      prev.setAll(0, row);
+      if (colorType == 6) {
+        for (var x = row; x < row + stride; x += 4) {
+          rgb[dst++] = raw[x];
+          rgb[dst++] = raw[x + 1];
+          rgb[dst++] = raw[x + 2];
+          alpha![dstA++] = raw[x + 3];
+        }
+        continue;
+      }
+      for (var x = row; x < row + stride; x += channels) {
+        final sample = raw[x];
+        if (colorType == 3) {
+          final index = sample * 3;
+          if (palette == null || index + 2 >= palette.length) return null;
+          rgb[dst++] = palette[index];
+          rgb[dst++] = palette[index + 1];
+          rgb[dst++] = palette[index + 2];
+          if (transparency != null) {
+            alpha![dstA++] = sample < transparency.length
+                ? transparency[sample]
+                : 255;
+          }
+        } else {
+          rgb[dst++] = sample;
+          rgb[dst++] = sample;
+          rgb[dst++] = sample;
+          if (colorType == 4) {
+            alpha![dstA++] = raw[x + 1];
+          } else if (keyed) {
+            if (transparency.length != 2) return null;
+            alpha![dstA++] = sample == _u16(transparency, 0) ? 0 : 255;
+          }
+        }
+      }
     }
-    Uint8List? mask = alpha;
-    if (mask != null && mask.every((int a) => a == 255)) {
-      mask = null;
-    }
-    return PdfRaster(width: width, height: height, rgb: rgb, alpha: mask);
+    return PdfRaster(
+      width: width,
+      height: height,
+      rgb: rgb,
+      alpha: alpha != null && alpha.any((value) => value != 255) ? alpha : null,
+    );
   }
+
+  static bool _unfilterPngRow(
+    Uint8List raw,
+    int row,
+    int stride,
+    int channels,
+    int? previous,
+  ) {
+    final filter = raw[row - 1];
+    if (filter == 0) return true;
+    if (filter > 4) return false;
+    if (filter == 1 || (filter == 4 && previous == null)) {
+      for (var x = channels; x < stride; x++) {
+        raw[row + x] += raw[row + x - channels];
+      }
+    } else if (filter == 2) {
+      if (previous != null) {
+        for (var x = 0; x < stride; x++) {
+          raw[row + x] += raw[previous + x];
+        }
+      }
+    } else if (filter == 3) {
+      for (var x = 0; x < stride; x++) {
+        final left = x < channels ? 0 : raw[row + x - channels];
+        final above = previous == null ? 0 : raw[previous + x];
+        raw[row + x] += (left + above) >> 1;
+      }
+    } else {
+      for (var x = 0; x < channels; x++) {
+        raw[row + x] += raw[previous! + x];
+      }
+      for (var x = channels; x < stride; x++) {
+        raw[row + x] += _paeth(
+          raw[row + x - channels],
+          raw[previous! + x],
+          raw[previous + x - channels],
+        );
+      }
+    }
+    return true;
+  }
+
+  static int _u16(Uint8List bytes, int i) => (bytes[i] << 8) | bytes[i + 1];
 
   static int _paeth(int a, int b, int c) {
     final int p = a + b - c;

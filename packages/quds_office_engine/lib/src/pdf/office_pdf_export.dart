@@ -14,7 +14,9 @@ import '../fonts/sfnt_parser.dart';
 import '../opc/opc_archive.dart';
 import '../opc/relationships.dart';
 import '../opc/repair/office_repair.dart';
+import '../opc/zip/crc32.dart';
 import '../sheet/formula/formula_eval.dart';
+import '../sheet/model/sml_analysis.dart' show SmlConditionalKind;
 import '../sheet/model/sml_conditional_format.dart';
 import '../sheet/model/sml_workbook.dart';
 import '../sheet/serial/sheet_print_controls.dart';
@@ -1028,6 +1030,7 @@ abstract final class OfficePdfExport {
       sink.images,
       drawText: sink.drawText,
       nextImageName: sink.nextImageName,
+      resolvePicture: sink.resolvePicture,
     );
     if (rotate || flip) sink.canvas.restore();
   }
@@ -1204,6 +1207,12 @@ abstract final class OfficePdfExport {
     if (logicalText != null) sink.canvas.beginActualText(logicalText);
     for (var i = 0; i < line.glyphs.length;) {
       final glyph = line.glyphs[i];
+      // The laid-out picture supplies the ink. Its replacement character
+      // reserves a position in the text, even when the picture is transparent.
+      if (glyph.glyph.codePoint == 0xfffc) {
+        i++;
+        continue;
+      }
       final actualText = logicalText == null ? glyph.actualText : null;
       var end = i + 1;
       if (actualText != null) {
@@ -1593,7 +1602,25 @@ abstract final class OfficePdfExport {
           drawing.offsetY.isFinite;
     }
 
+    int? inheritedRowStyle(SmlRow? row) {
+      final layout = row?.nativeLayout;
+      return layout?.customFormat == true ? layout?.styleIndex : null;
+    }
+
+    bool hasPrintableValue(SmlCell cell) {
+      final value = cell.value;
+      return cell.hasContent &&
+          (!useGridOrigin || value is! String || value.trim().isNotEmpty);
+    }
+
     final area = sheet.printArea;
+    final countStoredEmptyText =
+        useGridOrigin && area == null && book.package != null;
+    // Excel includes stored empty strings when inferring the print range.
+    // They reserve a page without painting text on it.
+    bool hasStoredEmptyText(SmlCell cell) =>
+        countStoredEmptyText && cell.value == '' && cell.formula == null;
+
     final fixedCols =
         area != null &&
         (area.minCol != 0 || area.maxCol != SmlWorksheet.excelColumnCount - 1);
@@ -1604,6 +1631,8 @@ abstract final class OfficePdfExport {
     var maxCol = fixedCols ? area.maxCol : 0;
     var minRow = area?.minRow ?? 0;
     var maxRow = fixedRows ? area.maxRow : 0;
+    int? lastInheritedFillRow;
+    var lastStoredColumn = 0;
     if (!fixedCols || !fixedRows) {
       var found = false;
       void include(int c0, int r0, int c1, int r1) {
@@ -1628,11 +1657,12 @@ abstract final class OfficePdfExport {
 
       // Formatting alone does not extend an inferred plain grid. Keep the
       // stored row extent when worksheet adornments may paint in the grid.
+      // Native one-cell pictures supply their own bounds below.
       // A repeated page header or footer does not extend the body range.
       final keepFormattedExtent =
           showGridlines ||
           showHeadings ||
-          sheet.drawings.isNotEmpty ||
+          sheet.drawings.any((drawing) => !nativeOneCellPicture(drawing)) ||
           printShapes.isNotEmpty ||
           printControls.isNotEmpty;
       final lastFormattedRows = <int, int>{};
@@ -1640,10 +1670,17 @@ abstract final class OfficePdfExport {
         if (sheet.isColumnHidden(cell.ref.col) || rowHidden(cell.ref.row)) {
           continue;
         }
-        if (cell.hasContent ||
+        if (useGridOrigin && area == null) {
+          lastStoredColumn = math.max(lastStoredColumn, cell.ref.col);
+        }
+        if (hasPrintableValue(cell) ||
+            hasStoredEmptyText(cell) ||
             (options.useWorksheetPageSetup &&
                 (nativeStyledArialRows ||
                     cell.fillRgb.isNotEmpty ||
+                    (!cell.hasExplicitFillColorEdit &&
+                        book.styles?.nativeCellFillAt(cell.styleIndex) !=
+                            null) ||
                     cell.borderRgb.isNotEmpty ||
                     book.styles?.bordersAt(cell.styleIndex) != null))) {
           include(cell.ref.col, cell.ref.row, cell.ref.col, cell.ref.row);
@@ -1658,6 +1695,24 @@ abstract final class OfficePdfExport {
             (row) => math.max(row, cell.ref.row),
             ifAbsent: () => cell.ref.row,
           );
+        }
+      }
+      if (found && useGridOrigin && area == null) {
+        // A native row fill can continue through unpopulated cells within
+        // the stored column extent, even on a separate horizontal page.
+        for (final row in sheet.rows.values) {
+          final style = inheritedRowStyle(row);
+          if (style != null &&
+              !rowHidden(row.index) &&
+              (book.styles?.fillAt(style).isNotEmpty ?? false)) {
+            lastInheritedFillRow = math.max(
+              lastInheritedFillRow ?? 0,
+              row.index,
+            );
+          }
+        }
+        if (lastInheritedFillRow case final row?) {
+          include(0, 0, lastStoredColumn, row);
         }
       }
       for (final drawing in sheet.drawings) {
@@ -1764,6 +1819,17 @@ abstract final class OfficePdfExport {
         !sheet.importedDefaultRowHeightIsCustom;
     final native15PointCalibriGrid =
         useGridOrigin && calibri11Grid && gridDefault == 15;
+    final customCalibriPrintGrid =
+        native15PointCalibriGrid &&
+        book.package != null &&
+        sheet.importedDefaultRowHeightIsCustom &&
+        sheet.nativeBaseColumnWidth != null &&
+        setup.paperSize == 9 &&
+        !fit &&
+        fixedPrintPercent <= 100 &&
+        options.paperOverride == null &&
+        options.marginOverride == null &&
+        options.landscapeOverride == null;
     // Excel may store its default sheet grid as either 14.95 or 15 points.
     final inferredCalibriGrid =
         native15PointCalibriGrid &&
@@ -1961,6 +2027,44 @@ abstract final class OfficePdfExport {
         ((!cell.fontBold && sheet.mergeAtRef(cell.ref) == null) ||
             printColumnWidth(cell.ref.col) > pageW - left - right);
 
+    final customArial11PortraitGrid =
+        useGridOrigin &&
+        arial11Grid &&
+        gridDefault == 15 &&
+        book.package != null &&
+        sheet.importedDefaultRowHeightIsCustom &&
+        sheet.nativeBaseColumnWidth != null &&
+        setup.paperSize == 9 &&
+        setup.orientation == SmlPageOrientation.portrait &&
+        !fit &&
+        fixedPrintPercent == 100 &&
+        options.paperOverride == null &&
+        options.marginOverride == null &&
+        options.landscapeOverride == null;
+
+    bool usesArial11TopPrintLabel(SmlCell cell, String? family) =>
+        customArial11PortraitGrid &&
+        family == 'arial' &&
+        cell.fontSize == 11 &&
+        cell.horizontalAlign == SmlHAlign.left;
+
+    // The fallback face uses whole-point advances for display sizes.
+    // Smaller captions retain their fractional glyph positions.
+    bool usesTimesPrintFallback(SmlCell cell, String? family) =>
+        (customCalibriPrintGrid ||
+            customArial11PortraitGrid && cell.fontSize >= 22) &&
+        fixedPrintPercent == 100 &&
+        family == 'san source pro' &&
+        pack.set
+                .resolve(
+                  0x41,
+                  family: family,
+                  weight: cell.fontBold ? 700 : 400,
+                  italic: book.styles?.italicAt(cell.styleIndex) ?? false,
+                )
+                ?.matches('Times New Roman') ==
+            true;
+
     bool nativeInlineLabel(SmlCell cell, String text) {
       if (!authoredRows || !simpleInlineLabel(cell, text)) return false;
       final vertical = book.styles?.verticalAlignAt(cell.styleIndex);
@@ -1973,7 +2077,9 @@ abstract final class OfficePdfExport {
       // use separate alignment and paint advances.
       return vertical == null ||
           (vertical == SmlVAlign.top &&
-              (native15PointCalibriGrid &&
+              (cell.fontSize >= 14 && usesTimesPrintFallback(cell, family) ||
+                  usesArial11TopPrintLabel(cell, family) ||
+                  native15PointCalibriGrid &&
                       ((family == 'calibri' && cell.fontSize == 11) ||
                           usesArial10OnCalibriGrid(cell, family)) ||
                   calibri10Grid &&
@@ -2251,11 +2357,6 @@ abstract final class OfficePdfExport {
       return width;
     }
 
-    int? inheritedRowStyle(SmlRow? row) {
-      final layout = row?.nativeLayout;
-      return layout?.customFormat == true ? layout?.styleIndex : null;
-    }
-
     String baseCellFill(int col, int row, SmlCell? cell) {
       final style = inheritedRowStyle(sheet.rows[row]);
       final explicit =
@@ -2315,7 +2416,7 @@ abstract final class OfficePdfExport {
       // Unwrapped labels in an inferred print area can extend the printable
       // range. This applies to both fitted and fixed-scale worksheet jobs.
       for (final cell in sheet.allCells) {
-        if (!cell.hasContent ||
+        if (!hasPrintableValue(cell) ||
             sheet.isColumnHidden(cell.ref.col) ||
             rowHidden(cell.ref.row)) {
           continue;
@@ -2494,6 +2595,18 @@ abstract final class OfficePdfExport {
         options.paperOverride == null &&
         options.scalePercentOverride == null;
     final nativeScaledArialRows = scaledArial10Grid && fixedPrintPercent == 70;
+    final fractionalPortraitArialCache =
+        useGridOrigin &&
+        !fit &&
+        normalFontFamily == 'arial' &&
+        normalFont?.sizePoints == 10 &&
+        (gridDefault - 13.2).abs() < 1e-8 &&
+        setup.paperSize == 9 &&
+        setup.orientation == SmlPageOrientation.portrait &&
+        !sheet.importedDefaultRowHeightIsCustom &&
+        options.marginOverride == null &&
+        options.paperOverride == null &&
+        options.scalePercentOverride == null;
     final scaledMixedArialCalibriGrid =
         nativeScaledArialRows &&
         (gridDefault - 14.4).abs() < 1e-8 &&
@@ -2751,6 +2864,23 @@ abstract final class OfficePdfExport {
     bool usesNativeCalibriCache(int row) =>
         nativeCalibriBands && sheet.rows[row]?.nativeBaselineDescentPx != null;
 
+    // Fixed-height, merged Calibri labels share the printer's row pitch
+    // and whole-point top origin across the worksheet's column bands.
+    final projectedMergedCalibriRows = <int>{
+      if (nativeCalibriBands && sheet.hasImportedWorksheetView)
+        for (final row in sheet.rowHeights.keys)
+          if (usesNativeCalibriCache(row) &&
+              !sheet.hasImportedAutomaticRowHeight(row) &&
+              (sheet.rows[row]?.cells.values.any((cell) {
+                    final merge = sheet.mergeAtRef(cell.ref);
+                    return merge != null &&
+                        merge.r0 == merge.r1 &&
+                        hasWrappedCalibri11(cell);
+                  }) ??
+                  false))
+            row,
+    };
+
     bool nativeRowsAtCalibriLimit(int row) =>
         usesNativeCalibriCache(row) &&
         sheet.hasImportedAutomaticRowHeight(row) &&
@@ -2928,6 +3058,61 @@ abstract final class OfficePdfExport {
           largestPopulatedFont = math.max(largestPopulatedFont, cell.fontSize);
         } else if (cell.fontSize > (largestBlank?.fontSize ?? 0)) {
           largestBlank = cell;
+        }
+      }
+      if (fractionalPortraitArialCache &&
+          sourceRow?.nativeBaselineDescentPx != null &&
+          !hasThickBorder) {
+        if (nativeScaledArialRows &&
+            (stored - 12.45).abs() < 1e-8 &&
+            largestPopulatedFont == 0 &&
+            (largestBlank?.fontSize ?? 0) <= 10) {
+          // A blank line in this fractional cache still occupies a full
+          // Arial printer line before scaling.
+          return nativeLineAdvance(10).toDouble();
+        }
+        if (fixedPrintPercent == 100 &&
+            cells.values.every(
+              (cell) =>
+                  book.styles?.familyAt(cell.styleIndex)?.toLowerCase() ==
+                  'arial',
+            )) {
+          final content = cells.values.where((cell) => cell.hasContent);
+          if (stored == 21 &&
+              largestPopulatedFont == 16 &&
+              content.every(
+                (cell) =>
+                    !wraps(cell, cell.asString) &&
+                    !cell.asString.contains('\n') &&
+                    cell.richString == null,
+              )) {
+            return nativeLineAdvance(16).toDouble();
+          }
+          if ((stored - 2 * gridDefault).abs() < 1e-8 &&
+              largestPopulatedFont == 10 &&
+              content.any((cell) => wraps(cell, cell.asString)) &&
+              content.every(
+                (cell) =>
+                    cell.fontSize == 10 &&
+                    book.styles?.verticalAlignAt(cell.styleIndex) ==
+                        SmlVAlign.center &&
+                    cell.richString == null,
+              )) {
+            return (2 * nativeLineAdvance(10) + 2).toDouble();
+          }
+          if ((stored - 13.8).abs() < 1e-8 &&
+              largestPopulatedFont <= 10 &&
+              largestBlank?.fontSize == 11 &&
+              content.every(
+                (cell) =>
+                    !wraps(cell, cell.asString) &&
+                    !cell.asString.contains('\n') &&
+                    cell.richString == null,
+              )) {
+            // The blank style sets the line pitch without adding padding
+            // above this single-line worksheet cache.
+            return nativeLineAdvance(11).toDouble();
+          }
         }
       }
       if (aptosNarrow12Grid &&
@@ -3425,6 +3610,22 @@ abstract final class OfficePdfExport {
         (portraitArialColumnRows && fixedPrintPercent == 100) ||
         scaledCompactCalibriRows;
 
+    final compactSourceSansGrid =
+        useGridOrigin &&
+        book.package != null &&
+        calibri11Grid &&
+        gridDefault == 12 &&
+        !sheet.importedDefaultRowHeightIsCustom &&
+        !fit;
+    bool usesCompactSourceSans(int style) {
+      final styles = book.styles;
+      return styles?.familyAt(style)?.trim().toLowerCase() ==
+              'source sans pro' &&
+          styles?.sizeAt(style) == 9 &&
+          styles?.boldAt(style) == false &&
+          styles?.italicAt(style) != true;
+    }
+
     ({double height, bool nativeArial})? columnDefaultRowMetrics() {
       final styles = book.styles;
       final columns = sheet.columnProperties;
@@ -3476,6 +3677,9 @@ abstract final class OfficePdfExport {
           !italic) {
         return (height: 13, nativeArial: false);
       }
+      if (compactSourceSansGrid && usesCompactSourceSans(style)) {
+        return (height: 10, nativeArial: false);
+      }
       final stored = _sheetPxToPt(sheet.effectiveDefaultRowHeightPx);
       if (family == 'arial narrow') {
         // Excel's automatic print heights for these font sizes, in points.
@@ -3516,6 +3720,12 @@ abstract final class OfficePdfExport {
         : null;
     final styledDefaultRowHeight = styledRows?.height;
     final nativeArialColumnGrid = styledRows?.nativeArial == true;
+    final firstStyle = int.tryParse(sheet.columnProperties[0]?['style'] ?? '');
+    final compactSourceSansColumns =
+        compactSourceSansGrid &&
+        styledDefaultRowHeight == 10 &&
+        firstStyle != null &&
+        usesCompactSourceSans(firstStyle);
     // These Normal fonts use Excel print heights independently of the
     // cached worksheet grid height.
     const calibriRowHeights = <num, double>{
@@ -3587,12 +3797,34 @@ abstract final class OfficePdfExport {
         return null;
       }
       final thickBottom = native?.thickBottom == true;
+      if (!inferredPrintCache &&
+          !thickBottom &&
+          row == 0 &&
+          (stored == 15.75 || stored == 31.5) &&
+          source.cells.values.any((cell) => cell.hasContent) &&
+          source.cells.values.every(
+            (cell) =>
+                !cell.hasContent ||
+                (cell.fontSize == 12 &&
+                    book.styles?.familyAt(cell.styleIndex)?.toLowerCase() ==
+                        'times new roman' &&
+                    cell.richString == null &&
+                    wraps(cell, cell.asString)),
+          )) {
+        return stored.floorToDouble();
+      }
+      final compactDataRow =
+          !inferredPrintCache &&
+          native?.customFormat == true &&
+          !thickBottom &&
+          stored == 15.75;
       if (stored != 16 &&
           stored != 17 &&
           stored != 19 &&
           stored != 19.5 &&
           stored != 20 &&
           stored != 21 &&
+          !compactDataRow &&
           !(quarterPointCalibriCache &&
               (stored == 15.75 || stored == 16.5 || stored == 18.75))) {
         return null;
@@ -3601,9 +3833,34 @@ abstract final class OfficePdfExport {
       for (final cell in source.cells.values) {
         if (book.styles?.familyAt(cell.styleIndex)?.trim().toLowerCase() !=
                 'calibri' ||
-            cell.richString != null ||
-            (cell.hasContent && wraps(cell, cell.asString))) {
+            cell.richString != null) {
           return null;
+        }
+        if (cell.hasContent && wraps(cell, cell.asString)) {
+          final col = cell.ref.col;
+          if (!compactDataRow || sheet.mergeAtRef(cell.ref) != null) {
+            return null;
+          }
+          if (col >= minCol && col <= maxCol && !sheet.isColumnHidden(col)) {
+            final shown = _sheetDisplay(book, sheet, cell);
+            final run = plainLabelRun(
+              cell,
+              shown.text,
+              cell.fontSize,
+              shown.color,
+            );
+            final insets = textFormatInsets(cell, cell.fontSize, 1);
+            final width =
+                colPts[col - minCol] -
+                4 -
+                indentation(cell) -
+                insets.leading -
+                insets.trailing;
+            if (shown.text.contains('\n') ||
+                worksheetRunWidth(run, 1) > width + 1e-8) {
+              return null;
+            }
+          }
         }
         largest = math.max(largest, cell.fontSize);
       }
@@ -4506,6 +4763,94 @@ abstract final class OfficePdfExport {
       );
     }
 
+    final scaledCalibriTableGrid =
+        useGridOrigin &&
+        fixedCols &&
+        arial11Grid &&
+        gridDefault == 14 &&
+        !sheet.importedDefaultRowHeightIsCustom &&
+        !fit &&
+        fixedPrintPercent < 100 &&
+        setup.paperSize == 9 &&
+        setup.orientation == SmlPageOrientation.landscape &&
+        !rtl &&
+        options.marginOverride == null &&
+        options.paperOverride == null &&
+        options.landscapeOverride == null;
+
+    bool scaledCalibriTableCell(SmlCell cell) =>
+        (cell.fontSize == 8 || cell.fontSize == 10) &&
+        book.styles?.familyAt(cell.styleIndex)?.trim().toLowerCase() ==
+            'calibri' &&
+        cell.horizontalAlign == SmlHAlign.left &&
+        book.styles?.verticalAlignAt(cell.styleIndex) == SmlVAlign.top &&
+        indentation(cell) > 0;
+
+    double? scaledCalibriTableHeight(
+      int row, {
+      required bool explicit,
+      required bool automatic,
+      required double points,
+    }) {
+      var wrappedLines = 0;
+      for (final cell in sheet.rows[row]?.cells.values ?? const <SmlCell>[]) {
+        final col = cell.ref.col;
+        if (col < minCol ||
+            col > maxCol ||
+            sheet.isColumnHidden(col) ||
+            !hasPrintableValue(cell)) {
+          continue;
+        }
+        final display = _sheetDisplay(book, sheet, cell);
+        if (!scaledCalibriTableCell(cell) ||
+            sheet.mergeAtRef(cell.ref) != null ||
+            !wraps(cell, display.text)) {
+          return null;
+        }
+        final rich = richLabelRuns(cell, display.text, 1, display.color);
+        if (cell.richString != null &&
+            (rich.isEmpty ||
+                rich.any(
+                  (run) =>
+                      run.family?.toLowerCase() != 'calibri' ||
+                      run.size != cell.fontSize ||
+                      run.baselineOffset != 0,
+                ))) {
+          return null;
+        }
+        if (explicit) {
+          wrappedLines = 1;
+          continue;
+        }
+        final lines = rowMeasure.lineCount(
+          display.text,
+          cell.fontSize,
+          family: 'Calibri',
+          bold: cell.fontBold,
+          italic: book.styles?.italicAt(cell.styleIndex) ?? false,
+          // The last column also reserves the edge of the print area
+          // when measuring an uncached row.
+          maxWidth: math.max(
+            1.0,
+            colPts[col - minCol] - indentation(cell) - (col == maxCol ? 8 : 4),
+          ),
+          nativeScale: 1,
+          richRuns: rich,
+          forceLayout: true,
+        );
+        wrappedLines = math.max(wrappedLines, lines);
+      }
+      if (wrappedLines == 0) return null;
+      if (explicit) {
+        // The compact screen cache uses seven points for every eight
+        // printer points. Fixed rows retain their authored height.
+        return automatic
+            ? math.min(409.5, (points * 8 / 7 - 1e-9).ceilToDouble())
+            : points.floorToDouble();
+      }
+      return math.max(gridDefault, wrappedLines * 12.0);
+    }
+
     double printRowHeight(int row) {
       final worksheetDefaultPixels = sheet.effectiveDefaultRowHeightPx;
       final defaultPixels =
@@ -4540,6 +4885,35 @@ abstract final class OfficePdfExport {
       // fractional screen pixel, then rounds its 0.7-point print advance
       // to a whole point, with half points rounding down.
       final automaticHeight = sheet.hasImportedAutomaticRowHeight(row);
+      if (scaledCalibriTableGrid) {
+        final height = scaledCalibriTableHeight(
+          row,
+          explicit: explicitHeight,
+          automatic: automaticHeight,
+          points: _sheetPxToPt(pixels),
+        );
+        if (height != null) return height;
+      }
+      if (compactSourceSansGrid) {
+        final style = inheritedRowStyle(sheet.rows[row]);
+        final sourceSans = style == null
+            ? compactSourceSansColumns
+            : usesCompactSourceSans(style);
+        if (sourceSans && (explicitHeight || pixels == defaultPixels)) {
+          // Excel uses a 10-point implicit Source Sans Pro row. The explicit
+          // row caches use the ordinary screen-to-printer projection.
+          return explicitHeight
+              ? projectScreenRowHeight(_sheetPxToPt(pixels))
+              : 10;
+        }
+      }
+      if (customCalibriPrintGrid &&
+          !automaticHeight &&
+          (explicitHeight || pixels == defaultPixels)) {
+        // The printer rounds saved fixed heights on its compact grid before
+        // applying the sheet's print percentage. Keep the saved dimensions.
+        return projectScreenRowHeight(_sheetPxToPt(pixels));
+      }
       if (nativeConsolasPrintRows && explicitHeight) {
         final points = _sheetPxToPt(pixels);
         final source = sheet.rows[row];
@@ -4603,6 +4977,9 @@ abstract final class OfficePdfExport {
           refittedCalibriRows.add(row);
           return refitted;
         }
+      }
+      if (projectedMergedCalibriRows.contains(row)) {
+        return projectScreenRowHeight(_sheetPxToPt(pixels));
       }
       if (nativeCalibriPrintRows &&
           (sheet.hasImportedWorksheetView || viewlessCalibriHeightCache) &&
@@ -5546,6 +5923,7 @@ abstract final class OfficePdfExport {
         bottom: top + height * child.bottom,
       );
     }).toList();
+    final picturesWithProjectedStart = <SmlDrawing>{};
     for (final drawing in sheet.drawings) {
       final end = drawing.twoCellEnd;
       if (end == null && !nativeOneCellPicture(drawing)) continue;
@@ -5553,7 +5931,24 @@ abstract final class OfficePdfExport {
       final x =
           markerPosition(drawing.col, minCol, columnOffsets, sheet.columnLeft) +
           _sheetPxToPt(drawing.offsetX) * scale;
-      final startRowOffset = _sheetPxToPt(drawing.offsetY);
+      var startRowOffset = _sheetPxToPt(drawing.offsetY);
+      final startRow = drawing.row - minRow;
+      if (drawing.visual.isPicture &&
+          nativeClipPaperHeight != null &&
+          !rtl &&
+          setup?.centerHorizontally == false &&
+          setup?.centerVertically == false &&
+          startRow >= 0 &&
+          startRow < rowPts.length &&
+          rowPts[startRow] > 0 &&
+          sheet.authoredRowHeightAttribute(drawing.row) != null &&
+          !sheet.hasImportedAutomaticRowHeight(drawing.row) &&
+          startRowOffset.floor() > rowPts[startRow]) {
+        // A picture marker can retain an offset from before its row was
+        // shortened. The printer keeps the fractional part at the row edge.
+        startRowOffset = rowPts[startRow] + startRowOffset % 1;
+        picturesWithProjectedStart.add(drawing);
+      }
       final y =
           markerPosition(drawing.row, minRow, rowOffsets, sheet.rowTop) +
           (projectChart ? chartRowOffset(startRowOffset) : startRowOffset) *
@@ -5919,7 +6314,7 @@ abstract final class OfficePdfExport {
 
     final acrossThenDown = setup?.printAcrossThenDown ?? true;
     final outerBands = acrossThenDown ? rowBands : colBands;
-    final innerBands = acrossThenDown ? colBands : rowBands;
+    var innerBands = acrossThenDown ? colBands : rowBands;
     // This authored print grid keeps the rectangular set of automatic
     // bands, including unmarked pages at the end of the last column band.
     final preserveAutomaticBands =
@@ -5942,6 +6337,7 @@ abstract final class OfficePdfExport {
         controlFrames.isEmpty &&
         pageCount > 1) {
       var lastMarkedPage = 0;
+      var lastMarkedRowBand = 0;
       void mark(int col, int row) {
         final c = _sheetBandIndex(colBands, col - minCol);
         final r = _sheetBandIndex(rowBands, row - minRow);
@@ -5949,19 +6345,24 @@ abstract final class OfficePdfExport {
             ? r * colBands.length + c
             : c * rowBands.length + r;
         lastMarkedPage = math.max(lastMarkedPage, index);
+        lastMarkedRowBand = math.max(lastMarkedRowBand, r);
       }
 
-      bool hasInk(SmlCell cell) =>
-          cell.hasContent ||
+      bool reservesPrintPage(SmlCell cell) =>
+          hasPrintableValue(cell) ||
+          hasStoredEmptyText(cell) ||
           (cell.fillRgb.isNotEmpty && cell.fillRgb.toUpperCase() != 'FFFFFF') ||
+          (!cell.hasExplicitFillColorEdit &&
+              book.styles?.nativeCellFillAt(cell.styleIndex) != null) ||
           cell.borderRgb.isNotEmpty ||
           book.styles?.bordersAt(cell.styleIndex) != null;
 
+      if (lastInheritedFillRow case final row?) mark(lastStoredColumn, row);
       // Preserve every intervening page, including manual break bands.
       // Borders and fills on empty cells count, as do continuation pages
       // of a marked merged cell.
       for (final cell in sheet.allCells) {
-        if (hasInk(cell) &&
+        if (reservesPrintPage(cell) &&
             !sheet.isColumnHidden(cell.ref.col) &&
             !rowHidden(cell.ref.row)) {
           mark(cell.ref.col, cell.ref.row);
@@ -5969,7 +6370,9 @@ abstract final class OfficePdfExport {
       }
       for (final merge in sheet.merges) {
         final anchor = sheet.cellOrNull(merge.origin);
-        if (anchor != null && hasInk(anchor)) mark(merge.c1, merge.r1);
+        if (anchor != null && reservesPrintPage(anchor)) {
+          mark(merge.c1, merge.r1);
+        }
       }
       for (final table in tables) {
         mark(table.range.maxCol, table.lastMarkedRow);
@@ -6021,11 +6424,31 @@ abstract final class OfficePdfExport {
         }
       }
       for (final rule in sheet.paintedConditionalFormats) {
+        // A literal search of the target cell cannot paint an empty area.
+        // Predicates that can inspect other cells still reserve their range.
+        final needle = rule.formula.replaceAll('"', '""');
+        final ownCellSearch =
+            rule.kind == SmlConditionalKind.contains &&
+            rule.importedTextCriterion == rule.formula &&
+            needle.isNotEmpty &&
+            !needle.contains(RegExp(r'[~*?]')) &&
+            rule.formula2 ==
+                'NOT(ISERROR(SEARCH("$needle",${rule.formulaAnchor.a1})))';
         for (final range in rule.ranges) {
           if (range.maxCol >= minCol &&
               range.minCol <= maxCol &&
               range.maxRow >= minRow &&
-              range.minRow <= maxRow) {
+              range.minRow <= maxRow &&
+              (!ownCellSearch ||
+                  sheet.rows.entries.any(
+                    (entry) =>
+                        entry.key >= range.minRow &&
+                        entry.key <= range.maxRow &&
+                        entry.value.cells.values.any(
+                          (cell) =>
+                              cell.hasContent && range.containsRef(cell.ref),
+                        ),
+                  ))) {
             mark(
               math.min(range.maxCol, maxCol),
               math.min(range.maxRow, maxRow),
@@ -6033,7 +6456,21 @@ abstract final class OfficePdfExport {
           }
         }
       }
-      pageCount = lastMarkedPage + 1;
+      if (!acrossThenDown &&
+          authoredRows &&
+          sheet.importedRowPageBreaks.isEmpty &&
+          sheet.importedColumnPageBreaks.isEmpty &&
+          lastMarkedRowBand < rowBands.length - 1) {
+        // A formatting-only tail does not repeat below each automatic
+        // column band. Keep blank bands between marked rows and keep
+        // manual breaks on the original page grid.
+        final lastColumnBand = lastMarkedPage ~/ rowBands.length;
+        final lastRowInColumn = lastMarkedPage % rowBands.length;
+        innerBands = rowBands.sublist(0, lastMarkedRowBand + 1);
+        pageCount = lastColumnBand * innerBands.length + lastRowInColumn + 1;
+      } else {
+        pageCount = lastMarkedPage + 1;
+      }
     }
     void draw(int startPage, int totalPages) {
       for (var pageIndex = 0; pageIndex < pageCount; pageIndex++) {
@@ -6094,6 +6531,11 @@ abstract final class OfficePdfExport {
                 hf?.scaleWithDocument == true &&
                 !footer &&
                 slot == 0;
+            final scaledSourceSansHeader =
+                compactSourceSansColumns &&
+                textScale < 1 &&
+                !footer &&
+                slot == 1;
             var lines = _sheetPrintLines(
               template,
               initial,
@@ -6105,7 +6547,10 @@ abstract final class OfficePdfExport {
               printTime: printTime,
               locale: book.formulaLocale ?? 'en_US',
               nativeStyleNames:
-                  nativeArialPageBands || useScaledBand || fittedLeftHeader,
+                  nativeArialPageBands ||
+                  useScaledBand ||
+                  fittedLeftHeader ||
+                  scaledSourceSansHeader,
             );
             final usesArial10 = lines
                 .expand((line) => line)
@@ -6186,6 +6631,7 @@ abstract final class OfficePdfExport {
                     nativeArialPageBands ||
                     scaledRightFooter ||
                     scaledLeftHeader ||
+                    scaledSourceSansHeader ||
                     fittedArialHeader ||
                     independentFooter
                 ? textScale
@@ -6426,6 +6872,8 @@ abstract final class OfficePdfExport {
               snapScaledChartGrid ||
               (fit && arial12Grid && options.fitOverride == null)) {
             printLeft = (left / scale).ceil() * scale;
+          } else if (customCalibriPrintGrid) {
+            printLeft = (left / scale + 1e-9).floor() * scale;
           } else if (!fit && options.scalePercentOverride == null) {
             if (fixedPrintPercent == 85 || fixedPrintPercent == 90) {
               final marginPoints = (left + 1e-9).floor();
@@ -6452,6 +6900,10 @@ abstract final class OfficePdfExport {
               when shortCalibriNativeRows.isNotEmpty &&
                   setup?.centerVertically == false =>
             top.floorToDouble(),
+          null
+              when setup?.centerVertically == false &&
+                  projectedMergedCalibriRows.isNotEmpty =>
+            top.floorToDouble(),
           null when compactArialColumnRows => top.floorToDouble(),
           null
               when projectsCompactCalibriRows &&
@@ -6467,6 +6919,12 @@ abstract final class OfficePdfExport {
                   setup.orientation == SmlPageOrientation.portrait =>
             top.floorToDouble(),
           null when nativeStyledArialRows => top.floorToDouble(),
+          null when customCalibriPrintGrid && !setup.centerVertically =>
+            scale == 1
+                ? top.floorToDouble()
+                : ((top.floor() / scale + 1e-9).floor() + 1) * scale,
+          null when scaledCalibriTableGrid && !setup.centerVertically =>
+            (top / scale).round() * scale,
           null when snapConsolasMargins => top.floorToDouble(),
           null when inferredPortraitFiraGrid => top.ceilToDouble(),
           null when inheritedArialLandscapeGrid =>
@@ -6553,13 +7011,14 @@ abstract final class OfficePdfExport {
           sink.canvas.stroke();
         }
 
-        void paintGray125(
+        void paintCellPattern(
           double x,
           double y,
           double width,
           double height,
-          ({String foreground, String background}) pattern,
-        ) {
+          ({String foreground, String background}) pattern, {
+          bool diagonal = false,
+        }) {
           final start = math.max(x, printedLeft);
           final end = math.min(x + width, printedLeft + printedWidth);
           final top = math.max(0.0, y);
@@ -6576,14 +7035,15 @@ abstract final class OfficePdfExport {
           canvas.save();
           canvas.clipRect(start, top, end - start, bottom - top);
           canvas.setFillColor(pattern.foreground);
-          // The printer tiles one-point dots on alternating rows. Anchor
-          // their phase to the page so neighboring cells share one pattern.
+          // Anchor the one-point tile samples to the page so neighboring
+          // cells share a continuous hatch or stipple.
+          final first = (pageH - bottom).floor();
           for (
-            var row = (pageH - bottom).floor() | 1;
+            var row = diagonal ? first : first | 1;
             row < pageH - top;
-            row += 2
+            row += diagonal ? 1 : 2
           ) {
-            final offset = (row + 1) % 4;
+            final offset = (diagonal ? 3 - row : row + 1) % 4;
             final dotY = pageH - row - 1;
             for (
               var col = ((start - offset) / 4).floor() * 4 + offset;
@@ -6597,6 +7057,32 @@ abstract final class OfficePdfExport {
           canvas.restore();
         }
 
+        void paintCellGradient(
+          double x,
+          double y,
+          double width,
+          double height,
+          SmlLinearCellFill gradient,
+        ) {
+          final angle = gradient.degrees * math.pi / 180;
+          final dx = math.cos(angle);
+          final dy = math.sin(angle);
+          final halfSpan = (dx.abs() + dy.abs()) / 2;
+          final canvas = sink.canvas;
+          canvas.save();
+          canvas.clipRect(x, y, width, height);
+          canvas.translate(x, y);
+          canvas.scaleAround(0, 0, width, height);
+          canvas.paintAxialGradient((
+            x1: 0.5 - dx * halfSpan,
+            y1: 0.5 - dy * halfSpan,
+            x2: 0.5 + dx * halfSpan,
+            y2: 0.5 + dy * halfSpan,
+            stops: gradient.stops,
+          ));
+          canvas.restore();
+        }
+
         void paintCellFrame(
           double x,
           double y,
@@ -6604,12 +7090,20 @@ abstract final class OfficePdfExport {
           double spanH,
           SmlCell? stored,
           String fill, {
+          SmlNativeCellFill? nativeFill,
           ({String foreground, String background})? gray125,
           required bool hideGridLeft,
           required bool hideGridRight,
         }) {
-          if (gray125 != null) {
-            paintGray125(x, y, spanW, spanH, gray125);
+          if (nativeFill case final SmlLightDownFill hatch) {
+            paintCellPattern(x, y, spanW, spanH, (
+              foreground: hatch.foreground,
+              background: hatch.background,
+            ), diagonal: true);
+          } else if (nativeFill case final SmlLinearCellFill gradient) {
+            paintCellGradient(x, y, spanW, spanH, gradient);
+          } else if (gray125 != null) {
+            paintCellPattern(x, y, spanW, spanH, gray125);
           } else if (fill.isNotEmpty) {
             sink.canvas.fillRect(x, y, spanW, spanH, fill);
           }
@@ -6838,7 +7332,12 @@ abstract final class OfficePdfExport {
           }
         }
 
-        void paintNativeBorders(int r0, int r1, double originY) {
+        void paintCellBorders(
+          int r0,
+          int r1,
+          double originY, {
+          bool differential = false,
+        }) {
           final styles = book.styles;
           if (styles == null) return;
           var y = originY;
@@ -6854,7 +7353,11 @@ abstract final class OfficePdfExport {
                   (nativeStyledArialRows
                       ? int.tryParse(sheet.columnProperties[c]?['style'] ?? '')
                       : null);
-              final edges = style == null ? null : styles.bordersAt(style);
+              final edges = differential
+                  ? conditionalFormats.resolve(SmlCellRef(c, r)).borders
+                  : style == null
+                  ? null
+                  : styles.bordersAt(style);
               if (edges == null || colWAt(c) <= 0) continue;
               final x = colX(c);
               final endX = x + colWAt(c);
@@ -7012,13 +7515,13 @@ abstract final class OfficePdfExport {
                   ? math.min(y + spanH, rangeBottom)
                   : y + spanH;
               if (clipBottom <= clipTop) continue;
-              void clipToBand({bool snapTop = false}) {
+              void clipToBand({bool snapTop = false, double? textBottom}) {
                 final start = snapTop ? clipTop.roundToDouble() : clipTop;
                 sink.canvas.clipRect(
                   printedLeft,
                   start,
                   printedWidth,
-                  clipBottom - start,
+                  (textBottom ?? clipBottom) - start,
                 );
               }
 
@@ -7027,6 +7530,12 @@ abstract final class OfficePdfExport {
                 clipToBand();
               }
               if (c >= firstCol && c <= lastCol) {
+                final nativeStyle =
+                    conditional.fillRgb == null &&
+                        stored != null &&
+                        !stored.hasExplicitFillColorEdit
+                    ? stored.styleIndex
+                    : null;
                 paintCellFrame(
                   x,
                   y,
@@ -7035,12 +7544,12 @@ abstract final class OfficePdfExport {
                   stored,
                   conditional.fillRgb ??
                       baseCellFill(anchor, anchorRow, stored),
-                  gray125:
-                      conditional.fillRgb == null &&
-                          stored != null &&
-                          !stored.hasExplicitFillColorEdit
-                      ? book.styles?.gray125At(stored.styleIndex)
-                      : null,
+                  nativeFill: nativeStyle == null
+                      ? null
+                      : book.styles?.nativeCellFillAt(nativeStyle),
+                  gray125: nativeStyle == null
+                      ? null
+                      : book.styles?.gray125At(nativeStyle),
                   hideGridLeft: coveredGridBoundaries.contains(anchor),
                   hideGridRight: coveredGridBoundaries.contains(
                     (merge?.c1 ?? c) + 1,
@@ -7372,25 +7881,67 @@ abstract final class OfficePdfExport {
                   family == 'calibri' &&
                   vertical == SmlVAlign.center &&
                   !wrap;
+              final timesSpill =
+                  splitLabel &&
+                  !splitMerge &&
+                  !splitMergeRows &&
+                  !wrap &&
+                  merge == null &&
+                  vertical == SmlVAlign.top &&
+                  stored.richString == null &&
+                  simpleInlineLabel(stored, shown.text) &&
+                  (align == _TextAlign.left || align == _TextAlign.auto) &&
+                  usesTimesPrintFallback(stored, family);
+              final timesSpillCaption = timesSpill && stored.fontSize == 11;
+              // Keep descenders on the print band when a large heading
+              // spills horizontally beyond its source cell.
+              final spillFace = timesSpill && stored.fontSize >= 22
+                  ? pack.fontFor(
+                      0x41,
+                      family: family,
+                      weight: stored.fontBold ? 700 : 400,
+                      italic: book.styles?.italicAt(stored.styleIndex) ?? false,
+                    )
+                  : null;
+              final spillBottom = spillFace == null
+                  ? (timesSpillCaption ? clipBottom : null)
+                  : math.min(
+                      rangeBottom,
+                      math.max(
+                        clipBottom,
+                        y +
+                            size -
+                            scale +
+                            spillFace
+                                .unitsToPoints(-spillFace.descender, size)
+                                .ceil(),
+                      ),
+                    );
               void paintLabel() {
                 if (splitLabel) {
                   sink.canvas.save();
                   // A centered Calibri merge continued from the preceding
                   // page clips its text at the whole-point print origin.
-                  clipToBand(snapTop: nativeCenteredContinuation);
+                  clipToBand(
+                    snapTop: nativeCenteredContinuation,
+                    textBottom: spillBottom,
+                  );
                 }
                 sink.canvas.save();
                 void clipTo(
                   double right, {
                   double? left,
                   bool includeBottomInset = false,
+                  double? textBottom,
                 }) {
                   final start = left ?? cellLeft;
                   sink.canvas.clipRect(
                     start,
                     y + cellInset,
                     right - start,
-                    includeBottomInset
+                    textBottom != null
+                        ? textBottom - y - cellInset
+                        : includeBottomInset
                         ? spanH - cellInset + clipExtension
                         : spanH - 2 * cellInset,
                   );
@@ -7493,9 +8044,38 @@ abstract final class OfficePdfExport {
                     vertical == SmlVAlign.top &&
                     (align == _TextAlign.auto || align == _TextAlign.left) &&
                     simpleInlineLabel(stored, shown.text);
+                final scaledSourceSansLabel =
+                    customCalibriPrintGrid &&
+                    setup.orientation == SmlPageOrientation.landscape &&
+                    !fit &&
+                    scale < 1 &&
+                    !rtl &&
+                    !wrap &&
+                    merge == null &&
+                    !splitLabel &&
+                    (align == _TextAlign.left && vertical == SmlVAlign.center ||
+                        align == _TextAlign.center &&
+                            vertical == SmlVAlign.top) &&
+                    shown.number == null &&
+                    usesCompactSourceSans(stored.styleIndex) &&
+                    simpleInlineLabel(stored, shown.text);
+                final bandCenteredCalibriLabel =
+                    nativeCalibriBands &&
+                    !rtl &&
+                    merge == null &&
+                    !splitLabel &&
+                    vertical == SmlVAlign.center &&
+                    (align == _TextAlign.auto || align == _TextAlign.left) &&
+                    shown.number == null &&
+                    family == 'calibri' &&
+                    stored.fontSize == 11 &&
+                    simpleInlineLabel(stored, shown.text);
                 final nativePlain =
                     rich.isEmpty &&
-                    (inferredCalibriMergeHeading ||
+                    (bandCenteredCalibriLabel ||
+                        timesSpillCaption ||
+                        scaledSourceSansLabel ||
+                        inferredCalibriMergeHeading ||
                         fittedCenteredMerge ||
                         fittedCenteredCalibriNumber ||
                         fittedArialSpill ||
@@ -7520,6 +8100,14 @@ abstract final class OfficePdfExport {
                     nativePlain &&
                     shown.number != null &&
                     align == _TextAlign.right;
+                final fallbackTimesHeading =
+                    nativePlain &&
+                    stored.fontSize >= 14 &&
+                    usesTimesPrintFallback(stored, family);
+                final arial11TopPrintLabel =
+                    nativePlain &&
+                    vertical == SmlVAlign.top &&
+                    usesArial11TopPrintLabel(stored, family);
                 var runs = nativePlain
                     ? [plainLabelRun(stored, shown.text, size, color)]
                     : canUseNativeRichMetrics(stored, shown.text)
@@ -7553,7 +8141,9 @@ abstract final class OfficePdfExport {
                   // print zoom. Normal-sized amounts keep the existing inset.
                   final inset = nativeNumeric
                       ? math.max(3, (stored.fontSize / 6 + 0.5).ceil())
-                      : (nativePlain && family == 'aptos narrow' ||
+                      : (nativePlain &&
+                                    (family == 'aptos narrow' ||
+                                        fallbackTimesHeading) ||
                                 nativeCompactCalibriGrid &&
                                     splitLabel &&
                                     family == 'arial' &&
@@ -7688,6 +8278,15 @@ abstract final class OfficePdfExport {
                         _TextAlign.center => slack / 2,
                         _ => 0,
                       };
+                  if (timesSpillCaption ||
+                      scaledSourceSansLabel && align == _TextAlign.left) {
+                    // On a continuation band the caption uses the full
+                    // two-point printer inset from its projected anchor.
+                    final inset = timesSpillCaption && anchor < firstCol
+                        ? 2 * scale
+                        : scale;
+                    runX = x + inset + leadingIndent;
+                  }
                   final clippedCenteredArialLabel =
                       nativeCustomArialGrid &&
                       !rtl &&
@@ -7711,6 +8310,7 @@ abstract final class OfficePdfExport {
                     runX = (unscaled + 1e-9 * unscaled.sign).truncate() * scale;
                   } else if (fittedCenteredMerge ||
                       fittedCenteredCalibriNumber ||
+                      scaledSourceSansLabel && align == _TextAlign.center ||
                       align == _TextAlign.center &&
                           nativePlain &&
                           (usesFractionalAdvances(runs.single) ||
@@ -7875,7 +8475,9 @@ abstract final class OfficePdfExport {
                   }
                   // A clipped centered label paints to the cell's leading
                   // boundary, which cannot extend beyond the print band.
-                  final inkLeft = rightLabelFirstCol < c
+                  final inkLeft = scaledSourceSansLabel
+                      ? x
+                      : rightLabelFirstCol < c
                       ? math.max(
                           printedLeft,
                           colX(rightLabelFirstCol) + cellInset,
@@ -7891,6 +8493,7 @@ abstract final class OfficePdfExport {
                   clipTo(
                     inkRight + (preserveEdgeInk ? 0.25 : 0),
                     left: inkLeft,
+                    textBottom: spillBottom,
                   );
                   final inkClip =
                       clip == null ||
@@ -7971,15 +8574,33 @@ abstract final class OfficePdfExport {
                       ? (largest * 0.28 / scale).ceil() * scale
                       : largest * 0.28;
                   final baseline =
-                      y +
+                      (arial11TopPrintLabel ||
+                              customArial11PortraitGrid &&
+                                  fallbackTimesHeading &&
+                                  vertical == SmlVAlign.top
+                          ? y.floorToDouble()
+                          : y) +
                       switch (vertical) {
                         SmlVAlign.top =>
                           nativePlain &&
                                   usesArial10OnCalibriGrid(stored, family)
                               ? 11 * scale
+                              : arial11TopPrintLabel
+                              ? 12 * scale
+                              : scaledSourceSansLabel
+                              ? 8 * scale
+                              : timesSpillCaption
+                              ? 12 * scale
+                              : fallbackTimesHeading && largest >= 22
+                              ? largest - scale
                               : largest,
+                        SmlVAlign.center when scaledSourceSansLabel =>
+                          (spanH / (2 * scale) + 2 + 1e-9).floor() * scale,
                         SmlVAlign.center when inferredCalibriMergeHeading =>
                           (y + (spanH + largest * 0.65) / 2).floorToDouble() -
+                              y,
+                        SmlVAlign.center when bandCenteredCalibriLabel =>
+                          (y + (spanH + largest * 0.65) / 2).roundToDouble() -
                               y,
                         SmlVAlign.center
                             when nativeCenteredCalibriCell && spanH == 15 =>
@@ -8098,12 +8719,20 @@ abstract final class OfficePdfExport {
                       sourceOffset += codePoint > 0xffff ? 2 : 1;
                       if (codePoint == 0x0a) runX += lineFeedPaintAdvance;
                       if (codePoint < 32) continue;
-                      final gridAdvance = worksheetGlyphAdvance(
-                        run,
-                        codePoint,
-                        scale,
-                        painting: true,
-                      );
+                      final gridAdvance = timesSpillCaption
+                          ? pack.widthOf(
+                              codePoint,
+                              run.size,
+                              family: run.family,
+                              weight: run.bold ? 700 : 400,
+                              italic: run.italic,
+                            )
+                          : worksheetGlyphAdvance(
+                              run,
+                              codePoint,
+                              scale,
+                              painting: !scaledSourceSansLabel,
+                            );
                       // Keep the print grid's widths for layout. The PDF
                       // text run resolves each advance in thousandths of
                       // an em, which affects ink at a clipped boundary.
@@ -8111,6 +8740,8 @@ abstract final class OfficePdfExport {
                       final gridAdvanceEm = gridAdvance * 1000 / run.size;
                       if ((quantizeClippedAptosAdvances ||
                               quantizeClippedCalibriAdvances ||
+                              scaledSourceSansLabel ||
+                              arial11TopPrintLabel ||
                               nativeArialRichMetrics && splitLabel) &&
                           gridAdvance > 0) {
                         // Excel's PDF writer sets character spacing from the
@@ -8506,7 +9137,10 @@ abstract final class OfficePdfExport {
                       (onWidthFittedArialGrid ||
                           widthFittedFractionalArialRows &&
                               wrap &&
-                              family == 'arial') &&
+                              family == 'arial' ||
+                          scaledCalibriTableGrid &&
+                              wrap &&
+                              scaledCalibriTableCell(stored)) &&
                       shown.text.contains('\u2010') &&
                       _PageSink._winAnsiOnly(
                         shown.text.replaceAll('\u2010', '-'),
@@ -8719,9 +9353,17 @@ abstract final class OfficePdfExport {
                       native &&
                       (stored.fontSize == 10 || nativeUnicodeHyphenLabel);
                   final proseInset = math.max(3, (stored.fontSize / 4).floor());
+                  final scaledCalibriTableLabel =
+                      scaledCalibriTableGrid &&
+                      native &&
+                      wrap &&
+                      merge == null &&
+                      scaledCalibriTableCell(stored);
                   final leftInset =
                       (native
-                          ? (compactMergedArial
+                          ? (compactMergedArial ||
+                                        scaledCalibriTableLabel &&
+                                            stored.fontSize == 8
                                     ? 1
                                     : scaledArialProse
                                     ? proseInset
@@ -9021,6 +9663,20 @@ abstract final class OfficePdfExport {
                             scale,
                           ) <=
                           textSpan - leftInset - rightInset;
+                  final wrappedTimesHeader =
+                      nativeCalibriPrintRows &&
+                      native &&
+                      r == 0 &&
+                      spanH == 31 &&
+                      wrap &&
+                      !rtl &&
+                      merge == null &&
+                      rich.isEmpty &&
+                      textVertical == SmlVAlign.center &&
+                      align == _TextAlign.left &&
+                      family == 'times new roman' &&
+                      stored.fontSize == 12 &&
+                      stored.fontBold;
                   // This scaled grid reserves one point for the trailing
                   // rule when wrapping a top-aligned Arial caption.
                   final borderedArialWrap =
@@ -9180,6 +9836,7 @@ abstract final class OfficePdfExport {
                               inheritedArialCenter ||
                               borderedArialWrap ||
                               narrowArialHeading ||
+                              wrappedTimesHeader ||
                               compactCalibriCaption ||
                               unbrokenCalibriWrap ||
                               topCalibriWrap ||
@@ -9226,7 +9883,9 @@ abstract final class OfficePdfExport {
                         stored.fontSize == 10,
                     align: align,
                     splitMergeLabel: splitMerge,
-                    lineAdvance: inheritedLargeArialWrap
+                    lineAdvance: scaledCalibriTableLabel
+                        ? (stored.fontSize == 8 ? 11 : 14) * scale
+                        : inheritedLargeArialWrap
                         ? 16 * scale
                         : compactMergedArial
                         ? 11
@@ -9237,7 +9896,9 @@ abstract final class OfficePdfExport {
                         : null,
                     roundTopAscent:
                         clipsCalibriAtRowEdge || fixedCompactCalibriClip,
-                    firstLineBaseline: compactTimesCenter
+                    firstLineBaseline: scaledCalibriTableLabel
+                        ? y + stored.fontSize * scale
+                        : compactTimesCenter
                         ? y.roundToDouble() + 11
                         : clippedCompactCalibriCenter
                         ? y.roundToDouble() + 10
@@ -9395,7 +10056,8 @@ abstract final class OfficePdfExport {
 
               // Neighboring fills must be painted before text that spills
               // across them.
-              if (clipExtension > 0) {
+              if (clipExtension > 0 ||
+                  (spillBottom ?? clipBottom) > clipBottom) {
                 edgeLabels.add(paintLabel);
               } else if (textSpan > spanW ||
                   centeredSpill ||
@@ -9459,10 +10121,21 @@ abstract final class OfficePdfExport {
         if (oversizedNativeBand) sink.canvas.restore();
         if (repeatsTitles) {
           paintTableRules(titleR0, titleR1, gridY + headingH);
-          paintNativeBorders(titleR0, titleR1, gridY + headingH);
+          paintCellBorders(titleR0, titleR1, gridY + headingH);
         }
         paintTableRules(bandStartAbs, bandEndAbs, bodyY);
-        paintNativeBorders(bandStartAbs, bandEndAbs, bodyY);
+        paintCellBorders(bandStartAbs, bandEndAbs, bodyY);
+        if (conditionalFormats.hasBorders) {
+          if (repeatsTitles) {
+            paintCellBorders(
+              titleR0,
+              titleR1,
+              gridY + headingH,
+              differential: true,
+            );
+          }
+          paintCellBorders(bandStartAbs, bandEndAbs, bodyY, differential: true);
+        }
 
         for (final SmlDrawing drawing in sheet.drawings) {
           final native = nativeDrawings[drawing];
@@ -9512,10 +10185,17 @@ abstract final class OfficePdfExport {
                     fractionalCalibriPrintCache &&
                     !rtl &&
                     options.marginOverride == null;
-            final originX = snapPictureLeft && !setup.centerHorizontally
+            final projectedPicture = picturesWithProjectedStart.contains(
+              drawing,
+            );
+            final originX = projectedPicture
+                ? left.floorToDouble() - gridLeft
+                : snapPictureLeft && !setup.centerHorizontally
                 ? (left / scale + 1e-9).floor() * scale - printLeft
                 : 0.0;
-            final originY = snapPictureOrigin && !setup.centerVertically
+            final originY =
+                (snapPictureOrigin || projectedPicture) &&
+                    setup?.centerVertically == false
                 ? (top / scale + 1e-9).floor() * scale - gridTop
                 : 0.0;
             final x =
@@ -9613,6 +10293,7 @@ abstract final class OfficePdfExport {
               drawChartText: sink.drawChartText,
               drawWorksheetPiePercentage: sink.drawWorksheetPiePercentage,
               nextImageName: sink.nextImageName,
+              resolvePicture: sink.resolvePicture,
               interpolatePictureAlpha: authoredRows,
               alternateSvg: switch (drawing.importedSvgPicture) {
                 final source?
@@ -9659,6 +10340,7 @@ abstract final class OfficePdfExport {
             drawChartText: sink.drawChartText,
             drawWorksheetPiePercentage: sink.drawWorksheetPiePercentage,
             nextImageName: sink.nextImageName,
+            resolvePicture: sink.resolvePicture,
             axisLocale: book.formulaLocale,
           );
           sink.canvas.restore();
@@ -9733,6 +10415,7 @@ abstract final class OfficePdfExport {
                 sink.images,
                 drawText: sink.drawText,
                 nextImageName: sink.nextImageName,
+                resolvePicture: sink.resolvePicture,
               );
             } else if (frame.shape.textbox case final textbox?) {
               _paintSheetTextbox(
@@ -9806,7 +10489,8 @@ abstract final class OfficePdfExport {
               // On reduced print grids the preview starts on a whole point.
               // Its extent uses half points, including trailing clearance.
               final snapPreview = nativeAnchor && scale < 1;
-              final raster = OfficeEmfBitmap.decode(preview.readBytes());
+              final raster = OfficeEmfBitmap.decodePreview(preview.readBytes());
+              final halfPoint = scale / 2;
               // A square preview in a square frame fills the printer
               // allocation, including the final point on each axis.
               final useFullFrame =
@@ -9817,7 +10501,6 @@ abstract final class OfficePdfExport {
               final previewY = snapPreview && !useFullFrame
                   ? (y / scale).round() * scale
                   : y;
-              final halfPoint = scale / 2;
               double previewExtent(double frameExtent) {
                 if (useFullFrame) return frameExtent;
                 final extent = frameExtent - topInset;
@@ -9828,7 +10511,38 @@ abstract final class OfficePdfExport {
 
               final previewWidth = previewExtent(width);
               final previewHeight = previewExtent(height);
-              if (previewWidth > 0 && previewHeight > 0 && raster != null) {
+              if (snapPreview &&
+                  raster != null &&
+                  raster.width != raster.height &&
+                  raster.background == 0xffffff &&
+                  raster.dib.width > 1 &&
+                  raster.dib.height > 1 &&
+                  (width - height * raster.width / raster.height).abs() <
+                      halfPoint - 1e-8) {
+                // The native printer projects the opaque canvas to whole
+                // points and samples its DIB independently of the background.
+                final dx = (width / scale).round() * scale / raster.width;
+                final dy = (height / scale).round() * scale / raster.height;
+                sink.canvas.fillRect(x, y, width, height, 'FFFFFF');
+                final imageName = sink.nextImageName();
+                sink.images.add(
+                  PdfEmbeddedImage(
+                    name: imageName,
+                    width: raster.dib.width - 1,
+                    height: raster.dib.height - 1,
+                    bytes: raster.samplePrintDib(),
+                  ),
+                );
+                sink.canvas.drawImage(
+                  imageName,
+                  x + raster.dib.x * dx,
+                  previewY + raster.dib.y * dy,
+                  raster.dib.width * dx,
+                  raster.dib.height * dy,
+                );
+              } else if (previewWidth > 0 &&
+                  previewHeight > 0 &&
+                  raster != null) {
                 final imageName = sink.nextImageName();
                 sink.images.add(
                   PdfEmbeddedImage(
@@ -10735,6 +11449,7 @@ abstract final class OfficePdfExport {
         sink.images,
         drawText: sink.drawText,
         nextImageName: sink.nextImageName,
+        resolvePicture: sink.resolvePicture,
       );
     } else {
       // A connector is a single stroke. Its legacy fill color is a fallback
@@ -12246,6 +12961,49 @@ typedef _ColorGlyphImage = ({
 
 typedef _FlagGlyph = ({String text, _ColorGlyphImage image});
 
+final class _PictureAssetKey {
+  const _PictureAssetKey(
+    this.bytes,
+    this.checksum,
+    this.brightness,
+    this.contrast,
+    this.interpolateAlpha,
+  );
+
+  final Uint8List bytes;
+  final int checksum;
+  final double brightness;
+  final double contrast;
+  final bool interpolateAlpha;
+
+  @override
+  int get hashCode => Object.hash(
+    bytes.length,
+    checksum,
+    brightness,
+    contrast,
+    interpolateAlpha,
+  );
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    if (other is! _PictureAssetKey ||
+        bytes.length != other.bytes.length ||
+        checksum != other.checksum ||
+        brightness != other.brightness ||
+        contrast != other.contrast ||
+        interpolateAlpha != other.interpolateAlpha) {
+      return false;
+    }
+    if (identical(bytes, other.bytes)) return true;
+    for (var i = 0; i < bytes.length; i++) {
+      if (bytes[i] != other.bytes[i]) return false;
+    }
+    return true;
+  }
+}
+
 class _PdfImageBank {
   _PdfImageBank() : worksheet = false, resolveColorGlyph = null;
   _PdfImageBank.worksheet()
@@ -12256,10 +13014,40 @@ class _PdfImageBank {
 
   final SbixGlyph? Function(int, int?)? resolveColorGlyph;
   final _glyphImages = <(int, int?), _ColorGlyphImage?>{};
+  final _pictureChecksums = Map<Uint8List, int>.identity();
+  final _pictures = <_PictureAssetKey, PdfEmbeddedImage?>{};
   var _glyphPixels = 0;
   var _n = 0;
 
   String next() => 'Im${++_n}';
+
+  PdfEmbeddedImage? picture(
+    Uint8List bytes,
+    PictureAdjust picture,
+    bool interpolateAlpha,
+  ) {
+    final checksum = _pictureChecksums.putIfAbsent(
+      bytes,
+      () => Crc32.compute(bytes),
+    );
+    final key = _PictureAssetKey(
+      bytes,
+      checksum,
+      picture.brightness,
+      picture.contrast,
+      interpolateAlpha,
+    );
+    return _pictures.putIfAbsent(
+      key,
+      () => OfficePdfVisuals.embedPicture(
+        bytes,
+        picture,
+        nextName: next,
+        interpolateAlpha: interpolateAlpha,
+        reuseAcrossPages: true,
+      ),
+    );
+  }
 
   bool canPaintColorGlyph(int codePoint, int? presentation) =>
       resolveColorGlyph != null &&
@@ -12323,6 +13111,17 @@ class _PageSink {
 
   /// images API.
   final List<PdfEmbeddedImage> images = <PdfEmbeddedImage>[];
+  final _pictureResources = Set<PdfEmbeddedImage>.identity();
+
+  PdfEmbeddedImage? resolvePicture(
+    Uint8List bytes,
+    PictureAdjust picture,
+    bool interpolateAlpha,
+  ) {
+    final image = _images.picture(bytes, picture, interpolateAlpha);
+    if (image != null && _pictureResources.add(image)) images.add(image);
+    return image;
+  }
 
   /// links API.
   final List<PdfLinkAnnot> links = <PdfLinkAnnot>[];
