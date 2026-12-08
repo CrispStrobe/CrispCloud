@@ -286,6 +286,10 @@ void main() {
       expect(panel.files!.where((row) => !row.isFolder), isEmpty);
       expect(panel.selection, isEmpty);
       expect(tester.takeException(), isNull);
+      // Stop the local directory watcher before the test binding checks for
+      // pending timers. The provider container outlives the widget tree.
+      container.dispose();
+      await tester.pump();
     },
     variant: const TargetPlatformVariant({TargetPlatform.windows}),
   );

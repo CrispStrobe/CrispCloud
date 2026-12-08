@@ -6129,6 +6129,7 @@ class PanelNotifier extends ChangeNotifier {
       return;
     }
     _stopLocalWatcher();
+    if (!Directory(path).existsSync()) return;
     _watchedLocalPath = path;
     if (debugForceLocalPolling || !FileSystemEntity.isWatchSupported) {
       _startLocalPolling();
@@ -6172,6 +6173,7 @@ class PanelNotifier extends ChangeNotifier {
 
   void _fallbackToPolling(String path) {
     _stopLocalWatcher();
+    if (!Directory(path).existsSync()) return;
     _watchedLocalPath = path;
     _startLocalPolling();
   }

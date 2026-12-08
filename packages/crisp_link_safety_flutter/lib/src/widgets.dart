@@ -224,7 +224,7 @@ class _DownloadsState extends State<LinkSafetyDownloadsPanel> {
             ),
           ),
           if (!c.ready)
-            const LinearProgressIndicator()
+            const LinearProgressIndicator(value: 0)
           else
             for (final feed in ThreatFeed.values.where((f) => f.available))
               _feed(context, w, feed),
