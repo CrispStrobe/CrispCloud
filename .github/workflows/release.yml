@@ -489,7 +489,7 @@ jobs:
     name: Build Android APK
     needs: [test, create-release]
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
 
