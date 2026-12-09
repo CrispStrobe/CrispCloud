@@ -6297,22 +6297,34 @@ class PanelNotifier extends ChangeNotifier {
       notifyListeners();
       return false;
     }
+    final mobileFiles = !kIsWeb && (Platform.isIOS || Platform.isAndroid);
+    var initialDirectory = target;
+    if (mobileFiles && (target == '/' || target.isEmpty)) {
+      initialDirectory = await _localFileService.getSafeFallbackDirectory();
+    }
     final String? granted = await _localFileService.requestDirectoryAccess(
-      initialDirectory: target,
+      initialDirectory: initialDirectory,
     );
     if (granted == null) return false;
-    if (!await _localFileService.hasAccessToPath(target)) {
-      _ref
-          .read(errorProvider)
-          .addError(
-            'Access to "$target" was not granted. Choose the folder itself '
-            'or one of its parent folders.',
-            code: PanelErrorCode.accessParent,
-            arguments: {'path': target},
-          );
-      return false;
+    if (mobileFiles || !await _localFileService.hasAccessToPath(target)) {
+      if (!await _localFileService.hasAccessToPath(granted)) {
+        _ref
+            .read(errorProvider)
+            .addError(
+              'Access to "$granted" was not granted. Choose a folder in '
+              'Files and try again.',
+              code: PanelErrorCode.accessParent,
+              arguments: {'path': granted},
+            );
+        return false;
+      }
+      // On iPad/Android the picker supplies a new provider root. Navigate to
+      // the folder the user chose instead of the synthetic app start path.
+      _localPath = granted;
+    } else {
+      // A parent grant on desktop keeps the originally requested folder.
+      _localPath = target;
     }
-    _localPath = target;
     await _loadLocalFiles();
     _syncTabPath();
     _pushHistory(currentPath);
@@ -7926,6 +7938,11 @@ class PanelNotifier extends ChangeNotifier {
                   : (Platform.environment['HOME'] ?? '/');
               if (path.isEmpty) path = '/';
             }
+            if (!kIsWeb &&
+                (Platform.isIOS || Platform.isAndroid) &&
+                (path == '/' || path.isEmpty)) {
+              path = await _localFileService.getSafeFallbackDirectory();
+            }
             final restored = PanelTab.fromJson(
               id,
               Map<String, dynamic>.from(item as Map)..['path'] = path,
@@ -8803,8 +8820,14 @@ class PanelNotifier extends ChangeNotifier {
     var generation = _listingGeneration;
     bool isCurrent() => !_isDisposed && generation == _listingGeneration;
     try {
-      await _localFileService.getInitialPath();
+      final initialPath = await _localFileService.getInitialPath();
       if (!isCurrent()) return;
+      // A restored root tab or the default field is not browseable on iPad.
+      // Keep an actual restored tab path, but adopt the service's safe start.
+      final activePath = activeTab?.path;
+      if (activePath == null || activePath == '/' || activePath.isEmpty) {
+        _localPath = initialPath;
+      }
       if (!kIsWeb &&
           Platform.isMacOS &&
           _localFileService.grantedBasePath == null) {
@@ -8842,6 +8865,7 @@ class PanelNotifier extends ChangeNotifier {
       await loading;
       if (!isCurrent()) return;
       _pushHistory(currentPath);
+      _syncTabPath();
       notifyListeners();
     } catch (e) {
       if (!isCurrent()) return;

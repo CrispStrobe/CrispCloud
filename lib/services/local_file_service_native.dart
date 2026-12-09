@@ -909,6 +909,21 @@ class MobileFileService
     }
   }
 
+  /// iPad/iPhone cannot browse the filesystem root. Start in the app's
+  /// Documents/Downloads container, which is writable and visible in Files.
+  /// External providers remain reachable through the directory picker.
+  Future<Directory> _preferredIosStartDirectory() async {
+    final documents = await _documentsDirectory();
+    try {
+      if (!await documents.exists()) return documents;
+      final downloads = Directory(p.join(documents.path, 'Downloads'));
+      await downloads.create(recursive: true);
+      return downloads;
+    } catch (_) {
+      return documents;
+    }
+  }
+
   @override
   Future<String> getInitialPath() async {
     if (_isIOS) {
@@ -918,7 +933,7 @@ class MobileFileService
       } catch (error) {
         debugPrint('Could not restore iOS folder access: $error');
       }
-      final path = restored ?? (await _documentsDirectory()).path;
+      final path = restored ?? (await _preferredIosStartDirectory()).path;
       _grantedBasePath = path;
       currentPath = path;
       return path;
@@ -1245,6 +1260,7 @@ class MobileFileService
 
   @override
   Future<String> getSafeFallbackDirectory() async {
+    if (_isIOS) return (await _preferredIosStartDirectory()).path;
     return (await _documentsDirectory()).path;
   }
 

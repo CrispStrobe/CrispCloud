@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:crisp_ios_files/crisp_ios_files.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:crisp_cloud/services/ios_file_listing.dart';
@@ -123,6 +124,24 @@ void main() {
       expect(await service.getInitialPath(), '/provider/renamed');
     },
   );
+
+  test('iPad starts in the writable Downloads container', () async {
+    final documents = await Directory.systemTemp.createTemp(
+      'crisp-ios-documents-',
+    );
+    addTearDown(() => documents.delete(recursive: true));
+    final ios = MobileFileService(
+      isIOS: true,
+      documentsDirectory: () async => documents,
+    );
+    restored = null;
+    final expected = p.join(documents.path, 'Downloads');
+    expect(await ios.getInitialPath(), expected);
+    expect(ios.grantedBasePath, expected);
+    expect(ios.currentPath, expected);
+    expect(await Directory(expected).exists(), isTrue);
+    expect(await ios.getSafeFallbackDirectory(), expected);
+  });
 
   test('picker commits new path only on success; cancel and failure preserve previous', () async {
     await service.getInitialPath();
