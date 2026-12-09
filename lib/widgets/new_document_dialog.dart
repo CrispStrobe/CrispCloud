@@ -2,6 +2,7 @@ import '../services/document_workspace_session.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
 import '../l10n/app_localizations.dart';
 import '../l10n/document_workspace_strings.dart';
@@ -47,9 +48,9 @@ Future<void> showNewDocumentDialog(BuildContext context, WidgetRef ref) async {
           Navigator.pop(dialogContext);
         },
         directory: directory,
-        onCreate: (kind, name) => createNewDocument(
+        onCreate: (kind, name, chosenDirectory) => createNewDocument(
           backend: backend,
-          directory: directory,
+          directory: chosenDirectory,
           name: name,
           kind: kind,
         ).then((file) => NewDocumentResult(file: file, kind: kind)),
@@ -75,7 +76,10 @@ Future<void> showNewDocumentDialog(BuildContext context, WidgetRef ref) async {
         'The document was created. Reconnect its original storage to open it.',
       );
     }
-    await panel.navigateToPath(directory, origin: origin);
+    final createdDirectory = origin.source.isRemote
+        ? p.posix.dirname(created.file.path!)
+        : p.dirname(created.file.path!);
+    await panel.navigateToPath(createdDirectory, origin: origin);
     final listed = (panel.files ?? <FileItem>[])
         .where(
           (f) => f.path == created.file.path || f.name == created.file.name,
@@ -123,19 +127,28 @@ class NewDocumentDialog extends StatefulWidget {
   });
   final String directory;
   final VoidCallback? onConvert;
-  final Future<NewDocumentResult> Function(NewDocumentKind, String) onCreate;
+  final Future<NewDocumentResult> Function(
+    NewDocumentKind kind,
+    String name,
+    String directory,
+  )
+  onCreate;
   @override
   State<NewDocumentDialog> createState() => _NewDocumentDialogState();
 }
 
 class _NewDocumentDialogState extends State<NewDocumentDialog> {
+  late final _directory = TextEditingController(text: widget.directory);
   final _name = TextEditingController(text: 'Untitled.txt');
+  final _nameFocus = FocusNode();
   var _kind = NewDocumentKind.text;
   bool _working = false;
   String? _error;
   @override
   void dispose() {
     _name.dispose();
+    _nameFocus.dispose();
+    _directory.dispose();
     super.dispose();
   }
 
@@ -167,8 +180,10 @@ class _NewDocumentDialogState extends State<NewDocumentDialog> {
       _error = null;
     });
     try {
+      final directory = _directory.text.trim();
+      if (directory.isEmpty) throw StateError('Choose a destination folder.');
       final name = validateNewDocumentName(_name.text, _kind);
-      final result = await widget.onCreate(_kind, name);
+      final result = await widget.onCreate(_kind, name, directory);
       if (mounted) Navigator.pop(context, result);
     } catch (error) {
       if (mounted) {
@@ -193,7 +208,18 @@ class _NewDocumentDialogState extends State<NewDocumentDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              SelectableText(widget.directory),
+              TextField(
+                key: const ValueKey('new-document-directory'),
+                controller: _directory,
+                enabled: !_working,
+                textInputAction: TextInputAction.next,
+                decoration: InputDecoration(
+                  labelText: documentTr(context, 'Folder'),
+                  prefixIcon: const Icon(Icons.folder_open),
+                  border: const OutlineInputBorder(),
+                ),
+                onSubmitted: (_) => _nameFocus.requestFocus(),
+              ),
               const SizedBox(height: 16),
               LayoutBuilder(
                 builder: (context, constraints) {
@@ -211,23 +237,22 @@ class _NewDocumentDialogState extends State<NewDocumentDialog> {
                             selected: _kind == kind,
                             child: OutlinedButton(
                               key: ValueKey('new-document-kind-${kind.name}'),
-                              autofocus: kind == NewDocumentKind.text,
                               style: OutlinedButton.styleFrom(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 8,
                                   vertical: 12,
                                 ),
                                 backgroundColor: _kind == kind
-                                    ? Theme.of(
-                                        context,
-                                      ).colorScheme.secondaryContainer
+                                    ? Theme.of(context)
+                                          .colorScheme
+                                          .secondaryContainer
                                     : null,
                                 side: BorderSide(
                                   color: _kind == kind
                                       ? Theme.of(context).colorScheme.primary
-                                      : Theme.of(
-                                          context,
-                                        ).colorScheme.outlineVariant,
+                                      : Theme.of(context)
+                                            .colorScheme
+                                            .outlineVariant,
                                 ),
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(10),
@@ -243,27 +268,24 @@ class _NewDocumentDialogState extends State<NewDocumentDialog> {
                                   const SizedBox(height: 6),
                                   Text(switch (kind) {
                                     NewDocumentKind.word =>
-                                      AppLocalizations.of(
-                                            context,
-                                          )?.officeDocuments ??
+                                      AppLocalizations.of(context)
+                                              ?.officeDocuments ??
                                           'Documents (.docx)',
                                     NewDocumentKind.spreadsheet =>
-                                      AppLocalizations.of(
-                                            context,
-                                          )?.officeSpreadsheets ??
+                                      AppLocalizations.of(context)
+                                              ?.officeSpreadsheets ??
                                           'Spreadsheets (.xlsx)',
                                     NewDocumentKind.presentation =>
-                                      AppLocalizations.of(
-                                            context,
-                                          )?.officePresentations ??
+                                      AppLocalizations.of(context)
+                                              ?.officePresentations ??
                                           'Presentations (.pptx)',
                                     _ => documentTr(context, kind.label),
                                   }, textAlign: TextAlign.center),
                                   Text(
                                     '.${kind.extension}',
-                                    style: Theme.of(
-                                      context,
-                                    ).textTheme.bodySmall,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall,
                                   ),
                                 ],
                               ),
@@ -278,9 +300,14 @@ class _NewDocumentDialogState extends State<NewDocumentDialog> {
               TextField(
                 key: const ValueKey('new-document-name'),
                 controller: _name,
+                focusNode: _nameFocus,
+                autofocus: true,
                 enabled: !_working,
+                enableInteractiveSelection: true,
+                autocorrect: false,
                 decoration: InputDecoration(
                   labelText: documentTr(context, 'File name'),
+                  border: const OutlineInputBorder(),
                 ),
                 onSubmitted: (_) => _create(),
               ),

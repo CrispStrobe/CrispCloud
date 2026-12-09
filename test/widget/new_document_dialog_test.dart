@@ -13,7 +13,7 @@ void main() {
           home: Scaffold(
             body: NewDocumentDialog(
               directory: '/tmp',
-              onCreate: (kind, name) async {
+              onCreate: (kind, name, directory) async {
                 attempts++;
                 expect(kind, NewDocumentKind.spreadsheet);
                 expect(name, 'Untitled.xlsx');
@@ -43,7 +43,7 @@ void main() {
         home: Scaffold(
           body: NewDocumentDialog(
             directory: '/tmp',
-            onCreate: (_, __) async => throw StateError('must not create'),
+            onCreate: (_, _, _) async => throw StateError('must not create'),
             onConvert: () => converted = true,
           ),
         ),
@@ -52,6 +52,30 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('new-document-convert')));
     expect(converted, isTrue);
   });
+  testWidgets('destination path can be edited before creation', (tester) async {
+    String? createdDirectory;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: NewDocumentDialog(
+            directory: '/tmp/old',
+            onCreate: (kind, name, directory) async {
+              createdDirectory = directory;
+              throw StateError('stop after capture');
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('new-document-directory')),
+      '/tmp/new',
+    );
+    await tester.tap(find.byKey(const ValueKey('new-document-create')));
+    await tester.pumpAndSettle();
+    expect(createdDirectory, '/tmp/new');
+  });
+
   testWidgets(
     'format tiles stay reachable on a narrow screen with large text',
     (tester) async {
@@ -69,7 +93,7 @@ void main() {
           home: Scaffold(
             body: NewDocumentDialog(
               directory: '/tmp',
-              onCreate: (_, __) async => throw StateError('not creating'),
+              onCreate: (_, _, _) async => throw StateError('not creating'),
             ),
           ),
         ),

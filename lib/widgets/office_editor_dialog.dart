@@ -24,9 +24,11 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:desktop_drop/desktop_drop.dart' as desktop;
 import 'package:flutter/foundation.dart' show kIsWeb, listEquals;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show LogicalKeyboardKey, PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/io_client.dart';
 import 'package:path_provider/path_provider.dart';
@@ -1192,6 +1194,68 @@ class _OfficeEditorDialogState extends ConsumerState<OfficeEditorDialog> {
     );
   }
 
+  Widget _wordDesktopDropTarget(
+    Widget canvas,
+    Future<void> Function(Offset, List<WordDroppedFile>) importFiles,
+  ) {
+    // Finder can hand over a security-scoped bookmark with the file. Read the
+    // direct path first, then fall back to the bookmark while the drop session
+    // is still authorized.
+    return desktop.DropTarget(
+      onDragDone: (event) => unawaited(
+        importFiles(event.globalPosition, [
+          for (final file in event.files.whereType<desktop.DropItemFile>())
+            (read) => _readWordDropFile(file, read),
+        ]),
+      ),
+      child: canvas,
+    );
+  }
+
+  Future<Uint8List?> _readWordDropFile(
+    desktop.DropItemFile file,
+    Future<Uint8List?> Function(String) read,
+  ) async {
+    final direct = await read(file.path);
+    if (direct != null) return direct;
+    final bookmark = file.extraAppleBookmark;
+    if (bookmark == null || bookmark.isEmpty) return null;
+    final drop = desktop.DesktopDrop.instance;
+    var accessed = false;
+    try {
+      try {
+        accessed = await drop.startAccessingSecurityScopedResource(
+          bookmark: bookmark,
+        );
+      } on PlatformException {
+        // Finder may also have granted direct access to this path.
+      }
+      return await read(file.path);
+    } finally {
+      if (accessed) {
+        try {
+          await drop.stopAccessingSecurityScopedResource(bookmark: bookmark);
+        } on PlatformException {
+          // A native bookmark failure must not discard an otherwise valid file.
+        }
+      }
+    }
+  }
+
+  void _wordImageDropRejected() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          OfficeEditorStrings.translate(
+            context,
+            'Some images could not be imported. Use a supported image up to 12 MB.',
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildBody(ThemeData theme) {
     if (_loading) {
       final preview = _firstPagePreview;
@@ -1237,6 +1301,11 @@ class _OfficeEditorDialogState extends ConsumerState<OfficeEditorDialog> {
         controller: controller as WordEditorController,
         config: _config,
         focusNode: _focusNode,
+        enableImageDrop: !_loading && !_saving && !_exporting,
+        fileDropBuilder: !kIsWeb && Platform.isMacOS
+            ? _wordDesktopDropTarget
+            : null,
+        onImageDropRejected: _wordImageDropRejected,
         findBarBuilder: (BuildContext context, WordEditorController c) =>
             OfficeFindBar(controller: c),
       ),
