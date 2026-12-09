@@ -80,11 +80,19 @@ Future<void> showNewDocumentDialog(BuildContext context, WidgetRef ref) async {
         ? p.posix.dirname(created.file.path!)
         : p.dirname(created.file.path!);
     await panel.navigateToPath(createdDirectory, origin: origin);
-    final listed = (panel.files ?? <FileItem>[])
+    FileItem? listed = (panel.files ?? <FileItem>[])
         .where(
           (f) => f.path == created.file.path || f.name == created.file.name,
         )
         .firstOrNull;
+    if (listed == null) {
+      await panel.refresh();
+      listed = (panel.files ?? <FileItem>[])
+          .where(
+            (f) => f.path == created.file.path || f.name == created.file.name,
+          )
+          .firstOrNull;
+    }
     if (listed == null) {
       throw StateError(
         'The document was created. Refresh its original folder to open it.',
