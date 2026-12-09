@@ -11,6 +11,7 @@ import '../services/background_sync_service.dart';
 import '../services/sync_database.dart';
 import '../services/storage_identity.dart';
 import '../l10n/app_localizations.dart';
+import 'dialog_text_controller.dart';
 import 'sync_plan_dialog.dart';
 import '../l10n/sync_dialog_strings.dart';
 
@@ -185,12 +186,6 @@ class _SyncManagerDialog extends ConsumerWidget {
   }
 
   void _showAddPairDialog(BuildContext context, WidgetRef ref) {
-    final t = SyncDialogStrings(context);
-    final nameController = TextEditingController();
-    final localController = TextEditingController();
-    final remoteController = TextEditingController(text: '/');
-    final includeController = TextEditingController();
-    final excludeController = TextEditingController();
     var policy = ConflictPolicy.newestWins;
     var direction = SyncDirection.twoWay;
     var usePlaceholders = false;
@@ -201,195 +196,208 @@ class _SyncManagerDialog extends ConsumerWidget {
 
     showDialog(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setState) => AlertDialog(
-          title: Text(context.commanderTr("New Sync Pair")),
-          content: SizedBox(
-            width: 400,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (creationError != null)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: Text(
-                        creationError!,
-                        style: TextStyle(
-                          color: Theme.of(ctx).colorScheme.error,
-                        ),
-                      ),
-                    ),
-                  TextField(
-                    controller: nameController,
-                    decoration: InputDecoration(
-                      labelText: context.commanderTr("Name"),
-                      hintText: context.commanderTr("e.g., Documents Sync"),
-                      border: const OutlineInputBorder(),
-                    ),
-                    autofocus: true,
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: localController,
-                    decoration: InputDecoration(
-                      labelText: context.commanderTr("Local Folder Path"),
-                      hintText: context.commanderTr("/home/user/Documents"),
-                      border: const OutlineInputBorder(),
-                      prefixIcon: const Icon(Icons.folder),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: remoteController,
-                    decoration: InputDecoration(
-                      labelText: context.commanderTr("Remote Folder Path"),
-                      hintText: context.commanderTr("/Documents"),
-                      border: const OutlineInputBorder(),
-                      prefixIcon: const Icon(Icons.cloud),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<ConflictPolicy>(
-                    initialValue: policy,
-                    isExpanded: true,
-                    decoration: InputDecoration(
-                      labelText: context.commanderTr("Conflict Policy"),
-                      border: const OutlineInputBorder(),
-                    ),
-                    items: ConflictPolicy.values
-                        .map(
-                          (p) => DropdownMenuItem(
-                            value: p,
-                            child: Text(
-                              _policyLabel(p, SyncDialogStrings(context)),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+      builder: (_) => DialogControllerSet<_SyncPairControllers>(
+        create: _SyncPairControllers.new,
+        disposeValue: (controllers) => controllers.dispose(),
+        builder: (ctx, controllers) {
+          final nameController = controllers.name;
+          final localController = controllers.local;
+          final remoteController = controllers.remote;
+          final includeController = controllers.include;
+          final excludeController = controllers.exclude;
+          return StatefulBuilder(
+            builder: (ctx, setState) => AlertDialog(
+              title: Text(context.commanderTr("New Sync Pair")),
+              content: SizedBox(
+                width: 400,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (creationError != null)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: Text(
+                            creationError!,
+                            style: TextStyle(
+                              color: Theme.of(ctx).colorScheme.error,
                             ),
                           ),
-                        )
-                        .toList(),
-                    onChanged: (v) => setState(() => policy = v ?? policy),
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<SyncDirection>(
-                    initialValue: direction,
-                    isExpanded: true,
-                    decoration: InputDecoration(
-                      labelText: context.commanderTr("Direction"),
-                      border: const OutlineInputBorder(),
-                    ),
-                    items: [
-                      DropdownMenuItem(
-                        value: SyncDirection.twoWay,
-                        child: Text(context.commanderTr("Two-Way")),
+                        ),
+                      TextField(
+                        controller: nameController,
+                        decoration: InputDecoration(
+                          labelText: context.commanderTr("Name"),
+                          hintText: context.commanderTr("e.g., Documents Sync"),
+                          border: const OutlineInputBorder(),
+                        ),
+                        autofocus: true,
                       ),
-                      DropdownMenuItem(
-                        value: SyncDirection.uploadOnly,
-                        child: Text(context.commanderTr("Upload Only")),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: localController,
+                        decoration: InputDecoration(
+                          labelText: context.commanderTr("Local Folder Path"),
+                          hintText: context.commanderTr("/home/user/Documents"),
+                          border: const OutlineInputBorder(),
+                          prefixIcon: const Icon(Icons.folder),
+                        ),
                       ),
-                      DropdownMenuItem(
-                        value: SyncDirection.downloadOnly,
-                        child: Text(context.commanderTr("Download Only")),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: remoteController,
+                        decoration: InputDecoration(
+                          labelText: context.commanderTr("Remote Folder Path"),
+                          hintText: context.commanderTr("/Documents"),
+                          border: const OutlineInputBorder(),
+                          prefixIcon: const Icon(Icons.cloud),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<ConflictPolicy>(
+                        initialValue: policy,
+                        isExpanded: true,
+                        decoration: InputDecoration(
+                          labelText: context.commanderTr("Conflict Policy"),
+                          border: const OutlineInputBorder(),
+                        ),
+                        items: ConflictPolicy.values
+                            .map(
+                              (p) => DropdownMenuItem(
+                                value: p,
+                                child: Text(
+                                  _policyLabel(p, SyncDialogStrings(context)),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (v) => setState(() => policy = v ?? policy),
+                      ),
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<SyncDirection>(
+                        initialValue: direction,
+                        isExpanded: true,
+                        decoration: InputDecoration(
+                          labelText: context.commanderTr("Direction"),
+                          border: const OutlineInputBorder(),
+                        ),
+                        items: [
+                          DropdownMenuItem(
+                            value: SyncDirection.twoWay,
+                            child: Text(context.commanderTr("Two-Way")),
+                          ),
+                          DropdownMenuItem(
+                            value: SyncDirection.uploadOnly,
+                            child: Text(context.commanderTr("Upload Only")),
+                          ),
+                          DropdownMenuItem(
+                            value: SyncDirection.downloadOnly,
+                            child: Text(context.commanderTr("Download Only")),
+                          ),
+                        ],
+                        onChanged: (v) =>
+                            setState(() => direction = v ?? direction),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: includeController,
+                        decoration: InputDecoration(
+                          labelText: context.commanderTr(
+                            "Include Patterns (optional)",
+                          ),
+                          hintText: context.commanderTr(
+                            "*.dart, *.yaml, lib/**",
+                          ),
+                          helperText: context.commanderTr(
+                            "Comma-separated globs. Empty = all files.",
+                          ),
+                          border: const OutlineInputBorder(),
+                          prefixIcon: const Icon(Icons.filter_alt),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: excludeController,
+                        decoration: InputDecoration(
+                          labelText: context.commanderTr(
+                            "Exclude Patterns (optional)",
+                          ),
+                          hintText: context.commanderTr(
+                            ".git/**, *.tmp, node_modules/**",
+                          ),
+                          helperText: context.commanderTr(
+                            "Comma-separated globs to skip.",
+                          ),
+                          border: const OutlineInputBorder(),
+                          prefixIcon: const Icon(Icons.filter_alt_off),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      SwitchListTile(
+                        title: Text(context.commanderTr("Cloud-only files")),
+                        subtitle: Text(
+                          context.commanderTr(
+                            "New remote files appear as lightweight stubs. Download on demand to save disk space.",
+                          ),
+                        ),
+                        secondary: const Icon(Icons.cloud_outlined),
+                        value: usePlaceholders,
+                        onChanged: (v) => setState(() => usePlaceholders = v),
+                        contentPadding: EdgeInsets.zero,
                       ),
                     ],
-                    onChanged: (v) =>
-                        setState(() => direction = v ?? direction),
                   ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: includeController,
-                    decoration: InputDecoration(
-                      labelText: context.commanderTr(
-                        "Include Patterns (optional)",
-                      ),
-                      hintText: context.commanderTr("*.dart, *.yaml, lib/**"),
-                      helperText: context.commanderTr(
-                        "Comma-separated globs. Empty = all files.",
-                      ),
-                      border: const OutlineInputBorder(),
-                      prefixIcon: const Icon(Icons.filter_alt),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: excludeController,
-                    decoration: InputDecoration(
-                      labelText: context.commanderTr(
-                        "Exclude Patterns (optional)",
-                      ),
-                      hintText: context.commanderTr(
-                        ".git/**, *.tmp, node_modules/**",
-                      ),
-                      helperText: context.commanderTr(
-                        "Comma-separated globs to skip.",
-                      ),
-                      border: const OutlineInputBorder(),
-                      prefixIcon: const Icon(Icons.filter_alt_off),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  SwitchListTile(
-                    title: Text(context.commanderTr("Cloud-only files")),
-                    subtitle: Text(
-                      context.commanderTr(
-                        "New remote files appear as lightweight stubs. Download on demand to save disk space.",
-                      ),
-                    ),
-                    secondary: const Icon(Icons.cloud_outlined),
-                    value: usePlaceholders,
-                    onChanged: (v) => setState(() => usePlaceholders = v),
-                    contentPadding: EdgeInsets.zero,
-                  ),
-                ],
+                ),
               ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(AppLocalizations.of(context)!.cancel),
-            ),
-            ElevatedButton(
-              onPressed: creating
-                  ? null
-                  : () async {
-                      if (nameController.text.isEmpty ||
-                          localController.text.isEmpty) {
-                        return;
-                      }
-                      setState(() {
-                        creating = true;
-                        creationError = null;
-                      });
-                      try {
-                        await ref
-                            .read(syncProvider)
-                            .addPair(
-                              name: nameController.text,
-                              localPath: localController.text,
-                              remotePath: remoteController.text,
-                              provider: auth.currentProvider.name,
-                              conflictPolicy: policy,
-                              direction: direction,
-                              includePatterns: includeController.text,
-                              excludePatterns: excludeController.text,
-                              usePlaceholders: usePlaceholders,
-                            );
-                        if (ctx.mounted) Navigator.pop(ctx);
-                      } catch (error) {
-                        if (ctx.mounted) {
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: Text(AppLocalizations.of(context)!.cancel),
+                ),
+                ElevatedButton(
+                  onPressed: creating
+                      ? null
+                      : () async {
+                          if (nameController.text.isEmpty ||
+                              localController.text.isEmpty) {
+                            return;
+                          }
                           setState(() {
-                            creating = false;
-                            creationError = error.toString();
+                            creating = true;
+                            creationError = null;
                           });
-                        }
-                      }
-                    },
-              child: Text(context.commanderTr("Create")),
+                          try {
+                            await ref
+                                .read(syncProvider)
+                                .addPair(
+                                  name: nameController.text,
+                                  localPath: localController.text,
+                                  remotePath: remoteController.text,
+                                  provider: auth.currentProvider.name,
+                                  conflictPolicy: policy,
+                                  direction: direction,
+                                  includePatterns: includeController.text,
+                                  excludePatterns: excludeController.text,
+                                  usePlaceholders: usePlaceholders,
+                                );
+                            if (ctx.mounted) Navigator.pop(ctx);
+                          } catch (error) {
+                            if (ctx.mounted) {
+                              setState(() {
+                                creating = false;
+                                creationError = error.toString();
+                              });
+                            }
+                          }
+                        },
+                  child: Text(context.commanderTr("Create")),
+                ),
+              ],
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -406,6 +414,20 @@ class _SyncManagerDialog extends ConsumerWidget {
         return t.text('keepBoth');
       case ConflictPolicy.manual:
         return t.text('ask');
+    }
+  }
+}
+
+class _SyncPairControllers {
+  final name = TextEditingController();
+  final local = TextEditingController();
+  final remote = TextEditingController(text: '/');
+  final include = TextEditingController();
+  final exclude = TextEditingController();
+
+  void dispose() {
+    for (final controller in [name, local, remote, include, exclude]) {
+      controller.dispose();
     }
   }
 }

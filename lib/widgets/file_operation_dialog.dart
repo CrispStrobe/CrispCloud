@@ -26,6 +26,7 @@ import '../services/file_selection_pattern.dart';
 import '../services/file_operation_profiles.dart';
 import '../services/read_only_operation_backend.dart';
 import '../services/saved_search_service.dart';
+import 'dialog_text_controller.dart';
 import 'file_operation_conflict_dialog.dart';
 import 'transfer_schedule_dialog.dart';
 import 'archive_endpoint_actions.dart';
@@ -807,34 +808,30 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
       options.validateTransferSettings();
       String? name = '@default:${widget.kind.name}';
       if (!defaults) {
-        final controller = TextEditingController();
         name = await showDialog<String>(
           context: context,
-          builder: (context) => AlertDialog(
-            title: Text(context.commanderTr("Save transfer profile")),
-            content: TextField(
-              controller: controller,
-              autofocus: true,
-              decoration: InputDecoration(
-                labelText: context.commanderTr("Profile name"),
+          builder: (_) => DialogTextController(
+            builder: (context, controller) => AlertDialog(
+              title: Text(context.commanderTr("Save transfer profile")),
+              content: TextField(
+                controller: controller,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: context.commanderTr("Profile name"),
+                ),
               ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: Text(context.commanderTr("Cancel")),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, controller.text),
+                  child: Text(context.commanderTr("Save")),
+                ),
+              ],
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: Text(context.commanderTr("Cancel")),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, controller.text),
-                child: Text(context.commanderTr("Save")),
-              ),
-            ],
           ),
-        );
-        // The route may still be animating; dispose after its widgets detach.
-        Future<void>.delayed(
-          const Duration(milliseconds: 500),
-          controller.dispose,
         );
       }
       if (name == null) return;

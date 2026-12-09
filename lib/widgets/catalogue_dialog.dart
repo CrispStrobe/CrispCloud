@@ -17,6 +17,7 @@ import '../services/catalogue_library.dart';
 import '../services/catalogue_service.dart';
 import '../services/local_file_service.dart';
 import '../utils/formatters.dart';
+import 'dialog_text_controller.dart';
 import 'storage_treemap.dart';
 import 'storage_sunburst.dart';
 
@@ -560,11 +561,11 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
   Future<void> _rename() async {
     final record = _record;
     if (record == null) return;
-    final edit = TextEditingController(text: record.label);
-    try {
-      final value = await showDialog<String>(
-        context: context,
-        builder: (context) => AlertDialog(
+    final value = await showDialog<String>(
+      context: context,
+      builder: (_) => DialogTextController(
+        initialText: record.label,
+        builder: (context, edit) => AlertDialog(
           title: Text(t('Rename catalogue')),
           content: TextField(
             controller: edit,
@@ -584,17 +585,15 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
             ),
           ],
         ),
-      );
-      if (value == null || value.trim().isEmpty || !mounted) return;
-      final renamed = record.renamed(value.trim());
-      await _action(() async {
-        await _library.remember(renamed);
-        await _loadLibrary();
-        if (mounted) setState(() => _record = renamed);
-      });
-    } finally {
-      edit.dispose();
-    }
+      ),
+    );
+    if (value == null || value.trim().isEmpty || !mounted) return;
+    final renamed = record.renamed(value.trim());
+    await _action(() async {
+      await _library.remember(renamed);
+      await _loadLibrary();
+      if (mounted) setState(() => _record = renamed);
+    });
   }
 
   Future<void> _query({bool reset = false}) async {

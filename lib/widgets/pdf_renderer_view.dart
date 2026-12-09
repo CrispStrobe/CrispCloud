@@ -1,4 +1,5 @@
 import 'preview_web_link.dart';
+
 import 'dart:typed_data';
 import 'dart:math' as math;
 
@@ -12,6 +13,7 @@ import '../services/log_service.dart';
 
 import '../l10n/commander_strings.dart';
 import '../services/pdf_open_preferences.dart';
+import 'dialog_text_controller.dart';
 import 'document_page_navigation.dart';
 import 'pdf_review_status.dart';
 
@@ -118,16 +120,17 @@ class PdfRendererViewState extends State<PdfRendererView> {
       try {
         if (widget.backend == PdfViewerBackend.crispOffice) {
           final file = office.PdfFile.open(widget.bytes, password: password);
-          _office = office.PdfViewerController(
-            file: file,
-            lists: List.generate(
-              file.pageCount,
-              (index) => _DeferredOfficePdfPage(file, index),
-              growable: false,
-            ),
-          )
-            ..addListener(_changed)
-            ..onOpenUri = (raw) => openPdfLink(context, raw);
+          _office =
+              office.PdfViewerController(
+                  file: file,
+                  lists: List.generate(
+                    file.pageCount,
+                    (index) => _DeferredOfficePdfPage(file, index),
+                    growable: false,
+                  ),
+                )
+                ..addListener(_changed)
+                ..onOpenUri = (raw) => openPdfLink(context, raw);
         } else {
           _document = editor.PdfDocument.open(widget.bytes, password: password);
         }
@@ -160,11 +163,10 @@ class PdfRendererViewState extends State<PdfRendererView> {
     }
   }
 
-  Future<String?> _password() async {
-    final input = TextEditingController();
-    final value = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
+  Future<String?> _password() => showDialog<String>(
+    context: context,
+    builder: (_) => DialogTextController(
+      builder: (ctx, input) => AlertDialog(
         title: Text(context.commanderTr('PDF password')),
         content: TextField(
           controller: input,
@@ -183,13 +185,8 @@ class PdfRendererViewState extends State<PdfRendererView> {
           ),
         ],
       ),
-    );
-    // Dialog exit animations can still reference the controller in this frame.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      input.dispose();
-    });
-    return value;
-  }
+    ),
+  );
 
   double get zoom => _office?.viewport.scale ?? _viewer.zoom;
   void zoomBy(double factor) {
@@ -288,7 +285,8 @@ class PdfRendererViewState extends State<PdfRendererView> {
                       ),
                     )
                   : editor.PdfViewer(
-                      onLaunchUrl: (uri) => openPdfLink(context, uri.toString()),
+                      onLaunchUrl: (uri) =>
+                          openPdfLink(context, uri.toString()),
                       document: _document,
                       autoRenderWorker: widget.autoRenderWorker,
                       controller: _viewer,

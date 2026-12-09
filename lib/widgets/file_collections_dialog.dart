@@ -14,6 +14,7 @@ import '../models/panel_side.dart';
 import '../providers/file_collection_provider.dart';
 import '../providers/panel_provider.dart';
 import '../services/file_list_export.dart';
+import 'dialog_text_controller.dart';
 
 Future<void> showFileCollectionsDialog(
   BuildContext context,
@@ -135,41 +136,37 @@ class _FileCollectionsDialogState extends ConsumerState<FileCollectionsDialog> {
     }
   }
 
-  Future<String?> _askName(String current) async {
-    final controller = TextEditingController(text: current);
-    try {
-      return await showDialog<String>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: Text(context.commanderTr("Collection name")),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            maxLength: 256,
-            onSubmitted: (value) {
-              if (value.trim().isNotEmpty) Navigator.pop(context, value.trim());
-            },
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text(context.commanderTr("Cancel")),
-            ),
-            FilledButton(
-              onPressed: () {
-                if (controller.text.trim().isNotEmpty) {
-                  Navigator.pop(context, controller.text.trim());
-                }
-              },
-              child: Text(context.commanderTr("Save")),
-            ),
-          ],
+  Future<String?> _askName(String current) => showDialog<String>(
+    context: context,
+    builder: (_) => DialogTextController(
+      initialText: current,
+      builder: (context, controller) => AlertDialog(
+        title: Text(context.commanderTr("Collection name")),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 256,
+          onSubmitted: (value) {
+            if (value.trim().isNotEmpty) Navigator.pop(context, value.trim());
+          },
         ),
-      );
-    } finally {
-      controller.dispose();
-    }
-  }
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(context.commanderTr("Cancel")),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (controller.text.trim().isNotEmpty) {
+                Navigator.pop(context, controller.text.trim());
+              }
+            },
+            child: Text(context.commanderTr("Save")),
+          ),
+        ],
+      ),
+    ),
+  );
 
   Future<void> _import() async {
     final picked = await FilePicker.platform.pickFiles(

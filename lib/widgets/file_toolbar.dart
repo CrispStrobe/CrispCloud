@@ -11,6 +11,7 @@ import '../providers/toolbar_provider.dart' show panelViewModeProvider;
 import '../providers/custom_command_provider.dart';
 import '../l10n/commander_strings.dart';
 import 'custom_command_dialog.dart';
+import 'dialog_text_controller.dart';
 import '../l10n/extension_translations.dart';
 import 'extensions_dialog.dart';
 import '../services/panel_view_mode_service.dart' show PanelViewMode;
@@ -27,11 +28,7 @@ class FileToolbar extends ConsumerWidget {
   final PanelSide side;
   final String currentPath;
 
-  const FileToolbar({
-    super.key,
-    required this.side,
-    required this.currentPath,
-  });
+  const FileToolbar({super.key, required this.side, required this.currentPath});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -50,16 +47,23 @@ class FileToolbar extends ConsumerWidget {
     // Build the list of toolbar action buttons (scrollable section)
     final actionButtons = <Widget>[
       for (final command in commands)
-        IconButton(icon: const Icon(Icons.terminal), tooltip: command.label,
+        IconButton(
+          icon: const Icon(Icons.terminal),
+          tooltip: command.label,
           onPressed: command.requiresReview
               ? () => showCustomCommandsDialog(context, ref, side)
-              : () => showCustomCommandRunDialog(context, ref, side, command)),
-      IconButton(icon: const Icon(Icons.code),
+              : () => showCustomCommandRunDialog(context, ref, side, command),
+        ),
+      IconButton(
+        icon: const Icon(Icons.code),
         tooltip: CommanderStrings.translate(context, 'Custom commands'),
-        onPressed: () => showCustomCommandsDialog(context, ref, side)),
-      IconButton(icon: const Icon(Icons.extension),
+        onPressed: () => showCustomCommandsDialog(context, ref, side),
+      ),
+      IconButton(
+        icon: const Icon(Icons.extension),
         tooltip: context.extensionTr('Extensions'),
-        onPressed: () => showExtensionsDialog(context, ref, side)),
+        onPressed: () => showExtensionsDialog(context, ref, side),
+      ),
       if (isLocalSource || (side == PanelSide.local))
         IconButton(
           icon: const Icon(Icons.folder_open),
@@ -90,39 +94,55 @@ class FileToolbar extends ConsumerWidget {
       if (side == PanelSide.remote && auth.isConnected) ...[
         IconButton(
           icon: search.isSearching
-              ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+              ? const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
               : const Icon(Icons.search),
           tooltip: l.searchAllFiles,
           color: Theme.of(context).colorScheme.onPrimaryContainer,
-          onPressed: search.isSearching ? null : () => showSearchDialog(context, ref),
+          onPressed: search.isSearching
+              ? null
+              : () => showSearchDialog(context, ref),
         ),
         IconButton(
           icon: search.isSearching
-              ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+              ? const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
               : const Icon(Icons.find_in_page),
           tooltip: l.findByPattern,
           color: Theme.of(context).colorScheme.onPrimaryContainer,
-          onPressed: search.isSearching ? null : () => showFindDialog(context, ref),
+          onPressed: search.isSearching
+              ? null
+              : () => showFindDialog(context, ref),
         ),
       ],
 
       // Density toggle: compact (desktop) ↔ comfortable (touch/iPad)
-      Builder(builder: (context) {
-        final density = ref.watch(panelViewModeProvider(side));
-        final isCompact = density == PanelViewMode.full;
-        return IconButton(
-          icon: Icon(
-            isCompact ? Icons.density_large : Icons.density_small,
-            color: Theme.of(context).colorScheme.onPrimaryContainer,
-          ),
-          tooltip: isCompact ? l.touchFriendlyView : l.compactView,
-          onPressed: () {
-            ref.read(panelViewModeProvider(side).notifier).setMode(
-              isCompact ? PanelViewMode.brief : PanelViewMode.full,
-            );
-          },
-        );
-      }),
+      Builder(
+        builder: (context) {
+          final density = ref.watch(panelViewModeProvider(side));
+          final isCompact = density == PanelViewMode.full;
+          return IconButton(
+            icon: Icon(
+              isCompact ? Icons.density_large : Icons.density_small,
+              color: Theme.of(context).colorScheme.onPrimaryContainer,
+            ),
+            tooltip: isCompact ? l.touchFriendlyView : l.compactView,
+            onPressed: () {
+              ref
+                  .read(panelViewModeProvider(side).notifier)
+                  .setMode(
+                    isCompact ? PanelViewMode.brief : PanelViewMode.full,
+                  );
+            },
+          );
+        },
+      ),
 
       FileViewSelector(
         side: side,
@@ -137,7 +157,9 @@ class FileToolbar extends ConsumerWidget {
               ? Theme.of(context).colorScheme.primary
               : Theme.of(context).colorScheme.onPrimaryContainer,
         ),
-        tooltip: panel.filterQuery.isEmpty ? l.filterFilesShortcut : l.clearFilter,
+        tooltip: panel.filterQuery.isEmpty
+            ? l.filterFilesShortcut
+            : l.clearFilter,
         onPressed: () {
           if (panel.filterQuery.isNotEmpty) {
             panel.clearFilter();
@@ -169,70 +191,165 @@ class FileToolbar extends ConsumerWidget {
                 ? Theme.of(context).colorScheme.secondary
                 : Theme.of(context).colorScheme.onPrimaryContainer,
           ),
-          tooltip: panel.showHiddenFiles ? '${l.hideHiddenFiles} (Ctrl+.)' : '${l.showHiddenFiles} (Ctrl+.)',
+          tooltip: panel.showHiddenFiles
+              ? '${l.hideHiddenFiles} (Ctrl+.)'
+              : '${l.showHiddenFiles} (Ctrl+.)',
           onPressed: () => panel.toggleShowHiddenFiles(),
         ),
 
       PopupMenuButton<String>(
         popUpAnimationStyle: AnimationStyle.noAnimation,
-        icon: Icon(Icons.sort, color: Theme.of(context).colorScheme.onPrimaryContainer),
+        icon: Icon(
+          Icons.sort,
+          color: Theme.of(context).colorScheme.onPrimaryContainer,
+        ),
         tooltip: l.sort,
         onSelected: (value) => _handleSortMenuAction(panel, value),
         itemBuilder: (context) => <PopupMenuEntry<String>>[
-          PopupMenuItem(value: 'name', child: Row(children: [
-            Icon(sortBy == SortBy.name ? Icons.check : Icons.sort_by_alpha),
-            const SizedBox(width: 8), Text(l.sortByName),
-          ])),
-          PopupMenuItem(value: 'size', child: Row(children: [
-            Icon(sortBy == SortBy.size ? Icons.check : Icons.data_usage),
-            const SizedBox(width: 8), Text(l.sortBySize),
-          ])),
-          PopupMenuItem(value: 'date', child: Row(children: [
-            Icon(sortBy == SortBy.date ? Icons.check : Icons.access_time),
-            const SizedBox(width: 8), Text(l.sortByDate),
-          ])),
-          PopupMenuItem(value: 'extension', child: Row(children: [
-            Icon(sortBy == SortBy.extension ? Icons.check : Icons.category),
-            const SizedBox(width: 8), Text(l.sortByExtension),
-          ])),
+          PopupMenuItem(
+            value: 'name',
+            child: Row(
+              children: [
+                Icon(sortBy == SortBy.name ? Icons.check : Icons.sort_by_alpha),
+                const SizedBox(width: 8),
+                Text(l.sortByName),
+              ],
+            ),
+          ),
+          PopupMenuItem(
+            value: 'size',
+            child: Row(
+              children: [
+                Icon(sortBy == SortBy.size ? Icons.check : Icons.data_usage),
+                const SizedBox(width: 8),
+                Text(l.sortBySize),
+              ],
+            ),
+          ),
+          PopupMenuItem(
+            value: 'date',
+            child: Row(
+              children: [
+                Icon(sortBy == SortBy.date ? Icons.check : Icons.access_time),
+                const SizedBox(width: 8),
+                Text(l.sortByDate),
+              ],
+            ),
+          ),
+          PopupMenuItem(
+            value: 'extension',
+            child: Row(
+              children: [
+                Icon(sortBy == SortBy.extension ? Icons.check : Icons.category),
+                const SizedBox(width: 8),
+                Text(l.sortByExtension),
+              ],
+            ),
+          ),
           const PopupMenuDivider(),
-          PopupMenuItem(value: 'toggle_order', child: Row(children: [
-            Icon(sortOrder == SortOrder.ascending ? Icons.arrow_upward : Icons.arrow_downward),
-            const SizedBox(width: 8),
-            Text(sortOrder == SortOrder.ascending ? l.ascending : l.descending),
-          ])),
+          PopupMenuItem(
+            value: 'toggle_order',
+            child: Row(
+              children: [
+                Icon(
+                  sortOrder == SortOrder.ascending
+                      ? Icons.arrow_upward
+                      : Icons.arrow_downward,
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  sortOrder == SortOrder.ascending ? l.ascending : l.descending,
+                ),
+              ],
+            ),
+          ),
           const PopupMenuDivider(),
           // Secondary sort
           PopupMenuItem(
             enabled: false,
-            child: Text(l.secondarySort, style: TextStyle(
-              fontWeight: FontWeight.bold,
-              color: Theme.of(context).colorScheme.onSurface,
-            )),
+            child: Text(
+              l.secondarySort,
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                color: Theme.of(context).colorScheme.onSurface,
+              ),
+            ),
           ),
-          PopupMenuItem(value: 'secondary_none', child: Row(children: [
-            Icon(panel.secondarySortBy == null ? Icons.check : Icons.remove),
-            const SizedBox(width: 8), Text(l.none),
-          ])),
-          PopupMenuItem(value: 'secondary_name', child: Row(children: [
-            Icon(panel.secondarySortBy == SortBy.name ? Icons.check : Icons.sort_by_alpha),
-            const SizedBox(width: 8), Text(l.byName),
-          ])),
-          PopupMenuItem(value: 'secondary_size', child: Row(children: [
-            Icon(panel.secondarySortBy == SortBy.size ? Icons.check : Icons.data_usage),
-            const SizedBox(width: 8), Text(l.bySize),
-          ])),
-          PopupMenuItem(value: 'secondary_date', child: Row(children: [
-            Icon(panel.secondarySortBy == SortBy.date ? Icons.check : Icons.access_time),
-            const SizedBox(width: 8), Text(l.byDate),
-          ])),
+          PopupMenuItem(
+            value: 'secondary_none',
+            child: Row(
+              children: [
+                Icon(
+                  panel.secondarySortBy == null ? Icons.check : Icons.remove,
+                ),
+                const SizedBox(width: 8),
+                Text(l.none),
+              ],
+            ),
+          ),
+          PopupMenuItem(
+            value: 'secondary_name',
+            child: Row(
+              children: [
+                Icon(
+                  panel.secondarySortBy == SortBy.name
+                      ? Icons.check
+                      : Icons.sort_by_alpha,
+                ),
+                const SizedBox(width: 8),
+                Text(l.byName),
+              ],
+            ),
+          ),
+          PopupMenuItem(
+            value: 'secondary_size',
+            child: Row(
+              children: [
+                Icon(
+                  panel.secondarySortBy == SortBy.size
+                      ? Icons.check
+                      : Icons.data_usage,
+                ),
+                const SizedBox(width: 8),
+                Text(l.bySize),
+              ],
+            ),
+          ),
+          PopupMenuItem(
+            value: 'secondary_date',
+            child: Row(
+              children: [
+                Icon(
+                  panel.secondarySortBy == SortBy.date
+                      ? Icons.check
+                      : Icons.access_time,
+                ),
+                const SizedBox(width: 8),
+                Text(l.byDate),
+              ],
+            ),
+          ),
           const PopupMenuDivider(),
-          PopupMenuItem(value: 'select_all', child: Row(children: [
-            const Icon(Icons.select_all), const SizedBox(width: 8), Text(l.selectAll),
-          ])),
-          PopupMenuItem(value: 'clear_selection', child: Row(children: [
-            const Icon(Icons.clear), const SizedBox(width: 8), Text(l.clearSelection),
-          ])),
+          PopupMenuItem(
+            value: 'select_all',
+            child: Row(
+              children: [
+                const Icon(Icons.select_all),
+                const SizedBox(width: 8),
+                Text(l.selectAll),
+              ],
+            ),
+          ),
+          PopupMenuItem(
+            value: 'clear_selection',
+            child: Row(
+              children: [
+                const Icon(Icons.clear),
+                const SizedBox(width: 8),
+                Text(l.clearSelection),
+              ],
+            ),
+          ),
         ],
       ),
     ];
@@ -274,57 +391,79 @@ class FileToolbar extends ConsumerWidget {
 
   void _handleSortMenuAction(PanelNotifier panel, String action) {
     switch (action) {
-      case 'name': panel.setSortBy(SortBy.name); break;
-      case 'size': panel.setSortBy(SortBy.size); break;
-      case 'date': panel.setSortBy(SortBy.date); break;
-      case 'extension': panel.setSortBy(SortBy.extension); break;
-      case 'toggle_order': panel.toggleSortOrder(); break;
-      case 'secondary_none': panel.setSecondarySortBy(null); break;
-      case 'secondary_name': panel.setSecondarySortBy(SortBy.name); break;
-      case 'secondary_size': panel.setSecondarySortBy(SortBy.size); break;
-      case 'secondary_date': panel.setSecondarySortBy(SortBy.date); break;
-      case 'select_all': panel.selectAll(); break;
-      case 'clear_selection': panel.clearSelection(); break;
+      case 'name':
+        panel.setSortBy(SortBy.name);
+        break;
+      case 'size':
+        panel.setSortBy(SortBy.size);
+        break;
+      case 'date':
+        panel.setSortBy(SortBy.date);
+        break;
+      case 'extension':
+        panel.setSortBy(SortBy.extension);
+        break;
+      case 'toggle_order':
+        panel.toggleSortOrder();
+        break;
+      case 'secondary_none':
+        panel.setSecondarySortBy(null);
+        break;
+      case 'secondary_name':
+        panel.setSecondarySortBy(SortBy.name);
+        break;
+      case 'secondary_size':
+        panel.setSecondarySortBy(SortBy.size);
+        break;
+      case 'secondary_date':
+        panel.setSecondarySortBy(SortBy.date);
+        break;
+      case 'select_all':
+        panel.selectAll();
+        break;
+      case 'clear_selection':
+        panel.clearSelection();
+        break;
     }
   }
 
   void _showFilterBar(BuildContext context, PanelNotifier panel) =>
       showPanelFilterDialog(context, panel);
-
-
 }
 
 /// Show the panel filter dialog — also callable from keyboard shortcuts (Ctrl+F).
 void showPanelFilterDialog(BuildContext context, PanelNotifier panel) {
-  final controller = TextEditingController(text: panel.filterQuery);
   showDialog(
     context: context,
-    builder: (context) => AlertDialog(
-      title: Text(AppLocalizations.of(context)!.filterFiles),
-      content: TextField(
-        controller: controller,
-        decoration: InputDecoration(
-          labelText: AppLocalizations.of(context)!.typeToFilter,
-          border: const OutlineInputBorder(),
-          prefixIcon: const Icon(Icons.filter_list),
+    builder: (_) => DialogTextController(
+      initialText: panel.filterQuery,
+      builder: (context, controller) => AlertDialog(
+        title: Text(AppLocalizations.of(context)!.filterFiles),
+        content: TextField(
+          controller: controller,
+          decoration: InputDecoration(
+            labelText: AppLocalizations.of(context)!.typeToFilter,
+            border: const OutlineInputBorder(),
+            prefixIcon: const Icon(Icons.filter_list),
+          ),
+          autofocus: true,
+          onChanged: (value) => panel.setFilter(value),
+          onSubmitted: (_) => Navigator.pop(context),
         ),
-        autofocus: true,
-        onChanged: (value) => panel.setFilter(value),
-        onSubmitted: (_) => Navigator.pop(context),
+        actions: [
+          TextButton(
+            onPressed: () {
+              panel.clearFilter();
+              Navigator.pop(context);
+            },
+            child: Text(AppLocalizations.of(context)!.clear),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(AppLocalizations.of(context)!.done),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () {
-            panel.clearFilter();
-            Navigator.pop(context);
-          },
-          child: Text(AppLocalizations.of(context)!.clear),
-        ),
-        ElevatedButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(AppLocalizations.of(context)!.done),
-        ),
-      ],
     ),
   );
 }

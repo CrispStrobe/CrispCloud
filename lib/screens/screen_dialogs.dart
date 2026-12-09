@@ -25,6 +25,7 @@ import '../widgets/file_operation_dialog.dart';
 import '../widgets/file_operation_quick_start.dart';
 import '../widgets/archive_workspace_dialog.dart';
 import '../widgets/batch_rename_dialog.dart' show showBatchRenameDialog;
+import '../widgets/dialog_text_controller.dart';
 import '../widgets/file_name_dialog.dart';
 import '../services/file_operation_service.dart';
 import '../services/filen_config_service.dart';
@@ -822,56 +823,55 @@ void showReceivedFilesDialog(BuildContext context, List<String> files) {
 void showGoToDialog(BuildContext context, WidgetRef ref) {
   final activePanel = ref.read(activePanelProvider);
   final panel = ref.read(panelProvider(activePanel));
-  final controller = TextEditingController(text: panel.currentPath);
-  // Select the current path so typing replaces it instead of appending
-  // (which produced paths like .../Downloads/Users/me/Downloads).
-  controller.selection = TextSelection(
-    baseOffset: 0,
-    extentOffset: controller.text.length,
-  );
 
   showDialog(
     context: context,
-    builder: (ctx) {
-      void submit(String value) {
-        final text = value.trim();
-        if (text.isEmpty) return;
-        // Keep the panel captured when the dialog opened: the path belongs to
-        // the pane that was active at paste time, even if focus changes later.
-        Navigator.pop(ctx);
-        unawaited(
-          panel.navigateToPathOrReveal(text).catchError((Object error) {
-            if (!context.mounted) return;
-            ScaffoldMessenger.maybeOf(context)
-                ?.showSnackBar(SnackBar(content: Text('$error')));
-          }),
-        );
-      }
+    builder: (_) => DialogTextController(
+      initialText: panel.currentPath,
+      // Select the current path so typing replaces it instead of appending
+      // (which produced paths like .../Downloads/Users/me/Downloads).
+      selectAll: true,
+      builder: (ctx, controller) {
+        void submit(String value) {
+          final text = value.trim();
+          if (text.isEmpty) return;
+          // Keep the panel captured when the dialog opened: the path belongs to
+          // the pane that was active at paste time, even if focus changes later.
+          Navigator.pop(ctx);
+          unawaited(
+            panel.navigateToPathOrReveal(text).catchError((Object error) {
+              if (!context.mounted) return;
+              ScaffoldMessenger.maybeOf(context)
+                  ?.showSnackBar(SnackBar(content: Text('$error')));
+            }),
+          );
+        }
 
-      return AlertDialog(
-        title: Text(ScreenDialogStrings(context).text('goPath')),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: InputDecoration(
-            labelText: ScreenDialogStrings(context).text('path'),
-            border: const OutlineInputBorder(),
-            prefixIcon: const Icon(Icons.folder_open),
+        return AlertDialog(
+          title: Text(ScreenDialogStrings(context).text('goPath')),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            decoration: InputDecoration(
+              labelText: ScreenDialogStrings(context).text('path'),
+              border: const OutlineInputBorder(),
+              prefixIcon: const Icon(Icons.folder_open),
+            ),
+            onSubmitted: submit,
           ),
-          onSubmitted: submit,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(AppLocalizations.of(context)!.cancel),
-          ),
-          ElevatedButton(
-            onPressed: () => submit(controller.text),
-            child: Text(ScreenDialogStrings(context).text('go')),
-          ),
-        ],
-      );
-    },
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(AppLocalizations.of(context)!.cancel),
+            ),
+            ElevatedButton(
+              onPressed: () => submit(controller.text),
+              child: Text(ScreenDialogStrings(context).text('go')),
+            ),
+          ],
+        );
+      },
+    ),
   );
 }
 

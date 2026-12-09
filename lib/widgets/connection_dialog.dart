@@ -40,6 +40,7 @@ import '../services/log_service.dart';
 import '../services/s3_client_adapter.dart';
 import 'azure_connection_dialog.dart';
 import 'b2_connection_dialog.dart';
+import 'dialog_text_controller.dart';
 import 'proxy_settings_dialog.dart';
 import 'file_encryption_recovery_dialog.dart';
 import '../l10n/app_localizations.dart';
@@ -370,31 +371,32 @@ class _ConnectionDialogState extends ConsumerState<ConnectionDialog> {
 
   Future<void> _saveProfile() async {
     final t = ConnectionDialogExtraStrings(context);
-    final nameController = TextEditingController();
     final name = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(t.text('saveProfile')),
-        content: TextField(
-          controller: nameController,
-          decoration: InputDecoration(
-            labelText: t.text('profileName'),
-            hintText: t.text('profileHint'),
-            border: const OutlineInputBorder(),
+      builder: (_) => DialogTextController(
+        builder: (ctx, nameController) => AlertDialog(
+          title: Text(t.text('saveProfile')),
+          content: TextField(
+            controller: nameController,
+            decoration: InputDecoration(
+              labelText: t.text('profileName'),
+              hintText: t.text('profileHint'),
+              border: const OutlineInputBorder(),
+            ),
+            autofocus: true,
+            onSubmitted: (v) => Navigator.pop(ctx, v),
           ),
-          autofocus: true,
-          onSubmitted: (v) => Navigator.pop(ctx, v),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(AppLocalizations.of(context)!.cancel),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, nameController.text),
+              child: Text(AppLocalizations.of(context)!.save),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(AppLocalizations.of(context)!.cancel),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, nameController.text),
-            child: Text(AppLocalizations.of(context)!.save),
-          ),
-        ],
       ),
     );
     if (name == null || name.isEmpty) return;

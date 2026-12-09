@@ -12,6 +12,7 @@ import '../l10n/archive_batch_extraction_strings.dart';
 import '../l10n/file_conversion_strings.dart';
 import 'file_conversion_dialog.dart';
 import 'file_delete_dialog.dart';
+import 'dialog_text_controller.dart';
 // widgets/file_context_menu.dart
 
 import 'dart:async';
@@ -2566,103 +2567,109 @@ void showCreateLinkDialog(
   String? linkPath,
   VoidCallback? onCreated,
 }) {
-  final controller = TextEditingController(
-    text: linkPath ?? (file.path != null ? '${file.path!}_link' : ''),
-  );
-  bool isSymlink = true;
-
   showDialog(
     context: context,
-    builder: (context) => StatefulBuilder(
-      builder: (context, setState) => AlertDialog(
-        title: Text(context.commanderTr("Create Link")),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(context.commanderTr("Target: {0}", [file.name])),
-            const SizedBox(height: 16),
-            SegmentedButton<bool>(
-              segments: [
-                ButtonSegment(
-                  value: true,
-                  label: Text(context.commanderTr("Symlink")),
+    builder: (_) => DialogTextController(
+      initialText: linkPath ?? (file.path != null ? '${file.path!}_link' : ''),
+      builder: (context, controller) {
+        bool isSymlink = true;
+        return StatefulBuilder(
+          builder: (context, setState) => AlertDialog(
+            title: Text(context.commanderTr("Create Link")),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(context.commanderTr("Target: {0}", [file.name])),
+                const SizedBox(height: 16),
+                SegmentedButton<bool>(
+                  segments: [
+                    ButtonSegment(
+                      value: true,
+                      label: Text(context.commanderTr("Symlink")),
+                    ),
+                    ButtonSegment(
+                      value: false,
+                      label: Text(context.commanderTr("Hard Link")),
+                    ),
+                  ],
+                  selected: {isSymlink},
+                  onSelectionChanged: (v) =>
+                      setState(() => isSymlink = v.first),
                 ),
-                ButtonSegment(
-                  value: false,
-                  label: Text(context.commanderTr("Hard Link")),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: controller,
+                  decoration: InputDecoration(
+                    labelText: context.commanderTr("Link path"),
+                    border: const OutlineInputBorder(),
+                  ),
                 ),
               ],
-              selected: {isSymlink},
-              onSelectionChanged: (v) => setState(() => isSymlink = v.first),
             ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: controller,
-              decoration: InputDecoration(
-                labelText: context.commanderTr("Link path"),
-                border: const OutlineInputBorder(),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: Text(AppLocalizations.of(context)!.cancel),
               ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(AppLocalizations.of(context)!.cancel),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              Navigator.pop(context);
-              try {
-                final target = requireFilePath(file);
-                final linkPath = controller.text.trim();
-                if (!p.isAbsolute(linkPath) || linkPath == target) {
-                  throw ArgumentError('Choose a different absolute link path.');
-                }
-                await withNativeFileAction(
-                  ref,
-                  origin,
-                  [target, p.dirname(linkPath)],
-                  () async {
-                    if (isSymlink) {
-                      await LinkService.createSymlink(target, linkPath);
-                    } else {
-                      await LinkService.createHardlink(target, linkPath);
+              ElevatedButton(
+                onPressed: () async {
+                  Navigator.pop(context);
+                  try {
+                    final target = requireFilePath(file);
+                    final linkPath = controller.text.trim();
+                    if (!p.isAbsolute(linkPath) || linkPath == target) {
+                      throw ArgumentError(
+                        'Choose a different absolute link path.',
+                      );
                     }
-                  },
-                );
-                ref.read(panelProvider(side)).refresh();
-                onCreated?.call();
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        context.commanderTr("{0} created", [
-                          isSymlink
-                              ? context.commanderTr("Symlink")
-                              : context.commanderTr("Hard Link"),
-                        ]),
-                      ),
-                    ),
-                  );
-                }
-              } catch (e) {
-                _log.warn('operation failed', e);
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        context.commanderTr("Link creation failed: {0}", [e]),
-                      ),
-                    ),
-                  );
-                }
-              }
-            },
-            child: Text(context.commanderTr("Create")),
+                    await withNativeFileAction(
+                      ref,
+                      origin,
+                      [target, p.dirname(linkPath)],
+                      () async {
+                        if (isSymlink) {
+                          await LinkService.createSymlink(target, linkPath);
+                        } else {
+                          await LinkService.createHardlink(target, linkPath);
+                        }
+                      },
+                    );
+                    ref.read(panelProvider(side)).refresh();
+                    onCreated?.call();
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            context.commanderTr("{0} created", [
+                              isSymlink
+                                  ? context.commanderTr("Symlink")
+                                  : context.commanderTr("Hard Link"),
+                            ]),
+                          ),
+                        ),
+                      );
+                    }
+                  } catch (e) {
+                    _log.warn('operation failed', e);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            context.commanderTr("Link creation failed: {0}", [
+                              e,
+                            ]),
+                          ),
+                        ),
+                      );
+                    }
+                  }
+                },
+                child: Text(context.commanderTr("Create")),
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     ),
   );
 }

@@ -42,6 +42,7 @@ import 'ebook_chapter_reader.dart';
 import 'ebook_appearance_dialog.dart';
 import 'ebook_library_actions.dart';
 import 'ebook_reading_data_dialog.dart';
+import 'dialog_text_controller.dart';
 import 'ebook_kindle_metadata_editor.dart';
 import 'ebook_prose_editor.dart';
 import 'document_page_navigation.dart';
@@ -1288,39 +1289,38 @@ class _EbookEditorDialogState extends ConsumerState<EbookEditorDialog> {
     String value, {
     bool multiline = false,
   }) async {
-    final controller = TextEditingController(text: value);
-    final result = await showDialog<String>(
+    return showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(context.ebookTr(title)),
-        content: SizedBox(
-          width: 560,
-          child: TextField(
-            controller: controller,
-            autofocus: true,
-            minLines: multiline ? 5 : 1,
-            maxLines: multiline ? 16 : 1,
-            decoration: InputDecoration(labelText: context.ebookTr(label)),
-            onSubmitted: multiline
-                ? null
-                : (text) => Navigator.pop(context, text),
+      builder: (_) => DialogTextController(
+        initialText: value,
+        builder: (context, controller) => AlertDialog(
+          title: Text(context.ebookTr(title)),
+          content: SizedBox(
+            width: 560,
+            child: TextField(
+              controller: controller,
+              autofocus: true,
+              minLines: multiline ? 5 : 1,
+              maxLines: multiline ? 16 : 1,
+              decoration: InputDecoration(labelText: context.ebookTr(label)),
+              onSubmitted: multiline
+                  ? null
+                  : (text) => Navigator.pop(context, text),
+            ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(context.ebookTr('Cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, controller.text),
+              child: Text(context.ebookTr('Apply')),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(context.ebookTr('Cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text),
-            child: Text(context.ebookTr('Apply')),
-          ),
-        ],
       ),
     );
-    // Route teardown can still reference the controller until the next frame.
-    WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
-    return result;
   }
 
   void _validate() {

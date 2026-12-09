@@ -14,6 +14,7 @@ import '../models/panel_side.dart';
 import '../providers/custom_command_provider.dart';
 import '../providers/panel_provider.dart';
 import '../services/custom_toolbar_command_service.dart';
+import 'dialog_text_controller.dart';
 
 String _t(
   BuildContext context,
@@ -264,13 +265,12 @@ Future<void> _importCommands(
   BuildContext context,
   CustomToolbarCommandService service,
 ) async {
-  final controller = TextEditingController();
   String? error;
   List<CustomToolbarCommand>? reviewed;
-  try {
-    await showDialog<void>(
-      context: context,
-      builder: (_) => StatefulBuilder(
+  await showDialog<void>(
+    context: context,
+    builder: (_) => DialogTextController(
+      builder: (context, controller) => StatefulBuilder(
         builder: (context, setState) => AlertDialog(
           title: Text(_t(context, 'Import configuration')),
           scrollable: true,
@@ -344,10 +344,8 @@ Future<void> _importCommands(
           ],
         ),
       ),
-    );
-  } finally {
-    controller.dispose();
-  }
+    ),
+  );
 }
 
 class CustomCommandEditor extends StatefulWidget {

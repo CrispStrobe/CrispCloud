@@ -12,6 +12,7 @@ import '../providers/panel_provider.dart';
 import '../services/file_selection_pattern.dart';
 import '../services/log_service.dart';
 import '../services/selection_pattern_history.dart';
+import 'dialog_text_controller.dart';
 import 'file_list_dialog.dart';
 
 export '../services/file_selection_pattern.dart' show SelectionAction;
@@ -213,39 +214,39 @@ class _PatternSelectionDialogState
 
   Future<void> _savePreset() async {
     final criteria = _criteria();
-    final name = TextEditingController();
     final value = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(context.commanderTr("Save shared criteria")),
-        content: TextField(
-          controller: name,
-          autofocus: true,
-          maxLength: 100,
-          decoration: InputDecoration(
-            labelText: context.commanderTr("Preset name"),
-          ),
-          onSubmitted: (value) {
-            if (value.trim().isNotEmpty) Navigator.pop(context, value.trim());
-          },
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(context.commanderTr("Cancel")),
-          ),
-          FilledButton(
-            onPressed: () {
-              if (name.text.trim().isNotEmpty) {
-                Navigator.pop(context, name.text.trim());
-              }
+      builder: (_) => DialogTextController(
+        builder: (context, name) => AlertDialog(
+          title: Text(context.commanderTr("Save shared criteria")),
+          content: TextField(
+            controller: name,
+            autofocus: true,
+            maxLength: 100,
+            decoration: InputDecoration(
+              labelText: context.commanderTr("Preset name"),
+            ),
+            onSubmitted: (value) {
+              if (value.trim().isNotEmpty) Navigator.pop(context, value.trim());
             },
-            child: Text(context.commanderTr("Save")),
           ),
-        ],
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(context.commanderTr("Cancel")),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (name.text.trim().isNotEmpty) {
+                  Navigator.pop(context, name.text.trim());
+                }
+              },
+              child: Text(context.commanderTr("Save")),
+            ),
+          ],
+        ),
       ),
     );
-    name.dispose();
     if (value == null) return;
     try {
       await SavedSearchService().save(

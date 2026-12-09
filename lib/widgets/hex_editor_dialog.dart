@@ -18,6 +18,7 @@ import '../services/hex_file_session.dart';
 import '../services/editor_kind.dart';
 import 'document_menus.dart';
 import 'document_print_scope.dart';
+import 'dialog_text_controller.dart';
 import 'file_editor_dialog.dart' show showTextHexEditorSession;
 
 /// Capture the file's verified storage before navigation. Neither a later tab
@@ -185,31 +186,32 @@ class _HexFileEditorPageState extends State<HexFileEditorPage> {
 
   Future<void> _saveCopy() async {
     if (_saving || _closing || _controller == null || _session == null) return;
-    final input = TextEditingController(text: '${widget.file.name}.edited');
     final name = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Save a separate copy'),
-        content: TextField(
-          controller: input,
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: 'New file name (same folder)',
+      builder: (_) => DialogTextController(
+        initialText: '${widget.file.name}.edited',
+        builder: (ctx, input) => AlertDialog(
+          title: const Text('Save a separate copy'),
+          content: TextField(
+            controller: input,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: 'New file name (same folder)',
+            ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, input.text),
+              child: const Text('Save copy'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, input.text),
-            child: const Text('Save copy'),
-          ),
-        ],
       ),
     );
-    WidgetsBinding.instance.addPostFrameCallback((_) => input.dispose());
     if (name == null || !mounted) return;
     setState(() {
       _saving = true;
