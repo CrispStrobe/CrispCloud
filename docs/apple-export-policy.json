@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "reviewed_on": "2026-12-08",
+  "reviewed_on": "2026-12-09",
   "bundle_id": "com.CrispStrobe.cloud",
   "uses_non_exempt_encryption": false,
   "documentation": {
@@ -33,14 +33,14 @@
     }
   },
   "source_review": {
-    "date": "2026-12-08",
+    "date": "2026-12-09",
     "reference": "docs/crypto-source-review-2026-12-06.md",
     "inventory_unchanged": true,
     "changes": [
-      "CrispOffice app source updated through PRs #547-#559 (PDF forms, layers, annotations, redaction, archive exports, navigation and OCR integrity).",
-      "Legacy DOC parser mirror now pins merged upstream 7dbf53b; local WMF patch removed.",
-      "Native macOS menu hierarchy is stable across unrelated panel rebuilds and defers updates while a menu is open.",
-      "Android release build timeout allows the full signed APK build.",
+      "CrispOffice app source updated through PRs #547-#559.",
+      "Legacy DOC parser mirror pins merged upstream 7dbf53b.",
+      "Native macOS menu hierarchy is stable across unrelated panel rebuilds.",
+      "Quick move dialog owns its text controller for the route lifetime and no longer forces focus during route dismissal.",
       "No crypto provider or inventory change."
     ]
   }

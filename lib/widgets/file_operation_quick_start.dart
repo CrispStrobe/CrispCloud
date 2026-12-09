@@ -19,7 +19,6 @@ import '../providers/error_provider.dart';
 import '../providers/panel_provider.dart';
 import '../providers/transfer_provider.dart';
 import '../services/file_operation_backend.dart';
-import '../services/file_operation_options.dart';
 import '../services/file_operation_profiles.dart';
 import '../services/file_operation_service.dart';
 import 'file_operation_conflict_dialog.dart';
@@ -199,6 +198,97 @@ Future<void> startFileOperationDirect(
 
 enum _QuickChoice { start, options }
 
+class _QuickTransferResult {
+  const _QuickTransferResult(this.choice, this.target);
+  final _QuickChoice choice;
+  final String target;
+}
+
+/// Owns the target controller for the lifetime of the dialog route. Disposing
+/// it from the caller immediately after showDialog() returned raced the route's
+/// exit animation and left the autofocused text field depending on a disposed
+/// controller.
+class _QuickTransferDialog extends StatefulWidget {
+  const _QuickTransferDialog({
+    required this.target,
+    required this.label,
+    required this.count,
+  });
+
+  final String target;
+  final String label;
+  final int count;
+
+  @override
+  State<_QuickTransferDialog> createState() => _QuickTransferDialogState();
+}
+
+class _QuickTransferDialogState extends State<_QuickTransferDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.target)
+      ..selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: widget.target.length,
+      );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _close(_QuickChoice choice) => Navigator.pop(
+    context,
+    _QuickTransferResult(choice, _controller.text.trim()),
+  );
+
+  @override
+  Widget build(BuildContext context) => CallbackShortcuts(
+    bindings: {
+      const SingleActivator(LogicalKeyboardKey.f2): () =>
+          _close(_QuickChoice.options),
+    },
+    child: AlertDialog(
+      title: Text(
+        context.commanderTr('{0} {1} item(s) to:', [
+          context.commanderTr(widget.label),
+          widget.count,
+        ]),
+      ),
+      content: SizedBox(
+        width: 520,
+        child: TextField(
+          key: const ValueKey('quick-transfer-target'),
+          controller: _controller,
+          autofocus: true,
+          onSubmitted: (_) => _close(_QuickChoice.start),
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const ValueKey('quick-transfer-options'),
+          onPressed: () => _close(_QuickChoice.options),
+          child: Text('${context.commanderTr('Options…')} (F2)'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(context.commanderTr('Cancel')),
+        ),
+        FilledButton(
+          key: const ValueKey('quick-transfer-start'),
+          onPressed: () => _close(_QuickChoice.start),
+          child: Text(context.commanderTr(widget.label)),
+        ),
+      ],
+    ),
+  );
+}
+
 /// F5/F6: a one-line target box (Enter starts, "Options…" opens the full
 /// dialog). It closes as soon as the transfer is queued.
 Future<void> showQuickFileOperation(
@@ -222,64 +312,18 @@ Future<void> showQuickFileOperation(
     await showFileOperationDialog(context, ref, side, files, kind: kind);
     return;
   }
-  final controller = TextEditingController(text: target)
-    ..selection = TextSelection(baseOffset: 0, extentOffset: target.length);
   final label = kind == FileOperationKind.copy ? 'Copy' : 'Move';
-  final focusBefore = FocusManager.instance.primaryFocus;
-  final choice = await showDialog<_QuickChoice>(
+  if (!context.mounted) return;
+  final result = await showDialog<_QuickTransferResult>(
     context: context,
-    builder: (dialogContext) {
-      void submit() => Navigator.pop(dialogContext, _QuickChoice.start);
-      return CallbackShortcuts(
-        bindings: {
-          const SingleActivator(LogicalKeyboardKey.f2): () =>
-              Navigator.pop(dialogContext, _QuickChoice.options),
-        },
-        child: AlertDialog(
-          title: Text(
-            dialogContext.commanderTr('{0} {1} item(s) to:', [
-              dialogContext.commanderTr(label),
-              files.length,
-            ]),
-          ),
-          content: SizedBox(
-            width: 520,
-            child: TextField(
-              key: const ValueKey('quick-transfer-target'),
-              controller: controller,
-              autofocus: true,
-              onSubmitted: (_) => submit(),
-            ),
-          ),
-          actions: [
-            TextButton(
-              key: const ValueKey('quick-transfer-options'),
-              onPressed: () =>
-                  Navigator.pop(dialogContext, _QuickChoice.options),
-              child: Text('${dialogContext.commanderTr('Options…')} (F2)'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: Text(dialogContext.commanderTr('Cancel')),
-            ),
-            FilledButton(
-              key: const ValueKey('quick-transfer-start'),
-              onPressed: submit,
-              child: Text(dialogContext.commanderTr(label)),
-            ),
-          ],
-        ),
-      );
-    },
+    builder: (_) =>
+        _QuickTransferDialog(target: target, label: label, count: files.length),
   );
-  final edited = controller.text.trim();
-  controller.dispose();
-  if (focusBefore != null && focusBefore.context != null) {
-    focusBefore.requestFocus();
-  }
-  if (choice == null || !context.mounted) return;
-  final destinationPath = edited.isEmpty || edited == target ? null : edited;
-  if (choice == _QuickChoice.options) {
+  if (result == null || !context.mounted) return;
+  final destinationPath = result.target.isEmpty || result.target == target
+      ? null
+      : result.target;
+  if (result.choice == _QuickChoice.options) {
     await showFileOperationDialog(
       context,
       ref,
