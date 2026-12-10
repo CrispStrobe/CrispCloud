@@ -7344,6 +7344,16 @@ class PanelNotifier extends ChangeNotifier {
             origin: captured,
           );
           await refresh();
+          // The renamed row keeps the cursor. Without this, the marker stayed
+          // on the old index, which now holds a different neighbour.
+          if (completed.isComplete && !_isDisposed && captured.isCurrent) {
+            for (final item in completed.items) {
+              _placeCursorOnPath(
+                item.currentPath,
+                capturedStorage.paths.basename(item.currentPath),
+              );
+            }
+          }
         }
       }
     }
@@ -7553,7 +7563,11 @@ class PanelNotifier extends ChangeNotifier {
           provider: backend.label,
         );
     await refresh();
-    if (!_isDisposed && origin.isCurrent) _placeCursorOnPath(target, name);
+    if (!_isDisposed && origin.isCurrent) {
+      // The copy is created next to the original; the cursor stays on the item
+      // the action was performed on, as in Total Commander.
+      _placeCursorOnPath(source, file.name);
+    }
   }
 
   /// Ctrl+\ (root of the current storage) and Ctrl+Shift+Home (home folder
@@ -9080,10 +9094,14 @@ class PanelNotifier extends ChangeNotifier {
           continue;
         }
       }
-      // Show items immediately (possibly with cached size/date).
+      // Show items immediately (possibly with cached size/date). Re-anchor the
+      // cursor by path so a finished rename or transfer keeps the marker on the
+      // row it acted on instead of on whatever now sits at that index.
+      final previousCursor = cursorItem;
       _files = items;
       _recordOrigins(items, origin);
       _sortFiles();
+      _resetCursor(preserveItem: previousCursor);
       _isLoading = true; // still loading metadata
       _ref.read(errorProvider).clearErrors();
       notifyListeners();

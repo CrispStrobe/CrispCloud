@@ -1,6 +1,7 @@
 import 'widgets/credential_content_gate.dart';
 import 'providers/notification_provider.dart';
 import 'widgets/app_scaffold_messenger.dart';
+import 'widgets/dialog_escape_scope.dart';
 
 // lib/main.dart
 import 'package:flutter/material.dart';
@@ -1035,6 +1036,10 @@ final certPinningProvider = Provider<CertPinningService>((ref) {
   return CertPinningService(); // Overridden in ProviderScope
 });
 
+/// Root navigator handle, so the global Escape binding can dismiss the
+/// top-most dialog without depending on which widget currently has focus.
+final appNavigatorKey = GlobalKey<NavigatorState>();
+
 class MyApp extends ConsumerWidget {
   const MyApp({super.key});
 
@@ -1048,8 +1053,13 @@ class MyApp extends ConsumerWidget {
 
     return MaterialApp(
       title: 'CrispCloud',
-      builder: (context, child) =>
-          AppScaffoldMessenger(child: child ?? const SizedBox.shrink()),
+      navigatorKey: appNavigatorKey,
+      // Escape closes every dialog and sheet, including routes created with
+      // `barrierDismissible: false` that Flutter's own DismissAction ignores.
+      builder: (context, child) => DialogEscapeScope(
+        navigatorKey: appNavigatorKey,
+        child: AppScaffoldMessenger(child: child ?? const SizedBox.shrink()),
+      ),
       theme: themeService.lightTheme,
       darkTheme: themeService.darkTheme,
       themeMode: themeService.themeMode,

@@ -349,12 +349,10 @@ class _OperationsPanelState extends ConsumerState<OperationsPanel> {
         states.values.every(
           (state) =>
               state == _JobState.completed || state == _JobState.cancelled,
-        ) &&
-        transfers.savedJobs.every(
-          (job) =>
-              job.status == TransferJobStatus.completed ||
-              job.status == TransferJobStatus.cancelled,
         )) {
+      // Hide as soon as the work this panel showed is finished. Saved history
+      // from earlier sessions is reviewed in the history dialog; an old entry
+      // must not keep the queue open after a new action completes.
       return const SizedBox.shrink();
     }
     final selected = operations
