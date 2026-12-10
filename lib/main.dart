@@ -54,6 +54,7 @@ import 'services/audit_service.dart';
 import 'services/background_sync_service.dart';
 import 'services/cert_pinning_service.dart';
 import 'services/crash_reporting_service.dart';
+import 'services/date_format_preference.dart';
 import 'services/file_cache_service.dart';
 import 'services/log_service.dart';
 import 'services/installation_identity.dart';
@@ -94,6 +95,7 @@ import 'widgets/credential_storage_setup.dart';
 import 'widgets/lock_screen.dart';
 import 'services/app_bundle_integrity.dart';
 import 'services/media_video_backend.dart' show registerMediaVideoLicenses;
+import 'utils/formatters.dart' show DateTimeDisplay;
 
 /// Displays initialization failures without depending on app providers.
 class StartupFailureApp extends StatelessWidget {
@@ -511,6 +513,7 @@ Future<void> _startCrispCloud() async {
       );
 
       final savedLocale = await LocalePreference.read();
+      DateTimeDisplay.pattern = await DateFormatPreference.read();
       runApp(
         ProviderScope(
           overrides: [

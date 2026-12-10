@@ -7902,6 +7902,20 @@ class PanelNotifier extends ChangeNotifier {
     _activeTabId = id;
   }
 
+  /// Rewrites the legacy 78 px date width inside a saved tab view.
+  ///
+  /// Returns true when the snapshot changed, so the caller can persist it.
+  bool _migrateSavedTabWidths(Map<String, dynamic> tab) {
+    final view = tab['view'];
+    if (view is! Map) return false;
+    final widths = view['widths'];
+    if (widths is! Map) return false;
+    final date = widths['date'];
+    if (date is! num || date.toDouble() != legacyDateColumnWidth) return false;
+    widths['date'] = defaultDateColumnWidth;
+    return true;
+  }
+
   /// Restore tabs from SharedPreferences. Falls back to single default tab.
   Future<void> _restoreTabs() async {
     // Skip persistence in test environments to avoid pending timer assertions
@@ -7911,6 +7925,11 @@ class PanelNotifier extends ChangeNotifier {
     }
     try {
       final prefs = await SharedPreferences.getInstance();
+      // Saved tab snapshots can still carry the old 78 px date column. Rewrite
+      // them once so the absolute date+time default stays readable.
+      final tabWidthKey = '${_tabStorageKey}_date_width_v2';
+      final tabWidthsMigrated = prefs.getBool(tabWidthKey) ?? false;
+      var tabWidthsChanged = false;
       final closedRaw = prefs.getString(_closedTabStorageKey);
       if (closedRaw != null) {
         try {
@@ -7919,10 +7938,12 @@ class PanelNotifier extends ChangeNotifier {
               in savedClosed.reversed.take(maxClosedTabs).toList().reversed) {
             try {
               final entry = Map<String, dynamic>.from(value as Map);
-              final tab = PanelTab.fromJson(
-                _nextTabId(),
-                Map<String, dynamic>.from(entry['tab'] as Map),
-              );
+              final tabJson = Map<String, dynamic>.from(entry['tab'] as Map);
+              if (!tabWidthsMigrated && _migrateSavedTabWidths(tabJson)) {
+                entry['tab'] = tabJson;
+                tabWidthsChanged = true;
+              }
+              final tab = PanelTab.fromJson(_nextTabId(), tabJson);
               if (tab.storage == null && tab.collectionId == null) continue;
               _closedTabs.add(
                 _ClosedPanelTab(tab: tab, index: entry['index'] as int? ?? 0),
@@ -7957,10 +7978,12 @@ class PanelNotifier extends ChangeNotifier {
                 (path == '/' || path.isEmpty)) {
               path = await _localFileService.getSafeFallbackDirectory();
             }
-            final restored = PanelTab.fromJson(
-              id,
-              Map<String, dynamic>.from(item as Map)..['path'] = path,
-            );
+            final tabJson = Map<String, dynamic>.from(item as Map)
+              ..['path'] = path;
+            if (!tabWidthsMigrated && _migrateSavedTabWidths(tabJson)) {
+              tabWidthsChanged = true;
+            }
+            final restored = PanelTab.fromJson(id, tabJson);
             if (restored.storage == null &&
                 restored.collectionId == null &&
                 !restored.isCloudSetup) {
@@ -7989,6 +8012,10 @@ class PanelNotifier extends ChangeNotifier {
           if (!(_windowsDesktop &&
               activeTab?.storage?.accountKey == 'legacy-unscoped-tab')) {
             await _restoreSelectedTab();
+          }
+          if (tabWidthsChanged || !tabWidthsMigrated) {
+            await prefs.setBool(tabWidthKey, true);
+            if (tabWidthsChanged) unawaited(_saveTabs(force: true));
           }
           return;
         }

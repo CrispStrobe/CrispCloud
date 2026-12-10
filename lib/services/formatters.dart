@@ -254,8 +254,9 @@ String formatBytesLocale(int bytes, String locale) {
 
 /// Format [date] as a short date string appropriate for [locale].
 ///
-/// Unlike [formatDate] (which uses relative terms like "Today"), this always
-/// returns an absolute date formatted according to locale conventions.
+/// This is the locale-aware companion to the file list's configurable
+/// [formatDate]; it always returns an absolute date formatted according to
+/// locale conventions.
 ///
 /// Returns an empty string for a null [date].
 String formatDateLocale(DateTime? date, String locale) {

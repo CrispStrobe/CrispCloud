@@ -126,7 +126,7 @@ Le partage du fournisseur, les aperçus ou les recherches nécessitant le conten
 <a id="themes-and-appearance"></a>
 ## Apparence et menus
 
-Les paramètres proposent des thèmes, des couleurs et des polices pour les listes de fichiers. Les profils d’affichage des volets déterminent les colonnes et les choix de présentation. Vérifiez les dispositions personnalisées avec un texte plus grand et une fenêtre plus étroite.
+Les paramètres proposent des thèmes, des couleurs et des polices pour les listes de fichiers. Les profils d’affichage des volets déterminent les colonnes et les choix de présentation. Vérifiez les dispositions personnalisées avec un texte plus grand et une fenêtre plus étroite. La colonne date de la liste affiche une date et une heure absolues ; choisissez un modèle prédéfini ou saisissez un format tel que `dd.MM.yy HH:mm` sous **Format de date et d’heure**. Les valeurs trop longues sont abrégées par `..`.
 
 Le menu principal configurable enregistre des références aux commandes de l’application et aux commandes de l’utilisateur. Modifiez sa structure, prévisualisez-la, puis appliquez-la. L’importation, l’exportation et la réinitialisation sont disponibles. Les paramètres et les commandes de récupération restent accessibles en dehors de l’arborescence modifiable.
 

@@ -27,6 +27,9 @@ import '../providers/analytics_provider.dart';
 import '../providers/file_type_color_provider.dart';
 import '../providers/panel_source_provider.dart';
 import '../providers/core_providers.dart';
+import '../providers/toolbar_provider.dart' show columnWidthsProvider;
+import '../models/panel_side.dart';
+import '../utils/formatters.dart';
 import '../services/credential_storage_config.dart';
 import '../services/app_lock_service.dart';
 import '../services/secure_storage_macos_keychain.dart';
@@ -39,6 +42,7 @@ import '../providers/quick_search_provider.dart';
 import '../providers/panel_cache_provider.dart';
 import '../providers/folder_sort_provider.dart';
 import 'cache_settings_dialog.dart';
+import 'file_column_metrics.dart';
 import 'provider_settings_dialog.dart';
 import 'proxy_settings_dialog.dart';
 import 'theme_picker.dart';
@@ -312,6 +316,8 @@ class _AppearanceSection extends ConsumerWidget {
     final s = SettingsStrings(context);
     final double fontSize = ref.watch(fontSizeProvider);
     final String family = ref.watch(fontFamilyProvider);
+    // Keep the example line in sync when the date/time format changes.
+    ref.watch(dateTimeFormatProvider);
     final themeService = ref.watch(themeProvider);
     const Map<String, String> families = <String, String>{
       'system': 'System default',
@@ -393,15 +399,181 @@ class _AppearanceSection extends ConsumerWidget {
         Padding(
           padding: const EdgeInsets.fromLTRB(24, 0, 24, 10),
           child: Text(
-            s.text('Example: Annual-Report-2026.pdf   ·   2.4 MB   ·   Today'),
+            s
+                .text(
+                  'Example: Annual-Report-2026.pdf   ·   2.4 MB   ·   {date}',
+                )
+                .replaceAll('{date}', DateTimeDisplay.sample()),
             style: TextStyle(
               fontFamily: family == 'system' ? null : family,
               fontSize: fontSize,
             ),
           ),
         ),
+        const Divider(height: 16),
+        const _DateTimeFormatTile(),
       ],
     );
+  }
+}
+
+/// Date/time pattern used by the file list's date column.
+///
+/// Values that do not fit the column are abbreviated with ".." (like Double
+/// Commander), so a longer pattern simply needs a wider column.
+class _DateTimeFormatTile extends ConsumerStatefulWidget {
+  const _DateTimeFormatTile();
+
+  @override
+  ConsumerState<_DateTimeFormatTile> createState() =>
+      _DateTimeFormatTileState();
+}
+
+class _DateTimeFormatTileState extends ConsumerState<_DateTimeFormatTile> {
+  late final TextEditingController _controller;
+  late final FocusNode _focus;
+  bool _invalid = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: ref.read(dateTimeFormatProvider));
+    _focus = FocusNode()..addListener(_commitOnBlur);
+    // The stored pattern loads asynchronously. Adopt it when it arrives so the
+    // field never keeps the default while the dropdown shows the saved value.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _focus.hasFocus) return;
+      final stored = ref.read(dateTimeFormatProvider);
+      if (stored != _controller.text) _controller.text = stored;
+    });
+  }
+
+  @override
+  void dispose() {
+    _focus.removeListener(_commitOnBlur);
+    _focus.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _commitOnBlur() {
+    if (!_focus.hasFocus) _apply(_controller.text);
+  }
+
+  void _apply(String pattern) {
+    final trimmed = pattern.trim();
+    final valid = isValidDateTimePattern(trimmed);
+    if (!valid) {
+      setState(() => _invalid = true);
+      return;
+    }
+    setState(() => _invalid = false);
+    if (trimmed == ref.read(dateTimeFormatProvider)) return;
+    ref.read(dateTimeFormatProvider.notifier).setPattern(trimmed);
+    _widenDateColumns(trimmed);
+  }
+
+  /// Grow the date column of both panels so a new pattern stays readable;
+  /// users can still narrow it afterwards to get abbreviations.
+  void _widenDateColumns(String pattern) {
+    final needed = fileListDateColumnWidth(
+      context,
+      fontSize: ref.read(fontSizeProvider),
+      fontFamily: ref.read(fontFamilyProvider) == 'system'
+          ? null
+          : ref.read(fontFamilyProvider),
+      sample: DateTimeDisplay.sample(pattern: pattern),
+    );
+    for (final side in PanelSide.values) {
+      final widths = ref.read(columnWidthsProvider(side));
+      final current = widths['date'] ?? 0;
+      // Negative widths mean the column is hidden; leave those alone.
+      if (current > 0 && current < needed) {
+        ref.read(columnWidthsProvider(side).notifier).setWidth('date', needed);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = SettingsStrings(context);
+    final pattern = ref.watch(dateTimeFormatProvider);
+    final presets = dateTimePatternPresets.contains(pattern)
+        ? dateTimePatternPresets
+        : <String>[...dateTimePatternPresets, pattern];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ListTile(
+          key: const Key('settings_date_format'),
+          leading: const Icon(Icons.schedule),
+          title: Text(s.text('Date and time format')),
+          subtitle: Text(s.text('Shown in the date column of the file list')),
+          trailing: SizedBox(
+            width: MediaQuery.sizeOf(context).width < 480 ? 112 : 190,
+            child: DropdownButton<String>(
+              key: const Key('settings_date_format_preset'),
+              value: pattern,
+              isExpanded: true,
+              underline: const SizedBox.shrink(),
+              items: <DropdownMenuItem<String>>[
+                for (final preset in presets)
+                  DropdownMenuItem<String>(
+                    value: preset,
+                    child: Text(
+                      formatDateTimePattern(DateTime.now(), preset),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+              onChanged: (value) {
+                if (value == null) return;
+                _controller.text = value;
+                _apply(value);
+              },
+            ),
+          ),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+          dense: true,
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 0),
+          child: TextField(
+            key: const Key('settings_date_format_pattern'),
+            controller: _controller,
+            focusNode: _focus,
+            decoration: InputDecoration(
+              labelText: s.text('Pattern'),
+              helperText: _invalid
+                  ? s.text('Use at least one token such as MM or HH.')
+                  : s.text('Tokens: yyyy, yy, MM, dd, HH, hh, mm, ss, a'),
+              helperMaxLines: 2,
+              isDense: true,
+              suffixText: _preview,
+              suffixStyle: Theme.of(context).textTheme.bodySmall,
+            ),
+            onChanged: (_) => setState(() {
+              // Clear the error as soon as the typed pattern becomes usable.
+              if (_invalid &&
+                  isValidDateTimePattern(_controller.text.trim())) {
+                _invalid = false;
+              }
+            }),
+            onSubmitted: _apply,
+          ),
+        ),
+        const SizedBox(height: 12),
+      ],
+    );
+  }
+
+  /// Live sample for whatever is currently typed in the pattern field.
+  String get _preview {
+    final typed = _controller.text.trim();
+    return isValidDateTimePattern(typed)
+        ? DateTimeDisplay.sample(pattern: typed)
+        : '';
   }
 }
 

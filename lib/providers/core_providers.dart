@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/panel_side.dart';
 import '../services/app_bundle_integrity.dart';
 import '../services/audit_service.dart';
+import '../services/date_format_preference.dart';
 import '../services/directory_cache_service.dart';
 import 'panel_cache_provider.dart';
 import '../services/file_cache_service.dart';
@@ -18,6 +19,7 @@ import '../services/thumbnail_service.dart';
 import '../services/theme_service.dart';
 import '../services/proxy_service.dart';
 import '../services/secure_storage_service.dart';
+import '../utils/formatters.dart';
 
 /// Platform secure storage — overridden in main.dart with the real instance.
 final secureStorageProvider = Provider<SecureStorage>((ref) {
@@ -269,6 +271,44 @@ class _FontFamilyNotifier extends StateNotifier<String> {
     } catch (e) {
       // Silently ignored
     }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Date/Time Format
+// ---------------------------------------------------------------------------
+
+/// Pattern used for dates in the file list (default [defaultDateTimePattern]).
+///
+/// The notifier mirrors the value into [DateTimeDisplay] so plain formatters
+/// render dates with the user's choice.
+final dateTimeFormatProvider =
+    StateNotifierProvider<_DateTimeFormatNotifier, String>(
+      (ref) => _DateTimeFormatNotifier(),
+    );
+
+class _DateTimeFormatNotifier extends StateNotifier<String> {
+  _DateTimeFormatNotifier() : super(defaultDateTimePattern) {
+    _load();
+  }
+
+  int _revision = 0;
+
+  Future<void> _load() async {
+    final pattern = await DateFormatPreference.read();
+    if (!mounted || _revision > 0) return;
+    DateTimeDisplay.pattern = pattern;
+    state = pattern;
+  }
+
+  Future<void> setPattern(String pattern) async {
+    final value = isValidDateTimePattern(pattern)
+        ? pattern
+        : defaultDateTimePattern;
+    _revision++;
+    DateTimeDisplay.pattern = value;
+    state = value;
+    await DateFormatPreference.write(value);
   }
 }
 

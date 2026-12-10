@@ -20,7 +20,10 @@ void main() {
         });
         test('locale $locale has a thousands separator', () {
           // thousands separator may be empty-ish but must not throw
-          expect(() => LocaleFormats.thousandsSeparator(locale), returnsNormally);
+          expect(
+            () => LocaleFormats.thousandsSeparator(locale),
+            returnsNormally,
+          );
         });
         test('locale $locale has a date pattern', () {
           final pat = LocaleFormats.datePattern(locale);
@@ -395,12 +398,13 @@ void main() {
       expect(formatBytes(1099511627776), '1.0 TB');
     });
 
-    test('formatDate still works', () {
-      final now = DateTime(2026, 5, 29, 14, 30);
-      expect(formatDate(DateTime(2026, 5, 29, 10, 0), now: now), 'Today');
-      expect(formatDate(DateTime(2026, 5, 28, 20, 0), now: now), 'Yesterday');
-      expect(formatDate(DateTime(2026, 5, 26, 10, 0), now: now), '3 days ago');
-      expect(formatDate(DateTime(2026, 5, 10, 10, 0), now: now), '2026-05-10');
+    test('formatDate renders the configured absolute pattern', () {
+      final previous = DateTimeDisplay.pattern;
+      addTearDown(() => DateTimeDisplay.pattern = previous);
+      DateTimeDisplay.pattern = defaultDateTimePattern;
+      expect(formatDate(DateTime(2026, 5, 29, 10, 0)), '29.05.26 10:00');
+      DateTimeDisplay.pattern = 'yyyy-MM-dd HH:mm';
+      expect(formatDate(DateTime(2026, 5, 10, 10, 0)), '2026-05-10 10:00');
     });
 
     test('formatDateFull still works', () {

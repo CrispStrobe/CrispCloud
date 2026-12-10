@@ -126,7 +126,7 @@ Provider sharing, previews or search that require plaintext can be disabled on e
 <a id="themes-and-appearance"></a>
 ## Appearance and menus
 
-Settings offers themes, colors and file-list fonts. Pane view profiles control columns and display choices. Check custom layouts with larger text and a narrower window.
+Settings offers themes, colors and file-list fonts. Pane view profiles control columns and display choices. Check custom layouts with larger text and a narrower window. The file list's date column shows an absolute date and time; pick a preset or type a pattern such as `dd.MM.yy HH:mm` under **Date and time format**, and over-long values are abbreviated with `..`.
 
 The configurable main menu stores references to application and user commands. Edit its structure, preview, then apply. Import/export and reset are available. Settings and recovery controls remain reachable outside the editable tree.
 
