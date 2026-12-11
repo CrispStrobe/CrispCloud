@@ -3800,7 +3800,7 @@
     "tool/office-validation/test_writer_table_structure_live.py": "e1e78d5c65fad060859c7bfe0e78768df754e36b58ffc44a896dab884ed804be"
   },
   "source_branch": "main",
-  "source_commit": "503c37bd4d027270e54a15a000efd128e51735ec",
+  "source_commit": "5bb8690585898381f72f774f8fcadac8cab75c3e",
   "source_repository": "CrispStrobe/quds_office_suite",
   "standalone_sources": {
     "packages/legacy_doc_parser": {
