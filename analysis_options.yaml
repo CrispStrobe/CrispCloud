@@ -38,6 +38,9 @@ analyzer:
     - packages/pdf_operations/test/**
     - packages/pdf_operations/tool/**
     - packages/crisp_storage/test/**
+    # Vendored link-safety sources keep their own upstream tests and dev-only
+    # imports; the app resolves the library, not that package's test packages.
+    - packages/crisp_link_safety/test/**
     # Retained compiler evidence copies, not executable source roots. Their
     # exact original identities remain recorded in the adjacent receipt.
     - docs/validation/zotero-fidelity-20261116/full-app-build/environment/flutter-build-system.dart
