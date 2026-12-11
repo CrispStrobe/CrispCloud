@@ -2510,10 +2510,16 @@ void main() {
       await tester.pump();
       await tester.sendEventToBinding(mouse.scroll(const Offset(0, 240)));
       await tester.pump();
-      final Transform scrolled = tester.widget<Transform>(
-        find.descendant(of: menu, matching: find.byType(Transform)),
-      );
-      expect(scrolled.transform.getTranslation().y, lessThan(-40));
+      // The list paints inside a clipped Stack and is scrolled by shifting its
+      // Positioned offset, which keeps every visible command hit-testable.
+      final double scrolledTop = tester
+          .widgetList<Positioned>(
+            find.descendant(of: menu, matching: find.byType(Positioned)),
+          )
+          .map((positioned) => positioned.top)
+          .whereType<double>()
+          .reduce((a, b) => a < b ? a : b);
+      expect(scrolledTop, lessThan(-40));
 
       await tester.sendKeyEvent(LogicalKeyboardKey.keyL);
       await tester.sendKeyEvent(LogicalKeyboardKey.keyB);

@@ -7,8 +7,13 @@ final class DeferredPdfDisplayList extends PdfDisplayList {
     required super.page,
     PdfDisplayList? resolved,
     List<PdfTextRun>? selectableRuns,
+    // The public parameter names are part of this internal constructor, so the
+    // private fields keep their names instead of becoming positional formals.
+    // ignore: prefer_initializing_formals
   }) : _file = file,
+       // ignore: prefer_initializing_formals
        _resolved = resolved,
+       // ignore: prefer_initializing_formals
        _selectableRuns = selectableRuns,
        super(ops: const [], runs: const [], hotspots: const []);
 
