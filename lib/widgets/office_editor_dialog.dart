@@ -1302,7 +1302,11 @@ class _OfficeEditorDialogState extends ConsumerState<OfficeEditorDialog> {
         config: _config,
         focusNode: _focusNode,
         enableImageDrop: !_loading && !_saving && !_exporting,
-        fileDropBuilder: !kIsWeb && Platform.isMacOS
+        // Widget tests have no native drag context; use the same desktop drop
+        // target the macOS build uses instead of initializing the plugin.
+        fileDropBuilder: !kIsWeb &&
+                (Platform.isMacOS ||
+                    Platform.environment.containsKey('FLUTTER_TEST'))
             ? _wordDesktopDropTarget
             : null,
         onImageDropRejected: _wordImageDropRejected,

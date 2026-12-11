@@ -45,9 +45,10 @@ abstract final class PdfCffHost {
     PdfToUnicode? toUnicode,
     bool cid = false,
     String family = 'CFF',
+    List<int>? cidToGid,
   }) {
     if (isSfnt(bytes)) {
-      return _ensureSfntCmap(bytes, toUnicode, cid);
+      return _ensureSfntCmap(bytes, toUnicode, cid, cidToGid);
     }
     if (!isRawCff(bytes)) {
       return bytes;
@@ -65,8 +66,9 @@ abstract final class PdfCffHost {
   static Uint8List _ensureSfntCmap(
     Uint8List bytes,
     PdfToUnicode? toUnicode,
-    bool cid,
-  ) {
+    bool cid, [
+    List<int>? cidToGid,
+  ]) {
     final Map<int, int> built = <int, int>{};
     final Uint8List? cff = _sfntTableBytes(bytes, 'CFF ');
     if (cff != null) {
@@ -93,8 +95,14 @@ abstract final class PdfCffHost {
         if (uni <= 0 || uni >= 0xFFFF) {
           return;
         }
+        // A CIDFontType2 resolves its glyph through /CIDToGIDMap, which is not
+        // necessarily the identity. Assuming CID == GID selects unrelated
+        // glyphs from producer subsets (PDF24/Ghostscript use permutations).
+        final int gid = cidToGid != null && code >= 0 && code < cidToGid.length
+            ? cidToGid[code]
+            : code;
         // Only Identity-fill when we have no name-based entry yet.
-        built.putIfAbsent(uni, () => code & 0xFFFF);
+        built.putIfAbsent(uni, () => gid & 0xFFFF);
       });
     }
     if (built.isEmpty) {
@@ -104,7 +112,8 @@ abstract final class PdfCffHost {
     // InDesign subsets that omit `f`/`Q` while the CFF still has those glyphs).
     final bool hasCmap = _sfntHasNamedTable(bytes, 'cmap');
     final bool fromCff = cff != null && built.length >= 40;
-    if (hasCmap && !fromCff) {
+    // An explicit CID mapping must win over a sparse or Identity-style cmap.
+    if (hasCmap && !fromCff && cidToGid == null) {
       return bytes;
     }
     try {

@@ -152,7 +152,9 @@ jobs:
         run: flutter --version
 
       - name: Install trusted distro SQLite for tests
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev liblz4-1
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/*microsoft*
+          sudo apt-get update && sudo apt-get install -y libsqlite3-dev liblz4-1
 
       - name: Verify CI SQLite wrapper restoration
         run: |
@@ -328,7 +330,9 @@ jobs:
           git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
 
       - name: Install trusted distro SQLite and lcov
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev liblz4-1 lcov
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/*microsoft*
+          sudo apt-get update && sudo apt-get install -y libsqlite3-dev liblz4-1 lcov
 
       - run: flutter pub get
 
@@ -415,7 +419,9 @@ jobs:
 
       - name: Install trusted distro SQLite (Linux tests only)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev liblz4-1
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/*microsoft*
+          sudo apt-get update && sudo apt-get install -y libsqlite3-dev liblz4-1
 
       - name: Verify CI SQLite wrapper restoration
         run: |
@@ -636,6 +642,7 @@ jobs:
       - name: Install Linux desktop deps
         if: matrix.platform == 'linux'
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/*microsoft*
           sudo apt-get update -y
           sudo apt-get install -y ninja-build libgtk-3-dev libsecret-1-dev \
             libjsoncpp-dev libsecret-1-0 libsqlite3-dev libayatana-appindicator3-dev \

@@ -132,6 +132,7 @@ jobs:
           cache: true
       - name: Install Linux document host build dependencies
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/*microsoft*
           sudo apt-get update -y
           sudo apt-get install -y clang cmake ninja-build pkg-config python3 \
             libgtk-3-dev libglib2.0-dev libepoxy-dev libwebkit2gtk-4.1-dev

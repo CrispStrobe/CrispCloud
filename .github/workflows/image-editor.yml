@@ -43,7 +43,9 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
       - name: Install trusted distro SQLite for host tests
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/*microsoft*
+          sudo apt-get update && sudo apt-get install -y libsqlite3-dev
       - name: Verify CI SQLite wrapper restoration
         run: python3 -m unittest discover -s tool -p test_with_ci_system_sqlite.py
       - run: flutter pub get

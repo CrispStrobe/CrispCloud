@@ -91,7 +91,9 @@ jobs:
           channel: stable
           cache: true
       - name: Native test dependencies
-        run: sudo apt-get update && sudo apt-get install -y clang libsqlite3-dev
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/*microsoft*
+          sudo apt-get update && sudo apt-get install -y clang libsqlite3-dev
       - run: flutter pub get
       - uses: actions/setup-python@v5
         with:
@@ -167,7 +169,9 @@ jobs:
               shutil.copy2(source, target)
           PYTHON
       - name: Install independent host renderer
-        run: sudo apt-get update && sudo apt-get install -y libreoffice-writer libreoffice-calc libreoffice-impress poppler-utils fonts-liberation fonts-dejavu
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/*microsoft*
+          sudo apt-get update && sudo apt-get install -y libreoffice-writer libreoffice-calc libreoffice-impress poppler-utils fonts-liberation fonts-dejavu
       - name: Check actual-host rendering and repeated saves
         run: |
           python3 -m unittest discover -s tool -p test_office_picture_defaults.py

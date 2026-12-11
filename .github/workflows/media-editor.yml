@@ -48,6 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           download_ffmpeg() {
+            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/*microsoft*
             sudo timeout --kill-after=5s 45s apt-get update -qq &&
               sudo timeout --kill-after=5s 90s apt-get install --download-only -y ffmpeg
           }

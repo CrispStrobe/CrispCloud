@@ -24,7 +24,20 @@ class AppStoreConnect
   end
 
   def post(path, body)
-    request(Net::HTTP::Post, path, body: body)
+    attempt = 0
+    begin
+      request(Net::HTTP::Post, path, body: body)
+    rescue RuntimeError => error
+      # App Store Connect can publish a processed build before its relationship
+      # target resolves. Retry only that propagation window, then surface the
+      # real error.
+      raise unless error.message.include?("failed (404)") &&
+                   error.message.include?("There is no resource of type 'builds'") &&
+                   attempt < 10
+      attempt += 1
+      sleep(15)
+      retry
+    end
   end
 
   private

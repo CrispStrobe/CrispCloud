@@ -1550,6 +1550,13 @@ class PdfInterpreter {
     final bool bold = flags & 262144 != 0 || family.contains('Bold');
     final String subtype = pdfCosName(font['Subtype']) ?? '';
     final bool cid = subtype == 'Type0' || kids is PdfCosArray;
+    PdfCosDict simpleOrCid = font;
+    if (cid && kids is PdfCosArray && kids.items.isNotEmpty) {
+      simpleOrCid = store.asDict(kids.items.first) ?? font;
+    }
+    final List<int>? cidToGid = cid
+        ? _readCidToGidMap(simpleOrCid['CIDToGIDMap'])
+        : null;
     final macByteFont =
         !cid && fileBytes != null && cmap != null && font['Encoding'] == null
         ? PdfCffHost.repairMacByteCmap(fileBytes, cmap)
@@ -1562,11 +1569,8 @@ class PdfInterpreter {
                 toUnicode: cmap,
                 cid: cid,
                 family: family.isEmpty ? 'CFF' : family,
+                cidToGid: cidToGid,
               );
-    PdfCosDict simpleOrCid = font;
-    if (cid && kids is PdfCosArray && kids.items.isNotEmpty) {
-      simpleOrCid = store.asDict(kids.items.first) ?? font;
-    }
     final String encoding = _encodingName(font, simpleOrCid);
     final Map<int, int> widths = _readWidths(simpleOrCid, cid, family);
     final Map<int, String> type3 = subtype == 'Type3' && _searchBudget == null
@@ -1590,6 +1594,26 @@ class PdfInterpreter {
       type3: type3,
       type3Procs: subtype == 'Type3' && _searchBudget == null ? font : null,
     );
+  }
+
+  /// Reads `/CIDToGIDMap` for a CIDFontType2 descendant. `/Identity` and a
+  /// missing entry leave the CID as the glyph index; a stream maps each CID.
+  List<int>? _readCidToGidMap(PdfCos? value) {
+    if (value == null) {
+      return null;
+    }
+    final PdfCos? resolved = store.deref(value);
+    if (resolved is PdfCosName && resolved.value == 'Identity') {
+      return null;
+    }
+    final Uint8List? bytes = store.streamBytes(value);
+    if (bytes == null || bytes.length < 2) {
+      return null;
+    }
+    final int count = bytes.length ~/ 2;
+    return <int>[
+      for (int i = 0; i < count; i++) (bytes[i * 2] << 8) | bytes[i * 2 + 1],
+    ];
   }
 
   String _encodingName(PdfCosDict font, PdfCosDict? desc) {

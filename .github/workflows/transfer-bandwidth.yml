@@ -93,7 +93,9 @@ jobs:
           BANDWIDTH_DEPENDENCY_TOKEN: ${{ secrets.GH_PAT || github.token }}
         run: git config --global "url.https://x-access-token:${BANDWIDTH_DEPENDENCY_TOKEN}@github.com/.insteadOf" "https://github.com/"
       - name: Install native test libraries
-        run: sudo apt-get update && sudo apt-get install -y clang libsqlite3-dev liblz4-1
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/*microsoft*
+          sudo apt-get update && sudo apt-get install -y clang libsqlite3-dev liblz4-1
       - name: Resolve the unchanged locked dependency graph
         shell: bash
         run: |

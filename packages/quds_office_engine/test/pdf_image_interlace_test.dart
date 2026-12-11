@@ -23,7 +23,7 @@ void main() {
     expect(raster!.width, 3);
     expect(raster.height, 3);
     expect(raster.rgb.sublist(0, 3), <int>[255, 0, 0]);
-    expect(raster.alpha, isNotNull);
-    expect(raster.alpha!.first, 255);
+    // A fully opaque source keeps no redundant alpha plane.
+    expect(raster.alpha, isNull);
   });
 }

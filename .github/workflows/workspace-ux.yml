@@ -40,7 +40,9 @@ jobs:
         working-directory: cli
         run: dart pub get --enforce-lockfile
       - name: Install SQLite for isolated filesystem tests
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/*microsoft*
+          sudo apt-get update && sudo apt-get install -y libsqlite3-dev
       - name: Check formatting and preserve a reviewable correction patch
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || 'origin/main' }}

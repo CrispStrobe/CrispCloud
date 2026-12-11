@@ -32,7 +32,9 @@ jobs:
           cache: true
 
       - name: Install trusted distro SQLite for host-side credential tests
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/*microsoft*
+          sudo apt-get update && sudo apt-get install -y libsqlite3-dev
 
       - name: Resolve dependencies and check crypto compatibility
         run: |

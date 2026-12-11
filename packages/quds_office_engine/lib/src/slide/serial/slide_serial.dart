@@ -220,8 +220,9 @@ class SlideDeserializer {
                 .join('\n');
           }
         }
-        pres.slides[i].sourceState = SlideSerializer._sourceState(
+        pres.slides[i].sourceState = SlideSerializer._initialSourceState(
           pres.slides[i],
+          slideXml,
         );
       }
     }
@@ -1248,8 +1249,10 @@ class SlideSerializer {
     return package;
   }
 
-  static PmlSlideSource _sourceState(PmlSlide slide) => PmlSlideSource(
-    modeledXml: slideToXml(slide, preserveBackgroundInheritance: true),
+  static PmlSlideSource _sourceState(PmlSlide slide, {String? modeledXml}) =>
+      PmlSlideSource(
+        modeledXml:
+            modeledXml ?? slideToXml(slide, preserveBackgroundInheritance: true),
     notes: slide.notes,
     shapeOrder: [for (final shape in slide.shapes) (shape.id, shape.groupId)],
     visuals: {
@@ -1263,6 +1266,21 @@ class SlideSerializer {
           },
     },
   );
+
+  /// Captures the authored state of a freshly parsed slide. A slide whose
+  /// preserved transition or motion context cannot be re-serialized must still
+  /// open; keeping the authored XML as the modeled source defers the refusal to
+  /// the next save instead of failing the open.
+  static PmlSlideSource _initialSourceState(
+    PmlSlide slide,
+    String authoredXml,
+  ) {
+    try {
+      return _sourceState(slide);
+    } on UnsupportedError {
+      return _sourceState(slide, modeledXml: authoredXml);
+    }
+  }
 
   static bool _sameMap(Map<int, String> a, Map<int, String> b) =>
       a.length == b.length &&

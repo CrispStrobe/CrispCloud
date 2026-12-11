@@ -87,7 +87,9 @@ jobs:
           git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
 
       - name: Install trusted distro SQLite for tests
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev liblz4-1
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/*microsoft*
+          sudo apt-get update && sudo apt-get install -y libsqlite3-dev liblz4-1
 
       - run: flutter pub get
 
@@ -226,6 +228,7 @@ jobs:
 
       - name: Install Linux deps
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/*microsoft*
           sudo apt-get update -y
           sudo apt-get install -y ninja-build libgtk-3-dev libsecret-1-dev \
             libjsoncpp-dev libsecret-1-0 libsqlite3-dev libayatana-appindicator3-dev \

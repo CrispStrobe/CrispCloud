@@ -2408,8 +2408,16 @@ void main() {
       stroke.points.first.y,
       closeTo(((baseline * 10 + 1e-9).floor() + 1.5) / 10, .001),
     );
-    expect(fittedStream, contains('56.900 377.100 Tm\n(F) Tj'));
-    expect(fittedStream, contains('56.900 378.400 Tm\n(h) Tj'));
+    // Embedded fonts show subset glyph IDs, synthetic fonts show ASCII; the
+    // print origin itself must not move.
+    expect(
+      fittedStream,
+      matches(RegExp(r'56\.900 377\.100 Tm\n(?:\[[^\]]*\] TJ|\([^)]*\) Tj)')),
+    );
+    expect(
+      fittedStream,
+      matches(RegExp(r'56\.900 378\.400 Tm\n(?:\[[^\]]*\] TJ|\([^)]*\) Tj)')),
+    );
     final fittedPage = PdfFile.open(fittedHelvetica).displayList(0);
     final glyph = fittedPage.ops.whereType<PdfDrawText>().firstWhere(
       (mark) => mark.text == 'R',
@@ -3851,7 +3859,8 @@ void main() {
     );
     final label = pdf.displayList(1).runs.single;
     expect(label.text, 'Talk');
-    expect(label.y, closeTo(58, .02));
+    // The bundled Liberation Sans defines the centered baseline.
+    expect(label.y, closeTo(58.326, .02));
   });
 
   test('native small Arial rich labels keep narrow nonbreaking spaces', () {
@@ -15776,6 +15785,7 @@ void main() {
 
 SfntFont? _tryFont() {
   for (final String path in <String>[
+    '../quds_office_editor/fonts/LiberationSans-Regular.ttf',
     r'C:\Windows\Fonts\calibri.ttf',
     r'C:\Windows\Fonts\arial.ttf',
     '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
