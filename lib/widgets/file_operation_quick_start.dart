@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../l10n/commander_strings.dart';
+import '../l10n/transfer_error_strings.dart';
 import '../models/file_item.dart';
 import '../models/panel_side.dart';
 import '../providers/core_providers.dart';
@@ -50,6 +51,7 @@ Future<void> startFileOperationDirect(
   if (files.isEmpty) return;
   final errors = ref.read(errorProvider);
   final verb = kind == FileOperationKind.copy ? 'Copy' : 'Move';
+  final errorStrings = TransferErrorStrings(context);
 
   Future<void> fullDialog() async {
     await showFileOperationDialog(
@@ -133,6 +135,9 @@ Future<void> startFileOperationDirect(
     final rememberSelection = sourcePanel.captureSelectionMemoryForOperation(
       files,
     );
+    // The first item that reached the destination keeps the cursor there, so
+    // the user sees where the copy or move landed.
+    FileOperationEntry? firstArrived;
     final run = ref
         .read(transferProvider)
         .runFileOperation(
@@ -166,14 +171,22 @@ Future<void> startFileOperationDirect(
                 }, origin: origin),
               );
             }
+            if (firstArrived == null && entry.completed) firstArrived = entry;
           },
         );
     unawaited(
       run
           .then((_) async {
-            final failed = plan.entries.where((e) => e.failed).length;
-            if (failed > 0) {
-              errors.addError('$verb: $failed item(s) need review.');
+            final failedEntries = plan.entries.where((e) => e.failed).toList();
+            if (failedEntries.isNotEmpty) {
+              // Name the concrete failure; the queue row keeps the full detail.
+              final reason = failedEntries.first.message;
+              errors.addError(
+                '${errorStrings.text('someFilesFailed', {
+                  'failed': failedEntries.length,
+                  'total': plan.entries.length,
+                })}${reason == null || reason.isEmpty ? '' : ': $reason'}',
+              );
             }
           })
           .catchError((Object error) {
@@ -184,6 +197,12 @@ Future<void> startFileOperationDirect(
               // Paste may land in either pane; refresh both.
               for (final pane in PanelSide.values) {
                 await ref.read(panelProvider(pane)).refresh();
+              }
+              final arrived = firstArrived;
+              if (arrived != null && plan.destination.isCurrent) {
+                ref
+                    .read(panelProvider(targetSide))
+                    .placeCursorOnCompletedRow(destination, arrived.destination);
               }
             } catch (_) {
               // A pane closed meanwhile; nothing to refresh.

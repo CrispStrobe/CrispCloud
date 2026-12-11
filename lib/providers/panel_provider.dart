@@ -145,6 +145,13 @@ class PanelNotifier extends ChangeNotifier {
       !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
 
   List<FileItem>? _files;
+
+  /// A row a completed operation wrote into this pane. The next listing
+  /// publish reveals it once, even when a directory watcher reloads first.
+  String? _pendingRevealPath;
+  String? _pendingRevealName;
+  StorageReference? _pendingRevealStorage;
+  String? _pendingRevealFolder;
   final _fileOrigins = Expando<PanelFileOrigin>('listed file origin');
   int _listingGeneration = 0;
   int _verifiedListingGeneration = -1;
@@ -5877,6 +5884,33 @@ class PanelNotifier extends ChangeNotifier {
     }
   }
 
+  /// Reveal the staged operation row once, then fall back to the ordinary
+  /// cursor rule. A watcher-triggered reload can finish after the operation
+  /// reported its landing, and must not move the cursor back to the top.
+  void _applyPendingRevealOrReset(
+    PanelFileOrigin origin, {
+    FileItem? preserveItem,
+  }) {
+    final path = _pendingRevealPath;
+    if (path != null) {
+      final name = _pendingRevealName ?? '';
+      final storage = _pendingRevealStorage;
+      final folder = _pendingRevealFolder;
+      _pendingRevealPath = null;
+      _pendingRevealName = null;
+      _pendingRevealStorage = null;
+      _pendingRevealFolder = null;
+      // Compare with the listing being published: directoryStorage is
+      // deliberately null until this generation is verified.
+      if (storage == origin.storageReference &&
+          folder == origin.source.currentPath) {
+        _placeCursorOnPath(path, name, notify: false, allowNameFallback: true);
+        return;
+      }
+    }
+    _resetCursor(preserveItem: preserveItem);
+  }
+
   void _resetCursor({FileItem? preserveItem}) {
     if (_files == null || _files!.isEmpty) {
       _cursorIndex = -1;
@@ -7344,6 +7378,16 @@ class PanelNotifier extends ChangeNotifier {
             origin: captured,
           );
           await refresh();
+          // The renamed row keeps the cursor. Without this, the marker stayed
+          // on the old index, which now holds a different neighbour.
+          if (completed.isComplete && !_isDisposed && captured.isCurrent) {
+            for (final item in completed.items) {
+              _placeCursorOnPath(
+                item.currentPath,
+                capturedStorage.paths.basename(item.currentPath),
+              );
+            }
+          }
         }
       }
     }
@@ -7553,7 +7597,11 @@ class PanelNotifier extends ChangeNotifier {
           provider: backend.label,
         );
     await refresh();
-    if (!_isDisposed && origin.isCurrent) _placeCursorOnPath(target, name);
+    if (!_isDisposed && origin.isCurrent) {
+      // The copy is created next to the original; the cursor stays on the item
+      // the action was performed on, as in Total Commander.
+      _placeCursorOnPath(source, file.name);
+    }
   }
 
   /// Ctrl+\ (root of the current storage) and Ctrl+Shift+Home (home folder
@@ -7643,6 +7691,7 @@ class PanelNotifier extends ChangeNotifier {
         if (plan.errors.isNotEmpty) throw StateError(plan.errors.join('\n'));
         plans.add((group.key, plan));
       }
+      FileOperationEntry? firstArrived;
       for (final (origin, plan) in plans) {
         if (!plan.canExecute) continue;
         await _ref
@@ -7656,12 +7705,19 @@ class PanelNotifier extends ChangeNotifier {
                     entry.source.path!: null,
                   }, origin: origin);
                 }
+                if (firstArrived == null && entry.completed) {
+                  firstArrived = entry;
+                }
               },
             );
       }
       if (!_isDisposed) {
         await refresh();
         if (kind == FileOperationKind.move) clearSelection();
+        final arrived = firstArrived;
+        if (arrived != null && targetOrigin.isCurrent) {
+          placeCursorOnCompletedRow(targetOrigin, arrived.destination);
+        }
       }
     } catch (error) {
       _log.warn('file transfer failed', error);
@@ -7888,6 +7944,20 @@ class PanelNotifier extends ChangeNotifier {
     _activeTabId = id;
   }
 
+  /// Rewrites the legacy 78 px date width inside a saved tab view.
+  ///
+  /// Returns true when the snapshot changed, so the caller can persist it.
+  bool _migrateSavedTabWidths(Map<String, dynamic> tab) {
+    final view = tab['view'];
+    if (view is! Map) return false;
+    final widths = view['widths'];
+    if (widths is! Map) return false;
+    final date = widths['date'];
+    if (date is! num || date.toDouble() != legacyDateColumnWidth) return false;
+    widths['date'] = defaultDateColumnWidth;
+    return true;
+  }
+
   /// Restore tabs from SharedPreferences. Falls back to single default tab.
   Future<void> _restoreTabs() async {
     // Skip persistence in test environments to avoid pending timer assertions
@@ -7897,6 +7967,11 @@ class PanelNotifier extends ChangeNotifier {
     }
     try {
       final prefs = await SharedPreferences.getInstance();
+      // Saved tab snapshots can still carry the old 78 px date column. Rewrite
+      // them once so the absolute date+time default stays readable.
+      final tabWidthKey = '${_tabStorageKey}_date_width_v2';
+      final tabWidthsMigrated = prefs.getBool(tabWidthKey) ?? false;
+      var tabWidthsChanged = false;
       final closedRaw = prefs.getString(_closedTabStorageKey);
       if (closedRaw != null) {
         try {
@@ -7905,10 +7980,12 @@ class PanelNotifier extends ChangeNotifier {
               in savedClosed.reversed.take(maxClosedTabs).toList().reversed) {
             try {
               final entry = Map<String, dynamic>.from(value as Map);
-              final tab = PanelTab.fromJson(
-                _nextTabId(),
-                Map<String, dynamic>.from(entry['tab'] as Map),
-              );
+              final tabJson = Map<String, dynamic>.from(entry['tab'] as Map);
+              if (!tabWidthsMigrated && _migrateSavedTabWidths(tabJson)) {
+                entry['tab'] = tabJson;
+                tabWidthsChanged = true;
+              }
+              final tab = PanelTab.fromJson(_nextTabId(), tabJson);
               if (tab.storage == null && tab.collectionId == null) continue;
               _closedTabs.add(
                 _ClosedPanelTab(tab: tab, index: entry['index'] as int? ?? 0),
@@ -7943,10 +8020,12 @@ class PanelNotifier extends ChangeNotifier {
                 (path == '/' || path.isEmpty)) {
               path = await _localFileService.getSafeFallbackDirectory();
             }
-            final restored = PanelTab.fromJson(
-              id,
-              Map<String, dynamic>.from(item as Map)..['path'] = path,
-            );
+            final tabJson = Map<String, dynamic>.from(item as Map)
+              ..['path'] = path;
+            if (!tabWidthsMigrated && _migrateSavedTabWidths(tabJson)) {
+              tabWidthsChanged = true;
+            }
+            final restored = PanelTab.fromJson(id, tabJson);
             if (restored.storage == null &&
                 restored.collectionId == null &&
                 !restored.isCloudSetup) {
@@ -7975,6 +8054,10 @@ class PanelNotifier extends ChangeNotifier {
           if (!(_windowsDesktop &&
               activeTab?.storage?.accountKey == 'legacy-unscoped-tab')) {
             await _restoreSelectedTab();
+          }
+          if (tabWidthsChanged || !tabWidthsMigrated) {
+            await prefs.setBool(tabWidthKey, true);
+            if (tabWidthsChanged) unawaited(_saveTabs(force: true));
           }
           return;
         }
@@ -9050,7 +9133,7 @@ class PanelNotifier extends ChangeNotifier {
         _files = items;
         _recordOrigins(items, origin);
         _sortFiles();
-        _resetCursor(preserveItem: prev);
+        _applyPendingRevealOrReset(origin, preserveItem: prev);
         _isLoading = false;
         _ref.read(errorProvider).clearErrors();
         dirCache.put(cacheKey, _files!);
@@ -9080,10 +9163,14 @@ class PanelNotifier extends ChangeNotifier {
           continue;
         }
       }
-      // Show items immediately (possibly with cached size/date).
+      // Show items immediately (possibly with cached size/date). Re-anchor the
+      // cursor by path so a finished rename or transfer keeps the marker on the
+      // row it acted on instead of on whatever now sits at that index.
+      final previousCursor = cursorItem;
       _files = items;
       _recordOrigins(items, origin);
       _sortFiles();
+      _applyPendingRevealOrReset(origin, preserveItem: previousCursor);
       _isLoading = true; // still loading metadata
       _ref.read(errorProvider).clearErrors();
       notifyListeners();
@@ -9292,10 +9379,47 @@ class PanelNotifier extends ChangeNotifier {
     }
   }
 
+  /// Put the cursor bar on the row a completed copy or move wrote into this
+  /// pane. Marks stay untouched, and a pane that has navigated to another
+  /// folder or storage is left alone.
+  void placeCursorOnCompletedRow(
+    PanelFileOrigin origin,
+    String path, {
+    bool notify = true,
+  }) {
+    if (_isDisposed ||
+        !origin.isCurrent ||
+        isInArchive ||
+        _showingSearchResults ||
+        _isFlatView) {
+      return;
+    }
+    final listing = directoryPresentationOrigin;
+    if (listing == null ||
+        !listing.isCurrent ||
+        listing.storageReference != origin.storageReference ||
+        listing.source.currentPath != origin.source.currentPath) {
+      return;
+    }
+    final name = origin.source.isLocal && !kIsWeb
+        ? p.context.basename(path)
+        : p.posix.basename(path);
+    _pendingRevealPath = path;
+    _pendingRevealName = name;
+    _pendingRevealStorage = listing.storageReference;
+    _pendingRevealFolder = currentPath;
+    _placeCursorOnPath(path, name, notify: notify, allowNameFallback: true);
+  }
+
   /// Put the cursor on the row whose path (or, for path-less rows, name)
   /// matches, without touching marks or focus. No-op when the row is absent,
   /// e.g. after the pane navigated elsewhere or a filter hides it.
-  void _placeCursorOnPath(String path, String name, {bool notify = true}) {
+  void _placeCursorOnPath(
+    String path,
+    String name, {
+    bool notify = true,
+    bool allowNameFallback = false,
+  }) {
     final files = _files;
     if (_isDisposed || files == null) return;
     // Remote listings may spell folder paths with a trailing "/".
@@ -9303,13 +9427,24 @@ class PanelNotifier extends ChangeNotifier {
         ? p.context
         : p.posix;
     final wanted = _trimTrailingSeparator(paths, path);
-    final index = files.indexWhere(
+    var index = files.indexWhere(
       (candidate) =>
           candidate.name != '..' &&
           (candidate.path != null
               ? _trimTrailingSeparator(paths, candidate.path!) == wanted
               : candidate.name == name),
     );
+    if (index == -1 && allowNameFallback && name.isNotEmpty) {
+      // A local listing resolves symlinked volume prefixes (/private/var) and
+      // can spell the same row differently. The caller already checked that
+      // this pane still shows the operation's destination folder, so a single
+      // row with that name is that file.
+      final matches = [
+        for (var i = 0; i < files.length; i++)
+          if (files[i].name == name) i,
+      ];
+      if (matches.length == 1) index = matches.single;
+    }
     if (index == -1) return;
     _cursorIndex = index;
     _itemToScrollTo = files[index];
@@ -9546,7 +9681,7 @@ class PanelNotifier extends ChangeNotifier {
       _files = allItems;
       _recordOrigins(allItems, origin);
       _sortFiles();
-      _resetCursor(preserveItem: prev);
+      _applyPendingRevealOrReset(origin, preserveItem: prev);
       _ref.read(errorProvider).clearErrors();
 
       // Update directory cache with fresh listing.

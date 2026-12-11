@@ -442,6 +442,13 @@ class _PreviewPaneState extends ConsumerState<PreviewPane> {
               'ppt',
               'pps',
               'pot',
+              // OOXML Word documents (templates and macro-enabled variants
+              // included) render their formatted body instead of falling back
+              // to the monospaced text extraction.
+              'docx',
+              'docm',
+              'dotx',
+              'dotm',
             }.contains(file.extension)
             ? await parseOfficeDocument(bytes, file.name)
             : null;
@@ -988,6 +995,28 @@ class _PreviewPaneState extends ConsumerState<PreviewPane> {
               ),
             ],
           ),
+        ),
+      );
+    }
+
+    // OOXML Word documents carry a markdown body but no pre-rendered HTML;
+    // render that formatted body instead of the monospaced text extraction.
+    final portableMarkdown = _portableOffice?.markdown ?? '';
+    if (portableMarkdown.trim().isNotEmpty) {
+      final locale = Localizations.localeOf(context);
+      return Container(
+        color: theme.colorScheme.surfaceContainerLowest,
+        child: Markdown(
+          onTapLink: (text, href, _) =>
+              openPreviewWebLink(context, href, displayedText: text),
+          data: OfficePreviewStrings(locale).headings(
+            portableMarkdown,
+            _portableOffice!.markdownHeadings,
+            locale,
+          ),
+          selectable: true,
+          padding: const EdgeInsets.all(12),
+          styleSheet: MarkdownStyleSheet.fromTheme(theme),
         ),
       );
     }

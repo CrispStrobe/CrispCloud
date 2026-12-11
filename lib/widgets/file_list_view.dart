@@ -495,6 +495,8 @@ class FileListTile extends ConsumerWidget {
       panelProvider(side).select((p) => p.renamingItem == file),
     );
     final colorService = ref.watch(fileTypeColorProvider);
+    // Rebuild the row when the date/time format changes.
+    ref.watch(dateTimeFormatProvider);
     final fileColor = colorService.colorForFile(file);
     final folderSize = FolderSizePresentation.forFile(
       context,
@@ -732,6 +734,7 @@ class CompactFileTile extends ConsumerWidget {
     final colorService = ref.watch(fileTypeColorProvider);
     final fileColor = colorService.colorForFile(file);
     final theme = Theme.of(context);
+    final datePattern = ref.watch(dateTimeFormatProvider);
     final view = FileViewConfiguration(
       columns: ref.watch(fileColumnsProvider(side)),
       widths: ref.watch(columnWidthsProvider(side)),
@@ -790,6 +793,30 @@ class CompactFileTile extends ConsumerWidget {
     final tile = LayoutBuilder(
       builder: (context, constraints) {
         final columns = view.columnsFitting(constraints.maxWidth);
+        // Date values are abbreviated with ".." when the column is narrower
+        // than the formatted date, matching Double Commander.
+        bool isDateColumn(FileColumnDefinition column) =>
+            column.kind == FileColumnKind.modified;
+        String fullValue(FileColumnDefinition column) =>
+            column.kind == FileColumnKind.size && folderSize != null
+            ? folderSize.label
+            : column.displayValue(
+                file,
+                sourceLabel: sourceLabel,
+                datePattern: datePattern,
+              );
+        String cellText(FileColumnDefinition column) {
+          final value = fullValue(column);
+          if (!isDateColumn(column)) return value;
+          return abbreviateToWidth(
+            value,
+            style: dimStyle,
+            maxWidth: view.widthFor(column),
+            textDirection: Directionality.of(context),
+            textScaler: MediaQuery.textScalerOf(context),
+          );
+        }
+
         return Semantics(
           label: semanticLabel,
           selected: isSelected,
@@ -847,24 +874,17 @@ class CompactFileTile extends ConsumerWidget {
                             column.kind == FileColumnKind.size &&
                                 folderSize != null
                             ? folderSize.tooltip
-                            : column.displayValue(
-                                file,
-                                sourceLabel: sourceLabel,
-                              ),
+                            : fullValue(column),
                         child: Text(
-                          column.kind == FileColumnKind.size &&
-                                  folderSize != null
-                              ? folderSize.label
-                              : column.displayValue(
-                                  file,
-                                  sourceLabel: sourceLabel,
-                                ),
+                          cellText(column),
                           style: dimStyle,
                           textAlign: column.kind == FileColumnKind.size
                               ? TextAlign.right
                               : TextAlign.left,
                           maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                          overflow: isDateColumn(column)
+                              ? TextOverflow.clip
+                              : TextOverflow.ellipsis,
                         ),
                       ),
                     ),

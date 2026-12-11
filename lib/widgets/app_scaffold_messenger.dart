@@ -26,6 +26,15 @@ class AppScaffoldMessenger extends ScaffoldMessenger {
 
 class _AppScaffoldMessengerState extends ScaffoldMessengerState {
   final _timers = <Timer>{};
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _current;
+
+  void _clearTimers() {
+    for (final timer in _timers) {
+      timer.cancel();
+    }
+    _timers.clear();
+  }
+
   @override
   ScaffoldFeatureController<SnackBar, SnackBarClosedReason> showSnackBar(
     SnackBar snackBar, {
@@ -83,7 +92,10 @@ class _AppScaffoldMessengerState extends ScaffoldMessengerState {
         // Also time out action bars with accessibility navigation enabled.
         if (seconds > 0) {
           timer = Timer(duration, () {
-            if (mounted) controller.close();
+            // Only the visible notification may be closed. A timer that fires
+            // after a newer notification replaced this one would otherwise
+            // assert inside ScaffoldMessenger.showSnackBar.
+            if (mounted && identical(_current, controller)) controller.close();
           });
           _timers.add(timer!);
         }
@@ -91,15 +103,19 @@ class _AppScaffoldMessengerState extends ScaffoldMessengerState {
       },
     );
     // A new notification replaces the visible one; history retains its text.
+    // Drop the previous timer first so it cannot close the replacement.
+    _clearTimers();
     clearSnackBars();
     controller = super.showSnackBar(
       replacement,
       snackBarAnimationStyle: snackBarAnimationStyle,
     );
+    _current = controller;
     unawaited(
       controller.closed.then((_) {
         timer?.cancel();
         _timers.remove(timer);
+        if (identical(_current, controller)) _current = null;
       }),
     );
     return controller;
@@ -107,10 +123,7 @@ class _AppScaffoldMessengerState extends ScaffoldMessengerState {
 
   @override
   void dispose() {
-    for (final timer in _timers) {
-      timer.cancel();
-    }
-    _timers.clear();
+    _clearTimers();
     super.dispose();
   }
 }

@@ -39,34 +39,46 @@ void main() {
   });
 
   group('formatDate', () {
-    test('returns Today for same day', () {
-      final now = DateTime(2026, 5, 29, 14, 30);
-      final date = DateTime(2026, 5, 29, 10, 0);
-      expect(formatDate(date, now: now), 'Today');
+    late String previous;
+
+    setUp(() {
+      previous = DateTimeDisplay.pattern;
+      DateTimeDisplay.pattern = defaultDateTimePattern;
     });
 
-    test('returns Yesterday for previous day', () {
-      final now = DateTime(2026, 5, 29, 14, 30);
-      final date = DateTime(2026, 5, 28, 20, 0);
-      expect(formatDate(date, now: now), 'Yesterday');
+    tearDown(() => DateTimeDisplay.pattern = previous);
+
+    test('renders an absolute date and time, never "Today"', () {
+      expect(formatDate(DateTime(2026, 5, 29, 10, 0)), '29.05.26 10:00');
+      expect(formatDate(DateTime(2026, 5, 29, 23, 59)), '29.05.26 23:59');
     });
 
-    test('returns N days ago for recent dates', () {
-      final now = DateTime(2026, 5, 29, 14, 30);
-      final date = DateTime(2026, 5, 26, 10, 0);
-      expect(formatDate(date, now: now), '3 days ago');
+    test('follows the pattern chosen in settings', () {
+      DateTimeDisplay.pattern = 'yyyy-MM-dd HH:mm';
+      expect(formatDate(DateTime(2026, 1, 5, 8, 3)), '2026-01-05 08:03');
+      DateTimeDisplay.pattern = 'dd.MM.yyyy';
+      expect(formatDate(DateTime(2026, 1, 5, 8, 3)), '05.01.2026');
     });
 
-    test('returns YYYY-MM-DD for dates over 7 days ago', () {
-      final now = DateTime(2026, 5, 29, 14, 30);
-      final date = DateTime(2026, 5, 10, 10, 0);
-      expect(formatDate(date, now: now), '2026-05-10');
+    test('supports 12-hour clocks and escaped literals', () {
+      expect(
+        formatDateTimePattern(DateTime(2026, 12, 10, 14, 5), 'hh:mm a'),
+        '02:05 PM',
+      );
+      expect(
+        formatDateTimePattern(
+          DateTime(2026, 12, 10, 0, 0),
+          "dd.MM.yyyy 'at' HH:mm",
+        ),
+        '10.12.2026 at 00:00',
+      );
     });
 
-    test('pads month and day with leading zeros', () {
-      final now = DateTime(2026, 5, 29, 14, 30);
-      final date = DateTime(2026, 1, 5, 10, 0);
-      expect(formatDate(date, now: now), '2026-01-05');
+    test('validates patterns', () {
+      expect(isValidDateTimePattern('dd.MM.yy HH:mm'), isTrue);
+      expect(isValidDateTimePattern('---'), isFalse);
+      expect(isValidDateTimePattern("'dd'"), isFalse);
+      expect(isValidDateTimePattern(''), isFalse);
     });
   });
 

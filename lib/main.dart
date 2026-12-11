@@ -1,6 +1,7 @@
 import 'widgets/credential_content_gate.dart';
 import 'providers/notification_provider.dart';
 import 'widgets/app_scaffold_messenger.dart';
+import 'widgets/dialog_escape_scope.dart';
 
 // lib/main.dart
 import 'package:flutter/material.dart';
@@ -53,6 +54,7 @@ import 'services/audit_service.dart';
 import 'services/background_sync_service.dart';
 import 'services/cert_pinning_service.dart';
 import 'services/crash_reporting_service.dart';
+import 'services/date_format_preference.dart';
 import 'services/file_cache_service.dart';
 import 'services/log_service.dart';
 import 'services/installation_identity.dart';
@@ -93,6 +95,7 @@ import 'widgets/credential_storage_setup.dart';
 import 'widgets/lock_screen.dart';
 import 'services/app_bundle_integrity.dart';
 import 'services/media_video_backend.dart' show registerMediaVideoLicenses;
+import 'utils/formatters.dart' show DateTimeDisplay;
 
 /// Displays initialization failures without depending on app providers.
 class StartupFailureApp extends StatelessWidget {
@@ -510,6 +513,7 @@ Future<void> _startCrispCloud() async {
       );
 
       final savedLocale = await LocalePreference.read();
+      DateTimeDisplay.pattern = await DateFormatPreference.read();
       runApp(
         ProviderScope(
           overrides: [
@@ -1035,6 +1039,10 @@ final certPinningProvider = Provider<CertPinningService>((ref) {
   return CertPinningService(); // Overridden in ProviderScope
 });
 
+/// Root navigator handle, so the global Escape binding can dismiss the
+/// top-most dialog without depending on which widget currently has focus.
+final appNavigatorKey = GlobalKey<NavigatorState>();
+
 class MyApp extends ConsumerWidget {
   const MyApp({super.key});
 
@@ -1048,8 +1056,13 @@ class MyApp extends ConsumerWidget {
 
     return MaterialApp(
       title: 'CrispCloud',
-      builder: (context, child) =>
-          AppScaffoldMessenger(child: child ?? const SizedBox.shrink()),
+      navigatorKey: appNavigatorKey,
+      // Escape closes every dialog and sheet, including routes created with
+      // `barrierDismissible: false` that Flutter's own DismissAction ignores.
+      builder: (context, child) => DialogEscapeScope(
+        navigatorKey: appNavigatorKey,
+        child: AppScaffoldMessenger(child: child ?? const SizedBox.shrink()),
+      ),
       theme: themeService.lightTheme,
       darkTheme: themeService.darkTheme,
       themeMode: themeService.themeMode,

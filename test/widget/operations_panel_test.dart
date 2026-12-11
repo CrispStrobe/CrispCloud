@@ -314,6 +314,38 @@ void main() {
   );
 
   testWidgets(
+    'a finished action hides the browser queue even with old saved history',
+    (tester) async {
+      final transfers = _Transfers(
+        rows: [_operation('move', status: OperationStatus.completed)],
+        saved: {
+          'old': _savedJob('old', status: TransferJobStatus.failed),
+        },
+        summary: const TransferQueueSummary(completed: 1),
+      );
+      await show(tester, transfers, autoDismiss: true);
+      expect(find.byKey(const ValueKey('operations-panel')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'an unfinished action keeps the browser queue visible',
+    (tester) async {
+      final transfers = _Transfers(
+        rows: [_operation('move')],
+        running: {'move'},
+        summary: const TransferQueueSummary(
+          running: 1,
+          totalBytes: 100,
+          transferredBytes: 25,
+        ),
+      );
+      await show(tester, transfers, autoDismiss: true);
+      expect(find.byKey(const ValueKey('operations-panel')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'filters count distinct states and search source or target paths',
     (tester) async {
       final transfers = _mixedTransfers();

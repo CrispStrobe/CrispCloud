@@ -145,8 +145,16 @@ const _translations = <String, Map<String, String>>{
     "Used for names, sizes and dates in the panels":
         "Für Namen, Größen und Datumsangaben in den Dateifenstern",
     "File list font size": "Schriftgröße der Dateiliste",
-    "Example: Annual-Report-2026.pdf   ·   2.4 MB   ·   Today":
-        "Beispiel: Jahresbericht-2026.pdf   ·   2,4 MB   ·   Heute",
+    "Example: Annual-Report-2026.pdf   ·   2.4 MB   ·   {date}":
+        "Beispiel: Jahresbericht-2026.pdf   ·   2,4 MB   ·   {date}",
+    "Date and time format": "Datum- und Zeitformat",
+    "Shown in the date column of the file list":
+        "Wird in der Datumsspalte der Dateiliste angezeigt",
+    "Pattern": "Muster",
+    "Tokens: yyyy, yy, MM, dd, HH, hh, mm, ss, a":
+        "Platzhalter: yyyy, yy, MM, dd, HH, hh, mm, ss, a",
+    "Use at least one token such as MM or HH.":
+        "Mindestens einen Platzhalter wie MM oder HH verwenden.",
     "Language": "Sprache",
     "App language": "App-Sprache",
     "Follows the system language": "Verwendet die Systemsprache",
@@ -284,8 +292,16 @@ const _translations = <String, Map<String, String>>{
     "Used for names, sizes and dates in the panels":
         "Pour les noms, tailles et dates dans les panneaux",
     "File list font size": "Taille de police de la liste",
-    "Example: Annual-Report-2026.pdf   ·   2.4 MB   ·   Today":
-        "Exemple : Rapport-annuel-2026.pdf   ·   2,4 Mo   ·   Aujourd’hui",
+    "Example: Annual-Report-2026.pdf   ·   2.4 MB   ·   {date}":
+        "Exemple : Rapport-annuel-2026.pdf   ·   2,4 Mo   ·   {date}",
+    "Date and time format": "Format de date et d’heure",
+    "Shown in the date column of the file list":
+        "Affiché dans la colonne date de la liste de fichiers",
+    "Pattern": "Modèle",
+    "Tokens: yyyy, yy, MM, dd, HH, hh, mm, ss, a":
+        "Jetons : yyyy, yy, MM, dd, HH, hh, mm, ss, a",
+    "Use at least one token such as MM or HH.":
+        "Utilisez au moins un jeton comme MM ou HH.",
     "Language": "Langue",
     "App language": "Langue de l’application",
     "Follows the system language": "Suit la langue du système",
@@ -421,8 +437,16 @@ const _translations = <String, Map<String, String>>{
     "Used for names, sizes and dates in the panels":
         "Para nombres, tamaños y fechas en los paneles",
     "File list font size": "Tamaño de fuente de la lista",
-    "Example: Annual-Report-2026.pdf   ·   2.4 MB   ·   Today":
-        "Ejemplo: Informe-anual-2026.pdf   ·   2,4 MB   ·   Hoy",
+    "Example: Annual-Report-2026.pdf   ·   2.4 MB   ·   {date}":
+        "Ejemplo: Informe-anual-2026.pdf   ·   2,4 MB   ·   {date}",
+    "Date and time format": "Formato de fecha y hora",
+    "Shown in the date column of the file list":
+        "Se muestra en la columna de fecha de la lista de archivos",
+    "Pattern": "Patrón",
+    "Tokens: yyyy, yy, MM, dd, HH, hh, mm, ss, a":
+        "Tokens: yyyy, yy, MM, dd, HH, hh, mm, ss, a",
+    "Use at least one token such as MM or HH.":
+        "Use al menos un token como MM o HH.",
     "Language": "Idioma",
     "App language": "Idioma de la aplicación",
     "Follows the system language": "Sigue el idioma del sistema",
@@ -558,8 +582,16 @@ const _translations = <String, Map<String, String>>{
     "Used for names, sizes and dates in the panels":
         "Para nomes, tamanhos e datas nos painéis",
     "File list font size": "Tamanho da letra da lista",
-    "Example: Annual-Report-2026.pdf   ·   2.4 MB   ·   Today":
-        "Exemplo: Relatório-anual-2026.pdf   ·   2,4 MB   ·   Hoje",
+    "Example: Annual-Report-2026.pdf   ·   2.4 MB   ·   {date}":
+        "Exemplo: Relatório-anual-2026.pdf   ·   2,4 MB   ·   {date}",
+    "Date and time format": "Formato de data e hora",
+    "Shown in the date column of the file list":
+        "Mostrado na coluna de data da lista de ficheiros",
+    "Pattern": "Padrão",
+    "Tokens: yyyy, yy, MM, dd, HH, hh, mm, ss, a":
+        "Marcadores: yyyy, yy, MM, dd, HH, hh, mm, ss, a",
+    "Use at least one token such as MM or HH.":
+        "Use pelo menos um marcador como MM ou HH.",
     "Language": "Idioma",
     "App language": "Idioma da aplicação",
     "Follows the system language": "Segue o idioma do sistema",
@@ -700,8 +732,14 @@ const _translations = <String, Map<String, String>>{
     "File list font": "文件列表字体",
     "Used for names, sizes and dates in the panels": "用于面板中的名称、大小和日期",
     "File list font size": "文件列表字号",
-    "Example: Annual-Report-2026.pdf   ·   2.4 MB   ·   Today":
-        "示例：年度报告-2026.pdf   ·   2.4 MB   ·   今天",
+    "Example: Annual-Report-2026.pdf   ·   2.4 MB   ·   {date}":
+        "示例：年度报告-2026.pdf   ·   2.4 MB   ·   {date}",
+    "Date and time format": "日期和时间格式",
+    "Shown in the date column of the file list": "显示在文件列表的日期列中",
+    "Pattern": "格式",
+    "Tokens: yyyy, yy, MM, dd, HH, hh, mm, ss, a":
+        "标记：yyyy、yy、MM、dd、HH、hh、mm、ss、a",
+    "Use at least one token such as MM or HH.": "请至少使用一个标记，例如 MM 或 HH。",
     "Language": "语言",
     "App language": "应用语言",
     "Follows the system language": "跟随系统语言",
@@ -841,8 +879,15 @@ const _translations = <String, Map<String, String>>{
     "File list font": "ファイル一覧のフォント",
     "Used for names, sizes and dates in the panels": "パネルの名前、サイズ、日付に使用",
     "File list font size": "ファイル一覧の文字サイズ",
-    "Example: Annual-Report-2026.pdf   ·   2.4 MB   ·   Today":
-        "例：年次報告-2026.pdf   ·   2.4 MB   ·   今日",
+    "Example: Annual-Report-2026.pdf   ·   2.4 MB   ·   {date}":
+        "例：年次報告-2026.pdf   ·   2.4 MB   ·   {date}",
+    "Date and time format": "日付と時刻の形式",
+    "Shown in the date column of the file list": "ファイルリストの日付列に表示されます",
+    "Pattern": "パターン",
+    "Tokens: yyyy, yy, MM, dd, HH, hh, mm, ss, a":
+        "トークン: yyyy, yy, MM, dd, HH, hh, mm, ss, a",
+    "Use at least one token such as MM or HH.":
+        "MM や HH などのトークンを 1 つ以上使用してください。",
     "Language": "言語",
     "App language": "アプリの言語",
     "Follows the system language": "システムの言語に従う",
@@ -985,8 +1030,14 @@ const _translations = <String, Map<String, String>>{
     "File list font": "파일 목록 글꼴",
     "Used for names, sizes and dates in the panels": "패널의 이름, 크기 및 날짜에 사용",
     "File list font size": "파일 목록 글꼴 크기",
-    "Example: Annual-Report-2026.pdf   ·   2.4 MB   ·   Today":
-        "예: 연간보고서-2026.pdf   ·   2.4 MB   ·   오늘",
+    "Example: Annual-Report-2026.pdf   ·   2.4 MB   ·   {date}":
+        "예: 연간보고서-2026.pdf   ·   2.4 MB   ·   {date}",
+    "Date and time format": "날짜 및 시간 형식",
+    "Shown in the date column of the file list": "파일 목록의 날짜 열에 표시됩니다",
+    "Pattern": "패턴",
+    "Tokens: yyyy, yy, MM, dd, HH, hh, mm, ss, a":
+        "토큰: yyyy, yy, MM, dd, HH, hh, mm, ss, a",
+    "Use at least one token such as MM or HH.": "MM 또는 HH 같은 토큰을 하나 이상 사용하세요.",
     "Language": "언어",
     "App language": "앱 언어",
     "Follows the system language": "시스템 언어 사용",
@@ -1123,8 +1174,16 @@ const _translations = <String, Map<String, String>>{
     "Used for names, sizes and dates in the panels":
         "يُستخدم للأسماء والأحجام والتواريخ في اللوحات",
     "File list font size": "حجم خط قائمة الملفات",
-    "Example: Annual-Report-2026.pdf   ·   2.4 MB   ·   Today":
-        "مثال: التقرير-السنوي-2026.pdf   ·   2.4 MB   ·   اليوم",
+    "Example: Annual-Report-2026.pdf   ·   2.4 MB   ·   {date}":
+        "مثال: التقرير-السنوي-2026.pdf   ·   2.4 MB   ·   {date}",
+    "Date and time format": "تنسيق التاريخ والوقت",
+    "Shown in the date column of the file list":
+        "يظهر في عمود التاريخ بقائمة الملفات",
+    "Pattern": "النمط",
+    "Tokens: yyyy, yy, MM, dd, HH, hh, mm, ss, a":
+        "الرموز: yyyy, yy, MM, dd, HH, hh, mm, ss, a",
+    "Use at least one token such as MM or HH.":
+        "استخدم رمزًا واحدًا على الأقل مثل MM أو HH.",
     "Language": "اللغة",
     "App language": "لغة التطبيق",
     "Follows the system language": "يتبع لغة النظام",

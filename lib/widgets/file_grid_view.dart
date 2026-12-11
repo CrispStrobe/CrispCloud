@@ -621,6 +621,8 @@ class _FileGridViewState extends ConsumerState<FileGridView> {
     final query = ref.watch(galleryQueryProvider(widget.side));
     final prefs = ref.watch(galleryPreferencesProvider(widget.side));
     final catalog = ref.watch(galleryCatalogProvider);
+    // Rebuild tiles when the date/time format changes.
+    ref.watch(dateTimeFormatProvider);
     final identities = captureGalleryCatalogIdentityLookup(ref, widget.side);
     _configureCollectionProjection(panel, query, catalog, identities, source);
     _requests = Map.identity();

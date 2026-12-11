@@ -4,6 +4,22 @@ import '../utils/formatters.dart';
 
 enum FileViewDisplay { full, brief, tree, grid, column, tiles, gallery }
 
+/// Width of the date column before absolute date+time became the default.
+const double legacyDateColumnWidth = 78;
+
+/// Default date column width: fits `dd.MM.yy HH:mm` at the list font.
+const double defaultDateColumnWidth = 112;
+
+/// The legacy 78 px default only fitted "Today" or a bare ISO date. Rewrite it
+/// once per panel; a width the user chose afterwards is left alone.
+double migrateLegacyDateColumnWidth(
+  double width, {
+  required bool alreadyMigrated,
+}) =>
+    !alreadyMigrated && width == legacyDateColumnWidth
+    ? defaultDateColumnWidth
+    : width;
+
 enum FileColumnKind {
   size,
   modified,
@@ -60,7 +76,7 @@ class FileColumnDefinition {
 
   double get defaultWidth => switch (kind) {
     FileColumnKind.size => 96,
-    FileColumnKind.modified => 78,
+    FileColumnKind.modified => defaultDateColumnWidth,
     FileColumnKind.extension => 40,
     FileColumnKind.path => 180,
     _ => 100,
@@ -98,7 +114,13 @@ class FileColumnDefinition {
     };
   }
 
-  String displayValue(FileItem file, {String? sourceLabel}) {
+  /// [datePattern] overrides the active date/time pattern, which lets a
+  /// widget rebuild when the user changes the format in Settings.
+  String displayValue(
+    FileItem file, {
+    String? sourceLabel,
+    String? datePattern,
+  }) {
     final raw = value(file, sourceLabel: sourceLabel);
     if (kind == FileColumnKind.size &&
         file.isFolder &&
@@ -109,7 +131,9 @@ class FileColumnDefinition {
     if (kind == FileColumnKind.size && raw is num) {
       return formatBytes(raw.toInt());
     }
-    if (raw is DateTime) return formatDate(raw);
+    if (raw is DateTime) {
+      return DateTimeDisplay.format(raw, pattern: datePattern);
+    }
     if (raw is String || raw is num || raw is bool) return raw.toString();
     if (raw is List) {
       return raw
@@ -177,7 +201,11 @@ class FileViewConfiguration {
   FileViewConfiguration({
     this.display = FileViewDisplay.full,
     List<FileColumnDefinition> columns = FileColumnDefinition.defaults,
-    Map<String, double> widths = const {'size': 96, 'date': 78, 'ext': 40},
+    Map<String, double> widths = const {
+      'size': 96,
+      'date': defaultDateColumnWidth,
+      'ext': 40,
+    },
     this.minimumSizeWidth = 80,
     this.sortBy = SortBy.name,
     this.sortOrder = SortOrder.ascending,

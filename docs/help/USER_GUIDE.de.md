@@ -126,7 +126,7 @@ Anbieterfreigaben, Vorschauen oder Suchfunktionen, die Klartext benötigen, kön
 <a id="themes-and-appearance"></a>
 ## Darstellung und Menüs
 
-Die Einstellungen bieten Designs, Farben und Schriftarten für Dateilisten. Ansichtsprofile der Bereiche steuern Spalten und Darstellungsoptionen. Prüfen Sie eigene Anordnungen auch mit größerer Schrift und einem schmaleren Fenster.
+Die Einstellungen bieten Designs, Farben und Schriftarten für Dateilisten. Ansichtsprofile der Bereiche steuern Spalten und Darstellungsoptionen. Prüfen Sie eigene Anordnungen auch mit größerer Schrift und einem schmaleren Fenster. Die Datumsspalte der Dateiliste zeigt ein absolutes Datum mit Uhrzeit; wählen Sie unter **Datum- und Zeitformat** eine Vorgabe oder geben Sie ein Muster wie `dd.MM.yy HH:mm` ein. Zu lange Werte werden mit `..` abgekürzt.
 
 Das konfigurierbare Hauptmenü speichert Verweise auf Anwendungsbefehle und benutzerdefinierte Befehle. Bearbeiten Sie seine Struktur, prüfen Sie die Vorschau und übernehmen Sie sie anschließend. Import, Export und Zurücksetzen stehen zur Verfügung. Einstellungen und Wiederherstellungsfunktionen bleiben außerhalb des bearbeitbaren Menübaums erreichbar.
 

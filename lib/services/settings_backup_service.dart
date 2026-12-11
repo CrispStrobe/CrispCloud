@@ -44,6 +44,7 @@ class SettingsBackup {
     'app_accent_color': int,
     'font_family': String,
     'font_size': double,
+    'file_list_date_time_format': String,
     'fkey_bar_visible': bool,
     'layout_preset': String,
     'file_layout_local_v1': String,

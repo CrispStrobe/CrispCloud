@@ -191,6 +191,23 @@ void main() {
     expect(cloud.created, isEmpty);
   });
 
+  testWidgets('Escape closes the prompt after a failed creation', (
+    tester,
+  ) async {
+    cloud.failCreate = true;
+    await open(
+      tester,
+      (context, ref) =>
+          screens.showCreateFolderDialog(context, ref, PanelSide.remote),
+    );
+    await submit(tester, 'created');
+    expect(find.textContaining('Fixture denied creation'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(FileNameDialog), findsNothing);
+    expect(cloud.created, isEmpty);
+  });
+
   testWidgets(
     'new folder refuses an account switch made while the prompt is open',
     (tester) async {
@@ -374,6 +391,27 @@ void main() {
       expect(result.success, isTrue);
       expect(cloud.files['/old.txt'], [1, 2, 3, 4]);
     },
+  );
+
+  test(
+    'single rename keeps the cursor on the renamed row',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('rename-cursor-');
+      addTearDown(() => directory.delete(recursive: true));
+      for (final name in ['a.txt', 'b.txt', 'c.txt']) {
+        await File('${directory.path}/$name').writeAsString(name);
+      }
+      local.directory = directory.path;
+      final localPanel = container.read(panelProvider(PanelSide.local));
+      await localPanel.navigateToPath(directory.path);
+      final file = localPanel.files!.firstWhere((file) => file.name == 'b.txt');
+      localPanel.setCursorOnly(file);
+      await localPanel.renameFile(file, 'zzz.txt', rethrowErrors: true);
+      expect(localPanel.cursorItem?.name, 'zzz.txt');
+      await localPanel.refresh();
+      expect(localPanel.cursorItem?.name, 'zzz.txt');
+    },
+    skip: !supportsNativeExclusiveRename,
   );
 
   test(
