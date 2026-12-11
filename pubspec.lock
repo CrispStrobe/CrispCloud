@@ -219,8 +219,8 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/crisp_ebook"
-      ref: d464f6238af7c59847c692df66b42a139486b638
-      resolved-ref: d464f6238af7c59847c692df66b42a139486b638
+      ref: f2521b05b53e0b6581f550ab67cd4761fb6543be
+      resolved-ref: f2521b05b53e0b6581f550ab67cd4761fb6543be
       url: "https://github.com/CrispStrobe/crisperbooks.git"
     source: git
     version: "0.1.0"
@@ -228,8 +228,8 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/crisp_ebook_conversion"
-      ref: d464f6238af7c59847c692df66b42a139486b638
-      resolved-ref: d464f6238af7c59847c692df66b42a139486b638
+      ref: f2521b05b53e0b6581f550ab67cd4761fb6543be
+      resolved-ref: f2521b05b53e0b6581f550ab67cd4761fb6543be
       url: "https://github.com/CrispStrobe/crisperbooks.git"
     source: git
     version: "0.1.0"
@@ -237,8 +237,8 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/crisp_ebook_reader"
-      ref: d464f6238af7c59847c692df66b42a139486b638
-      resolved-ref: d464f6238af7c59847c692df66b42a139486b638
+      ref: f2521b05b53e0b6581f550ab67cd4761fb6543be
+      resolved-ref: f2521b05b53e0b6581f550ab67cd4761fb6543be
       url: "https://github.com/CrispStrobe/crisperbooks.git"
     source: git
     version: "0.1.0"
@@ -281,8 +281,8 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: d464f6238af7c59847c692df66b42a139486b638
-      resolved-ref: d464f6238af7c59847c692df66b42a139486b638
+      ref: f2521b05b53e0b6581f550ab67cd4761fb6543be
+      resolved-ref: f2521b05b53e0b6581f550ab67cd4761fb6543be
       url: "https://github.com/CrispStrobe/crisperbooks.git"
     source: git
     version: "0.1.0"

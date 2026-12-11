@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "repository": "https://github.com/CrispStrobe/crisperbooks.git",
-  "revision": "d464f6238af7c59847c692df66b42a139486b638",
-  "git_tree": "45f89119a99e8d703e441b7b80de147848fc2a60",
+  "revision": "f2521b05b53e0b6581f550ab67cd4761fb6543be",
+  "git_tree": "3b58270ec8da116ecf17667b57f14307eba4ca72",
   "packages": {
     "crisperbooks": ".",
     "crisp_ebook": "packages/crisp_ebook",
@@ -24,9 +24,9 @@
     },
     ".github/workflows/ebook-editor.yml": {
       "mode": "100644",
-      "git_blob": "acf53c1c5f0a24118d10907bfc158446bf1a4328",
-      "bytes": 15135,
-      "sha256": "1bc23d05ef528ceedb31284bf41f4904ecda0763dbb66fdc5153415684373d61"
+      "git_blob": "663c8e9f4296a14701133bf62ba715207089eca0",
+      "bytes": 15247,
+      "sha256": "1cdb9f1b0d1c50625d089b17156dc95b1902d932650e71ffb854e78c1ee6d7f5"
     },
     ".github/workflows/ebook-linux-host.yml": {
       "mode": "100644",
@@ -1530,9 +1530,9 @@
     },
     "packages/crisp_ebook_reader/test/browser/parser_smoke.mjs": {
       "mode": "100644",
-      "git_blob": "11bc1048fd318c5484a4f9d7cc05661eec5f5446",
-      "bytes": 13412,
-      "sha256": "4fe1eb5909a04d4c2bd8f375443ad951b443545ee4d47df9facf1db67378b5ea"
+      "git_blob": "875363a2c9c63f95b71e6a0069a116b9b448ce02",
+      "bytes": 13542,
+      "sha256": "9e13ad5218fc56d693b91bf455cb7f14fabb41c9247b462d49d30462bcef7a00"
     },
     "packages/crisp_ebook_reader/test/browser/reader_compat.mjs": {
       "mode": "100644",
