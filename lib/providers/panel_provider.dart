@@ -145,6 +145,13 @@ class PanelNotifier extends ChangeNotifier {
       !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
 
   List<FileItem>? _files;
+
+  /// A row a completed operation wrote into this pane. The next listing
+  /// publish reveals it once, even when a directory watcher reloads first.
+  String? _pendingRevealPath;
+  String? _pendingRevealName;
+  StorageReference? _pendingRevealStorage;
+  String? _pendingRevealFolder;
   final _fileOrigins = Expando<PanelFileOrigin>('listed file origin');
   int _listingGeneration = 0;
   int _verifiedListingGeneration = -1;
@@ -5877,6 +5884,33 @@ class PanelNotifier extends ChangeNotifier {
     }
   }
 
+  /// Reveal the staged operation row once, then fall back to the ordinary
+  /// cursor rule. A watcher-triggered reload can finish after the operation
+  /// reported its landing, and must not move the cursor back to the top.
+  void _applyPendingRevealOrReset(
+    PanelFileOrigin origin, {
+    FileItem? preserveItem,
+  }) {
+    final path = _pendingRevealPath;
+    if (path != null) {
+      final name = _pendingRevealName ?? '';
+      final storage = _pendingRevealStorage;
+      final folder = _pendingRevealFolder;
+      _pendingRevealPath = null;
+      _pendingRevealName = null;
+      _pendingRevealStorage = null;
+      _pendingRevealFolder = null;
+      // Compare with the listing being published: directoryStorage is
+      // deliberately null until this generation is verified.
+      if (storage == origin.storageReference &&
+          folder == origin.source.currentPath) {
+        _placeCursorOnPath(path, name, notify: false, allowNameFallback: true);
+        return;
+      }
+    }
+    _resetCursor(preserveItem: preserveItem);
+  }
+
   void _resetCursor({FileItem? preserveItem}) {
     if (_files == null || _files!.isEmpty) {
       _cursorIndex = -1;
@@ -7657,6 +7691,7 @@ class PanelNotifier extends ChangeNotifier {
         if (plan.errors.isNotEmpty) throw StateError(plan.errors.join('\n'));
         plans.add((group.key, plan));
       }
+      FileOperationEntry? firstArrived;
       for (final (origin, plan) in plans) {
         if (!plan.canExecute) continue;
         await _ref
@@ -7670,12 +7705,19 @@ class PanelNotifier extends ChangeNotifier {
                     entry.source.path!: null,
                   }, origin: origin);
                 }
+                if (firstArrived == null && entry.completed) {
+                  firstArrived = entry;
+                }
               },
             );
       }
       if (!_isDisposed) {
         await refresh();
         if (kind == FileOperationKind.move) clearSelection();
+        final arrived = firstArrived;
+        if (arrived != null && targetOrigin.isCurrent) {
+          placeCursorOnCompletedRow(targetOrigin, arrived.destination);
+        }
       }
     } catch (error) {
       _log.warn('file transfer failed', error);
@@ -9091,7 +9133,7 @@ class PanelNotifier extends ChangeNotifier {
         _files = items;
         _recordOrigins(items, origin);
         _sortFiles();
-        _resetCursor(preserveItem: prev);
+        _applyPendingRevealOrReset(origin, preserveItem: prev);
         _isLoading = false;
         _ref.read(errorProvider).clearErrors();
         dirCache.put(cacheKey, _files!);
@@ -9128,7 +9170,7 @@ class PanelNotifier extends ChangeNotifier {
       _files = items;
       _recordOrigins(items, origin);
       _sortFiles();
-      _resetCursor(preserveItem: previousCursor);
+      _applyPendingRevealOrReset(origin, preserveItem: previousCursor);
       _isLoading = true; // still loading metadata
       _ref.read(errorProvider).clearErrors();
       notifyListeners();
@@ -9337,10 +9379,47 @@ class PanelNotifier extends ChangeNotifier {
     }
   }
 
+  /// Put the cursor bar on the row a completed copy or move wrote into this
+  /// pane. Marks stay untouched, and a pane that has navigated to another
+  /// folder or storage is left alone.
+  void placeCursorOnCompletedRow(
+    PanelFileOrigin origin,
+    String path, {
+    bool notify = true,
+  }) {
+    if (_isDisposed ||
+        !origin.isCurrent ||
+        isInArchive ||
+        _showingSearchResults ||
+        _isFlatView) {
+      return;
+    }
+    final listing = directoryPresentationOrigin;
+    if (listing == null ||
+        !listing.isCurrent ||
+        listing.storageReference != origin.storageReference ||
+        listing.source.currentPath != origin.source.currentPath) {
+      return;
+    }
+    final name = origin.source.isLocal && !kIsWeb
+        ? p.context.basename(path)
+        : p.posix.basename(path);
+    _pendingRevealPath = path;
+    _pendingRevealName = name;
+    _pendingRevealStorage = listing.storageReference;
+    _pendingRevealFolder = currentPath;
+    _placeCursorOnPath(path, name, notify: notify, allowNameFallback: true);
+  }
+
   /// Put the cursor on the row whose path (or, for path-less rows, name)
   /// matches, without touching marks or focus. No-op when the row is absent,
   /// e.g. after the pane navigated elsewhere or a filter hides it.
-  void _placeCursorOnPath(String path, String name, {bool notify = true}) {
+  void _placeCursorOnPath(
+    String path,
+    String name, {
+    bool notify = true,
+    bool allowNameFallback = false,
+  }) {
     final files = _files;
     if (_isDisposed || files == null) return;
     // Remote listings may spell folder paths with a trailing "/".
@@ -9348,13 +9427,24 @@ class PanelNotifier extends ChangeNotifier {
         ? p.context
         : p.posix;
     final wanted = _trimTrailingSeparator(paths, path);
-    final index = files.indexWhere(
+    var index = files.indexWhere(
       (candidate) =>
           candidate.name != '..' &&
           (candidate.path != null
               ? _trimTrailingSeparator(paths, candidate.path!) == wanted
               : candidate.name == name),
     );
+    if (index == -1 && allowNameFallback && name.isNotEmpty) {
+      // A local listing resolves symlinked volume prefixes (/private/var) and
+      // can spell the same row differently. The caller already checked that
+      // this pane still shows the operation's destination folder, so a single
+      // row with that name is that file.
+      final matches = [
+        for (var i = 0; i < files.length; i++)
+          if (files[i].name == name) i,
+      ];
+      if (matches.length == 1) index = matches.single;
+    }
     if (index == -1) return;
     _cursorIndex = index;
     _itemToScrollTo = files[index];
@@ -9591,7 +9681,7 @@ class PanelNotifier extends ChangeNotifier {
       _files = allItems;
       _recordOrigins(allItems, origin);
       _sortFiles();
-      _resetCursor(preserveItem: prev);
+      _applyPendingRevealOrReset(origin, preserveItem: prev);
       _ref.read(errorProvider).clearErrors();
 
       // Update directory cache with fresh listing.

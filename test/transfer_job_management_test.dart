@@ -38,6 +38,7 @@ class _MemoryBackend extends FileOperationBackend {
   bool current = true;
   int writes = 0;
   int deletes = 0;
+  int reads = 0;
   int _revision = 0;
 
   @override
@@ -116,6 +117,7 @@ class _MemoryBackend extends FileOperationBackend {
   @override
   Stream<List<int>> readFile(FileItem file) async* {
     if (!current) throw StateError('Account disconnected');
+    reads++;
     yield List<int>.of(bytes[file.path]!);
   }
 
@@ -171,6 +173,32 @@ class _MemoryBackend extends FileOperationBackend {
   Future<void> deleteEmptyDirectory(String path) async {
     if ((await list(path)).isNotEmpty) throw StateError('Directory not empty');
     directories.remove(path);
+  }
+}
+
+/// Same-account peer that publishes moves with an exclusive native rename, the
+/// way a local volume does within one filesystem.
+class _NativeMemoryBackend extends _MemoryBackend {
+  _NativeMemoryBackend(super.account);
+
+  int moves = 0;
+
+  @override
+  StorageReference get storageReference => StorageReference(
+    kind: 'local',
+    provider: 'memory',
+    accountKey: account,
+  );
+
+  @override
+  Future<bool> moveNoReplace(FileItem file, String destination) async {
+    if (await stat(destination) != null) {
+      throw StateError('Destination occupied');
+    }
+    moves++;
+    bytes[destination] = bytes.remove(file.path)!;
+    times[destination] = times.remove(file.path)!;
+    return true;
   }
 }
 
@@ -931,6 +959,39 @@ void main() {
         source.persistentStorageId,
         a.persistentStorageId,
       });
+    },
+  );
+
+  test(
+    'a same-storage move renames instead of reading the source first',
+    () async {
+      // A local volume publishes a move with one atomic rename. Hashing the
+      // whole source before that turned a multi-gigabyte move into a full
+      // disk read; the journal must not require that digest.
+      final storage = _NativeMemoryBackend('local')
+        ..file('/source/a.bin', 'payload');
+      final transfers = await _notifier(
+        TransferJournal(MemoryTransferJournalStorage()),
+      );
+      final plan = await _plan(
+        storage,
+        storage,
+        selected: ['/source/a.bin'],
+        options: const FileOperationOptions(kind: FileOperationKind.move),
+      );
+      expect(plan.canExecute, isTrue);
+      await transfers.runFileOperation(plan, control: FileOperationControl());
+
+      expect(storage.moves, 1);
+      expect(
+        storage.reads,
+        0,
+        reason: 'the source is renamed, never read',
+      );
+      expect(storage.bytes.containsKey('/source/a.bin'), isFalse);
+      expect(storage.bytes['/target/a.bin'], isNotNull);
+      expect(transfers.queueSummary.completed, 1);
+      expect(transfers.queueSummary.needsReview, 0);
     },
   );
 

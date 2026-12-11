@@ -135,6 +135,9 @@ Future<void> startFileOperationDirect(
     final rememberSelection = sourcePanel.captureSelectionMemoryForOperation(
       files,
     );
+    // The first item that reached the destination keeps the cursor there, so
+    // the user sees where the copy or move landed.
+    FileOperationEntry? firstArrived;
     final run = ref
         .read(transferProvider)
         .runFileOperation(
@@ -168,6 +171,7 @@ Future<void> startFileOperationDirect(
                 }, origin: origin),
               );
             }
+            if (firstArrived == null && entry.completed) firstArrived = entry;
           },
         );
     unawaited(
@@ -193,6 +197,12 @@ Future<void> startFileOperationDirect(
               // Paste may land in either pane; refresh both.
               for (final pane in PanelSide.values) {
                 await ref.read(panelProvider(pane)).refresh();
+              }
+              final arrived = firstArrived;
+              if (arrived != null && plan.destination.isCurrent) {
+                ref
+                    .read(panelProvider(targetSide))
+                    .placeCursorOnCompletedRow(destination, arrived.destination);
               }
             } catch (_) {
               // A pane closed meanwhile; nothing to refresh.

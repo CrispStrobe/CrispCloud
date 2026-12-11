@@ -92,6 +92,27 @@ Future<String> transferDigest(
 /// Connects operation checkpoints to the durable log. Native/legacy files use
 /// a source digest; providers with immutable revision tokens keep fast copies
 /// server-side and record the confirmed destination version instead.
+/// True when [FileOperationService] can publish this entry with an exclusive
+/// native rename instead of streaming a copy. Mirrors that service's fast path
+/// so the journal does not read a whole source file before an instant rename.
+bool _mayMoveNatively(FileOperationPlan plan, FileOperationEntry entry) =>
+    plan.options.kind == FileOperationKind.move &&
+    plan.options.preferNative &&
+    plan.options.copyMethod == FileCopyMethod.automatic &&
+    !plan.options.preallocate &&
+    !plan.options.verifyContents &&
+    !plan.options.requestsMetadataPreservation &&
+    entry.source.isSymlink != true &&
+    // Only a local filesystem answers a rename synchronously; network
+    // providers can lose that reply, and recovery then needs the digest.
+    plan.source.storageReference?.isLocal == true &&
+    plan.source.identity == plan.destination.identity &&
+    plan.source.storageReference == plan.destination.storageReference &&
+    entry.existing == null &&
+    entry.recovery?['resumeStagePath'] == null &&
+    entry.recovery?['resumeUploadPath'] == null &&
+    entry.recovery?['append'] != true;
+
 class JournaledTransferRunner {
   const JournaledTransferRunner(this.journal);
   final TransferJournal journal;
@@ -147,20 +168,28 @@ class JournaledTransferRunner {
           };
           onPhase?.call(entry, phase);
           if (const ['writing', 'finishingCopy'].contains(phase) &&
-              !entry.source.isFolder &&
-              validated.add(entry)) {
-            final current = await plan.source.stat(entry.source.path!);
-            if (current == null ||
-                !sameTransferVersion(entry.source, current)) {
-              throw StateError(
-                'The source changed after the transfer was planned.',
-              );
-            }
+              !entry.source.isFolder) {
             final expected = entry.recovery?['sourceSha256'] as String?;
-            if (expected != null ||
-                (plan.options.copyMethod != FileCopyMethod.verifiedDelta &&
-                    transferFileVersion(entry.source) == null) ||
-                entry.source.isSymlink == true) {
+            // A same-storage move with no conflict is published by an atomic
+            // rename. Hashing a multi-gigabyte source first would turn that
+            // rename into a full disk read without adding recovery evidence.
+            final nativeMoveCandidate =
+                expected == null && _mayMoveNatively(plan, entry);
+            final needsDigest =
+                expected != null ||
+                (!nativeMoveCandidate &&
+                    ((plan.options.copyMethod !=
+                                FileCopyMethod.verifiedDelta &&
+                            transferFileVersion(entry.source) == null) ||
+                        entry.source.isSymlink == true));
+            if (needsDigest && validated.add(entry)) {
+              final current = await plan.source.stat(entry.source.path!);
+              if (current == null ||
+                  !sameTransferVersion(entry.source, current)) {
+                throw StateError(
+                  'The source changed after the transfer was planned.',
+                );
+              }
               final digest = await transferDigest(
                 plan.source,
                 current,

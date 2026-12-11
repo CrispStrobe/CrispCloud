@@ -904,6 +904,7 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
     }
     final notifier = ref.read(transferProvider);
     final targetPanel = ref.read(panelProvider(_destinationSide!));
+    FileOperationEntry? firstArrived;
     final errors = ref.read(errorProvider);
     final detach = !background && _detachOnStart;
     setState(() {
@@ -936,6 +937,7 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
             entry.source.path!: null,
           }, origin: sourceOrigin);
         }
+        if (firstArrived == null && entry.completed) firstArrived = entry;
         if (mounted) setState(() {});
       },
     );
@@ -957,6 +959,16 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
       }
       await _panel.refresh();
       if (!identical(_panel, targetPanel)) await targetPanel.refresh();
+      final arrived = firstArrived;
+      final destinationOrigin = _origins[_destinationSide];
+      if (arrived != null &&
+          destinationOrigin != null &&
+          plan.destination.isCurrent) {
+        targetPanel.placeCursorOnCompletedRow(
+          destinationOrigin,
+          arrived.destination,
+        );
+      }
       if (mounted) {
         setState(() {
           _running = false;
