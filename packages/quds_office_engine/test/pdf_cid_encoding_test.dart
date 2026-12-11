@@ -153,6 +153,37 @@ void main() {
       }
     },
   );
+
+  test('CIDToGIDMap selects glyphs instead of assuming CID == GID', () {
+    final bytes = subset.bytes;
+    final int aGid = subset.unicodeToNewGlyph[0x41]!;
+    // CID 1 is the only mapped code; its glyph is not glyph 1.
+    final cidToGid = <int>[0, aGid];
+    final cmap = PdfToUnicode.parse(
+      Uint8List.fromList(
+        ('/CIDInit /ProcSet findresource begin\n'
+                '12 dict begin begincmap /CMapName /T def\n'
+                '1 begincodespacerange <0000><ffff> endcodespacerange\n'
+                '1 beginbfrange <0001><0001><0041> endbfrange\n'
+                'endcmap CMapName currentdict /CMap defineresource pop end end\n')
+            .codeUnits,
+      ),
+    );
+    final mapped = SfntFont.parse(
+      PdfCffHost.forFlutter(
+        bytes,
+        toUnicode: cmap,
+        cid: true,
+        cidToGid: cidToGid,
+      ),
+    );
+    expect(mapped.glyphIdFor(0x41), aGid);
+
+    final identity = SfntFont.parse(
+      PdfCffHost.forFlutter(bytes, toUnicode: cmap, cid: true),
+    );
+    expect(identity.glyphIdFor(0x41), 1);
+  });
 }
 
 Uint8List _paint(
@@ -187,35 +218,5 @@ Uint8List _paint(
     ],
   );
 
-  test('CIDToGIDMap selects glyphs instead of assuming CID == GID', () {
-    final bytes = subset.bytes;
-    final int aGid = subset.unicodeToNewGlyph[0x41]!;
-    // CID 1 is the only mapped code; its glyph is not glyph 1.
-    final cidToGid = <int>[0, aGid];
-    final cmap = PdfToUnicode.parse(
-      Uint8List.fromList(
-        ('/CIDInit /ProcSet findresource begin\n'
-                '12 dict begin begincmap /CMapName /T def\n'
-                '1 begincodespacerange <0000><ffff> endcodespacerange\n'
-                '1 beginbfrange <0001><0001><0041> endbfrange\n'
-                'endcmap CMapName currentdict /CMap defineresource pop end end\n')
-            .codeUnits,
-      ),
-    );
-    final mapped = SfntFont.parse(
-      PdfCffHost.forFlutter(
-        bytes,
-        toUnicode: cmap,
-        cid: true,
-        cidToGid: cidToGid,
-      ),
-    );
-    expect(mapped.glyphIdFor(0x41), aGid);
-
-    final identity = SfntFont.parse(
-      PdfCffHost.forFlutter(bytes, toUnicode: cmap, cid: true),
-    );
-    expect(identity.glyphIdFor(0x41), 1);
-  });
 
 }

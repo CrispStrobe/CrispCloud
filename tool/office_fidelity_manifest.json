@@ -3176,7 +3176,7 @@
     "packages/quds_office_engine/test/opc_word_kind_test.dart": "71ea86bfdb04697e39cbe9ec8dfb61272a871ec1df83c789b7f263ec96fa3e16",
     "packages/quds_office_engine/test/pdf_actual_text_scope_test.dart": "8a37397653290bd473b568d7e98543931fd7b9794785a8f823038011c274e0c6",
     "packages/quds_office_engine/test/pdf_ccitt_test.dart": "6844e2ac2ad30efc500641112191d950ccf538a431450fdbd99f36c291dc4ed1",
-    "packages/quds_office_engine/test/pdf_cid_encoding_test.dart": "28deb12da5ffd19d8578780ca27a4c877c71bbfc628c88e3aaea6955ff40da53",
+    "packages/quds_office_engine/test/pdf_cid_encoding_test.dart": "fa3f26a7bdae715fef7519e6a711104d01ff372b7bcf857e84e5fc2e3be6d95b",
     "packages/quds_office_engine/test/pdf_conformance_inspection_test.dart": "636f175828bde73dafb598c5ba3cb0cd4d89d8d5f3e09b7f36783c2ee607a10e",
     "packages/quds_office_engine/test/pdf_file_test.dart": "ee60addaeb1d70f63b7d53ff916e9d2b5095f8fe9c788066d637af735308cfe6",
     "packages/quds_office_engine/test/pdf_filter_expansion_test.dart": "563b2f99c53d2dcccf12f42b1611024b23a9d234e27bcbce00f5060d7e534839",
@@ -3800,7 +3800,7 @@
     "tool/office-validation/test_writer_table_structure_live.py": "e1e78d5c65fad060859c7bfe0e78768df754e36b58ffc44a896dab884ed804be"
   },
   "source_branch": "main",
-  "source_commit": "5bb8690585898381f72f774f8fcadac8cab75c3e",
+  "source_commit": "7bd3773f2db850f22f456f8dc7355ec3c2644bf4",
   "source_repository": "CrispStrobe/quds_office_suite",
   "standalone_sources": {
     "packages/legacy_doc_parser": {
