@@ -191,17 +191,17 @@ class _Fixture extends http.BaseClient {
     }
     if (path.endsWith('/files/finish')) {
       finishes++;
-      finishBody = jsonDecode(
-        utf8.decode(await request.finalize().toBytes()),
-      ) as Map<String, dynamic>;
+      finishBody =
+          jsonDecode(utf8.decode(await request.finalize().toBytes()))
+              as Map<String, dynamic>;
       if (failFinish) return jsonResponse({'error': 'synthetic-token'}, 503);
       return jsonResponse({'id': 'uploaded-network-file'});
     }
     if (path == '/files' && request.method == 'POST') {
       registrations++;
-      registeredBody = jsonDecode(
-        utf8.decode(await request.finalize().toBytes()),
-      ) as Map<String, dynamic>;
+      registeredBody =
+          jsonDecode(utf8.decode(await request.finalize().toBytes()))
+              as Map<String, dynamic>;
       if (failRegister) return jsonResponse({'error': 'synthetic-token'}, 503);
       return jsonResponse({'uuid': 'uploaded-file'}, 201);
     }
@@ -314,7 +314,9 @@ void main() {
       final chunks = await adapter.downloadStream('/file.bin').toList();
       expect(chunks.every((bytes) => bytes.length <= 65536), isTrue);
       expect(chunks.expand((bytes) => bytes), fixture.plain);
-      expect(fixture.closed, greaterThanOrEqualTo(3));
+      expect(fixture.closed, 1, reason: 'The object download client closes.');
+      await adapter.logout();
+      expect(fixture.closed, 2, reason: 'Logout closes the metadata pool.');
       expect(adapter.transferCapabilities.boundedDownload, isTrue);
       expect(adapter.transferCapabilities.boundedUpload, isTrue);
       expect(adapter.transferCapabilities.noReplaceMove, isFalse);
@@ -382,7 +384,13 @@ void main() {
       final chunks = await adapter.downloadStream('/file.bin').take(1).toList();
       expect(chunks.single.length, 65536);
       expect(fixture.downloadReads, 1);
-      expect(fixture.closed, greaterThanOrEqualTo(3));
+      expect(
+        fixture.closed,
+        1,
+        reason: 'Cancellation closes the object client.',
+      );
+      await adapter.logout();
+      expect(fixture.closed, 2, reason: 'Logout closes the metadata pool.');
     }),
   );
 
