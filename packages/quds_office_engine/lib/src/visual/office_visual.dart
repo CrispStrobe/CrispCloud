@@ -2431,6 +2431,7 @@ class SmlDrawing {
     this.importedEndMarker,
     this.twoCellEditAs,
     this.importedOneCellPicture = false,
+    this.importedFixedPictureExtent,
     this.importedSvgPicture,
   }) : _importedGeometry = importedEndMarker == null
            ? null
@@ -2452,6 +2453,9 @@ class SmlDrawing {
 
   /// The picture was authored with a native one-cell marker and extent.
   final bool importedOneCellPicture;
+
+  /// Saved picture transform for a two-cell anchor that moves without resizing.
+  final ({double width, double height})? importedFixedPictureExtent;
 
   /// Alternate SVG artwork and the compatibility preview it belongs to.
   final ({Uint8List artwork, Uint8List preview})? importedSvgPicture;

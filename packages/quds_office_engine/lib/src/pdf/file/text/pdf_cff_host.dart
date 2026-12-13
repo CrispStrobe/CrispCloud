@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import '../../../fonts/sfnt_cmap_writer.dart';
 import 'pdf_tounicode.dart';
 
 /// Wraps raw CFF `/FontFile3` (Type 1C / CID CFF) in a minimal OTTO so a
@@ -83,7 +84,7 @@ abstract final class PdfCffHost {
         face.codeToGid.forEach((int code, int gid) {
           final String mapped = toUnicode?.mapCid(code) ?? '';
           if (mapped.isNotEmpty) {
-            built.putIfAbsent(mapped.codeUnitAt(0), () => gid);
+            built.putIfAbsent(mapped.runes.first, () => gid);
           } else if (!cid && code > 0 && code < 0xFFFF) {
             built.putIfAbsent(code, () => gid);
           }
@@ -91,18 +92,18 @@ abstract final class PdfCffHost {
       } catch (_) {}
     }
     if (toUnicode != null) {
-      toUnicode.invertCodeUnits().forEach((int uni, int code) {
-        if (uni <= 0 || uni >= 0xFFFF) {
+      toUnicode.invertLeadingScalars().forEach((int uni, int code) {
+        if (uni <= 0 || !isUnicodeScalar(uni)) {
           return;
         }
         // A CIDFontType2 resolves its glyph through /CIDToGIDMap, which is not
         // necessarily the identity. Assuming CID == GID selects unrelated
         // glyphs from producer subsets (PDF24/Ghostscript use permutations).
-        final int gid = cidToGid != null && code >= 0 && code < cidToGid.length
-            ? cidToGid[code]
-            : code;
+        if (cidToGid != null && (code < 0 || code >= cidToGid.length)) return;
+        final int gid = cidToGid == null ? code : cidToGid[code];
+        if (gid <= 0 || gid > 0xFFFF) return;
         // Only Identity-fill when we have no name-based entry yet.
-        built.putIfAbsent(uni, () => gid & 0xFFFF);
+        built.putIfAbsent(uni, () => gid);
       });
     }
     if (built.isEmpty) {
@@ -117,7 +118,7 @@ abstract final class PdfCffHost {
       return bytes;
     }
     try {
-      return _sfntReplaceOrAdd(bytes, 'cmap', _cmapTable(built));
+      return _sfntReplaceOrAdd(bytes, 'cmap', buildSfntCmap(built));
     } catch (_) {
       return bytes;
     }
@@ -163,9 +164,10 @@ abstract final class PdfCffHost {
     void add(int code, int glyph) {
       if (glyph == 0 || glyph >= glyphCount) return;
       codes.add(code);
-      final unicode = toUnicode.mapCid(code);
-      if (unicode.length == 1) {
-        result.putIfAbsent(unicode.codeUnitAt(0), () => glyph);
+      final scalars = toUnicode.mapCid(code).runes.iterator;
+      if (scalars.moveNext()) {
+        final scalar = scalars.current;
+        if (!scalars.moveNext()) result.putIfAbsent(scalar, () => glyph);
       }
       // ToUnicode can map distinct glyphs to one character. Use a private
       // alias of each original byte to preserve the shown glyph exactly.
@@ -186,7 +188,7 @@ abstract final class PdfCffHost {
     }
     if (codes.isEmpty) return null;
     return (
-      bytes: _sfntReplaceOrAdd(bytes, 'cmap', _cmapTable(result)),
+      bytes: _sfntReplaceOrAdd(bytes, 'cmap', buildSfntCmap(result)),
       codes: codes,
     );
   }
@@ -286,7 +288,7 @@ abstract final class PdfCffHost {
     final List<_Tbl> tables = <_Tbl>[
       _Tbl('CFF ', cff),
       _Tbl('OS/2', _os2(face)),
-      _Tbl('cmap', _cmapTable(cmap)),
+      _Tbl('cmap', buildSfntCmap(cmap)),
       _Tbl('head', _head(face)),
       _Tbl('hhea', _hhea(nGlyphs, face)),
       _Tbl('hmtx', _hmtx(nGlyphs, advance)),
@@ -316,7 +318,7 @@ abstract final class PdfCffHost {
         final int cidVal = face.gidToSid[gid] ?? gid;
         final String mapped = toUnicode?.mapCid(cidVal) ?? '';
         if (mapped.isNotEmpty) {
-          out.putIfAbsent(mapped.codeUnitAt(0), () => gid);
+          out.putIfAbsent(mapped.runes.first, () => gid);
         }
       }
       return out;
@@ -324,7 +326,7 @@ abstract final class PdfCffHost {
     for (final MapEntry<int, int> e in face.codeToGid.entries) {
       final String mapped = toUnicode?.mapCid(e.key) ?? '';
       if (mapped.isNotEmpty) {
-        out.putIfAbsent(mapped.codeUnitAt(0), () => e.value);
+        out.putIfAbsent(mapped.runes.first, () => e.value);
         continue;
       }
       final int sid = face.gidToSid[e.value] ?? 0;
@@ -334,7 +336,7 @@ abstract final class PdfCffHost {
       }
     }
     if (toUnicode != null) {
-      toUnicode.invertCodeUnits().forEach((int uni, int code) {
+      toUnicode.invertLeadingScalars().forEach((int uni, int code) {
         final int? gid = face.codeToGid[code];
         if (gid != null) {
           out.putIfAbsent(uni, () => gid);
@@ -1020,70 +1022,6 @@ Uint8List _post() {
     ..u32(0);
   return b.take();
 }
-
-Uint8List _cmapTable(Map<int, int> cmap) {
-  final List<MapEntry<int, int>> pairs = cmap.entries
-      .where((MapEntry<int, int> e) => e.key > 0 && e.key < 0xFFFF)
-      .toList()
-    ..sort((a, b) => a.key.compareTo(b.key));
-  final List<({int start, int end, int delta})> segs =
-      <({int start, int end, int delta})>[];
-  for (final MapEntry<int, int> e in pairs) {
-    final int delta = (e.value - e.key) & 0xFFFF;
-    if (segs.isNotEmpty &&
-        segs.last.end + 1 == e.key &&
-        segs.last.delta == delta) {
-      segs[segs.length - 1] = (
-        start: segs.last.start,
-        end: e.key,
-        delta: delta,
-      );
-    } else {
-      segs.add((start: e.key, end: e.key, delta: delta));
-    }
-  }
-  segs.add((start: 0xFFFF, end: 0xFFFF, delta: 1));
-  final int segCount = segs.length;
-  var search = 1, entry = 0;
-  while (search * 2 <= segCount) {
-    search *= 2;
-    entry++;
-  }
-  final int searchRange = search * 2;
-  final int rangeShift = segCount * 2 - searchRange;
-  final int length = 16 + segCount * 8;
-  final _Buf fmt = _Buf()
-    ..u16(4)
-    ..u16(length)
-    ..u16(0)
-    ..u16(segCount * 2)
-    ..u16(searchRange)
-    ..u16(entry)
-    ..u16(rangeShift);
-  for (final s in segs) {
-    fmt.u16(s.end);
-  }
-  fmt.u16(0);
-  for (final s in segs) {
-    fmt.u16(s.start);
-  }
-  for (final s in segs) {
-    fmt.u16(s.delta);
-  }
-  for (int i = 0; i < segCount; i++) {
-    fmt.u16(0);
-  }
-  final Uint8List body = fmt.take();
-  final _Buf out = _Buf()
-    ..u16(0)
-    ..u16(1)
-    ..u16(3)
-    ..u16(1)
-    ..u32(12);
-  out.add(body);
-  return out.take();
-}
-
 /// CFF StandardEncoding (ISO 32000 / Adobe TN #5176).
 const List<int> _kStandardEncoding = <int>[
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,

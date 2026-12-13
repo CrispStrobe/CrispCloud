@@ -93,6 +93,14 @@ abstract final class FormulaFunctionGuide {
       example: '=SUM(A1:A10)',
     ),
     FormulaFnDoc(
+      name: 'PERCENTOF',
+      syntax: 'PERCENTOF(data_subset, data_all)',
+      category: FormulaFnCategory.math,
+      en: 'Divides the sum of a subset by the sum of the entire data set.',
+      ar: 'يقسم مجموع المجموعة الفرعية على مجموع مجموعة البيانات كاملةً.',
+      example: '=PERCENTOF(A1:A3, A1:A10)',
+    ),
+    FormulaFnDoc(
       name: 'SUBTOTAL',
       syntax: 'SUBTOTAL(function_num, ref1, [ref2], …)',
       category: FormulaFnCategory.math,

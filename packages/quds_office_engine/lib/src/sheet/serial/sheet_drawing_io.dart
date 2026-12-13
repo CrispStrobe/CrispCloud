@@ -849,6 +849,13 @@ abstract final class SheetDrawingIo {
       String? sourceChartUri;
       ({String? sheet, SmlRange range})? values;
       ({String? sheet, SmlRange range})? labels;
+      final fixedPictureExtent =
+          twoCell && editAs == 'oneCell' && embed != null && cx > 0 && cy > 0
+          ? (
+              width: DrawingmlVisualIo.emuToPoints(cx),
+              height: DrawingmlVisualIo.emuToPoints(cy),
+            )
+          : null;
       SmlDrawingMarker? twoCellEnd;
       final lastCol = endCol;
       final lastRow = endRow;
@@ -971,6 +978,9 @@ abstract final class SheetDrawingIo {
             importedEndMarker: twoCellEnd,
             twoCellEditAs: editAs,
             importedOneCellPicture: visual.isPicture && oneCellExtent != null,
+            importedFixedPictureExtent: visual.isPicture
+                ? fixedPictureExtent
+                : null,
             importedSvgPicture: svgPicture,
           ),
         );
@@ -1731,9 +1741,16 @@ abstract final class SheetDrawingIo {
     Map<String, String> namespaces,
   ) {
     final OfficeVisual visual = drawing.visual;
-    final int cx = DrawingmlVisualIo.pointsToEmu(visual.width);
-    final int cy = DrawingmlVisualIo.pointsToEmu(visual.height);
     final end = drawing.twoCellEnd;
+    final fixedPicture = end == null
+        ? null
+        : drawing.importedFixedPictureExtent;
+    final cx = DrawingmlVisualIo.pointsToEmu(
+      fixedPicture?.width ?? visual.width,
+    );
+    final cy = DrawingmlVisualIo.pointsToEmu(
+      fixedPicture?.height ?? visual.height,
+    );
     w.writeStartElement(
       end == null ? 'oneCellAnchor' : 'twoCellAnchor',
       prefix: 'xdr',
