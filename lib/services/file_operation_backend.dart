@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:crisp_storage/internxt.dart' show InternxtMoveBatch;
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
@@ -14,6 +15,7 @@ import 'cloud_object_reader.dart';
 import 'cloud_object_copy_source.dart';
 import 'file_operation_content_strategy.dart';
 import 'file_operation_service.dart';
+import 'internxt_client_adapter.dart';
 import 'local_file_service.dart';
 import 'panel_source_service.dart';
 import 'native_file_primitives.dart';
@@ -612,8 +614,9 @@ class LocalOperationBackend extends FileOperationBackend {
           path,
         );
       }
-      final staging = await Directory(paths.dirname(path))
-          .createTemp('.crisp-transfer-');
+      final staging = await Directory(
+        paths.dirname(path),
+      ).createTemp('.crisp-transfer-');
       final staged = File(paths.join(staging.path, 'payload'));
       var journalOwnsStage = false;
       var committed = false;
@@ -1376,6 +1379,11 @@ class CloudOperationBackend extends FileOperationBackend {
     if (path == '/' || path == client.rootPath) {
       return FileItem(name: path, path: path, isFolder: true);
     }
+    final siblings = await _statParent(path);
+    return siblings == null ? null : _entryInDirectory(path, siblings);
+  }
+
+  Future<List<FileItem>?> _statParent(String path) async {
     var parent = paths.dirname(path);
     // Resolve parents without converting permission/API errors into absence.
     if (parent != '/' && parent != client.rootPath) {
@@ -1386,8 +1394,12 @@ class CloudOperationBackend extends FileOperationBackend {
       }
       parent = existingParent.path ?? parent;
     }
+    return list(parent);
+  }
+
+  FileItem? _entryInDirectory(String path, List<FileItem> siblings) {
     final requestedName = destinationPathKey(paths.basename(path));
-    final matches = (await list(parent))
+    final matches = siblings
         .where((file) => destinationPathKey(file.name) == requestedName)
         .toList();
     if (matches.length > 1) {
@@ -1494,6 +1506,7 @@ class CloudOperationBackend extends FileOperationBackend {
       length,
       replace: replace,
       resumeUploadPath: resumeUploadPath,
+      streamInternxtSinglePart: resumeUploadPath == null,
       verifyStaged: verifyStaged,
       checkpoint: checkpoint,
     );
@@ -1522,6 +1535,7 @@ class CloudOperationBackend extends FileOperationBackend {
     int? length, {
     required bool replace,
     String? resumeUploadPath,
+    bool streamInternxtSinglePart = false,
     Future<void> Function(FileItem staged)? verifyStaged,
     Future<void> Function(Map<String, dynamic> state)? checkpoint,
   }) async {
@@ -1596,16 +1610,23 @@ class CloudOperationBackend extends FileOperationBackend {
       }
       // Never stream into an existing destination: FTP/SFTP and some web APIs
       // truncate as soon as upload begins. Stage alongside it first.
-      await client.uploadStream(
-        data.map((chunk) {
-          _check();
-          received += chunk.length;
-          return chunk;
-        }),
-        length,
-        stagedName,
-        parent,
-      );
+      final counted = data.map((chunk) {
+        _check();
+        received += chunk.length;
+        return chunk;
+      });
+      final provider = client;
+      if (streamInternxtSinglePart && provider is InternxtClientAdapter) {
+        await provider.uploadStream(
+          counted,
+          length,
+          stagedName,
+          parent,
+          streamSinglePart: true,
+        );
+      } else {
+        await provider.uploadStream(counted, length, stagedName, parent);
+      }
       _check();
       if (received != length) {
         throw StateError('Source length changed.');
@@ -1671,18 +1692,13 @@ class CloudOperationBackend extends FileOperationBackend {
           'backupId': capturedBackup!.uuid,
         });
       }
-      _check();
-      if (await stat(path) != null) {
-        throw StateError('Destination changed while committing: $path');
-      }
       await checkpoint?.call({
         'phase': 'committing',
         'destination': path,
         'stagedPath': stagedPath,
         'backupPath': backupPath,
       });
-      commitAttempted = true;
-      await _relocateStagedFile(
+      final written = await _relocateStagedFile(
         staged,
         path,
         checkpoint: (state) async => checkpoint?.call({
@@ -1692,12 +1708,10 @@ class CloudOperationBackend extends FileOperationBackend {
           ...state,
         }),
         purpose: 'commit',
+        onDispatch: () => commitAttempted = true,
       );
       _check();
-      final written = await stat(path);
-      if (written == null ||
-          written.isFolder ||
-          (written.size != null && written.size != received)) {
+      if (written.size != null && written.size != received) {
         throw StateError('The committed cloud copy could not be verified.');
       }
       committed = true;
@@ -1854,14 +1868,33 @@ class CloudOperationBackend extends FileOperationBackend {
     required String purpose,
     Future<void> Function(Map<String, dynamic>)? checkpoint,
     void Function(FileItem)? confirmedCopy,
+    void Function()? onDispatch,
   }) async {
     _check();
     String? confirmedVersion;
     String? confirmedId;
-    if (await stat(destination) != null) {
-      throw StateError('Destination changed while committing: $destination');
+    final internxtId =
+        client is InternxtClientAdapter && source.uuid?.isNotEmpty == true
+        ? source.uuid
+        : null;
+    final sourcePath = paths.normalize(source.path!);
+    final destinationPath = paths.normalize(destination);
+    final FileItem? current;
+    if (paths.dirname(sourcePath) == paths.dirname(destinationPath)) {
+      final siblings = await _statParent(sourcePath);
+      if (siblings != null &&
+          _entryInDirectory(destinationPath, siblings) != null) {
+        throw StateError('Destination changed while committing: $destination');
+      }
+      current = siblings == null
+          ? null
+          : _entryInDirectory(sourcePath, siblings);
+    } else {
+      if (await stat(destination) != null) {
+        throw StateError('Destination changed while committing: $destination');
+      }
+      current = await stat(sourcePath);
     }
-    final current = await stat(source.path!);
     if (!_sameCapturedFile(source, current)) {
       throw StateError('File changed before $purpose: ${source.path}');
     }
@@ -1874,12 +1907,15 @@ class CloudOperationBackend extends FileOperationBackend {
           'Exact conditional object relocation is unavailable.',
         );
       }
+      onDispatch?.call();
       await client.renamePath(source.path!, paths.basename(destination));
+      confirmedId = internxtId;
     } else {
       final operations = client as CloudTransferOperations;
       if (capabilities.nativeMove &&
           capabilities.atomicMove &&
           capabilities.noReplaceMove) {
+        onDispatch?.call();
         final result = await operations.moveToExact(
           source.path!,
           destination,
@@ -1901,6 +1937,7 @@ class CloudOperationBackend extends FileOperationBackend {
             'Conditional $purpose requires a captured object version.',
           );
         }
+        onDispatch?.call();
         final result = await operations.copyToExact(
           source.path!,
           destination,
@@ -1953,7 +1990,20 @@ class CloudOperationBackend extends FileOperationBackend {
       }
     }
     _check();
-    final moved = await stat(destination);
+    var moved = await stat(destination);
+    if (internxtId != null && moved == null) {
+      // Internxt directory listings can lag a successful rename. Confirm the
+      // staged UUID through read-only polling before calling it a failed copy.
+      for (final delay in const [
+        Duration(milliseconds: 250),
+        Duration(milliseconds: 750),
+        Duration(milliseconds: 1500),
+      ]) {
+        await Future<void>.delayed(delay);
+        moved = await stat(destination);
+        if (moved != null) break;
+      }
+    }
     if (moved == null ||
         moved.isFolder ||
         moved.isSymlink == true ||
@@ -1989,6 +2039,30 @@ class CloudOperationBackend extends FileOperationBackend {
       );
     }
     await (client as CloudTransferOperations).deleteDirectoryIfEmpty(path);
+  }
+
+  @override
+  bool supportsMoveIntoDirectoryTo(FileOperationBackend destination) =>
+      capabilities.moveIntoDirectoryNoReplace &&
+      destination is CloudOperationBackend &&
+      destination.capabilities.moveIntoDirectoryNoReplace &&
+      client.transferIdentity == destination.client.transferIdentity;
+
+  @override
+  Future<void> moveIntoDirectory(FileItem file, String directory) async {
+    _check();
+    await client.movePath(file.path!, directory);
+    _check();
+  }
+
+  @override
+  InternxtMoveBatch? internxtMoveBatchTo(FileOperationBackend destination) {
+    final provider = client;
+    if (provider is! InternxtClientAdapter ||
+        !supportsMoveIntoDirectoryTo(destination))
+      return null;
+    _check();
+    return provider.captureMoveBatch().guarded(_check);
   }
 
   @override

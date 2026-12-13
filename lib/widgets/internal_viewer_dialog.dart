@@ -692,8 +692,32 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
     bool current() => mounted && loadToken == _loadToken;
     try {
       final override = widget.bytesOverride;
+      final origin = _origin;
+      final preview =
+          override == null &&
+              origin != null &&
+              (widget.file.size ?? 0) <= kViewerFullDataCap
+          ? openInternxtJpegPreview(
+              widget.file,
+              origin,
+              maxBytes: kViewerFullDataCap,
+              isCancelled: () => !current(),
+              onProgress: (bytes, total) {
+                if (current()) {
+                  setState(() {
+                    _downloadedBytes = bytes;
+                    _downloadTotal = total;
+                  });
+                }
+              },
+            )
+          : null;
       if (override != null) {
         await _useMemorySource(override);
+      } else if (preview != null) {
+        final data = await preview;
+        if (!current()) return;
+        await _useMemorySource(data);
       } else {
         final backend = _capturedBackend();
         final path =

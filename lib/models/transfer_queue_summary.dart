@@ -15,6 +15,8 @@ class TransferQueueSummary {
     this.transferredBytes = 0,
     this.bytesPerSecond = 0,
     this.hasUnknownSize = false,
+    this.metadataMoveItems = 0,
+    this.movedMetadataItems = 0,
   });
 
   final int running;
@@ -36,13 +38,19 @@ class TransferQueueSummary {
   /// measure network traffic from native or server-side operations.
   final double bytesPerSecond;
   final bool hasUnknownSize;
+  final int metadataMoveItems;
+  final int movedMetadataItems;
 
   int get liveJobs => running + queued + scheduled + paused + cancelling;
   bool get hasLiveJobs => liveJobs > 0;
   int get totalJobs => liveJobs + waiting + needsReview + completed + cancelled;
 
-  /// Unknown file lengths and metadata-only jobs have no honest byte fraction.
-  double? get progress => hasUnknownSize || totalBytes <= 0
-      ? null
-      : (transferredBytes / totalBytes).clamp(0, 1).toDouble();
+  double? get progress {
+    if (hasUnknownSize) return null;
+    if (totalBytes > 0) {
+      return (transferredBytes / totalBytes).clamp(0, 1).toDouble();
+    }
+    if (metadataMoveItems > 0) return movedMetadataItems / metadataMoveItems;
+    return null;
+  }
 }

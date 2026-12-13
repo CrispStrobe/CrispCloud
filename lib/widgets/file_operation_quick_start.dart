@@ -125,7 +125,10 @@ Future<void> startFileOperationDirect(
       files: files,
       source: sourceBackend,
       destination: destinationBackend,
-      targetDirectory: destinationPath ?? destination.source.currentPath,
+      targetDirectory: destinationBackend.paths.join(
+        destination.source.currentPath,
+        destinationPath ?? '',
+      ),
       control: control,
       options: options,
     );
@@ -263,7 +266,7 @@ class _QuickTransferDialogState extends State<_QuickTransferDialog> {
 
   void _close(_QuickChoice choice) => Navigator.pop(
     context,
-    _QuickTransferResult(choice, _controller.text.trim()),
+    _QuickTransferResult(choice, _controller.text),
   );
 
   @override
@@ -339,7 +342,7 @@ Future<void> showQuickFileOperation(
         _QuickTransferDialog(target: target, label: label, count: files.length),
   );
   if (result == null || !context.mounted) return;
-  final destinationPath = result.target.isEmpty || result.target == target
+  final destinationPath = result.target.trim().isEmpty || result.target == target
       ? null
       : result.target;
   if (result.choice == _QuickChoice.options) {

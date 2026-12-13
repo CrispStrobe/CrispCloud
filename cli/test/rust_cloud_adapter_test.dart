@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crisp/adapters/internxt_dart_adapter.dart';
+import 'package:crisp/cli_app.dart';
 import 'package:crisp/adapters/cli_adapter_factory.dart';
 import 'package:crisp/adapters/cli_storage_client.dart';
 import 'package:crisp/adapters/rust_cloud_adapter.dart';
@@ -29,6 +31,34 @@ void main() {
           reason: type,
         );
       }
+    });
+
+    test('Internxt accepts Dart and registers entry commands', () {
+      expect(
+        createAdapter('work', {
+          'type': 'internxt',
+          'engine': 'dart',
+          'email': 'fixture@example.com',
+          'password': 'fixture',
+        }),
+        isA<InternxtDartCliAdapter>(),
+      );
+      expect(
+        buildRunner().commands.keys,
+        containsAll(['mkdir', 'move', 'rename', 'trash']),
+      );
+    });
+
+    test('an explicit default Internxt engine selects Rust', () {
+      expect(
+        createAdapter('work', {
+          'type': 'internxt',
+          'engine': 'default',
+          'email': 'fixture@example.com',
+          'password': 'fixture',
+        }),
+        isA<RustCloudCliAdapter>(),
+      );
     });
 
     test('provider names', () {

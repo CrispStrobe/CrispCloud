@@ -8,6 +8,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:crisp_storage/rust_cloud.dart';
+import 'package:crisp_storage/internxt.dart' show InternxtMoveBatch;
 
 import 'internxt_transfer_platform.dart' show saveInternxtDownload;
 import 'rust_cloud_temp_file_stub.dart'
@@ -70,6 +71,11 @@ class RustCloudDelegate {
         };
       });
 
+  Future<Map<String, List<Map<String, dynamic>>>> searchInternxt(
+    String query, {
+    required bool detailed,
+  }) => _run(() => session.internxtSearch(query, detailed: detailed));
+
   Future<Map<String, dynamic>?> resolvePath(String path) => _run(() async {
     try {
       final entry = await session.stat(path);
@@ -92,8 +98,32 @@ class RustCloudDelegate {
 
   Future<void> deletePath(String path) => _run(() => session.trash(path));
 
+  Future<String> trashWithReceipt(String path) =>
+      _run(() => session.trashWithReceipt(path));
+
+  Future<void> restoreTrash(
+    String path,
+    String uuid,
+    bool folder,
+    String parent,
+  ) => _run(() => session.restoreTrash(path, uuid, folder, parent));
+
+  Future<void> purgeTrash(String uuid, bool folder) =>
+      _run(() => session.purgeTrash(uuid, folder));
+
   Future<void> movePath(String source, String targetFolder) =>
       _run(() => session.move(source, targetFolder));
+
+  InternxtMoveBatch captureMoveBatch() {
+    final batch = session.internxtMoveBatch;
+    return InternxtMoveBatch(
+      rootUuid: batch.rootUuid,
+      cache: batch.cache,
+      checkCurrent: batch.checkCurrent,
+      listFolder: (uuid) => _run(() => batch.listFolder(uuid)),
+      moveOnce: batch.moveOnce,
+    );
+  }
 
   Future<void> renamePath(String path, String newName) =>
       _run(() => session.rename(path, newName));
@@ -153,7 +183,9 @@ class RustCloudDelegate {
       try {
         _checkCurrent();
         temp = await RustCloudTempFile.create(
-          remotePath.split('/').lastWhere((s) => s.isNotEmpty, orElse: () => 'download'),
+          remotePath
+              .split('/')
+              .lastWhere((s) => s.isNotEmpty, orElse: () => 'download'),
         );
         await session.download(
           remotePath,
@@ -215,6 +247,7 @@ class RustCloudDelegate {
 
   /// Publish through the app's existing download publisher (private staging,
   /// atomic replacement or verified copy for selected-file access).
+
   Future<void> downloadToPath(
     String remotePath,
     String localPath, {
@@ -228,5 +261,4 @@ class RustCloudDelegate {
   }
 
   void close() => session.close();
-
 }

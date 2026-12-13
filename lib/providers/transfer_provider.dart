@@ -173,6 +173,8 @@ class TransferNotifier extends ChangeNotifier {
     var transferredBytes = 0;
     var bytesPerSecond = 0.0;
     var hasUnknownSize = false;
+    var metadataMoveItems = 0;
+    var movedMetadataItems = 0;
     for (final operation in _operations) {
       final saved = _journal.job(operation.id);
       final live = isJobLive(operation.id);
@@ -213,6 +215,8 @@ class TransferNotifier extends ChangeNotifier {
         }
       }
       final total = operation.totalBytes < 0 ? 0 : operation.totalBytes;
+      metadataMoveItems += operation.metadataMoveItems;
+      movedMetadataItems += operation.movedMetadataItems;
       final current = operation.currentBytes < 0 ? 0 : operation.currentBytes;
       totalBytes += total;
       transferredBytes += total > 0 && current > total ? total : current;
@@ -245,6 +249,8 @@ class TransferNotifier extends ChangeNotifier {
       transferredBytes: transferredBytes,
       bytesPerSecond: bytesPerSecond,
       hasUnknownSize: hasUnknownSize,
+      metadataMoveItems: metadataMoveItems,
+      movedMetadataItems: movedMetadataItems,
     );
   }
 
@@ -1837,12 +1843,21 @@ class TransferNotifier extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    final metadataOnly = plan.entries
+        .where(
+          (entry) =>
+              entry.existing == null && plan.canMoveEntryIntoDirectory(entry),
+        )
+        .toSet();
     final rows = {
       for (final entry in plan.entries)
         entry: FileProgress(
           name: entry.source.name,
           path: entry.source.path!,
-          size: entry.source.isFolder ? 0 : entry.source.size ?? 0,
+          size: entry.source.isFolder || metadataOnly.contains(entry)
+              ? 0
+              : entry.source.size ?? 0,
+          isMetadataMove: metadataOnly.contains(entry),
           isComplete: entry.completed,
           statusLabel: entry.outcome == FileOperationOutcome.pending
               ? null
@@ -1863,13 +1878,12 @@ class TransferNotifier extends ChangeNotifier {
           : OperationType.copy,
       sourcePath: plan.source.label,
       targetPath: plan.targetDirectory,
-      fileName: '${plan.fileCount} files',
-      totalBytes: plan.entries
-          .where(
-            (entry) =>
-                !entry.source.isFolder && !excludedFromTotal.contains(entry),
-          )
-          .fold(0, (sum, entry) => sum + (entry.source.size ?? 0)),
+      fileName: metadataOnly.any((entry) => entry.source.isFolder)
+          ? '${plan.entries.length} items'
+          : '${plan.fileCount} files',
+      totalBytes: rows.entries
+          .where((row) => !excludedFromTotal.contains(row.key))
+          .fold(0, (sum, row) => sum + row.value.size),
       files: rows.values.toList(),
     );
     final done = Completer<void>();
@@ -1881,6 +1895,7 @@ class TransferNotifier extends ChangeNotifier {
           (entry) =>
               !entry.source.isFolder &&
               entry.source.size == null &&
+              !metadataOnly.contains(entry) &&
               !excludedFromTotal.contains(entry),
         )
         .toSet();
@@ -2089,6 +2104,7 @@ class TransferNotifier extends ChangeNotifier {
   String _transferPhaseLabel(String phase) => switch (phase) {
     'creatingParent' || 'writing' => 'Preparing transfer',
     'staging' || 'uploading' => 'Copying',
+    'movingIntoDirectory' => 'Moving',
     'allocating' => 'Reserving disk space',
     'backingUp' ||
     'backedUp' ||

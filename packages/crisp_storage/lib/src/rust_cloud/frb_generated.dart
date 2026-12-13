@@ -66,7 +66,7 @@ class CloudRustLib
   String get codegenVersion => '2.11.1';
 
   @override
-  int get rustContentHash => -553979630;
+  int get rustContentHash => -1098370837;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -91,6 +91,24 @@ abstract class CloudRustLibApi extends BaseApi {
   });
 
   Future<String> crateApiCloudExportSession({required int id});
+
+  Future<String> crateApiCloudInternxtListUuid({
+    required int id,
+    required String folderUuid,
+  });
+
+  Future<void> crateApiCloudInternxtMoveUuidOnce({
+    required int id,
+    required String uuid,
+    required bool isDir,
+    required String targetUuid,
+  });
+
+  Future<String> crateApiCloudInternxtSearch({
+    required int id,
+    required String query,
+    required bool detailed,
+  });
 
   Future<String> crateApiCloudList({
     required int id,
@@ -120,12 +138,26 @@ abstract class CloudRustLibApi extends BaseApi {
     required String sessionJson,
   });
 
+  Future<void> crateApiCloudPurgeTrash({
+    required int id,
+    required String uuid,
+    required bool isDir,
+  });
+
   void crateApiCloudReleaseTransfer({required int transfer});
 
   Future<void> crateApiCloudRename({
     required int id,
     required String path,
     required String newName,
+  });
+
+  Future<void> crateApiCloudRestoreTrash({
+    required int id,
+    required String originalPath,
+    required String uuid,
+    required bool isDir,
+    required String originalParent,
   });
 
   String crateApiCloudSessionInfo({required int id});
@@ -137,6 +169,11 @@ abstract class CloudRustLibApi extends BaseApi {
   List<int> crateApiCloudTransferProgress({required int transfer});
 
   Future<void> crateApiCloudTrash({required int id, required String path});
+
+  Future<String> crateApiCloudTrashWithReceipt({
+    required int id,
+    required String path,
+  });
 
   Future<int> crateApiCloudUpload({
     required int id,
@@ -294,6 +331,117 @@ class CloudRustLibApiImpl extends CloudRustLibApiImplPlatform
       const TaskConstMeta(debugName: "cloud_export_session", argNames: ["id"]);
 
   @override
+  Future<String> crateApiCloudInternxtListUuid({
+    required int id,
+    required String folderUuid,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_CastedPrimitive_u_64(id, serializer);
+          sse_encode_String(folderUuid, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 6,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiCloudInternxtListUuidConstMeta,
+        argValues: [id, folderUuid],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiCloudInternxtListUuidConstMeta =>
+      const TaskConstMeta(
+        debugName: "cloud_internxt_list_uuid",
+        argNames: ["id", "folderUuid"],
+      );
+
+  @override
+  Future<void> crateApiCloudInternxtMoveUuidOnce({
+    required int id,
+    required String uuid,
+    required bool isDir,
+    required String targetUuid,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_CastedPrimitive_u_64(id, serializer);
+          sse_encode_String(uuid, serializer);
+          sse_encode_bool(isDir, serializer);
+          sse_encode_String(targetUuid, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 7,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiCloudInternxtMoveUuidOnceConstMeta,
+        argValues: [id, uuid, isDir, targetUuid],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiCloudInternxtMoveUuidOnceConstMeta =>
+      const TaskConstMeta(
+        debugName: "cloud_internxt_move_uuid_once",
+        argNames: ["id", "uuid", "isDir", "targetUuid"],
+      );
+
+  @override
+  Future<String> crateApiCloudInternxtSearch({
+    required int id,
+    required String query,
+    required bool detailed,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_CastedPrimitive_u_64(id, serializer);
+          sse_encode_String(query, serializer);
+          sse_encode_bool(detailed, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 8,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiCloudInternxtSearchConstMeta,
+        argValues: [id, query, detailed],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiCloudInternxtSearchConstMeta =>
+      const TaskConstMeta(
+        debugName: "cloud_internxt_search",
+        argNames: ["id", "query", "detailed"],
+      );
+
+  @override
   Future<String> crateApiCloudList({
     required int id,
     required String path,
@@ -309,7 +457,7 @@ class CloudRustLibApiImpl extends CloudRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 6,
+            funcId: 9,
             port: port_,
           );
         },
@@ -347,7 +495,7 @@ class CloudRustLibApiImpl extends CloudRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 7,
+            funcId: 10,
             port: port_,
           );
         },
@@ -378,7 +526,7 @@ class CloudRustLibApiImpl extends CloudRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 8,
+            funcId: 11,
             port: port_,
           );
         },
@@ -412,7 +560,7 @@ class CloudRustLibApiImpl extends CloudRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 9,
+            funcId: 12,
             port: port_,
           );
         },
@@ -438,7 +586,7 @@ class CloudRustLibApiImpl extends CloudRustLibApiImplPlatform
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_CastedPrimitive_u_64,
@@ -468,7 +616,7 @@ class CloudRustLibApiImpl extends CloudRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 11,
+            funcId: 14,
             port: port_,
           );
         },
@@ -489,13 +637,49 @@ class CloudRustLibApiImpl extends CloudRustLibApiImplPlatform
   );
 
   @override
+  Future<void> crateApiCloudPurgeTrash({
+    required int id,
+    required String uuid,
+    required bool isDir,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_CastedPrimitive_u_64(id, serializer);
+          sse_encode_String(uuid, serializer);
+          sse_encode_bool(isDir, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 15,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiCloudPurgeTrashConstMeta,
+        argValues: [id, uuid, isDir],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiCloudPurgeTrashConstMeta => const TaskConstMeta(
+    debugName: "cloud_purge_trash",
+    argNames: ["id", "uuid", "isDir"],
+  );
+
+  @override
   void crateApiCloudReleaseTransfer({required int transfer}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_CastedPrimitive_u_64(transfer, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -530,7 +714,7 @@ class CloudRustLibApiImpl extends CloudRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 17,
             port: port_,
           );
         },
@@ -551,13 +735,53 @@ class CloudRustLibApiImpl extends CloudRustLibApiImplPlatform
   );
 
   @override
+  Future<void> crateApiCloudRestoreTrash({
+    required int id,
+    required String originalPath,
+    required String uuid,
+    required bool isDir,
+    required String originalParent,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_CastedPrimitive_u_64(id, serializer);
+          sse_encode_String(originalPath, serializer);
+          sse_encode_String(uuid, serializer);
+          sse_encode_bool(isDir, serializer);
+          sse_encode_String(originalParent, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 18,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiCloudRestoreTrashConstMeta,
+        argValues: [id, originalPath, uuid, isDir, originalParent],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiCloudRestoreTrashConstMeta => const TaskConstMeta(
+    debugName: "cloud_restore_trash",
+    argNames: ["id", "originalPath", "uuid", "isDir", "originalParent"],
+  );
+
+  @override
   String crateApiCloudSessionInfo({required int id}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_CastedPrimitive_u_64(id, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 19)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -580,7 +804,7 @@ class CloudRustLibApiImpl extends CloudRustLibApiImplPlatform
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_CastedPrimitive_u_64(id, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 20)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_CastedPrimitive_u_64,
@@ -610,7 +834,7 @@ class CloudRustLibApiImpl extends CloudRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 16,
+            funcId: 21,
             port: port_,
           );
         },
@@ -635,7 +859,7 @@ class CloudRustLibApiImpl extends CloudRustLibApiImplPlatform
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_CastedPrimitive_u_64(transfer, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 22)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_CastedPrimitive_u_64,
@@ -665,7 +889,7 @@ class CloudRustLibApiImpl extends CloudRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 18,
+            funcId: 23,
             port: port_,
           );
         },
@@ -682,6 +906,41 @@ class CloudRustLibApiImpl extends CloudRustLibApiImplPlatform
 
   TaskConstMeta get kCrateApiCloudTrashConstMeta =>
       const TaskConstMeta(debugName: "cloud_trash", argNames: ["id", "path"]);
+
+  @override
+  Future<String> crateApiCloudTrashWithReceipt({
+    required int id,
+    required String path,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_CastedPrimitive_u_64(id, serializer);
+          sse_encode_String(path, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 24,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiCloudTrashWithReceiptConstMeta,
+        argValues: [id, path],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiCloudTrashWithReceiptConstMeta =>
+      const TaskConstMeta(
+        debugName: "cloud_trash_with_receipt",
+        argNames: ["id", "path"],
+      );
 
   @override
   Future<int> crateApiCloudUpload({
@@ -703,7 +962,7 @@ class CloudRustLibApiImpl extends CloudRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 19,
+            funcId: 25,
             port: port_,
           );
         },

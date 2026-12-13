@@ -14379,10 +14379,10 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 --------------------------------------------------------------------------------
 crisp-internxt (native storage)
 
-crisp-internxt 0.1.0
+crisp-internxt 0.1.1
 SPDX: MPL-2.0
 Selected grant: MPL-2.0
-Source: Corresponding source: packages/crisp_storage/native/crisp_internxt in the CrispCloud source linked from About.
+Source: https://github.com/CrispStrobe/crisp-cloud-rs/tree/c9feb6d22722bb0796987e07c705893ef0e514af/crates/crisp-internxt
 
 File: LICENSE
 

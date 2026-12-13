@@ -1173,6 +1173,16 @@ const transferQueueTranslations = <String, List<String>>{
     "취소 중",
     "جارٍ الإلغاء",
   ],
+  "{0}/{1} items moved": [
+    "{0}/{1} Einträge verschoben",
+    "{0}/{1} éléments déplacés",
+    "{0}/{1} elementos movidos",
+    "{0}/{1} itens movidos",
+    "已移动 {0}/{1} 个项目",
+    "{0}/{1} 項目を移動済み",
+    "{0}/{1}개 항목 이동됨",
+    "تم نقل {0} من {1} عناصر",
+  ],
   "{0}/{1} items processed": [
     "{0}/{1} Einträge bearbeitet",
     "{0}/{1} éléments traités",

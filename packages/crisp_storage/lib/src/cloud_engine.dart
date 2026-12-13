@@ -4,6 +4,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'cloud/internxt_move_batch.dart';
+
 /// Dart stays the default until native packaging and live qualification pass.
 enum CloudEngine { dart, rust, auto }
 
@@ -161,7 +163,8 @@ class RustCloudException implements Exception {
       null => 'Rust storage engine',
     };
     final what = switch (code) {
-      RustCloudErrorCode.authFailed => 'sign-in failed. Check e-mail and password.',
+      RustCloudErrorCode.authFailed =>
+        'sign-in failed. Check e-mail and password.',
       RustCloudErrorCode.twoFactorRequired =>
         'a valid two-factor code is required.',
       RustCloudErrorCode.sessionExpired => 'the session expired.',
@@ -176,7 +179,8 @@ class RustCloudException implements Exception {
       RustCloudErrorCode.rootMutation => 'the root folder cannot be changed.',
       RustCloudErrorCode.cancelled => 'the transfer was cancelled.',
       RustCloudErrorCode.network => 'the network request failed.',
-      RustCloudErrorCode.rateLimited => 'the provider is rate limiting requests.',
+      RustCloudErrorCode.rateLimited =>
+        'the provider is rate limiting requests.',
       RustCloudErrorCode.server => 'the provider reported a server error.',
       RustCloudErrorCode.integrity => 'downloaded data failed verification.',
       RustCloudErrorCode.emptyFileUnsupported =>
@@ -325,7 +329,24 @@ abstract interface class RustCloudApi {
   Future<String> mkdir(int session, String path);
   Future<void> rename(int session, String path, String newName);
   Future<void> move(int session, String path, String targetFolder);
+  Future<String> internxtListUuid(int session, String folderUuid);
+  Future<String> internxtSearch(int session, String query, bool detailed);
+  Future<void> internxtMoveUuidOnce(
+    int session,
+    String uuid,
+    bool folder,
+    String targetUuid,
+  );
   Future<void> trash(int session, String path);
+  Future<String> trashWithReceipt(int session, String path);
+  Future<void> restoreTrash(
+    int session,
+    String path,
+    String uuid,
+    bool folder,
+    String parent,
+  );
+  Future<void> purgeTrash(int session, String uuid, bool folder);
   Future<int> upload(
     int session,
     int transfer,
@@ -362,6 +383,12 @@ class RustCloudSession {
   String _envelope;
   int _revision;
   bool _closed = false;
+  final _internxtMoveCache = InternxtMoveDirectoryCache();
+
+  Future<T> _mutate<T>(Future<T> Function() action) =>
+      provider == RustCloudProvider.internxt
+      ? _internxtMoveCache.withMutation(action)
+      : action();
 
   String get envelope => _envelope;
   bool get isClosed => _closed;
@@ -449,7 +476,38 @@ class RustCloudSession {
   }
 
   Future<List<RustCloudEntry>> list(String path, {bool fresh = false}) async {
+    final observed = DateTime.now();
+    final revision = _internxtMoveCache.revision;
     final raw = await _guard(() => api.list(_id, path, fresh));
+    final entries = _decodeListing(raw);
+    if (provider == RustCloudProvider.internxt && fresh && !_closed) {
+      _internxtMoveCache.rememberChildFolders(
+        path,
+        entries.map(_toMoveItem),
+        revision,
+        observed,
+      );
+    }
+    return entries;
+  }
+
+  Future<List<RustCloudEntry>> internxtListUuid(String folderUuid) async =>
+      _decodeListing(await _guard(() => api.internxtListUuid(_id, folderUuid)));
+
+  Future<Map<String, List<Map<String, dynamic>>>> internxtSearch(
+    String query, {
+    bool detailed = false,
+  }) async {
+    final json =
+        jsonDecode(await _guard(() => api.internxtSearch(_id, query, detailed)))
+            as Map<String, dynamic>;
+    return {
+      for (final group in ['folders', 'files'])
+        group: (json[group] as List).cast<Map<String, dynamic>>(),
+    };
+  }
+
+  static List<RustCloudEntry> _decodeListing(String raw) {
     return [
       for (final row in jsonDecode(raw) as List)
         RustCloudEntry.fromJson(Map<String, dynamic>.from(row as Map)),
@@ -464,17 +522,57 @@ class RustCloudSession {
 
   Future<RustCloudEntry> mkdir(String path) async => RustCloudEntry.fromJson(
     Map<String, dynamic>.from(
-      jsonDecode(await _guard(() => api.mkdir(_id, path))) as Map,
+      jsonDecode(await _mutate(() => _guard(() => api.mkdir(_id, path))))
+          as Map,
     ),
   );
 
   Future<void> rename(String path, String newName) =>
-      _guard(() => api.rename(_id, path, newName));
+      _mutate(() => _guard(() => api.rename(_id, path, newName)));
 
   Future<void> move(String path, String targetFolder) =>
-      _guard(() => api.move(_id, path, targetFolder));
+      _mutate(() => _guard(() => api.move(_id, path, targetFolder)));
 
-  Future<void> trash(String path) => _guard(() => api.trash(_id, path));
+  Future<void> internxtMoveUuidOnce(
+    String uuid,
+    bool folder,
+    String targetUuid,
+  ) => _guard(() => api.internxtMoveUuidOnce(_id, uuid, folder, targetUuid));
+
+  InternxtMoveBatch get internxtMoveBatch => InternxtMoveBatch(
+    rootUuid: rootId,
+    cache: _internxtMoveCache,
+    checkCurrent: () => _guardSync(() {}),
+    listFolder: (uuid) async =>
+        (await internxtListUuid(uuid)).map(_toMoveItem).toList(),
+    moveOnce: (uuid, target) => internxtMoveUuidOnce(uuid, false, target),
+  );
+
+  static InternxtMoveItem _toMoveItem(RustCloudEntry row) => InternxtMoveItem(
+    row.name,
+    uuid: row.uuid,
+    size: row.size,
+    modified: row.modified,
+    folder: row.isDirectory,
+  );
+
+  Future<void> trash(String path) =>
+      _mutate(() => _guard(() => api.trash(_id, path)));
+
+  Future<String> trashWithReceipt(String path) =>
+      _mutate(() => _guard(() => api.trashWithReceipt(_id, path)));
+
+  Future<void> restoreTrash(
+    String path,
+    String uuid,
+    bool folder,
+    String parent,
+  ) => _mutate(
+    () => _guard(() => api.restoreTrash(_id, path, uuid, folder, parent)),
+  );
+
+  Future<void> purgeTrash(String uuid, bool folder) =>
+      _guard(() => api.purgeTrash(_id, uuid, folder));
 
   Future<int> upload(
     String localPath,
@@ -482,10 +580,12 @@ class RustCloudSession {
     String name, {
     RustCloudProgress? onProgress,
     RustCloudCancellation? cancellation,
-  }) => _transfer(
-    (t) => api.upload(_id, t, localPath, targetFolder, name),
-    onProgress,
-    cancellation,
+  }) => _mutate(
+    () => _transfer(
+      (t) => api.upload(_id, t, localPath, targetFolder, name),
+      onProgress,
+      cancellation,
+    ),
   );
 
   Future<int> download(
@@ -546,6 +646,7 @@ class RustCloudSession {
   void close() {
     if (_closed) return;
     _closed = true;
+    _internxtMoveCache.invalidate();
     try {
       api.close(_id);
     } catch (_) {}

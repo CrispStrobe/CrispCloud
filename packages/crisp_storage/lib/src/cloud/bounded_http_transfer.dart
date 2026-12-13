@@ -53,6 +53,7 @@ Stream<List<int>> streamHttpDownload(
   int? expectedLength,
   bool followRedirects = true,
   bool allowHttp = false,
+  Duration? idleTimeout,
   void Function()? checkCurrent,
   int? Function(Map<String, String>)? responseLength,
   void Function(int, int)? onProgress,
@@ -67,6 +68,7 @@ Stream<List<int>> streamHttpDownload(
     expectedLength: expectedLength,
     followRedirects: followRedirects,
     allowHttp: allowHttp,
+    idleTimeout: idleTimeout,
     checkCurrent: checkCurrent,
     responseLength: responseLength,
     onProgress: onProgress,
@@ -81,6 +83,7 @@ Stream<List<int>> _streamHttpDownload(
   required int? expectedLength,
   required bool followRedirects,
   required bool allowHttp,
+  required Duration? idleTimeout,
   required void Function()? checkCurrent,
   required int? Function(Map<String, String>)? responseLength,
   required void Function(int, int)? onProgress,
@@ -97,9 +100,10 @@ Stream<List<int>> _streamHttpDownload(
     final request = http.Request('GET', uri)
       ..headers.addAll(headers)
       ..followRedirects = followRedirects;
-    final response = await client.send(
-      bindHttpTransferBandwidth(request, context),
-    );
+    final pending = client.send(bindHttpTransferBandwidth(request, context));
+    final response = await (idleTimeout == null
+        ? pending
+        : pending.timeout(idleTimeout));
     checkCurrent?.call();
     if (response.statusCode != 200) {
       throw StateError('$operation failed (${response.statusCode}).');
@@ -109,7 +113,10 @@ Stream<List<int>> _streamHttpDownload(
         responseLength?.call(response.headers) ??
         response.contentLength;
     var received = 0;
-    final measured = response.stream.map((chunk) {
+    final body = idleTimeout == null
+        ? response.stream
+        : response.stream.timeout(idleTimeout);
+    final measured = body.map((chunk) {
       checkCurrent?.call();
       received += chunk.length;
       if (length != null && received > length) {

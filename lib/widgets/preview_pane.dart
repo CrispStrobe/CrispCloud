@@ -385,13 +385,24 @@ class _PreviewPaneState extends ConsumerState<PreviewPane> {
       final limit = type == PreviewType.text || type == PreviewType.markdown
           ? 5 * 1024 * 1024
           : 20 * 1024 * 1024;
-      final bytes = await loadFileBytes(
-        ref,
-        file,
-        widget.side,
-        capBytes: limit,
-        origin: origin,
-      );
+      final thumbnail = type == PreviewType.image
+          ? await loadInternxtThumbnail(
+              file,
+              origin,
+              isCancelled: () => !_sameRequest(file, token),
+            )
+          : null;
+      if (!_sameRequest(file, token)) return;
+      final bytes =
+          thumbnail ??
+          await loadFileBytes(
+            ref,
+            file,
+            widget.side,
+            capBytes: limit,
+            origin: origin,
+            isCancelled: () => !_sameRequest(file, token),
+          );
       if (!_sameRequest(file, token)) return;
       if (!origin.isCurrent) {
         throw const FileBytesLoadException(
@@ -845,8 +856,13 @@ class _PreviewPaneState extends ConsumerState<PreviewPane> {
         minScale: 0.5,
         maxScale: 5.0,
         child: Center(
-          child: Image.memory(
-            _previewBytes!,
+          child: Image(
+            image: ResizeImage(
+              MemoryImage(_previewBytes!),
+              width: 2048,
+              height: 2048,
+              policy: ResizeImagePolicy.fit,
+            ),
             fit: BoxFit.contain,
             errorBuilder: (_, e, __) => _buildMetadataView(context, file),
           ),
@@ -962,11 +978,13 @@ class _PreviewPaneState extends ConsumerState<PreviewPane> {
     final portable = _portableOffice;
     final safeHtml = portable == null
         ? null
-        : OfficePreviewStrings(Localizations.localeOf(context))
-              .safeHtml(portable);
+        : OfficePreviewStrings(
+            Localizations.localeOf(context),
+          ).safeHtml(portable);
     if (safeHtml != null && safeHtml.length <= 4 * 1024 * 1024) {
-      final note = OfficePreviewStrings(Localizations.localeOf(context))
-          .note(_portableOffice!);
+      final note = OfficePreviewStrings(
+        Localizations.localeOf(context),
+      ).note(_portableOffice!);
       return SelectionArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(12),
@@ -979,8 +997,9 @@ class _PreviewPaneState extends ConsumerState<PreviewPane> {
               ],
               if (_officeFontFallback) ...[
                 Text(
-                  OfficePdfFontNoticeStrings(Localizations.localeOf(context))
-                      .text('previewFallback'),
+                  OfficePdfFontNoticeStrings(
+                    Localizations.localeOf(context),
+                  ).text('previewFallback'),
                 ),
                 const Divider(),
               ],

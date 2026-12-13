@@ -52,23 +52,28 @@ String? _env(String key) {
 }
 
 void main() {
-  for (final provider in ['filen', 'internxt']) {
+  for (final (provider, engine) in [
+    ('filen', 'rust'),
+    ('internxt', 'rust'),
+    ('internxt', 'dart'),
+  ]) {
     final email = _env('CRISP_LIVE_${provider.toUpperCase()}_EMAIL');
     final password = _env('CRISP_LIVE_${provider.toUpperCase()}_PASSWORD');
-    final skip = _env('CRISP_CLOUD_LIBRARY') == null
+    final skip = engine == 'rust' && _env('CRISP_CLOUD_LIBRARY') == null
         ? 'Set CRISP_CLOUD_LIBRARY'
         : email == null || password == null
         ? 'Set CRISP_LIVE_${provider.toUpperCase()}_EMAIL/_PASSWORD'
         : null;
 
     test(
-      '$provider: CLI round trip in a scratch folder',
+      '$provider ($engine): CLI round trip in a scratch folder',
       () async {
         final totpSecret = _env(
           'CRISP_LIVE_${provider.toUpperCase()}_TOTP_SECRET',
         );
         final adapter = createAdapter(provider, {
           'type': provider,
+          'engine': engine,
           'email': email,
           'password': password,
           if (totpSecret != null) 'twoFactorCode': _totp(totpSecret),

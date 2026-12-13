@@ -10,11 +10,19 @@
 
 import '../config/cli_config.dart';
 import 'cli_storage_client.dart';
+import 'internxt_dart_adapter.dart';
 import 'rust_cloud_adapter.dart';
 import 's3_adapter.dart';
 import 'smb_adapter.dart';
 import 'sftp_adapter.dart';
 import 'webdav_adapter.dart';
+
+String? effectiveCliCloudEngine(Map<String, dynamic> config) =>
+    switch ((config['type'] as String?)?.toLowerCase()) {
+      'filen' => 'rust',
+      'internxt' => config['engine'] == 'dart' ? 'dart' : 'rust',
+      _ => null,
+    };
 
 /// Create a [CliStorageClient] for the named provider.
 ///
@@ -41,8 +49,11 @@ CliStorageClient createAdapter(
     case 'webdav':
       return WebDavCliAdapter.fromConfig(config);
     case 'filen':
+      return RustCloudCliAdapter.fromConfig('filen', config);
     case 'internxt':
-      return RustCloudCliAdapter.fromConfig(type.toLowerCase(), config);
+      return effectiveCliCloudEngine(config) == 'dart'
+          ? InternxtDartCliAdapter.fromConfig(config)
+          : RustCloudCliAdapter.fromConfig('internxt', config);
     default:
       throw CliConfigException(
         'Unsupported provider type "$type". '

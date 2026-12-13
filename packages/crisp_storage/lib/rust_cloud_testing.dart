@@ -136,8 +136,59 @@ class FakeRustCloudApi implements RustCloudApi {
   }
 
   @override
+  Future<String> internxtListUuid(int session, String folderUuid) =>
+      list(session, folderUuid, true);
+
+  @override
+  Future<String> internxtSearch(
+    int session,
+    String query,
+    bool detailed,
+  ) async {
+    calls.add('internxtSearch:$query:$detailed');
+    _maybeFail();
+    return jsonEncode({'folders': [], 'files': []});
+  }
+
+  @override
+  Future<void> internxtMoveUuidOnce(
+    int session,
+    String uuid,
+    bool folder,
+    String targetUuid,
+  ) async {
+    calls.add('internxtMoveUuid:$uuid:$folder:$targetUuid');
+    _maybeFail();
+  }
+
+  @override
   Future<void> trash(int session, String path) async {
     calls.add('trash:$path');
+    _maybeFail();
+  }
+
+  @override
+  Future<String> trashWithReceipt(int session, String path) async {
+    calls.add('trashWithReceipt:$path');
+    _maybeFail();
+    return jsonEncode({'uuid': 'f1', 'folder': false, 'parent': 'root-uuid'});
+  }
+
+  @override
+  Future<void> restoreTrash(
+    int session,
+    String path,
+    String uuid,
+    bool folder,
+    String parent,
+  ) async {
+    calls.add('restoreTrash:$path:$uuid:$folder:$parent');
+    _maybeFail();
+  }
+
+  @override
+  Future<void> purgeTrash(int session, String uuid, bool folder) async {
+    calls.add('purgeTrash:$uuid:$folder');
     _maybeFail();
   }
 

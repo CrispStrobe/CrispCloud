@@ -73,10 +73,30 @@ pub trait Backend: Send + Sync {
     fn account(&self) -> String;
     fn root(&self) -> Entry;
     fn list(&self, folder: &Entry, fresh: bool) -> anyhow::Result<Vec<Entry>>;
+    fn search_internxt(&self, _query: &str, _detailed: bool) -> anyhow::Result<serde_json::Value> {
+        Err(CloudError::new(ErrorCode::Provider).into())
+    }
     fn create_folder(&self, parent: &Entry, name: &str) -> anyhow::Result<Entry>;
     fn rename(&self, item: &Entry, new_name: &str) -> anyhow::Result<()>;
     fn move_to(&self, item: &Entry, folder: &Entry) -> anyhow::Result<()>;
+    fn move_internxt_uuid_once(
+        &self,
+        _uuid: &str,
+        _is_dir: bool,
+        _target: &str,
+    ) -> anyhow::Result<()> {
+        Err(CloudError::new(ErrorCode::Provider).into())
+    }
     fn trash(&self, item: &Entry) -> anyhow::Result<()>;
+    fn trash_with_receipt(&self, item: &Entry) -> anyhow::Result<()> {
+        self.trash(item)
+    }
+    fn restore_trash(&self, _uuid: &str, _is_dir: bool, _parent: &Entry) -> anyhow::Result<()> {
+        Err(CloudError::new(ErrorCode::Provider).into())
+    }
+    fn purge_trash(&self, _uuid: &str, _is_dir: bool) -> anyhow::Result<()> {
+        Err(CloudError::new(ErrorCode::Provider).into())
+    }
     /// Upload `size` bytes from `reader` as `name` inside `parent`.
     fn upload(
         &self,
@@ -273,15 +293,23 @@ impl Engine {
     pub fn rename(&self, path: &str, new_name: &str) -> CloudResult<()> {
         paths::validate_name(new_name)?;
         let parts = paths::components(path)?;
-        if parts.is_empty() {
-            return Err(CloudError::new(ErrorCode::RootMutation));
+        let (old_name, parents) = parts
+            .split_last()
+            .ok_or_else(|| CloudError::new(ErrorCode::RootMutation))?;
+        let parent = self.resolve_parts(parents, false)?;
+        if !parent.is_dir {
+            return Err(CloudError::new(ErrorCode::NotAFolder));
         }
-        let item = self.resolve_parts(&parts, false)?;
+        let siblings = self.listing(&parent, false)?;
+        let item = siblings
+            .iter()
+            .find(|entry| entry.name == *old_name)
+            .cloned()
+            .ok_or_else(|| CloudError::new(ErrorCode::NotFound))?;
         if item.name == new_name {
             return Ok(());
         }
-        let parent = self.resolve_parts(&parts[..parts.len() - 1], false)?;
-        if self.child(&parent, new_name, false)?.is_some() {
+        if siblings.iter().any(|entry| entry.name == new_name) {
             return Err(CloudError::new(ErrorCode::AlreadyExists));
         }
         self.backend
@@ -340,6 +368,108 @@ impl Engine {
         self.backend.trash(&item).map_err(|e| fail(e, None))?;
         self.overlay().hide(&parent.uuid, &item.uuid, None);
         Ok(())
+    }
+
+    pub fn list_internxt_uuid(&self, folder: &str) -> CloudResult<Vec<Entry>> {
+        self.check_internxt_trash()?;
+        paths::validate_name(folder)?;
+        self.backend
+            .list(&Entry::folder(folder, ""), true)
+            .map_err(|error| fail(error, None))
+    }
+
+    pub fn search_internxt(&self, query: &str, detailed: bool) -> CloudResult<serde_json::Value> {
+        self.check_internxt_trash()?;
+        self.backend
+            .search_internxt(query, detailed)
+            .map_err(|error| fail(error, None))
+    }
+
+    pub fn move_internxt_uuid_once(
+        &self,
+        uuid: &str,
+        is_dir: bool,
+        target: &str,
+    ) -> CloudResult<()> {
+        self.check_internxt_trash()?;
+        paths::validate_name(uuid)?;
+        paths::validate_name(target)?;
+        if uuid == target {
+            return Err(CloudError::new(ErrorCode::InvalidArgument));
+        }
+        self.backend
+            .move_internxt_uuid_once(uuid, is_dir, target)
+            .map_err(|error| fail(error, None))
+    }
+
+    pub fn trash_with_receipt(&self, path: &str) -> CloudResult<serde_json::Value> {
+        self.check_internxt_trash()?;
+        let parts = paths::components(path)?;
+        let (name, parents) = parts
+            .split_last()
+            .ok_or_else(|| CloudError::new(ErrorCode::RootMutation))?;
+        let parent = self.resolve_parts(parents, true)?;
+        if !parent.is_dir {
+            return Err(CloudError::new(ErrorCode::NotAFolder));
+        }
+        let item = self
+            .child(&parent, name, true)?
+            .ok_or_else(|| CloudError::new(ErrorCode::NotFound))?;
+        self.backend
+            .trash_with_receipt(&item)
+            .map_err(|error| fail(error, None))?;
+        self.overlay().hide(&parent.uuid, &item.uuid, None);
+        Ok(serde_json::json!({
+            "uuid": item.uuid,
+            "folder": item.is_dir,
+            "parent": parent.uuid,
+        }))
+    }
+
+    pub fn restore_trash(
+        &self,
+        original_path: &str,
+        uuid: &str,
+        is_dir: bool,
+        original_parent: &str,
+    ) -> CloudResult<()> {
+        self.check_internxt_trash()?;
+        let parts = paths::components(original_path)?;
+        let (name, parents) = parts
+            .split_last()
+            .ok_or_else(|| CloudError::new(ErrorCode::RootMutation))?;
+        let parent = self.resolve_parts(parents, true)?;
+        if !parent.is_dir || parent.uuid != original_parent {
+            return Err(CloudError::new(ErrorCode::NotAFolder));
+        }
+        if self.child(&parent, name, true)?.is_some() {
+            return Err(CloudError::new(ErrorCode::AlreadyExists));
+        }
+        self.backend
+            .restore_trash(uuid, is_dir, &parent)
+            .map_err(|error| fail(error, None))?;
+        if let Some(hidden) = self.overlay().hidden.get_mut(&parent.uuid) {
+            hidden.retain(|(id, _, _)| id != uuid);
+        }
+        Ok(())
+    }
+
+    pub fn purge_trash(&self, uuid: &str, is_dir: bool) -> CloudResult<()> {
+        self.check_internxt_trash()?;
+        if uuid.is_empty() || matches!(uuid, "." | "..") {
+            return Err(CloudError::new(ErrorCode::InvalidArgument));
+        }
+        self.backend
+            .purge_trash(uuid, is_dir)
+            .map_err(|error| fail(error, None))
+    }
+
+    fn check_internxt_trash(&self) -> CloudResult<()> {
+        if self.backend.provider() == Provider::Internxt {
+            Ok(())
+        } else {
+            Err(CloudError::new(ErrorCode::Provider))
+        }
     }
 
     /// Upload a local file. The caller owns conflict policy; providers keep
@@ -680,16 +810,12 @@ mod tests {
         let (engine, state) = engine();
         engine.mkdir("/a").unwrap();
         engine.mkdir("/b").unwrap();
+        state.lock().unwrap().calls.clear();
         assert_eq!(
             engine.rename("/a", "b").unwrap_err().code,
             ErrorCode::AlreadyExists
         );
-        assert!(!state
-            .lock()
-            .unwrap()
-            .calls
-            .iter()
-            .any(|c| c.starts_with("rename")));
+        assert_eq!(state.lock().unwrap().calls.as_slice(), ["list:root"]);
         engine.rename("/a", "c").unwrap();
         assert_eq!(engine.stat("/c").unwrap().name, "c");
         engine.rename("/c", "c").unwrap();

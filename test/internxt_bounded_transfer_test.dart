@@ -231,6 +231,7 @@ void main() {
   late InternxtClientAdapter adapter;
   late _Fixture fixture;
   late Directory temp;
+
   setUp(() async {
     core.InternxtStreamingTransfer.registrationRetryDelays = const [
       Duration.zero,
@@ -256,6 +257,34 @@ void main() {
     getSystemTempDirectory: () => temp,
   );
   Future<void> clean() async => expect(await temp.list().toList(), isEmpty);
+
+  test(
+    'thumbnail uses the authenticated network object without loading original metadata',
+    () => run(() async {
+      final descriptor = {
+        'bucket_id': _bucket,
+        'bucket_file': 'network-file',
+        'size': fixture.plain.length,
+      };
+      await expectLater(
+        adapter.downloadThumbnail({
+          ...descriptor,
+          'bucket_id': 'another-bucket',
+        }, maxBytes: fixture.plain.length).drain<void>(),
+        throwsStateError,
+      );
+      expect(fixture.requests, isEmpty);
+      final bytes = await adapter
+          .downloadThumbnail(descriptor, maxBytes: fixture.plain.length)
+          .expand((chunk) => chunk)
+          .toList();
+      expect(bytes, fixture.plain);
+      expect(fixture.requests.map((request) => request.url.host), [
+        'network.example.test',
+        'objects.example.test',
+      ]);
+    }),
+  );
 
   test(
     'missing paths are distinct from denied or malformed directory responses',
@@ -289,6 +318,61 @@ void main() {
       expect(adapter.transferCapabilities.boundedDownload, isTrue);
       expect(adapter.transferCapabilities.boundedUpload, isTrue);
       expect(adapter.transferCapabilities.noReplaceMove, isFalse);
+    }),
+  );
+
+  test(
+    'preview downloads the captured UUID without listing folders',
+    () => run(() async {
+      final bytes = await adapter
+          .downloadPreviewByUuid(
+            'download-file',
+            maxBytes: fixture.plain.length,
+          )
+          .expand((chunk) => chunk)
+          .toList();
+      expect(bytes, fixture.plain);
+      expect(fixture.requests.map((request) => request.url.path), [
+        '/files/download-file/meta',
+        '/buckets/$_bucket/files/network-file/info',
+        '/file',
+      ]);
+    }),
+  );
+
+  test(
+    'preview rejects a stalled metadata request',
+    () => run(() async {
+      final response = Completer<void>();
+      fixture.afterMetadata = () => response.future;
+      final captured = core.InternxtTransferSession(
+        driveUrl: 'https://drive.example.test',
+        networkUrl: 'https://network.example.test',
+        token: 'synthetic-token',
+        mnemonic: _mnemonic,
+        bucket: _bucket,
+        rootFolder: 'root-folder',
+        bridgeUser: 'fixture-bridge',
+        userIdForAuth: 'fixture-account',
+        checkCurrent: () {},
+      );
+      try {
+        await expectLater(
+          const InternxtStreamingTransfer()
+              .downloadByUuid(
+                captured,
+                'download-file',
+                maxBytes: fixture.plain.length,
+                idleTimeout: const Duration(milliseconds: 20),
+              )
+              .drain<void>(),
+          throwsA(isA<TimeoutException>()),
+        );
+        expect(fixture.closed, 1);
+        expect(fixture.downloadReads, 0);
+      } finally {
+        response.complete();
+      }
     }),
   );
 

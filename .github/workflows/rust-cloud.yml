@@ -31,11 +31,8 @@ jobs:
       - uses: dart-lang/setup-dart@v1
         with:
           sdk: '3.13.7'
-      # Vendored provider crates share the bridge's target directory.
+      # The Internxt crate's own tests run in crisp-cloud-rs.
       - run: cargo test --manifest-path native/crisp_filen/Cargo.toml --locked --lib
-        env:
-          CARGO_TARGET_DIR: rust_cloud/target
-      - run: cargo test --manifest-path native/crisp_internxt/Cargo.toml --locked --lib --test endpoints --test streaming
         env:
           CARGO_TARGET_DIR: rust_cloud/target
       - run: cargo test --manifest-path rust_cloud/Cargo.toml --locked

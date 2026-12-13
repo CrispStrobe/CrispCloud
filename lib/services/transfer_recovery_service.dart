@@ -140,6 +140,24 @@ class JournaledTransferRunner {
       for (var i = 0; i < plan.entries.length; i++) plan.entries[i]: i,
     };
     final validated = <FileOperationEntry>{};
+    void recordPhase(FileOperationEntry entry, String phase) {
+      entry.recovery = {
+        ...?entry.recovery,
+        'phase': phase,
+        if (const [
+          'writing',
+          'movingIntoDirectory',
+          'committing',
+          'backingUp',
+          'renamingExisting',
+          'deletingSource',
+          'deletingSourceDirectory',
+        ].contains(phase))
+          'lastMutationPhase': phase,
+      };
+      onPhase?.call(entry, phase);
+    }
+
     try {
       await const FileOperationService().execute(
         plan,
@@ -152,21 +170,17 @@ class JournaledTransferRunner {
         resolveDetailedConflict: resolveDetailedConflict,
         onProgress: onProgress,
         onEntryComplete: onEntryComplete,
+        checkpointMoveBatch: (changes) async {
+          for (final (entry, phase) in changes) {
+            recordPhase(entry, phase);
+          }
+          await journal.checkpointMoveBatch(id, [
+            for (final (entry, phase) in changes)
+              (indices[entry]!, entry, phase),
+          ]);
+        },
         checkpoint: (entry, phase) async {
-          entry.recovery = {
-            ...?entry.recovery,
-            'phase': phase,
-            if (const [
-              'writing',
-              'committing',
-              'backingUp',
-              'renamingExisting',
-              'deletingSource',
-              'deletingSourceDirectory',
-            ].contains(phase))
-              'lastMutationPhase': phase,
-          };
-          onPhase?.call(entry, phase);
+          recordPhase(entry, phase);
           if (const ['writing', 'finishingCopy'].contains(phase) &&
               !entry.source.isFolder) {
             final expected = entry.recovery?['sourceSha256'] as String?;
@@ -178,8 +192,7 @@ class JournaledTransferRunner {
             final needsDigest =
                 expected != null ||
                 (!nativeMoveCandidate &&
-                    ((plan.options.copyMethod !=
-                                FileCopyMethod.verifiedDelta &&
+                    ((plan.options.copyMethod != FileCopyMethod.verifiedDelta &&
                             transferFileVersion(entry.source) == null) ||
                         entry.source.isSymlink == true));
             if (needsDigest && validated.add(entry)) {
@@ -476,15 +489,25 @@ class TransferRecoveryService {
                 transferFileVersion(snapshot) != null &&
                 sameTransferVersion(snapshot, target);
           } else if (current == null && _stableObjectId(saved.source) != null) {
+            final version = transferFileVersion(saved.source);
             targetVerified =
                 _stableObjectId(saved.source) == _stableObjectId(target) &&
-                transferFileVersion(saved.source) != null &&
-                transferFileVersion(saved.source) ==
-                    transferFileVersion(target);
+                (version != null
+                    ? version == transferFileVersion(target)
+                    : saved.recovery['lastMutationPhase'] ==
+                              'movingIntoDirectory' &&
+                          saved.source.size == target.size);
           }
         }
         if (current == null) {
-          if (job.options.kind == FileOperationKind.move && targetVerified) {
+          final directoryMoved =
+              saved.recovery['wholeDirectoryMove'] == true &&
+              saved.recovery['lastMutationPhase'] == 'movingIntoDirectory' &&
+              target?.isFolder == true &&
+              _stableObjectId(saved.source) != null &&
+              _stableObjectId(saved.source) == _stableObjectId(target!);
+          if (job.options.kind == FileOperationKind.move &&
+              (targetVerified || directoryMoved)) {
             entry.outcome = FileOperationOutcome.moved;
             entry.message = 'Recovered a confirmed move after interruption.';
             actions[saved.index] = entry.message!;

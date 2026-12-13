@@ -582,12 +582,21 @@ class _OperationsPanelState extends ConsumerState<OperationsPanel> {
             ],
           ),
           if (summary.liveJobs > summary.cancelling) ...[
-            if (summary.totalBytes > 0 || summary.bytesPerSecond > 0) ...[
+            if (summary.totalBytes > 0 ||
+                summary.bytesPerSecond > 0 ||
+                summary.metadataMoveItems > 0) ...[
               const SizedBox(height: 4),
               Wrap(
                 spacing: 12,
                 runSpacing: 3,
                 children: [
+                  if (summary.metadataMoveItems > 0)
+                    Text(
+                      context.commanderTr('{0}/{1} items moved', [
+                        summary.movedMetadataItems,
+                        summary.metadataMoveItems,
+                      ]),
+                    ),
                   if (summary.totalBytes > 0)
                     Text(
                       '${formatBytes(summary.transferredBytes)} / '
@@ -1118,11 +1127,20 @@ class _OperationTile extends StatelessWidget {
                     context.commanderTr('Priority {0}', [priority]),
                     style: theme.textTheme.bodySmall,
                   ),
-                if (operation.isBatch)
+                if (operation.isBatch &&
+                    operation.metadataMoveItems != operation.totalFiles)
                   Text(
                     context.commanderTr('{0}/{1} items processed', [
                       operation.processedFiles,
                       operation.totalFiles,
+                    ]),
+                    style: theme.textTheme.bodySmall,
+                  ),
+                if (operation.metadataMoveItems > 0)
+                  Text(
+                    context.commanderTr('{0}/{1} items moved', [
+                      operation.movedMetadataItems,
+                      operation.metadataMoveItems,
                     ]),
                     style: theme.textTheme.bodySmall,
                   ),
@@ -1140,6 +1158,8 @@ class _OperationTile extends StatelessWidget {
               LinearProgressIndicator(
                 value: operation.totalBytes > 0
                     ? operation.progress.clamp(0, 1)
+                    : operation.metadataMoveItems > 0
+                    ? operation.movedMetadataItems / operation.metadataMoveItems
                     : state == _JobState.running
                     ? null
                     : 0.0,
