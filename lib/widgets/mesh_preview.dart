@@ -1,16 +1,29 @@
+import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 
-import '../services/mesh_preview.dart';
 import '../l10n/mesh_preview_strings.dart';
+import '../services/mesh_preview_worker.dart';
+import '../services/mesh_rasterizer.dart';
 
-PreviewMesh _decode((Uint8List, String) input) =>
-    decodePreviewMesh(input.$1, filename: input.$2);
+/// Everything a picture depends on; equal values mean an identical picture.
+typedef _Picture = ({
+  double azimuth,
+  double elevation,
+  double zoom,
+  Offset pan,
+  bool wire,
+  Size size,
+  double pixelRatio,
+  Color color,
+});
 
-/// Software-projected triangle preview; no native CAD engine or WebView.
+/// Triangle preview drawn in software; no native CAD engine or WebView.
 class MeshPreview extends StatefulWidget {
   const MeshPreview({super.key, required this.bytes, required this.filename});
   final Uint8List bytes;
@@ -20,9 +33,30 @@ class MeshPreview extends StatefulWidget {
 }
 
 class _MeshPreviewState extends State<MeshPreview> {
-  late Future<PreviewMesh> _mesh;
-  double _yaw = -0.5, _pitch = 0.5, _zoom = 1, _gestureZoom = 1;
+  static const _minZoom = .1, _maxZoom = 20.0;
+
+  /// Samples of a finished picture: enough for four per pixel in a usual
+  /// window, and bounded for phones and very large screens.
+  static const _maxSamples = 8000000;
+  static const _minDraftPixels = 100000.0;
+
+  MeshPreviewWorker? _worker;
+  Object? _error;
+  int _loadToken = 0;
+
+  double _azimuth = meshStartAzimuth, _elevation = meshStartElevation;
+  double _zoom = 1, _gestureScale = 1;
+  Offset _pan = Offset.zero;
   bool _wire = false;
+
+  _Picture? _wanted, _shown;
+  ui.Image? _image;
+  bool _shownIsDraft = false, _drawing = false, _moving = false;
+  Timer? _settle;
+
+  /// Pixels of a picture while the view moves, adjusted to the measured speed.
+  double _draftPixels = MeshPreviewWorker.runsInBackground ? 600000 : 250000;
+
   @override
   void initState() {
     super.initState();
@@ -38,260 +72,324 @@ class _MeshPreviewState extends State<MeshPreview> {
     }
   }
 
-  void _load() {
-    _mesh = compute(_decode, (widget.bytes, widget.filename));
+  @override
+  void dispose() {
+    _loadToken++;
+    _unload();
+    super.dispose();
   }
 
-  void _fit() => setState(() {
-    _yaw = -0.5;
-    _pitch = 0.5;
+  void _unload() {
+    _settle?.cancel();
+    _worker?.dispose();
+    _worker = null;
+    _image?.dispose();
+    _image = null;
+    _wanted = _shown = null;
+    _drawing = _moving = false;
+    _error = null;
+  }
+
+  Future<void> _load() async {
+    _unload();
+    _resetView();
+    final token = ++_loadToken;
+    try {
+      final worker = await MeshPreviewWorker.start(
+        widget.bytes,
+        widget.filename,
+      );
+      if (token != _loadToken) return worker.dispose();
+      setState(() => _worker = worker);
+    } catch (error) {
+      if (token == _loadToken) setState(() => _error = error);
+    }
+  }
+
+  void _resetView() {
+    _azimuth = meshStartAzimuth;
+    _elevation = meshStartElevation;
     _zoom = 1;
-  });
-  @override
-  Widget build(BuildContext context) => FutureBuilder<PreviewMesh>(
-    future: _mesh,
-    builder: (context, snapshot) {
-      if (snapshot.hasError) {
-        return Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: SelectableText(
-              '${meshPreviewText(context, '3D preview unavailable')}\n${snapshot.error}',
-            ),
-          ),
-        );
+    _pan = Offset.zero;
+  }
+
+  void _fit() => setState(_resetView);
+
+  /// Zooms so that the point under [focus], measured from the middle of the
+  /// view, stays in place.
+  void _zoomBy(double factor, [Offset focus = Offset.zero]) {
+    final zoom = (_zoom * factor).clamp(_minZoom, _maxZoom);
+    _pan = focus - (focus - _pan) * (zoom / _zoom);
+    _zoom = zoom;
+  }
+
+  void _request(_Picture picture) {
+    if (picture == _wanted) return;
+    // The first picture is drawn in full; later ones follow the hand first.
+    if (_wanted != null) {
+      _moving = true;
+      _settle?.cancel();
+      _settle = Timer(const Duration(milliseconds: 120), () {
+        _moving = false;
+        _draw();
+      });
+    }
+    _wanted = picture;
+    _draw();
+  }
+
+  Future<void> _draw() async {
+    final worker = _worker, picture = _wanted;
+    if (_drawing || worker == null || picture == null) return;
+    final draft = _moving;
+    if (picture == _shown && (draft || !_shownIsDraft)) return;
+    final size = picture.size;
+    final pixels =
+        size.width * size.height * picture.pixelRatio * picture.pixelRatio;
+    final wantedPixels = draft ? math.min(pixels, _draftPixels) : pixels;
+    final limited = math.min(wantedPixels, _maxSamples.toDouble());
+    final ratio = picture.pixelRatio * math.sqrt(limited / pixels);
+    final width = math.max(1, (size.width * ratio).round());
+    final height = math.max(1, (size.height * ratio).round());
+    final token = _loadToken;
+    final watch = Stopwatch()..start();
+    _drawing = true;
+    try {
+      final rgba = await worker.render(
+        MeshFrameRequest(
+          width: width,
+          height: height,
+          scale:
+              worker.info.fitScale(size.width, size.height) *
+              picture.zoom *
+              ratio,
+          azimuth: picture.azimuth,
+          elevation: picture.elevation,
+          offsetX: picture.pan.dx * ratio,
+          offsetY: picture.pan.dy * ratio,
+          smooth: !draft && width * height * 4 <= _maxSamples,
+          wireframe: picture.wire,
+          red: (picture.color.r * 255).round(),
+          green: (picture.color.g * 255).round(),
+          blue: (picture.color.b * 255).round(),
+        ),
+      );
+      final image = await _decodePixels(rgba, width, height);
+      if (token != _loadToken) return image.dispose();
+      setState(() {
+        _image?.dispose();
+        _image = image;
+        _shown = picture;
+        _shownIsDraft = draft;
+      });
+      if (draft) {
+        // Aim at one picture per 60 Hz frame.
+        final milliseconds = watch.elapsedMicroseconds / 1000;
+        _draftPixels = (wantedPixels * (14 / milliseconds).clamp(.6, 1.3))
+            .clamp(_minDraftPixels, _maxSamples.toDouble());
       }
-      final mesh = snapshot.data;
-      if (mesh == null) return const Center(child: CircularProgressIndicator());
-      return LayoutBuilder(
-        builder: (context, constraints) => Column(
-          children: [
-            ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: constraints.maxHeight * .4,
-              ),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Wrap(
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          '${mesh.format} · ${mesh.triangleCount} ${meshPreviewText(context, 'triangles')} · ${mesh.unit == 'unitless' ? meshPreviewText(context, 'unitless') : mesh.unit}',
-                        ),
-                        IconButton(
-                          tooltip: meshPreviewText(context, 'Fit model'),
-                          onPressed: _fit,
-                          icon: const Icon(Icons.fit_screen),
-                        ),
-                        IconButton(
-                          tooltip: meshPreviewText(context, 'Zoom in'),
-                          onPressed: () => setState(
-                            () => _zoom = (_zoom * 1.25).clamp(.1, 20),
-                          ),
-                          icon: const Icon(Icons.zoom_in),
-                        ),
-                        IconButton(
-                          tooltip: meshPreviewText(context, 'Zoom out'),
-                          onPressed: () => setState(
-                            () => _zoom = (_zoom / 1.25).clamp(.1, 20),
-                          ),
-                          icon: const Icon(Icons.zoom_out),
-                        ),
-                        IconButton(
-                          tooltip: meshPreviewText(context, 'Rotate left'),
-                          onPressed: () => setState(() => _yaw -= .25),
-                          icon: const Icon(Icons.rotate_left),
-                        ),
-                        IconButton(
-                          tooltip: meshPreviewText(context, 'Rotate right'),
-                          onPressed: () => setState(() => _yaw += .25),
-                          icon: const Icon(Icons.rotate_right),
-                        ),
-                        IconButton(
-                          tooltip: meshPreviewText(context, 'Wireframe'),
-                          isSelected: _wire,
-                          onPressed: () => setState(() => _wire = !_wire),
-                          icon: const Icon(Icons.grid_3x3),
-                        ),
-                      ],
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 4,
+    } catch (error) {
+      if (token == _loadToken) setState(() => _error = error);
+      return;
+    } finally {
+      if (token == _loadToken) _drawing = false;
+    }
+    unawaited(_draw());
+  }
+
+  static Future<ui.Image> _decodePixels(Uint8List rgba, int width, int height) {
+    final done = Completer<ui.Image>();
+    ui.decodeImageFromPixels(
+      rgba,
+      width,
+      height,
+      ui.PixelFormat.rgba8888,
+      done.complete,
+    );
+    return done.future;
+  }
+
+  /// The theme's hue at a medium brightness, which leaves room for lighter and
+  /// darker faces on a light as well as on a dark background.
+  static Color _modelColor(ColorScheme colors) {
+    final hsl = HSLColor.fromColor(colors.primary);
+    return hsl
+        .withSaturation(math.min(hsl.saturation, .45))
+        .withLightness(.7)
+        .toColor();
+  }
+
+  String _describe(BuildContext context, MeshInfo info) {
+    final locale = Localizations.localeOf(context).toString();
+    final longest = math.max(info.sizeX, math.max(info.sizeY, info.sizeZ));
+    final length = NumberFormat(longest < 10 ? '#,##0.###' : '#,##0.#', locale);
+    final size = [
+      info.sizeX,
+      info.sizeY,
+      info.sizeZ,
+    ].map(length.format).join(' × ');
+    final count = NumberFormat.decimalPattern(locale)
+        .format(info.triangleCount);
+    return '${info.format} · $count ${meshPreviewText(context, 'triangles')}'
+        ' · $size${info.unit == null ? '' : ' ${info.unit}'}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final error = _error;
+    if (error != null) {
+      final reason = error is FormatException
+          ? meshPreviewText(context, error.message)
+          : '$error';
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: SelectableText(
+            '${meshPreviewText(context, '3D preview unavailable')}\n$reason',
+          ),
+        ),
+      );
+    }
+    final info = _worker?.info;
+    if (info == null) return const Center(child: CircularProgressIndicator());
+    return LayoutBuilder(
+      builder: (context, constraints) => Column(
+        children: [
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: constraints.maxHeight * .4),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(_describe(context, info)),
+                      IconButton(
+                        tooltip: meshPreviewText(context, 'Fit model'),
+                        onPressed: _fit,
+                        icon: const Icon(Icons.fit_screen),
                       ),
-                      child: Text(
-                        meshPreviewText(
-                          context,
-                          'Drag to rotate · scroll or pinch to zoom · geometry preview, without materials or textures',
-                        ),
+                      IconButton(
+                        tooltip: meshPreviewText(context, 'Zoom in'),
+                        onPressed: () => setState(() => _zoomBy(1.25)),
+                        icon: const Icon(Icons.zoom_in),
                       ),
+                      IconButton(
+                        tooltip: meshPreviewText(context, 'Zoom out'),
+                        onPressed: () => setState(() => _zoomBy(1 / 1.25)),
+                        icon: const Icon(Icons.zoom_out),
+                      ),
+                      IconButton(
+                        tooltip: meshPreviewText(context, 'Rotate left'),
+                        onPressed: () => setState(() => _azimuth += .25),
+                        icon: const Icon(Icons.rotate_left),
+                      ),
+                      IconButton(
+                        tooltip: meshPreviewText(context, 'Rotate right'),
+                        onPressed: () => setState(() => _azimuth -= .25),
+                        icon: const Icon(Icons.rotate_right),
+                      ),
+                      IconButton(
+                        tooltip: meshPreviewText(context, 'Wireframe'),
+                        isSelected: _wire,
+                        onPressed: () => setState(() => _wire = !_wire),
+                        icon: const Icon(Icons.grid_3x3),
+                      ),
+                    ],
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
                     ),
-                  ],
-                ),
-              ),
-            ),
-            Expanded(
-              child: Semantics(
-                label: '3D model. Drag to rotate; use the zoom and rotation buttons for alternative controls.',
-                child: Listener(
-                  onPointerSignal: (event) {
-                    if (event is PointerScrollEvent) {
-                      setState(
-                        () => _zoom =
-                            (_zoom * math.exp(-event.scrollDelta.dy * .002))
-                                .clamp(.1, 20),
-                      );
-                    }
-                  },
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onScaleStart: (_) => _gestureZoom = _zoom,
-                    onScaleUpdate: (details) => setState(() {
-                      _yaw += details.focalPointDelta.dx * .01;
-                      _pitch = (_pitch + details.focalPointDelta.dy * .01)
-                          .clamp(-math.pi / 2, math.pi / 2);
-                      _zoom = (_gestureZoom * details.scale).clamp(.1, 20);
-                    }),
-                    onDoubleTap: _fit,
-                    child: RepaintBoundary(
-                      key: const ValueKey('mesh-surface'),
-                      child: CustomPaint(
-                        painter: _MeshPainter(
-                          mesh,
-                          _yaw,
-                          _pitch,
-                          _zoom,
-                          _wire,
-                          Theme.of(context).colorScheme.primary,
-                        ),
-                        size: Size.infinite,
+                    child: Text(
+                      meshPreviewText(
+                        context,
+                        'Drag to rotate · scroll or pinch to zoom · geometry preview, without materials or textures',
                       ),
                     ),
                   ),
-                ),
+                ],
               ),
             ),
-          ],
-        ),
-      );
-    },
-  );
-}
-
-class _Face {
-  _Face(this.points, this.depth, this.light);
-  final List<Offset> points;
-  final double depth, light;
-}
-
-class _MeshPainter extends CustomPainter {
-  _MeshPainter(
-    this.mesh,
-    this.yaw,
-    this.pitch,
-    this.zoom,
-    this.wire,
-    this.color,
-  );
-  final PreviewMesh mesh;
-  final double yaw, pitch, zoom;
-  final bool wire;
-  final Color color;
-  @override
-  void paint(Canvas canvas, Size size) {
-    final p = mesh.positions;
-    var minX = double.infinity, minY = double.infinity, minZ = double.infinity;
-    var maxX = double.negativeInfinity,
-        maxY = double.negativeInfinity,
-        maxZ = double.negativeInfinity;
-    for (var i = 0; i < p.length; i += 3) {
-      minX = math.min(minX, p[i]);
-      maxX = math.max(maxX, p[i]);
-      minY = math.min(minY, p[i + 1]);
-      maxY = math.max(maxY, p[i + 1]);
-      minZ = math.min(minZ, p[i + 2]);
-      maxZ = math.max(maxZ, p[i + 2]);
-    }
-    final cx = (minX + maxX) / 2,
-        cy = (minY + maxY) / 2,
-        cz = (minZ + maxZ) / 2;
-    final radius =
-        math.sqrt(
-          math.pow(maxX - minX, 2) +
-              math.pow(maxY - minY, 2) +
-              math.pow(maxZ - minZ, 2),
-        ) /
-        2;
-    final scale =
-        math.min(size.width, size.height) *
-        .42 *
-        zoom /
-        (radius > 0 ? radius : 1);
-    final sy = math.sin(yaw),
-        cyaw = math.cos(yaw),
-        sp = math.sin(pitch),
-        cp = math.cos(pitch);
-    final faces = <_Face>[];
-    for (var i = 0; i < p.length; i += 9) {
-      final vertices = <(double, double, double)>[];
-      for (var j = 0; j < 9; j += 3) {
-        final x = p[i + j] - cx, y = p[i + j + 1] - cy, z = p[i + j + 2] - cz;
-        final a = x * cyaw - y * sy, b = x * sy + y * cyaw;
-        vertices.add((a, b * sp + z * cp, b * cp - z * sp));
-      }
-      final a = vertices[0], b = vertices[1], c = vertices[2];
-      final ux = b.$1 - a.$1, uy = b.$2 - a.$2, uz = b.$3 - a.$3;
-      final vx = c.$1 - a.$1, vy = c.$2 - a.$2, vz = c.$3 - a.$3;
-      final nx = uy * vz - uz * vy,
-          ny = uz * vx - ux * vz,
-          nz = ux * vy - uy * vx;
-      final norm = math.sqrt(nx * nx + ny * ny + nz * nz);
-      if (norm == 0) continue;
-      faces.add(
-        _Face(
-          vertices
-              .map(
-                (v) => Offset(
-                  size.width / 2 + v.$1 * scale,
-                  size.height / 2 - v.$2 * scale,
-                ),
-              )
-              .toList(),
-          (a.$3 + b.$3 + c.$3) / 3,
-          .3 + .7 * ((nx * .2 + ny * .4 + nz * .89) / norm).abs().clamp(0, 1),
-        ),
-      );
-    }
-    faces.sort((a, b) => a.depth.compareTo(b.depth));
-    final paint = Paint()
-      ..isAntiAlias = true
-      ..style = wire ? PaintingStyle.stroke : PaintingStyle.fill
-      ..strokeWidth = .7;
-    for (final face in faces) {
-      final path = Path()
-        ..moveTo(face.points[0].dx, face.points[0].dy)
-        ..lineTo(face.points[1].dx, face.points[1].dy)
-        ..lineTo(face.points[2].dx, face.points[2].dy)
-        ..close();
-      paint.color = Color.fromRGBO(
-        (color.r * 255 * face.light).round(),
-        (color.g * 255 * face.light).round(),
-        (color.b * 255 * face.light).round(),
-        1,
-      );
-      canvas.drawPath(path, paint);
-    }
+          ),
+          Expanded(
+            child: Semantics(
+              label: '3D model. Drag to rotate; use the zoom and rotation buttons for alternative controls.',
+              child: LayoutBuilder(
+                builder: (context, constraints) =>
+                    _surface(context, constraints.biggest),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
-  @override
-  bool shouldRepaint(covariant _MeshPainter old) =>
-      old.mesh != mesh ||
-      old.yaw != yaw ||
-      old.pitch != pitch ||
-      old.zoom != zoom ||
-      old.wire != wire ||
-      old.color != color;
+  Widget _surface(BuildContext context, Size size) {
+    if (size.isEmpty) return const SizedBox.shrink();
+    _request((
+      azimuth: _azimuth,
+      elevation: _elevation,
+      zoom: _zoom,
+      pan: _pan,
+      wire: _wire,
+      size: size,
+      pixelRatio: MediaQuery.devicePixelRatioOf(context),
+      color: _modelColor(Theme.of(context).colorScheme),
+    ));
+    final image = _image;
+    if (image == null) return const Center(child: CircularProgressIndicator());
+    final middle = size.center(Offset.zero);
+    return Listener(
+      onPointerSignal: (event) {
+        if (event is PointerScrollEvent) {
+          setState(
+            () => _zoomBy(
+              math.exp(-event.scrollDelta.dy * .002),
+              event.localPosition - middle,
+            ),
+          );
+        }
+      },
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        // The same wheel movement on a mouse and on a trackpad zooms.
+        trackpadScrollCausesScale: true,
+        onScaleStart: (_) => _gestureScale = 1,
+        onScaleUpdate: (details) => setState(() {
+          if (details.pointerCount > 1) {
+            // Two fingers hold the model: it moves and grows with them.
+            _pan += details.focalPointDelta;
+          } else {
+            // The touched side follows the hand. The view stops straight above
+            // and straight below, so the model never turns upside down.
+            _azimuth -= details.focalPointDelta.dx * .01;
+            _elevation = (_elevation + details.focalPointDelta.dy * .01).clamp(
+              -math.pi / 2,
+              math.pi / 2,
+            );
+          }
+          _zoomBy(
+            details.scale / _gestureScale,
+            details.localFocalPoint - middle,
+          );
+          _gestureScale = details.scale;
+        }),
+        onDoubleTap: _fit,
+        child: RepaintBoundary(
+          key: const ValueKey('mesh-surface'),
+          child: RawImage(
+            image: image,
+            width: size.width,
+            height: size.height,
+            fit: BoxFit.fill,
+            filterQuality: FilterQuality.medium,
+          ),
+        ),
+      ),
+    );
+  }
 }
