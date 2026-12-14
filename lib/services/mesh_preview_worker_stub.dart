@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'mesh_preview.dart';
@@ -7,6 +8,7 @@ import 'mesh_rasterizer.dart';
 class MeshPreviewWorker {
   MeshPreviewWorker._(this._rasterizer);
   final MeshRasterizer _rasterizer;
+  Timer? _next;
 
   static const runsInBackground = false;
 
@@ -22,8 +24,19 @@ class MeshPreviewWorker {
     );
   }
 
-  Future<Uint8List> render(MeshFrameRequest request) =>
-      Future(() => _rasterizer.render(request));
+  /// One request at a time; the caller waits for the picture. After [dispose]
+  /// a waiting picture is neither drawn nor delivered.
+  Future<Uint8List> render(MeshFrameRequest request) {
+    final done = Completer<Uint8List>();
+    _next = Timer(Duration.zero, () {
+      try {
+        done.complete(_rasterizer.render(request));
+      } catch (error, stack) {
+        done.completeError(error, stack);
+      }
+    });
+    return done.future;
+  }
 
-  void dispose() {}
+  void dispose() => _next?.cancel();
 }

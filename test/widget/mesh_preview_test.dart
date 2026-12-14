@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -12,18 +13,24 @@ import 'package:crisp_cloud/widgets/mesh_preview.dart';
 
 import '../mesh_preview_test.dart' show binaryStl, threeMf;
 
-Future<void> ready(WidgetTester tester) async {
-  for (
-    var i = 0;
-    i < 100 && find.byKey(const ValueKey('mesh-surface')).evaluate().isEmpty;
-    i++
-  ) {
+/// Lets the preview work until [done]. It reads and draws in an isolate on
+/// native platforms, which needs real time, and between app frames in the
+/// browser, whose timers fire only when the test clock moves.
+Future<bool> until(WidgetTester tester, FutureOr<bool> Function() done) async {
+  for (var i = 0; i < 200; i++) {
+    if (await done()) return true;
     await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 30)),
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
     );
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
   }
-  expect(find.byKey(const ValueKey('mesh-surface')), findsOneWidget);
+  return false;
+}
+
+Future<void> ready(WidgetTester tester) async {
+  final surface = find.byKey(const ValueKey('mesh-surface'));
+  await until(tester, () => surface.evaluate().isNotEmpty);
+  expect(surface, findsOneWidget);
 }
 
 typedef Point = (double, double, double);
@@ -299,17 +306,8 @@ void main() {
       const Offset(150, 5000),
     );
     await tester.tap(find.byTooltip('Zoom in'));
-    Future<bool> reaches(bool Function(Pixels) test) async {
-      for (var i = 0; i < 200; i++) {
-        await tester.pump(const Duration(milliseconds: 50));
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
-        );
-        await tester.pump();
-        if (test(await capture(tester))) return true;
-      }
-      return false;
-    }
+    Future<bool> reaches(bool Function(Pixels) test) =>
+        until(tester, () async => test(await capture(tester)));
 
     // However far the drag goes, it ends at the plain top view.
     expect(await reaches((p) => p.inside.length == 1), isTrue);
@@ -336,12 +334,7 @@ void main() {
 
     await open(Uint8List(meshPreviewByteLimit + 1));
     final message = find.textContaining('auf 16 MiB begrenzt');
-    for (var i = 0; i < 100 && message.evaluate().isEmpty; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 30)),
-      );
-      await tester.pump();
-    }
+    await until(tester, () => message.evaluate().isNotEmpty);
     expect(message, findsOneWidget);
   });
 

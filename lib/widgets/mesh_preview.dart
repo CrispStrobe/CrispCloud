@@ -38,7 +38,7 @@ class _MeshPreviewState extends State<MeshPreview> {
   /// Samples of a finished picture: enough for four per pixel in a usual
   /// window, and bounded for phones and very large screens.
   static const _maxSamples = 8000000;
-  static const _minDraftPixels = 100000.0;
+  static const _minDraftPixels = 200000.0;
 
   MeshPreviewWorker? _worker;
   Object? _error;
@@ -174,6 +174,8 @@ class _MeshPreviewState extends State<MeshPreview> {
           blue: (picture.color.b * 255).round(),
         ),
       );
+      // Without showing the picture: that waits for the screen at any size.
+      final milliseconds = watch.elapsedMicroseconds / 1000;
       final image = await _decodePixels(rgba, width, height);
       if (token != _loadToken) return image.dispose();
       setState(() {
@@ -183,9 +185,8 @@ class _MeshPreviewState extends State<MeshPreview> {
         _shownIsDraft = draft;
       });
       if (draft) {
-        // Aim at one picture per 60 Hz frame.
-        final milliseconds = watch.elapsedMicroseconds / 1000;
-        _draftPixels = (wantedPixels * (14 / milliseconds).clamp(.6, 1.3))
+        // Aim at 20 ms of drawing, which still follows the hand.
+        _draftPixels = (wantedPixels * (20 / milliseconds).clamp(.6, 1.3))
             .clamp(_minDraftPixels, _maxSamples.toDouble());
       }
     } catch (error) {
