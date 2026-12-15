@@ -726,7 +726,10 @@ void main() {
       final auth = container.read(authProvider) as _Auth;
       expect(auth.client.files['/docs/report copy.txt'], [1, 2, 3]);
       expect(auth.client.files['/docs/report.txt'], [1, 2, 3]);
-      expect(panel.cursorItem?.name, 'report copy.txt');
+      // As in Total Commander, the cursor stays on the file that was copied,
+      // although the new row is listed above it.
+      expect(row(panel, 'report copy.txt').isFolder, isFalse);
+      expect(panel.cursorItem?.name, 'report.txt');
       // Shift+F5 is no longer the copy-to-other-panel dialog.
       expect(find.byType(AlertDialog), findsNothing);
       expect(tester.takeException(), isNull);
