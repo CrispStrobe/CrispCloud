@@ -21,13 +21,14 @@ The reader uses Quds' existing bounded ZIP decoder and the existing XML parser.
 F3 shows STL and 3MF core/production geometry with orbit, zoom, fit and
 wireframe controls.
 Limits: 16 MiB packed input, 16 MiB total model XML, 4,096 package entries/component
-visits, 128 model parts, 32 component levels, 150,000 unique vertices and 50,000 expanded triangles.
+visits, 128 model parts, 32 component levels, 150,000 unique vertices and 350,000 expanded triangles.
 Repeated component meshes are decoded once, within a shared vertex budget. STL units are unknown;
 3MF units/transforms are converted to millimetres. No files are extracted.
 DTD/entity declarations, cycles, invalid indices, external/network object references,
 unsafe part paths and required unimplemented 3MF extensions are refused.
 Materials, colours, textures, print settings and CAD editing are not supported.
-This is a bounded software-projected preview, not a CAD fidelity renderer.
+This is a bounded preview drawn by a small software renderer with a depth buffer
+(`lib/services/mesh_rasterizer.dart`, new Dart code), not a CAD fidelity renderer.
 
 The authored triangle shared by the test and `tool/mesh_portability_smoke.dart`
 in `test/support/mesh_fixtures.dart` was emitted by that
