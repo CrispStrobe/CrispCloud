@@ -10,7 +10,12 @@ import 'package:xml/xml.dart';
 import 'package:xml/xml_events.dart';
 
 const meshPreviewByteLimit = 16 * 1024 * 1024;
-const meshPreviewTriangleLimit = 50000;
+
+/// Any binary STL within the byte limit; compact or repeated 3MF meshes stop
+/// here.
+const meshPreviewTriangleLimit = 350000;
+const meshPreviewTriangleLimitMessage =
+    '3D preview is limited to 350,000 triangles.';
 const _core = 'http://schemas.microsoft.com/3dmanufacturing/core/2015/02';
 const _production =
     'http://schemas.microsoft.com/3dmanufacturing/production/2015/06';
@@ -20,8 +25,26 @@ class PreviewMesh {
   PreviewMesh(this.positions, {required this.format, required this.unit});
   final Float64List positions;
   final String format;
-  final String unit;
+
+  /// Null when the file format has no unit.
+  final String? unit;
   int get triangleCount => positions.length ~/ 9;
+}
+
+/// Growing list of unboxed coordinates: large models stay within a few times
+/// their file size.
+class _Coordinates {
+  Float64List _values = Float64List(9 * 64);
+  int length = 0;
+
+  void add(double value) {
+    if (length == _values.length) {
+      _values = Float64List(length * 2)..setAll(0, _values);
+    }
+    _values[length++] = value;
+  }
+
+  Float64List take() => Float64List.sublistView(_values, 0, length);
 }
 
 Never _invalid(String message) => throw FormatException(message);
@@ -48,21 +71,21 @@ PreviewMesh decodePreviewMesh(Uint8List bytes, {required String filename}) {
 PreviewMesh _stl(Uint8List bytes) {
   final view = ByteData.sublistView(bytes);
   final count = bytes.length >= 84 ? view.getUint32(80, Endian.little) : 0;
-  final values = <double>[];
+  final values = _Coordinates();
   void add(double value) {
     if (!value.isFinite || value.abs() > 1e9) {
       _invalid('Invalid STL coordinate.');
     }
     values.add(value);
     if (values.length > meshPreviewTriangleLimit * 9) {
-      _invalid('3D preview is limited to 50,000 triangles.');
+      _invalid(meshPreviewTriangleLimitMessage);
     }
   }
 
   // A binary STL may start with "solid"; its exact byte count takes priority.
   if (count > 0 && bytes.length == 84 + count * 50) {
     if (count > meshPreviewTriangleLimit) {
-      _invalid('3D preview is limited to 50,000 triangles.');
+      _invalid(meshPreviewTriangleLimitMessage);
     }
     for (var i = 0; i < count; i++) {
       for (var j = 0; j < 9; j++) {
@@ -126,12 +149,8 @@ PreviewMesh _stl(Uint8List bytes) {
       }
     }
   }
-  if (values.isEmpty) _invalid('The model contains no triangles.');
-  return PreviewMesh(
-    Float64List.fromList(values),
-    format: 'STL',
-    unit: 'unitless',
-  );
+  if (values.length == 0) _invalid('The model contains no triangles.');
+  return PreviewMesh(values.take(), format: 'STL', unit: null);
 }
 
 XmlElement _xml(Uint8List bytes) {
@@ -298,7 +317,7 @@ PreviewMesh _threeMf(Uint8List bytes) {
 
   final rootPart = loadPart(path);
   final scale = rootPart.scale;
-  final values = <double>[];
+  final values = _Coordinates();
   final parsedMeshes = <(String, int), (List<List<double>>, List<List<int>>)>{};
   var vertexBudget = 0;
   var visits = 0;
@@ -352,7 +371,7 @@ PreviewMesh _threeMf(Uint8List bytes) {
           .toList();
       final triangleElements = _children(_one(mesh, 'triangles'), 'triangle');
       if (triangleElements.length > meshPreviewTriangleLimit) {
-        _invalid('3D preview is limited to 50,000 triangles.');
+        _invalid(meshPreviewTriangleLimitMessage);
       }
       final indices = triangleElements
           .map(
@@ -371,7 +390,7 @@ PreviewMesh _threeMf(Uint8List bytes) {
     final vertices = decoded.$1;
     for (final triangle in decoded.$2) {
       if (values.length >= meshPreviewTriangleLimit * 9) {
-        _invalid('3D preview is limited to 50,000 triangles.');
+        _invalid(meshPreviewTriangleLimitMessage);
       }
       for (final index in triangle) {
         var [x, y, z] = vertices[index];
@@ -403,6 +422,8 @@ PreviewMesh _threeMf(Uint8List bytes) {
       if (transform != null) transform,
     ], {});
   }
-  if (values.isEmpty) _invalid('The model contains no printable triangles.');
-  return PreviewMesh(Float64List.fromList(values), format: '3MF', unit: 'mm');
+  if (values.length == 0) {
+    _invalid('The model contains no printable triangles.');
+  }
+  return PreviewMesh(values.take(), format: '3MF', unit: 'mm');
 }
