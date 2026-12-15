@@ -3,6 +3,7 @@ on:
   push:
     branches: [main, 'feature/office-fidelity-*', 'feature/legacy-doc-fidelity-*', 'codex/office-recovery-*']
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'packages/quds_office_engine/**'
       - 'packages/quds_office_editor/**'
@@ -36,6 +37,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   browser-copy:
+    if: github.event.pull_request.draft != true
     name: Office recovery copy in Chromium
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -76,6 +78,7 @@ jobs:
           path: build/office-web-copy/
           if-no-files-found: error
   host-roundtrip:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -125,6 +128,7 @@ jobs:
           path: build/office-sheet-navigation-preview/
           if-no-files-found: error
   external-schema:
+    if: github.event.pull_request.draft != true
     needs: host-roundtrip
     runs-on: ubuntu-latest
     timeout-minutes: 25

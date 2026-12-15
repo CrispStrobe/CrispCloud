@@ -13,6 +13,7 @@ on:
       - 'tool/prepare_image_editor_browser_test.py'
       - 'tool/build_image_editor_worker.py'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
   workflow_dispatch:
 
@@ -29,6 +30,7 @@ env:
 
 jobs:
   host:
+    if: github.event.pull_request.draft != true
     name: Image contracts and real file round trips
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -133,6 +135,7 @@ jobs:
           path: build/image_editor_verification/
 
   browser:
+    if: github.event.pull_request.draft != true
     name: Image editor in Chrome
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -161,6 +164,7 @@ jobs:
           test/widget/image_editor_apply_lifecycle_test.dart
 
   fork:
+    if: github.event.pull_request.draft != true
     name: Maintained image engine regression tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
