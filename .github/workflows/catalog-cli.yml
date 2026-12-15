@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths: ['cli/**', 'packages/crisp_catalog/**', 'tool/verify_catalog_sources.py', 'tool/collect_catalog_licenses.py', 'tool/build_cli_bundle.py', '.github/workflows/catalog-cli.yml']
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: ['cli/**', 'packages/crisp_catalog/**', 'tool/verify_catalog_sources.py', 'tool/collect_catalog_licenses.py', 'tool/build_cli_bundle.py', '.github/workflows/catalog-cli.yml']
   workflow_dispatch:
     inputs:
@@ -27,7 +28,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   native:
-    if: ${{ !inputs.spacy_w7_signing_preflight && !inputs.spacy_w7_app_qualification }}
+    if: "${{ (!inputs.spacy_w7_signing_preflight && !inputs.spacy_w7_app_qualification) && github.event.pull_request.draft != true }}"
     strategy:
       fail-fast: false
       matrix:
@@ -102,7 +103,7 @@ jobs:
           fi
 
   spacy-signing-preflight:
-    if: github.event_name == 'workflow_dispatch' && (inputs.spacy_w7_signing_preflight || inputs.spacy_w7_app_qualification)
+    if: "${{ (github.event_name == 'workflow_dispatch' && (inputs.spacy_w7_signing_preflight || inputs.spacy_w7_app_qualification)) && github.event.pull_request.draft != true }}"
     runs-on: macos-15
     timeout-minutes: ${{ inputs.spacy_w7_app_qualification && 90 || 15 }}
     permissions:

@@ -6,6 +6,7 @@ on:
     branches: ['**']
     paths: ['packages/crisp_storage/**', 'lib/services/*filen*', 'lib/services/*internxt*', 'lib/services/rust_cloud*', 'lib/widgets/cloud_engine_field.dart', 'lib/widgets/connection_dialog.dart', 'test/*rust_cloud*', 'test/cloud_engine*', '.github/workflows/rust-cloud.yml']
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: ['packages/crisp_storage/**', 'lib/services/*filen*', 'lib/services/*internxt*', 'lib/services/rust_cloud*', 'lib/widgets/cloud_engine_field.dart', 'lib/widgets/connection_dialog.dart', 'test/*rust_cloud*', 'test/cloud_engine*', '.github/workflows/rust-cloud.yml']
   workflow_dispatch:
 concurrency:
@@ -14,6 +15,7 @@ concurrency:
 
 jobs:
   host:
+    if: github.event.pull_request.draft != true
     strategy:
       fail-fast: false
       matrix:
@@ -53,6 +55,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: python3 tool/check_rust_licenses.py --bridge cloud
   ios-compile:
+    if: github.event.pull_request.draft != true
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -70,6 +73,7 @@ jobs:
           cargo build --manifest-path packages/crisp_storage/rust_cloud/Cargo.toml --locked --release --target aarch64-apple-ios
           cargo build --manifest-path packages/crisp_storage/rust_cloud/Cargo.toml --locked --release --target aarch64-apple-ios-sim
   app:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

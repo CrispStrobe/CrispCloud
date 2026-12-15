@@ -14,6 +14,7 @@ on:
       - 'pubspec.yaml'
       - 'pubspec.lock'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: *storage_paths
   workflow_dispatch:
 
@@ -30,6 +31,7 @@ env:
 
 jobs:
   portable:
+    if: github.event.pull_request.draft != true
     name: BSD provenance and actual JavaScript acceptance
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -71,6 +73,7 @@ jobs:
           retention-days: 14
 
   native:
+    if: github.event.pull_request.draft != true
     name: Archive, FAT, ext, NTFS, partition, UDF, ZIP recovery and PNG carving regression gate
     runs-on: ubuntu-latest
     timeout-minutes: 40

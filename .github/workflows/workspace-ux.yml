@@ -2,6 +2,7 @@ name: File workspace UX
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
     paths:
       - 'lib/**'
@@ -20,6 +21,7 @@ permissions:
 
 jobs:
   workspace:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

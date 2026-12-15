@@ -6,6 +6,7 @@ on:
     branches: ['**']
     paths: ['packages/crisp_storage/**', 'packages/filen_client/**', 'lib/services/**', 'test/*filen*', 'test/*internxt*', 'cli/**', '.github/workflows/provider-engines.yml']
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: ['packages/crisp_storage/**', 'packages/filen_client/**', 'lib/services/**', 'test/*filen*', 'test/*internxt*', 'cli/**', '.github/workflows/provider-engines.yml']
   workflow_dispatch:
 concurrency:
@@ -14,6 +15,7 @@ concurrency:
 
 jobs:
   contracts:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,6 +42,7 @@ jobs:
             cli/pubspec.lock
             packages/crisp_storage/pubspec.lock
   gui:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

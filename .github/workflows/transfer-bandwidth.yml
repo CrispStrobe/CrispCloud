@@ -24,6 +24,7 @@ on:
       - 'pubspec.yaml'
       - 'pubspec.lock'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: *bandwidth_paths
   workflow_dispatch:
 
@@ -40,6 +41,7 @@ env:
 
 jobs:
   portable:
+    if: github.event.pull_request.draft != true
     name: Shared allocator on Dart VM and actual JavaScript
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -75,6 +77,7 @@ jobs:
           retention-days: 14
 
   integration:
+    if: github.event.pull_request.draft != true
     name: HTTP transport, queue lifecycle, policy and UI
     runs-on: ubuntu-latest
     timeout-minutes: 40

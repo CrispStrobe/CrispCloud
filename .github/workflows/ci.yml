@@ -13,6 +13,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
   workflow_dispatch:
     inputs:
@@ -40,6 +41,7 @@ env:
 
 jobs:
   parser-input-fuzz:
+    if: github.event.pull_request.draft != true
     name: Bounded archive and saved-mail parser checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -54,6 +56,7 @@ jobs:
       - run: flutter test --no-pub test/parser_input_fuzz_test.dart
 
   crypto-release-inputs:
+    if: github.event.pull_request.draft != true
     name: Crypto release evidence
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -100,6 +103,7 @@ jobs:
 
   # ---------- Analyze + Test ----------
   analyze:
+    if: github.event.pull_request.draft != true
     name: Analyze + Test (Linux)
     runs-on: ubuntu-latest
     # Include native streamed archive regressions and leave time for reports.
@@ -299,7 +303,7 @@ jobs:
   # small groups of fresh processes, and never blocks a push.
   coverage:
     name: Test coverage (scheduled)
-    if: github.event_name == 'schedule' || inputs.coverage
+    if: "${{ (github.event_name == 'schedule' || inputs.coverage) && github.event.pull_request.draft != true }}"
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -373,6 +377,7 @@ jobs:
   # path on macOS/Android/iOS — CryptoKit/Keystore — needs the Flutter engine and
   # stays in nightly's integration test.)
   crypto-gate:
+    if: github.event.pull_request.draft != true
     name: Crypto gate (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -486,6 +491,7 @@ jobs:
         run: flutter test test/terminal_process_test.dart
 
   collection-browser:
+    if: github.event.pull_request.draft != true
     name: Browser storage + terminal (Chrome)
     runs-on: ubuntu-latest
     # 2026-11-24: all browser tests passed and the job still hit 15 min on a
@@ -557,6 +563,7 @@ jobs:
   # Linux, Android, and Web build on ubuntu-latest.
   # Windows builds on windows-latest. macOS and iOS on macos-15-intel.
   build-ubuntu:
+    if: github.event.pull_request.draft != true
     name: Build ${{ matrix.platform }} (Ubuntu)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -735,6 +742,7 @@ jobs:
 
   # ---------- Windows ----------
   build-windows:
+    if: github.event.pull_request.draft != true
     name: Build Windows
     runs-on: windows-latest
     timeout-minutes: 35
@@ -856,6 +864,7 @@ jobs:
 
   # ---------- macOS + iOS (both on macos-15-intel) ----------
   build-macos:
+    if: github.event.pull_request.draft != true
     name: Build + launch macOS
     runs-on: macos-15-intel
     timeout-minutes: 50
@@ -1010,6 +1019,7 @@ jobs:
           retention-days: 14
 
   ios-terminal-native:
+    if: github.event.pull_request.draft != true
     name: iOS folder and embedded shell tests
     runs-on: macos-15-intel
     timeout-minutes: 60
@@ -1036,6 +1046,7 @@ jobs:
         run: bash packages/crisp_ios_shell/tool/test_native.sh
 
   build-ios:
+    if: github.event.pull_request.draft != true
     name: Build iOS (no-codesign)
     runs-on: macos-15-intel
     timeout-minutes: 60
