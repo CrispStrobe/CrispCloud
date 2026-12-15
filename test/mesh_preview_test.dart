@@ -159,13 +159,35 @@ void main() {
       );
     });
   }
-  test('triangle limit before allocation', () {
-    final b = Uint8List(84 + 50001 * 50);
-    ByteData.sublistView(b).setUint32(80, 50001, Endian.little);
-    expect(
-      () => decodePreviewMesh(b, filename: 'x.stl'),
-      throwsFormatException,
+  test('triangle limit counts repeated meshes', () {
+    // A binary STL reaches the byte limit first, so a small 3MF is used.
+    const perItem = 100;
+    const items = meshPreviewTriangleLimit ~/ perItem;
+    final geometry = triangle.replaceFirst(
+      '</triangles>',
+      '${'<triangle v1="0" v2="1" v3="2"/>' * (perItem - 1)}</triangles>',
     );
+    Uint8List repeated(int count) =>
+        threeMf(geometry: geometry, build: '<item objectid="1"/>' * count);
+    expect(
+      decodePreviewMesh(repeated(items), filename: 'x.3mf').triangleCount,
+      meshPreviewTriangleLimit,
+    );
+    expect(
+      () => decodePreviewMesh(repeated(items + 1), filename: 'x.3mf'),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'message',
+          meshPreviewTriangleLimitMessage,
+        ),
+      ),
+    );
+  });
+  test('a detailed print part of 56,000 triangles is read', () {
+    final b = Uint8List(84 + 56000 * 50);
+    ByteData.sublistView(b).setUint32(80, 56000, Endian.little);
+    expect(decodePreviewMesh(b, filename: 'x.stl').triangleCount, 56000);
   });
   test('byte limit', () {
     expect(

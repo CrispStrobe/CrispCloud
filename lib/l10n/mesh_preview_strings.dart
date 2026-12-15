@@ -15,7 +15,8 @@ const _translations = <String, Map<String, String>>{
     "3D preview unavailable": "3D-Vorschau nicht verfügbar",
     "Drag to rotate · scroll or pinch to zoom · geometry preview, without materials or textures": "Ziehen zum Drehen · Scrollen oder Aufziehen zum Zoomen · Geometrievorschau ohne Materialien und Texturen",
     "triangles": "Dreiecke",
-    "unitless": "ohne Einheit",
+    "3D preview is limited to 350,000 triangles.": "Die 3D-Vorschau ist auf 350.000 Dreiecke begrenzt.",
+    "3D preview is limited to 16 MiB.": "Die 3D-Vorschau ist auf 16 MiB begrenzt.",
   },
   "fr": {
     "Fit model": "Ajuster le modèle",
@@ -27,7 +28,8 @@ const _translations = <String, Map<String, String>>{
     "3D preview unavailable": "Aperçu 3D indisponible",
     "Drag to rotate · scroll or pinch to zoom · geometry preview, without materials or textures": "Glisser pour tourner · défiler ou pincer pour zoomer · géométrie sans matériaux ni textures",
     "triangles": "triangles",
-    "unitless": "sans unité",
+    "3D preview is limited to 350,000 triangles.": "L'aperçu 3D est limité à 350 000 triangles.",
+    "3D preview is limited to 16 MiB.": "L'aperçu 3D est limité à 16 Mio.",
   },
   "es": {
     "Fit model": "Ajustar modelo",
@@ -39,7 +41,8 @@ const _translations = <String, Map<String, String>>{
     "3D preview unavailable": "Vista 3D no disponible",
     "Drag to rotate · scroll or pinch to zoom · geometry preview, without materials or textures": "Arrastrar para girar · desplazar o pellizcar para ampliar · geometría sin materiales ni texturas",
     "triangles": "triángulos",
-    "unitless": "sin unidad",
+    "3D preview is limited to 350,000 triangles.": "La vista 3D está limitada a 350.000 triángulos.",
+    "3D preview is limited to 16 MiB.": "La vista 3D está limitada a 16 MiB.",
   },
   "pt": {
     "Fit model": "Ajustar modelo",
@@ -51,7 +54,8 @@ const _translations = <String, Map<String, String>>{
     "3D preview unavailable": "Prévia 3D indisponível",
     "Drag to rotate · scroll or pinch to zoom · geometry preview, without materials or textures": "Arraste para girar · role ou pince para ampliar · geometria sem materiais ou texturas",
     "triangles": "triângulos",
-    "unitless": "sem unidade",
+    "3D preview is limited to 350,000 triangles.": "A prévia 3D é limitada a 350.000 triângulos.",
+    "3D preview is limited to 16 MiB.": "A prévia 3D é limitada a 16 MiB.",
   },
   "zh": {
     "Fit model": "适应模型",
@@ -64,7 +68,8 @@ const _translations = <String, Map<String, String>>{
     "Drag to rotate · scroll or pinch to zoom · geometry preview, without materials or textures":
         "拖动旋转 · 滚动或双指缩放 · 仅显示几何体，不含材质或纹理",
     "triangles": "三角形",
-    "unitless": "无单位",
+    "3D preview is limited to 350,000 triangles.": "3D 预览最多支持 350,000 个三角形。",
+    "3D preview is limited to 16 MiB.": "3D 预览最多支持 16 MiB。",
   },
   "ja": {
     "Fit model": "モデルを合わせる",
@@ -77,7 +82,8 @@ const _translations = <String, Map<String, String>>{
     "Drag to rotate · scroll or pinch to zoom · geometry preview, without materials or textures":
         "ドラッグで回転 · スクロールまたはピンチで拡大縮小 · 材質とテクスチャを含まない形状プレビュー",
     "triangles": "三角形",
-    "unitless": "単位なし",
+    "3D preview is limited to 350,000 triangles.": "3D プレビューは 350,000 個の三角形までです。",
+    "3D preview is limited to 16 MiB.": "3D プレビューは 16 MiB までです。",
   },
   "ko": {
     "Fit model": "모델 맞춤",
@@ -90,7 +96,8 @@ const _translations = <String, Map<String, String>>{
     "Drag to rotate · scroll or pinch to zoom · geometry preview, without materials or textures":
         "드래그하여 회전 · 스크롤 또는 핀치로 확대/축소 · 재질과 텍스처 없는 형상 미리보기",
     "triangles": "삼각형",
-    "unitless": "단위 없음",
+    "3D preview is limited to 350,000 triangles.": "3D 미리보기는 삼각형 350,000개까지 지원합니다.",
+    "3D preview is limited to 16 MiB.": "3D 미리보기는 16 MiB까지 지원합니다.",
   },
   "ar": {
     "Fit model": "ملاءمة النموذج",
@@ -102,6 +109,7 @@ const _translations = <String, Map<String, String>>{
     "3D preview unavailable": "معاينة ثلاثية الأبعاد غير متاحة",
     "Drag to rotate · scroll or pinch to zoom · geometry preview, without materials or textures": "اسحب للتدوير · مرّر أو ضم إصبعيك للتكبير · معاينة هندسية دون مواد أو أنسجة",
     "triangles": "مثلثات",
-    "unitless": "بلا وحدة",
+    "3D preview is limited to 350,000 triangles.": "تقتصر المعاينة ثلاثية الأبعاد على 350,000 مثلث.",
+    "3D preview is limited to 16 MiB.": "تقتصر المعاينة ثلاثية الأبعاد على 16 MiB.",
   },
 };
