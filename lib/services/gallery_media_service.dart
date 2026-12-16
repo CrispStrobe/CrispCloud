@@ -9,10 +9,12 @@ import 'package:xml/xml.dart';
 
 import '../models/file_item.dart';
 import 'gallery_image_decoder.dart';
+import 'media_editor_backend.dart' show MediaCancellation;
 import 'thumbnail_service.dart';
 
 export 'gallery_image_decoder.dart'
     show kGalleryInputLimitBytes, kGalleryMaxPixels;
+export 'media_editor_backend.dart' show MediaCancellation;
 
 class GalleryMediaException implements Exception {
   const GalleryMediaException(this.message);
@@ -32,6 +34,7 @@ class GalleryMediaRequest {
     required this.namespaceId,
     required this.path,
     required this.readBytes,
+    this.readThumbnailBytes,
     this.readProviderThumbnail,
     bool Function()? isCurrent,
     this.isRemote = false,
@@ -65,7 +68,8 @@ class GalleryMediaRequest {
   final bool isRemote;
   final bool isArchive;
   final GalleryBytesReader readBytes;
-  final Future<Uint8List?> Function()? readProviderThumbnail;
+  final Future<Uint8List> Function(int, MediaCancellation)? readThumbnailBytes;
+  final Future<Uint8List?> Function(MediaCancellation)? readProviderThumbnail;
   final bool Function() _isCurrent;
 
   bool get isCurrent {
@@ -141,6 +145,22 @@ class GalleryImageData {
   final bool isConverted;
 }
 
+class _ThumbnailLoad {
+  final cancellation = MediaCancellation();
+  final consumers = <Object, GalleryMediaRequest>{};
+  late Future<Uint8List?> future;
+
+  GalleryMediaRequest get currentRequest {
+    cancellation.throwIfCancelled();
+    for (final request in consumers.values) {
+      if (request.isCurrent) return request;
+    }
+    throw const GalleryMediaException(
+      'The image source changed. Refresh the folder and open the image again.',
+    );
+  }
+}
+
 /// Shared bounded loader for thumbnails, preview, compare and export. Original
 /// images are not retained in a global cache: opening a large folder must not
 /// keep every full-resolution file in memory. Concurrent reads coalesce and
@@ -155,7 +175,7 @@ class GalleryMediaService {
   final Queue<Completer<void>> _waiting = Queue();
   final Map<String, Future<Uint8List>> _originalReads = {};
   final Map<String, Future<GalleryImageData>> _imageReads = {};
-  final Map<String, Future<Uint8List?>> _thumbnailReads = {};
+  final Map<String, _ThumbnailLoad> _thumbnailReads = {};
   final Set<String> _unpreviewable = {};
 
   static const _rawExtensions = {
@@ -269,7 +289,9 @@ class GalleryMediaService {
     GalleryMediaRequest request, {
     int size = 256,
     bool retry = false,
+    MediaCancellation? cancellation,
   }) async {
+    if (cancellation?.isCancelled ?? false) return null;
     request.assertCurrent();
     if (!isImageFile(request.file)) return null;
     if (size < 1 || size > 2048) throw RangeError.range(size, 1, 2048, 'size');
@@ -278,65 +300,48 @@ class GalleryMediaService {
       _unpreviewable.remove(key);
       await thumbnails.invalidate(request.revisionKey, size: size);
     }
+    if (cancellation?.isCancelled ?? false) return null;
     if (_unpreviewable.contains(key)) return null;
     final cached = await thumbnails.readCached(request.revisionKey, size: size);
+    if (cancellation?.isCancelled ?? false) return null;
     request.assertCurrent();
     if (cached != null) return cached;
-    var future = _thumbnailReads[key];
-    if (future == null) {
-      future = _withSlot(() async {
-        request.assertCurrent();
-        // Provider-generated previews avoid downloading huge cloud originals
-        // and can display otherwise unsupported formats such as camera RAW.
-        final provider = request.readProviderThumbnail;
-        if (provider != null) {
-          Uint8List? providerBytes;
-          try {
-            providerBytes = await provider();
-          } catch (_) {
-            /* Fall back. */
-          }
-          request.assertCurrent();
-          if (providerBytes != null &&
-              providerBytes.length <= 4 * 1024 * 1024) {
-            final thumbnail = await thumbnails.generate(
-              request.revisionKey,
-              providerBytes,
-              size: size,
-            );
-            request.assertCurrent();
-            if (thumbnail != null) return thumbnail;
-          }
-        }
-        if (!isSupported(request.file)) return null;
-        final isSvg = request.file.extension == 'svg';
-        final bytes = await _readOriginal(
-          request,
-          isSvg ? 4 * 1024 * 1024 : kGalleryInputLimitBytes,
-        );
-        if (isSvg) {
-          await _inspectSvg(bytes);
-          request.assertCurrent();
-          await thumbnails.cacheProviderThumbnail(
-            request.revisionKey,
-            bytes,
-            size: size,
-          );
-          return bytes;
-        }
-        final thumbnail = await thumbnails.generate(
-          request.revisionKey,
-          bytes,
-          size: size,
-          fileName: request.file.name,
-        );
-        request.assertCurrent();
-        return thumbnail;
-      });
-      _thumbnailReads[key] = future;
+    final existing = _thumbnailReads[key];
+    final load = existing ?? _ThumbnailLoad();
+    final consumer = Object();
+    load.consumers[consumer] = request;
+    if (existing == null) {
+      _thumbnailReads[key] = load;
+      load.future =
+          _withSlot(
+            () => _loadThumbnail(load, size),
+            cancellation: load.cancellation,
+          ).whenComplete(() {
+            if (identical(_thumbnailReads[key], load))
+              _thumbnailReads.remove(key);
+          });
     }
+
+    void release() {
+      load.consumers.remove(consumer);
+      if (load.consumers.isEmpty && identical(_thumbnailReads[key], load)) {
+        _thumbnailReads.remove(key);
+        load.cancellation.cancel();
+      }
+    }
+
+    final abandoned = cancellation == null ? null : Completer<Uint8List?>();
+    void abandon() {
+      release();
+      abandoned!.complete(null);
+    }
+
+    cancellation?.addListener(abandon);
     try {
-      final result = await future;
+      final result = await (abandoned == null
+          ? load.future
+          : Future.any([load.future, abandoned.future]));
+      if (cancellation?.isCancelled ?? false) return null;
       request.assertCurrent();
       if (result == null) {
         while (_unpreviewable.length >= 512) {
@@ -345,19 +350,84 @@ class GalleryMediaService {
         _unpreviewable.add(key);
       }
       return result;
+    } catch (_) {
+      if (cancellation?.isCancelled ?? false) return null;
+      rethrow;
     } finally {
-      if (identical(_thumbnailReads[key], future)) _thumbnailReads.remove(key);
+      cancellation?.removeListener(abandon);
+      release();
     }
+  }
+
+  Future<Uint8List?> _loadThumbnail(_ThumbnailLoad load, int size) async {
+    var request = load.currentRequest;
+    // Provider-generated previews avoid downloading huge originals and can
+    // display otherwise unsupported formats such as camera RAW.
+    final provider = request.readProviderThumbnail;
+    if (provider != null) {
+      Uint8List? providerBytes;
+      try {
+        providerBytes = await provider(load.cancellation);
+      } catch (_) {
+        /* Fall back. */
+      }
+      load.cancellation.throwIfCancelled();
+      request.assertCurrent();
+      if (providerBytes != null && providerBytes.length <= 4 * 1024 * 1024) {
+        final thumbnail = await thumbnails.generate(
+          request.revisionKey,
+          providerBytes,
+          size: size,
+        );
+        load.cancellation.throwIfCancelled();
+        request.assertCurrent();
+        if (thumbnail != null) return thumbnail;
+      }
+    }
+    request = load.currentRequest;
+    if (!isSupported(request.file)) return null;
+    final isSvg = request.file.extension == 'svg';
+    final bytes = await _readOriginal(
+      request,
+      isSvg ? 4 * 1024 * 1024 : kGalleryInputLimitBytes,
+      cancellation: load.cancellation,
+    );
+    load.cancellation.throwIfCancelled();
+    if (isSvg) {
+      await _inspectSvg(bytes);
+      load.cancellation.throwIfCancelled();
+      request.assertCurrent();
+      await thumbnails.cacheProviderThumbnail(
+        request.revisionKey,
+        bytes,
+        size: size,
+      );
+      return bytes;
+    }
+    final thumbnail = await thumbnails.generate(
+      request.revisionKey,
+      bytes,
+      size: size,
+      fileName: request.file.name,
+    );
+    request.assertCurrent();
+    return thumbnail;
   }
 
   Future<Uint8List> _readOriginal(
     GalleryMediaRequest request,
-    int limit,
-  ) async {
+    int limit, {
+    MediaCancellation? cancellation,
+  }) async {
+    cancellation?.throwIfCancelled();
     request.assertCurrent();
     _checkFile(request.file, limit);
     try {
-      final bytes = await request.readBytes(limit);
+      final readCancellable = request.readThumbnailBytes;
+      final bytes = await (cancellation != null && readCancellable != null
+          ? readCancellable(limit, cancellation)
+          : request.readBytes(limit));
+      cancellation?.throwIfCancelled();
       request.assertCurrent();
       if (bytes.length > limit) throw _tooLarge(limit);
       if (bytes.isEmpty) {
@@ -376,15 +446,31 @@ class GalleryMediaService {
   Future<T> _withSlot<T>(
     Future<T> Function() operation, {
     bool priority = false,
+    MediaCancellation? cancellation,
   }) async {
+    cancellation?.throwIfCancelled();
     if (_activeLoads >= maxConcurrentLoads) {
       final waiter = Completer<void>();
       priority ? _waiting.addFirst(waiter) : _waiting.addLast(waiter);
-      await waiter.future;
+      void removeWaiter() {
+        if (_waiting.remove(waiter)) {
+          waiter.completeError(
+            const GalleryMediaException('Image preview cancelled.'),
+          );
+        }
+      }
+
+      cancellation?.addListener(removeWaiter);
+      try {
+        await waiter.future;
+      } finally {
+        cancellation?.removeListener(removeWaiter);
+      }
     } else {
       _activeLoads++;
     }
     try {
+      cancellation?.throwIfCancelled();
       return await operation();
     } finally {
       if (_waiting.isNotEmpty) {

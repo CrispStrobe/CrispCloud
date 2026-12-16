@@ -469,6 +469,14 @@ final class OdtReaderImages {
     if (floating) {
       final wrap = take(_style, 'wrap');
       final relation = wrap == 'run-through' ? 'page' : 'paragraph';
+      final paragraphOverlay =
+          wrap == 'run-through' &&
+          verticalRelative == 'paragraph' &&
+          vertical == 'from-top';
+      final cellOverlay =
+          paragraphOverlay &&
+          horizontalRelative == 'paragraph' &&
+          horizontal == 'from-left';
       final horizontalAlignment = PictureHorizontalAlignment.values
           .asNameMap()[horizontal];
       final bindingOffset = horizontal == 'from-inside';
@@ -478,7 +486,8 @@ final class OdtReaderImages {
           horizontal == 'from-left' &&
           horizontalRelative == relation &&
           !(characterAnchored && horizontalRelative == 'paragraph');
-      final horizontalReference = usesDefaultReference || inTableCell
+      final horizontalReference =
+          usesDefaultReference || (inTableCell && !cellOverlay)
           ? null
           : switch (horizontalRelative) {
               'page' => PictureHorizontalReference.page,
@@ -518,12 +527,15 @@ final class OdtReaderImages {
       };
       final usesDefaultVerticalReference =
           vertical == 'from-top' && verticalRelative == relation;
-      final verticalReference = usesDefaultVerticalReference || inTableCell
+      final verticalReference =
+          usesDefaultVerticalReference || (inTableCell && !cellOverlay)
           ? null
           : switch (verticalRelative) {
               'page' => PictureVerticalReference.page,
               'page-content' => PictureVerticalReference.margin,
               'line' when characterAnchored => PictureVerticalReference.line,
+              'paragraph' when paragraphOverlay =>
+                PictureVerticalReference.paragraph,
               _ => null,
             };
       if ((characterAnchored &&

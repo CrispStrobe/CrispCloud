@@ -169,6 +169,8 @@ $_cell.InsertAfter Text:="second: "
         'row',
         'column',
         'text',
+        'track',
+        'author',
       ]);
       final session = OfficeMacroSession(
         input,

@@ -29,6 +29,88 @@ void main() {
     expect(client.cachedReads, isEmpty);
   });
 
+  test(
+    'copy revalidates exact remote source without listing its directory',
+    () async {
+      final remote = _ExactReadCloudClient()
+        ..directories.add('/folder')
+        ..put('/folder/item.txt', 'contents');
+      final targetClient = _CloudClient();
+      final source = CloudOperationBackend(remote, isCurrent: () => true);
+      final target = CloudOperationBackend(targetClient, isCurrent: () => true);
+      const service = FileOperationService();
+      final plan = await service.prepare(
+        source: source,
+        destination: target,
+        files: [(await source.stat('/folder/item.txt'))!],
+        targetDirectory: '/target',
+      );
+      expect(plan.errors, isEmpty);
+      remote.freshReads.clear();
+
+      await service.execute(plan, control: FileOperationControl());
+
+      expect(remote.exactReads, ['/folder/item.txt']);
+      expect(remote.freshReads, isEmpty);
+      expect(targetClient.text('/target/item.txt'), 'contents');
+    },
+  );
+
+  test(
+    'small independent copies borrow one slot and finish both files',
+    () async {
+      final workspace = await Directory.systemTemp.createTemp('copy-window-');
+      addTearDown(() => workspace.delete(recursive: true));
+      final originals = [
+        await File(p.join(workspace.path, 'a.txt')).writeAsString('a'),
+        await File(p.join(workspace.path, 'b.txt')).writeAsString('bb'),
+      ];
+      final source = LocalOperationBackend(
+        LocalFileService(),
+        isCurrent: () => true,
+      );
+      final remote = _ExactReadCloudClient()..directories.add('/target');
+      final target = CloudOperationBackend(remote, isCurrent: () => true);
+      const service = FileOperationService();
+      final plan = await service.prepare(
+        source: source,
+        destination: target,
+        files: [for (final file in originals) (await source.stat(file.path))!],
+        targetDirectory: '/target',
+        options: const FileOperationOptions(
+          fileConflict: FileConflictPolicy.skip,
+        ),
+      );
+      expect(plan.errors, isEmpty);
+      final bothStarted = Completer<void>();
+      var started = 0;
+      var borrowed = 0;
+      var released = 0;
+      await service.execute(
+        plan,
+        control: FileOperationControl(),
+        tryBorrowCopySlot: () {
+          borrowed++;
+          return () {
+            released++;
+          };
+        },
+        checkpoint: (_, phase) async {
+          if (phase != 'creatingParent') return;
+          if (++started == 2) bothStarted.complete();
+          await bothStarted.future.timeout(const Duration(seconds: 5));
+        },
+      );
+      expect((borrowed, released), (1, 1));
+      expect(remote.text('/target/a.txt'), 'a');
+      expect(remote.text('/target/b.txt'), 'bb');
+      expect(
+        plan.entries.map((entry) => entry.outcome),
+        everyElement(FileOperationOutcome.copied),
+      );
+    },
+  );
+
   for (final nested in [false, true]) {
     test(
       'transformed download length drives copy planning (nested: $nested)',
@@ -1045,13 +1127,18 @@ void main() {
           isCurrent: () => true,
         );
         var commitDirectoryReads = 0;
+        var preCommitDirectoryReads = 0;
         await destination.writePreparedFile(
           '/target/result.txt',
           Stream.value(utf8.encode('copy')),
           4,
           replace: false,
           checkpoint: (state) async {
-            if (state['phase'] == 'committing') observed.freshReads.clear();
+            if (state['phase'] == 'staged') observed.freshReads.clear();
+            if (state['phase'] == 'committing') {
+              preCommitDirectoryReads = observed.freshReads.length;
+              observed.freshReads.clear();
+            }
             if (state['phase'] == 'committed') {
               commitDirectoryReads = observed.freshReads
                   .where((path) => path == '/target')
@@ -1060,9 +1147,33 @@ void main() {
           },
         );
         expect(observed.text('/target/result.txt'), 'copy');
+        expect(preCommitDirectoryReads, 0);
         expect(commitDirectoryReads, 2);
       },
     );
+
+    test('publication preserves a file that appears while the upload finishes', () async {
+      await expectLater(
+        backend.writePreparedFile(
+          '/target/result.txt',
+          Stream.value(utf8.encode('copy')),
+          4,
+          replace: true,
+          checkpoint: (state) async {
+            if (state['phase'] == 'staged') {
+              client.put('/target/result.txt', 'concurrent writer');
+            }
+          },
+        ),
+        throwsA(isA<StateError>().having(
+          (error) => error.message,
+          'message',
+          contains('Destination changed while committing'),
+        )),
+      );
+      expect(client.text('/target/result.txt'), 'concurrent writer');
+      expect(client.renames, isEmpty);
+    });
 
     test('cloud storage cannot fall back from guarded publication', () async {
       var consumed = false;
@@ -1891,6 +2002,22 @@ class _FreshCloudClient extends _CloudClient
   Future<Map<String, dynamic>> readDirectoryForEdit(String path) {
     freshReads.add(path);
     return super.listPath(path);
+  }
+}
+
+class _ExactReadCloudClient extends _FreshCloudClient
+    implements CloudExactSourceReader {
+  final exactReads = <String>[];
+
+  @override
+  String get providerName => 'Fixture with exact source reads';
+
+  @override
+  Future<Map<String, dynamic>?> statExactSource(String path) async {
+    exactReads.add(path);
+    final file = files[path];
+    if (file == null) return null;
+    return {'uuid': path, 'name': p.posix.basename(path), 'size': file.length};
   }
 }
 

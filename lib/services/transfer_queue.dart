@@ -112,6 +112,7 @@ class TransferQueue extends ChangeNotifier {
   }
 
   int get maxConcurrent => _queue.maxConcurrent;
+  void Function()? tryBorrowSlot(String taskId) => _queue.tryBorrowSlot(taskId);
   int get maxRetries => _queue.maxRetries;
   Duration get retryBaseDelay => _queue.retryBaseDelay;
   int get pendingCount => _queue.pendingCount;

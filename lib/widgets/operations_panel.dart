@@ -30,12 +30,13 @@ enum _JobState {
   paused,
   cancelling,
   waiting,
-  needsReview,
+  failed,
+  interrupted,
   completed,
   cancelled,
 }
 
-/// Progress can be queued without active I/O; restored rows require review.
+/// Progress can be queued without active I/O.
 _JobState _stateOf(
   OperationProgress operation,
   TransferNotifier transfers, {
@@ -49,6 +50,9 @@ _JobState _stateOf(
   if (!live && saved?.status == TransferJobStatus.cancelled) {
     return _JobState.cancelled;
   }
+  if (!live && saved?.status == TransferJobStatus.interrupted) {
+    return _JobState.interrupted;
+  }
   if (operation.isWaitingForDecision) return _JobState.waiting;
   // A cleanup/checkpoint warning must not turn an installed, verified archive
   // into a retryable failed operation.
@@ -57,7 +61,7 @@ _JobState _stateOf(
     return _JobState.completed;
   }
   if (operation.error != null || operation.status == OperationStatus.failed) {
-    return _JobState.needsReview;
+    return _JobState.failed;
   }
   if (operation.isComplete) return _JobState.completed;
   if (operation.isPaused) return _JobState.paused;
@@ -88,7 +92,8 @@ String _stateLabel(_JobState state) => switch (state) {
   _JobState.paused => 'Paused',
   _JobState.cancelling => 'Cancelling',
   _JobState.waiting => 'Waiting for a conflict decision',
-  _JobState.needsReview => 'Needs review',
+  _JobState.failed => 'Failed',
+  _JobState.interrupted => 'Interrupted',
   _JobState.completed => 'Completed',
   _JobState.cancelled => 'Cancelled',
 };
@@ -131,7 +136,8 @@ String _phaseText(BuildContext context, String phase) {
     'archivePublication:restored' => 'Restoring original archive…',
     'archivePublication:complete' => 'Completed',
     'archivePublication:discarded' => 'Cancelled',
-    'archivePublication:needsReview' => 'Needs review',
+    'archivePublication:needsReview' =>
+      'Archive publication could not be confirmed',
     _ => phase,
   });
 }
@@ -178,7 +184,9 @@ class _OperationsPanelState extends ConsumerState<OperationsPanel> {
             state == _JobState.cancelling,
       _QueueFilter.queued => isQueued,
       _QueueFilter.attention =>
-        state == _JobState.waiting || state == _JobState.needsReview,
+        state == _JobState.waiting ||
+            state == _JobState.failed ||
+            state == _JobState.interrupted,
       _QueueFilter.finished =>
         state == _JobState.completed || state == _JobState.cancelled,
       _QueueFilter.all => true,
@@ -564,10 +572,14 @@ class _OperationsPanelState extends ConsumerState<OperationsPanel> {
                     summary.waiting,
                   ]),
                 ),
-              if (summary.needsReview > 0)
+              if (summary.failed > 0)
                 Text(
-                  context.commanderTr('{0} need review', [summary.needsReview]),
+                  context.commanderTr('{0} failed', [summary.failed]),
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              if (summary.interrupted > 0)
+                Text(
+                  context.commanderTr('{0} interrupted', [summary.interrupted]),
                 ),
               if (summary.completed > 0)
                 Text(context.commanderTr('{0} completed', [summary.completed])),
@@ -910,14 +922,15 @@ class _OperationTile extends StatelessWidget {
         ? strings.text('batchFiles', {'count': operation.totalFiles})
         : operation.fileName;
     final color = switch (state) {
-      _JobState.needsReview => theme.colorScheme.error,
+      _JobState.failed => theme.colorScheme.error,
       _JobState.cancelled => theme.colorScheme.onSurfaceVariant,
       _JobState.cancelling => theme.colorScheme.onSurfaceVariant,
       _ => theme.colorScheme.primary,
     };
     final icon = switch (state) {
       _JobState.waiting => Icons.help_outline,
-      _JobState.needsReview => Icons.error_outline,
+      _JobState.failed => Icons.error_outline,
+      _JobState.interrupted => Icons.warning_amber_outlined,
       _JobState.cancelled => Icons.cancel_outlined,
       _JobState.cancelling => Icons.hourglass_top,
       _JobState.completed => Icons.check_circle_outline,
@@ -1224,7 +1237,8 @@ class _OperationTile extends StatelessWidget {
                 style: theme.textTheme.bodySmall,
               ),
             ],
-            if (error != null && state == _JobState.needsReview)
+            if (error != null &&
+                (state == _JobState.failed || state == _JobState.interrupted))
               Padding(
                 padding: const EdgeInsets.only(top: 4),
                 child: Tooltip(

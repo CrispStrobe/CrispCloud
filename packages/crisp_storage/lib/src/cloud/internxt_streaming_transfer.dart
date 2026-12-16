@@ -68,26 +68,56 @@ class InternxtMoveHttpPool {
 }
 
 /// Immutable credentials for one operation. Nothing here logs or persists them.
+typedef InternxtTransferAuthorization = ({
+  String token,
+  String bridgeUser,
+  String bridgeId,
+});
+
 class InternxtTransferSession {
   InternxtTransferSession({
     required this.driveUrl,
     required this.networkUrl,
-    required this.token,
+    required String token,
     required this.mnemonic,
     required this.bucket,
     required this.rootFolder,
-    required this.bridgeUser,
+    required String bridgeUser,
     required String userIdForAuth,
     required this.checkCurrent,
     InternxtMoveDirectoryCache? moveCache,
     this.moveHttpPool,
-  }) : bridgePassword = sdk_auth.computeBridgePass(userIdForAuth),
+    this.refreshAuthorization,
+  }) : _authorization = (
+         token: token,
+         bridgeUser: bridgeUser,
+         bridgeId: userIdForAuth,
+       ),
+       _bridgePassword = sdk_auth.computeBridgePass(userIdForAuth),
        moveCache = moveCache ?? InternxtMoveDirectoryCache();
-  final String driveUrl, networkUrl, token, mnemonic, bucket, rootFolder;
-  final String bridgeUser, bridgePassword;
+  final String driveUrl, networkUrl, mnemonic, bucket, rootFolder;
   final void Function() checkCurrent;
   final InternxtMoveDirectoryCache moveCache;
   final InternxtMoveHttpPool? moveHttpPool;
+  final Future<InternxtTransferAuthorization> Function(String rejectedToken)?
+  refreshAuthorization;
+  InternxtTransferAuthorization _authorization;
+  String _bridgePassword;
+
+  String get token => _authorization.token;
+  String get bridgeUser => _authorization.bridgeUser;
+  String get bridgePassword => _bridgePassword;
+
+  Future<bool> renewRejectedAuthorization(String rejectedToken) async {
+    final refresh = refreshAuthorization;
+    if (refresh == null) return false;
+    checkCurrent();
+    final renewed = await refresh(rejectedToken);
+    checkCurrent();
+    _authorization = renewed;
+    _bridgePassword = sdk_auth.computeBridgePass(renewed.bridgeId);
+    return true;
+  }
 
   Map<String, String> get driveHeaders => {
     'authorization': 'Bearer $token',
@@ -115,6 +145,10 @@ class InternxtEmptyFileUnsupported extends StateError {
     : super('Internxt does not support empty files.');
 }
 
+class InternxtSessionRenewalFailed extends StateError {
+  InternxtSessionRenewalFailed(super.message);
+}
+
 /// A drive/network request answered with an unexpected HTTP status.
 class InternxtHttpStatusError extends StateError {
   InternxtHttpStatusError(String operation, this.status)
@@ -135,6 +169,10 @@ Map<String, dynamic> internxtListingFile(Map<dynamic, dynamic> file) {
   final name = (row['name'] ?? row['plainName'] ?? '').toString();
   final extension = (row['fileType'] ?? '').toString();
   row['name'] = extension.isEmpty ? name : '$name.$extension';
+  // The drive UUID can stay the same when new encrypted contents replace it.
+  if (row['fileId'] case final String id when id.isNotEmpty) {
+    row['internxtFileId'] = id;
+  }
   return row;
 }
 
@@ -252,20 +290,36 @@ class InternxtStreamingTransfer {
     final borrowed = timeout == null ? session.moveHttpPool?.client : null;
     final client = borrowed ?? http.Client();
     try {
-      final request = http.Request(method, uri)
-        ..followRedirects = false
-        ..headers.addAll(
-          network ? session.networkHeaders : session.driveHeaders,
+      Future<http.Response> send() {
+        final request = http.Request(method, uri)
+          ..followRedirects = false
+          ..headers.addAll(
+            network ? session.networkHeaders : session.driveHeaders,
+          );
+        if (body != null) request.body = jsonEncode(body);
+        final pending = sendTransferRequest(
+          client,
+          request,
+          operation: operation,
+          meterUpload: false,
+          meterDownload: false,
         );
-      if (body != null) request.body = jsonEncode(body);
-      final pending = sendTransferRequest(
-        client,
-        request,
-        operation: operation,
-      );
-      final response = await (timeout == null
-          ? pending
-          : pending.timeout(timeout));
+        return timeout == null ? pending : pending.timeout(timeout);
+      }
+
+      final requestToken = session.token;
+      var response = await send();
+      // Replay only this JSON request when the gateway explicitly rejected it.
+      // Signed object uploads and downloads never enter this path.
+      if (response.statusCode == 401 &&
+          await session.renewRejectedAuthorization(requestToken)) {
+        response = await send();
+        if (response.statusCode == 401) {
+          throw InternxtSessionRenewalFailed(
+            'Internxt rejected the renewed session. Sign in again.',
+          );
+        }
+      }
       session.checkCurrent();
       if (response.statusCode != 200 &&
           !(method == 'POST' && response.statusCode == 201)) {
@@ -288,10 +342,7 @@ class InternxtStreamingTransfer {
     String path,
   ) async {
     session.checkCurrent();
-    final client = _MetadataClient(
-      session.checkCurrent,
-      session.moveHttpPool?.client,
-    );
+    final client = _MetadataClient(session, session.moveHttpPool?.client);
     try {
       final value = await sdk_drive.resolvePath(
         _endpoint(session.driveUrl, []).toString(),
@@ -306,6 +357,8 @@ class InternxtStreamingTransfer {
       return value;
     } catch (error) {
       session.checkCurrent();
+      final renewalFailure = client.renewalFailure;
+      if (renewalFailure != null) throw renewalFailure;
       if (error.toString().startsWith('Exception: Path not found: ')) {
         throw const InternxtPathNotFound();
       }
@@ -346,7 +399,7 @@ class InternxtStreamingTransfer {
     final revision = session.moveCache.revision;
     session.checkCurrent();
     final client = _MetadataClient(
-      session.checkCurrent,
+      session,
       transport ?? session.moveHttpPool?.client,
     );
     try {
@@ -397,6 +450,8 @@ class InternxtStreamingTransfer {
       };
     } catch (_) {
       session.checkCurrent();
+      final renewalFailure = client.renewalFailure;
+      if (renewalFailure != null) throw renewalFailure;
       throw StateError('Internxt could not list the selected folder.');
     } finally {
       client.close();
@@ -411,7 +466,7 @@ class InternxtStreamingTransfer {
     http.Client? client,
   }) async {
     session.checkCurrent();
-    await sdk_drive.moveIntoFolderOnce(
+    Future<void> send() => sdk_drive.moveIntoFolderOnce(
       _endpoint(session.driveUrl, []).toString(),
       session.token,
       _id(uuid, 'move source identity'),
@@ -419,7 +474,41 @@ class InternxtStreamingTransfer {
       folder: folder,
       client: client ?? session.moveHttpPool?.client,
     );
+    final token = session.token;
+    try {
+      await send();
+    } on sdk_api.ApiException catch (error) {
+      if (error.statusCode != 401 ||
+          !await session.renewRejectedAuthorization(token)) {
+        rethrow;
+      }
+      await send();
+    }
     session.checkCurrent();
+  }
+
+  Future<void> renameByUuid(
+    InternxtTransferSession session,
+    String uuid,
+    String name, {
+    required bool folder,
+  }) async {
+    await _json(
+      session,
+      _endpoint(session.driveUrl, [
+        folder ? 'folders' : 'files',
+        _id(uuid, 'rename object identity'),
+        'meta',
+      ]),
+      method: 'PUT',
+      operation: 'Internxt rename',
+      body: folder
+          ? {'plainName': name}
+          : {
+              'plainName': p.posix.basenameWithoutExtension(name),
+              'type': p.posix.extension(name).replaceFirst('.', ''),
+            },
+    );
   }
 
   InternxtMoveBatch moveBatch(InternxtTransferSession session) =>
@@ -933,7 +1022,7 @@ class InternxtStreamingTransfer {
     String folder,
     Map<String, dynamic> body,
   ) async {
-    final client = _MetadataClient(session.checkCurrent);
+    final client = _MetadataClient(session, session.moveHttpPool?.client);
     try {
       final files = await sdk_drive.listFolderFiles(
         _endpoint(session.driveUrl, []).toString(),
@@ -950,6 +1039,8 @@ class InternxtStreamingTransfer {
       }
       return null;
     } catch (_) {
+      final renewalFailure = client.renewalFailure;
+      if (renewalFailure != null) throw renewalFailure;
       return null;
     } finally {
       client.close();
@@ -1020,6 +1111,7 @@ class InternxtStreamingTransfer {
         TransferStreamRequest('PUT', uri, body(), length)
           ..headers['content-type'] = 'application/octet-stream',
         operation: 'Internxt encrypted upload',
+        meterDownload: false,
       );
       if (sent != length) {
         throw StateError('Internxt did not consume the complete upload.');
@@ -1055,27 +1147,53 @@ class _DigestSink implements Sink<crypto.Digest> {
 /// SDK read-only path helpers retain their parsing/pagination behavior while
 /// each response is bounded and every request checks its captured account.
 class _MetadataClient extends http.BaseClient {
-  _MetadataClient(this.checkCurrent, [http.Client? transport])
+  _MetadataClient(this.session, [http.Client? transport])
     : _client = transport ?? http.Client(),
       _ownsClient = transport == null;
-  final void Function() checkCurrent;
+  final InternxtTransferSession session;
   final http.Client _client;
   final bool _ownsClient;
+  InternxtSessionRenewalFailed? renewalFailure;
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
-    checkCurrent();
+    session.checkCurrent();
     request.followRedirects = false;
-    final response = await sendTransferRequest(
+    Future<http.Response> send(http.BaseRequest request) => sendTransferRequest(
       _client,
       request,
       operation: 'Internxt path lookup',
+      meterUpload: false,
+      meterDownload: false,
     );
-    checkCurrent();
+    final token = session.token;
+    // The SDK may reuse the initially captured token across pages.
+    request.headers['authorization'] = 'Bearer $token';
+    var response = await send(request);
+    if (response.statusCode == 401 && request.method == 'GET') {
+      try {
+        if (renewalFailure == null &&
+            await session.renewRejectedAuthorization(token)) {
+          response = await send(
+            http.Request('GET', request.url)
+              ..followRedirects = false
+              ..headers.addAll(request.headers)
+              ..headers['authorization'] = 'Bearer ${session.token}',
+          );
+          if (response.statusCode == 401) {
+            renewalFailure = InternxtSessionRenewalFailed(
+              'Internxt rejected the renewed session. Sign in again.',
+            );
+          }
+        }
+      } on InternxtSessionRenewalFailed catch (error) {
+        renewalFailure = error;
+      }
+    }
+    session.checkCurrent();
     if (response.statusCode != 200) {
-      throw sdk_api.ApiException(
-        response.statusCode,
-        'Internxt path lookup failed.',
-      );
+      // Return the status to the SDK so it treats an HTTP rejection as a
+      // response instead of retrying it as a transport failure.
+      return http.StreamedResponse(const Stream.empty(), response.statusCode);
     }
     if (request.url.path.contains('/folders/content/')) {
       try {
@@ -1087,10 +1205,7 @@ class _MetadataClient extends http.BaseClient {
         }
       } catch (_) {
         // Never let an incomplete/error response become an empty directory.
-        throw sdk_api.ApiException(
-          422,
-          'Internxt returned invalid directory metadata.',
-        );
+        return http.StreamedResponse(const Stream.empty(), 422);
       }
     }
     return http.StreamedResponse(

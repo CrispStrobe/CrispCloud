@@ -15,10 +15,17 @@ import 'package:image/image.dart' as img;
 class _DelayedMedia extends GalleryMediaService {
   _DelayedMedia() : super(thumbnails: ThumbnailService());
   final loads = <String, Completer<Uint8List?>>{};
+  final cancellations = <String, MediaCancellation>{};
   @override
-  Future<Uint8List?> loadThumbnail(GalleryMediaRequest request,
-      {int size = 256, bool retry = false}) =>
-      (loads[request.namespaceId] ??= Completer<Uint8List?>()).future;
+  Future<Uint8List?> loadThumbnail(
+    GalleryMediaRequest request, {
+    int size = 256,
+    bool retry = false,
+    MediaCancellation? cancellation,
+  }) {
+    cancellations[request.namespaceId] = cancellation!;
+    return (loads[request.namespaceId] ??= Completer<Uint8List?>()).future;
+  }
 }
 
 void main() {
@@ -40,6 +47,8 @@ void main() {
     final second = request('account-b');
     await tester.pumpWidget(view(first));
     await tester.pumpWidget(view(second));
+    expect(media.cancellations['account-a']!.isCancelled, isTrue);
+    expect(media.cancellations['account-b']!.isCancelled, isFalse);
     final expected = png(4);
     media.loads['account-b']!.complete(expected);
     await tester.pump();
@@ -50,6 +59,7 @@ void main() {
     final stillDisplayed = tester.widget<Image>(find.byType(Image)).image as MemoryImage;
     expect(stillDisplayed.bytes, expected);
     await tester.pumpWidget(const SizedBox());
+    expect(media.cancellations['account-b']!.isCancelled, isTrue);
   });
 
   testWidgets('invalidating a captured source immediately hides cached pixels', (tester) async {

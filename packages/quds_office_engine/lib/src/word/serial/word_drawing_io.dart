@@ -679,6 +679,8 @@ abstract final class WordDrawingIo {
     String? pictureDescription;
     var cx = 0;
     var cy = 0;
+    int? frameCx;
+    int? frameCy;
     var offsetX = 0.0;
     var offsetY = 0.0;
     var verticalPos = false;
@@ -885,6 +887,10 @@ abstract final class WordDrawingIo {
               reader.getAttribute('id', namespaceUri: OfficeNamespaces.r) ??
               reader.getAttribute('id') ??
               chartId;
+        } else if (reader.localName == 'extent' &&
+            reader.namespaceUri == OfficeNamespaces.wp) {
+          frameCx = int.tryParse(reader.getAttribute('cx') ?? '');
+          frameCy = int.tryParse(reader.getAttribute('cy') ?? '');
         } else if (reader.localName == 'extent' || reader.localName == 'ext') {
           cx = int.tryParse(reader.getAttribute('cx') ?? '') ?? cx;
           cy = int.tryParse(reader.getAttribute('cy') ?? '') ?? cy;
@@ -903,6 +909,8 @@ abstract final class WordDrawingIo {
         }
       }
     }
+    if (frameCx != null && frameCx > 0) cx = frameCx;
+    if (frameCy != null && frameCy > 0) cy = frameCy;
     name = documentName ?? pictureName ?? name;
     descr = documentDescription ?? pictureDescription ?? descr;
     adj
@@ -954,6 +962,15 @@ abstract final class WordDrawingIo {
             );
             final pageRelative =
                 wrap == PictureWrap.behind || wrap == PictureWrap.inFront;
+            final cellOverlay =
+                layoutInCell &&
+                pageRelative &&
+                horizontalReference == 'column' &&
+                verticalReference == 'paragraph' &&
+                horizontalAlignment == null &&
+                verticalAlignment == null &&
+                offsetX.isFinite &&
+                offsetY.isFinite;
             final mirroredAlignment =
                 horizontalAlignment == PictureHorizontalAlignment.inside ||
                 horizontalAlignment == PictureHorizontalAlignment.outside;
@@ -976,7 +993,7 @@ abstract final class WordDrawingIo {
                       PictureHorizontalReference.insideMargin,
                     'outsideMargin' when mirroredPosition =>
                       PictureHorizontalReference.outsideMargin,
-                    'column' when !pictureInTableCell =>
+                    'column' when !pictureInTableCell || cellOverlay =>
                       PictureHorizontalReference.column,
                     'character' when !pictureInTableCell =>
                       PictureHorizontalReference.character,
@@ -995,6 +1012,10 @@ abstract final class WordDrawingIo {
                     'margin' => PictureVerticalReference.margin,
                     'line' when !pictureInTableCell =>
                       PictureVerticalReference.line,
+                    'paragraph'
+                        when verticalAlignment == null &&
+                            (!pictureInTableCell || cellOverlay) =>
+                      PictureVerticalReference.paragraph,
                     _ => null,
                   };
             final hasHorizontalPosition = horizontalAlignment == null
@@ -1008,7 +1029,8 @@ abstract final class WordDrawingIo {
                     (layoutInCell &&
                         usesDefaultReference &&
                         usesDefaultVerticalReference &&
-                        picture.visual.canAnchorInTableCell)) &&
+                        picture.visual.canAnchorInTableCell) ||
+                    cellOverlay) &&
                 wrap != PictureWrap.inline &&
                 !simplePosition &&
                 hasHorizontalPosition &&

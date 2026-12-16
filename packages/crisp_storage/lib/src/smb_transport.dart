@@ -2,9 +2,15 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'remote_client.dart';
 
+import 'smb_listing_timing.dart';
+
 abstract interface class SmbTransport {
   String urlForPath(String path);
   Future<List<RemoteEntry>> browse(String path);
+  Stream<List<RemoteEntry>> browsePages(
+    String path, {
+    void Function(SmbListingTiming)? onTiming,
+  });
   Future<RemoteEntry?> stat(String path);
   Stream<List<int>> stream(String path, {void Function(int, int)? onProgress});
   Future<void> download(

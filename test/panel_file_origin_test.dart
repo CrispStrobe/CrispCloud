@@ -6,12 +6,11 @@ import 'support/workflow_fake_client.dart';
 import 'package:crisp_cloud/models/file_item.dart';
 import 'package:crisp_cloud/models/panel_side.dart';
 import 'package:crisp_cloud/providers/panel_source_provider.dart';
-import 'package:crisp_cloud/services/storage_identity.dart';
 import 'package:crisp_cloud/providers/providers.dart';
 import 'package:crisp_cloud/services/cloud_storage_interface.dart';
-import 'package:crisp_cloud/services/directory_cache_service.dart';
 import 'package:crisp_cloud/services/local_file_service.dart';
 import 'package:crisp_cloud/services/panel_source_service.dart';
+import 'package:crisp_cloud/services/remote_directory_listings.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -361,6 +360,48 @@ void main() {
   );
 
   test(
+    'sorting during local stat preserves metadata and selected row identity',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'panel-stat-order-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final first = await File('${directory.path}/a.txt').writeAsString('a');
+      final second = await File('${directory.path}/b.txt').writeAsString('bbb');
+      local.entries = [first, second];
+      final panel = container.read(panelProvider(PanelSide.local));
+      var startedSort = false;
+      void reorder() {
+        if (startedSort || !panel.isLoading) return;
+        final rows = panel.files?.where((item) => !item.isFolder).toList();
+        if (rows == null ||
+            rows.length != 2 ||
+            rows.any((item) => item.size != null)) {
+          return;
+        }
+        startedSort = true;
+        scheduleMicrotask(() {
+          panel.toggleSelection(rows.first);
+          panel.toggleSortOrder();
+        });
+      }
+
+      panel.addListener(reorder);
+      try {
+        await panel.refresh();
+        expect(startedSort, isTrue);
+        final rows = panel.files!.where((item) => !item.isFolder).toList();
+        expect(rows.map((item) => item.name), ['b.txt', 'a.txt']);
+        expect(rows.map((item) => item.size), [3, 1]);
+        expect(panel.selection.single, same(rows.last));
+        expect(panel.originForFile(rows.last), isNotNull);
+      } finally {
+        panel.removeListener(reorder);
+      }
+    },
+  );
+
+  test(
     'default local dropdown does not relabel an actual remote listing',
     () async {
       final panel = container.read(panelProvider(PanelSide.remote));
@@ -544,7 +585,7 @@ void main() {
         uuid: 'pdf-id',
       );
       container.read(directoryCacheProvider).put(
-        DirectoryCacheService.key(storageReferenceForClient(actual).id, '/'),
+        RemoteDirectoryListings.forClient(actual).cacheKey('/'),
         [cached],
       );
       final request = Completer<Map<String, dynamic>>();
@@ -578,6 +619,9 @@ void main() {
     final original = panel.files!.single;
     final origin = panel.originForFile(original);
     panel.toggleSelection(original);
+    panel.setFilter('sample');
+    final filtered = panel.filteredFiles!;
+    expect(panel.filteredFiles, same(filtered));
     panel.updateItemCalculatedSize(original, 1234);
     final replacement = panel.files!.single;
     expect(replacement, isNot(same(original)));
@@ -585,6 +629,52 @@ void main() {
     expect(panel.originForFile(original), isNull);
     expect(panel.selection.single, same(replacement));
     expect(panel.lastSelected, same(replacement));
+    expect(panel.filteredFiles, same(filtered));
+    expect(filtered.single, same(replacement));
+  });
+
+  test(
+    'a same-length listing edit invalidates the filter projection',
+    () async {
+      final panel = container.read(panelProvider(PanelSide.remote));
+      await panel.refresh();
+      panel.setFilter('sample');
+      final filtered = panel.filteredFiles!;
+      expect(filtered.single.name, 'sample.pdf');
+
+      panel.files![0] = panel.files!.single.copyWith(name: 'other.pdf');
+      expect(panel.filteredFiles, isEmpty);
+      expect(panel.filteredFiles, isNot(same(filtered)));
+    },
+  );
+
+  test('large filters publish only the newest query and preserve row identity', () async {
+    final panel = container.read(panelProvider(PanelSide.remote));
+    await panel.refresh();
+    final alpha = FileItem(name: 'alpha.txt', path: '/alpha.txt', isFolder: false);
+    final beta = FileItem(name: 'beta.txt', path: '/beta.txt', isFolder: false);
+    panel.showSearchResults([
+      alpha,
+      beta,
+      for (var index = 0; index < 8200; index++)
+        FileItem(name: 'file-$index', path: '/file-$index', isFolder: false),
+    ]);
+    final listedBeta = panel.files!.firstWhere((file) => file.name == beta.name);
+    final matched = Completer<void>();
+    void observe() {
+      final matches = panel.filteredFiles;
+      if (!matched.isCompleted && matches?.length == 1 &&
+          identical(matches!.single, listedBeta)) matched.complete();
+    }
+    panel.addListener(observe);
+    try {
+      panel.setFilter('alpha');
+      panel.setFilter('beta');
+      await matched.future.timeout(const Duration(seconds: 10));
+      expect(panel.filteredFiles!.single, same(listedBeta));
+    } finally {
+      panel.removeListener(observe);
+    }
   });
 
   test(

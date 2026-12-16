@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../models/file_item.dart';
 import '../models/panel_side.dart';
 import '../providers/providers.dart';
 import '../services/directory_selection_comparison.dart';
@@ -31,9 +32,25 @@ void copySelectionNamesOrPaths(WidgetRef ref, {required bool namesOnly}) {
   final files = panel.selection.isNotEmpty
       ? panel.selection.toList()
       : [if (panel.cursorItem != null) panel.cursorItem!];
+  copyFileNamesOrPaths(
+    files,
+    currentPath: panel.currentPath,
+    namesOnly: namesOnly,
+  );
+}
+
+void copyFileNamesOrPaths(
+  Iterable<FileItem> files, {
+  required String currentPath,
+  required bool namesOnly,
+}) {
   final text = files
-      .where((file) => file.name != '..')
-      .map((file) => namesOnly ? file.name : file.path ?? file.name)
+      .where((file) => !namesOnly || file.name != '..')
+      .map(
+        (file) => namesOnly
+            ? file.name
+            : (file.name == '..' ? currentPath : file.path ?? file.name),
+      )
       .join('\n');
   if (text.isNotEmpty) Clipboard.setData(ClipboardData(text: text));
 }

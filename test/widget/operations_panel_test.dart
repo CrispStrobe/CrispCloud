@@ -208,7 +208,7 @@ _Transfers _mixedTransfers() {
       scheduled: 1,
       paused: 1,
       waiting: 1,
-      needsReview: 1,
+      failed: 1,
       completed: 1,
       cancelled: 1,
       totalBytes: 400,
@@ -282,6 +282,38 @@ void main() {
   }
 
   testWidgets(
+    'failed and interrupted transfers show distinct states and reasons',
+    (tester) async {
+      await show(
+        tester,
+        _Transfers(
+          rows: [
+            _operation('copy')..fail('Internxt rejected the upload.'),
+            _operation('restored')
+              ..fail('CrispCloud closed during this transfer.'),
+          ],
+          saved: {
+            'restored': _savedJob(
+              'restored',
+              status: TransferJobStatus.interrupted,
+            ),
+          },
+          summary: const TransferQueueSummary(failed: 1, interrupted: 1),
+        ),
+      );
+      expect(find.text('1 failed'), findsOneWidget);
+      expect(find.text('Failed'), findsOneWidget);
+      expect(find.text('Internxt rejected the upload.'), findsOneWidget);
+      expect(find.text('1 interrupted'), findsOneWidget);
+      expect(find.text('Interrupted'), findsOneWidget);
+      expect(
+        find.text('CrispCloud closed during this transfer.'),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
     'browser queue disappears when done; close keeps work and history',
     (tester) async {
       final transfers = _Transfers(rows: [_operation('one')], running: {'one'});
@@ -318,9 +350,7 @@ void main() {
     (tester) async {
       final transfers = _Transfers(
         rows: [_operation('move', status: OperationStatus.completed)],
-        saved: {
-          'old': _savedJob('old', status: TransferJobStatus.failed),
-        },
+        saved: {'old': _savedJob('old', status: TransferJobStatus.failed)},
         summary: const TransferQueueSummary(completed: 1),
       );
       await show(tester, transfers, autoDismiss: true);
@@ -328,22 +358,21 @@ void main() {
     },
   );
 
-  testWidgets(
-    'an unfinished action keeps the browser queue visible',
-    (tester) async {
-      final transfers = _Transfers(
-        rows: [_operation('move')],
-        running: {'move'},
-        summary: const TransferQueueSummary(
-          running: 1,
-          totalBytes: 100,
-          transferredBytes: 25,
-        ),
-      );
-      await show(tester, transfers, autoDismiss: true);
-      expect(find.byKey(const ValueKey('operations-panel')), findsOneWidget);
-    },
-  );
+  testWidgets('an unfinished action keeps the browser queue visible', (
+    tester,
+  ) async {
+    final transfers = _Transfers(
+      rows: [_operation('move')],
+      running: {'move'},
+      summary: const TransferQueueSummary(
+        running: 1,
+        totalBytes: 100,
+        transferredBytes: 25,
+      ),
+    );
+    await show(tester, transfers, autoDismiss: true);
+    expect(find.byKey(const ValueKey('operations-panel')), findsOneWidget);
+  });
 
   testWidgets(
     'filters count distinct states and search source or target paths',
@@ -859,13 +888,13 @@ void main() {
         tester
             .widget<Text>(find.byKey(const ValueKey('queue-http-upload')))
             .data,
-        startsWith('Upload: 0 B/s'),
+        startsWith('Sent: 0 B/s'),
       );
       expect(
         tester
             .widget<Text>(find.byKey(const ValueKey('queue-http-download')))
             .data,
-        startsWith('Download: 0 B/s'),
+        startsWith('Received: 0 B/s'),
       );
       expect(policy.snapshot.uploadBytes, 1024);
       expect(policy.snapshot.downloadBytes, 2048);

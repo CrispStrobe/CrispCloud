@@ -43,6 +43,9 @@ const slideOperations = <String, List<String>>{
   'slideNotes': ['slide', 'text'],
   'slideHidden': ['slide', 'hidden'],
   'slideOrder': ['slide', 'to'],
+  'slideAdd': ['after', 'notes'],
+  'slideDuplicate': ['slide'],
+  'slideDelete': ['slide'],
   'slideTransition': [
     'slide',
     'kind',
@@ -63,6 +66,25 @@ void applySlideStep(
   final fields = slideOperations[op];
   if (fields == null) throw ArgumentError('Unknown PPTX operation: $op');
   s.fields(fields);
+  if (op == 'slideAdd') {
+    final at =
+        s.integer(
+          'after',
+          fallback: deck.slides.length - 1,
+          min: -1,
+          max: deck.slides.length - 1,
+        ) +
+        1;
+    _insertSlide(
+      deck,
+      at,
+      PmlSlide(
+        id: _nextId(deck.slides.map((slide) => slide.id), minimum: 256),
+        notes: s.string('notes', fallback: ''),
+      ),
+    );
+    return;
+  }
   final slide = s.item('slide', deck.slides, fallback: 0);
   PmlShape shape() {
     if (s.has('shape') == s.has('shapeName')) {
@@ -195,6 +217,20 @@ void applySlideStep(
     case 'slideOrder':
       final at = s.integer('to', max: deck.slides.length - 1);
       PmlSections.reorderSlide(deck, deck.slides.indexOf(slide), at);
+    case 'slideDuplicate':
+      _requireTopLevelShapes(deck, slide);
+      final id = _nextId(deck.slides.map((item) => item.id), minimum: 256);
+      _insertSlide(deck, deck.slides.indexOf(slide) + 1, slide.copy(id: id));
+    case 'slideDelete':
+      if (deck.slides.length <= 1) {
+        throw ArgumentError('A presentation must keep at least one slide');
+      }
+      PmlSections.validate(deck);
+      final index = deck.slides.indexOf(slide);
+      deck.slides.removeAt(index);
+      for (final section in deck.sections) {
+        if (section.startIndex > index) section.startIndex--;
+      }
     case 'slideTransition':
       final transitionIssue = slide.transition.source?.unsupportedContext;
       if (transitionIssue != null) {
@@ -238,6 +274,26 @@ void applySlideStep(
         throw ArgumentError('Shape is not a picture');
       }
       visual.imageBytes = readPicture(s, resolveAsset);
+  }
+}
+
+int _nextId(Iterable<int> ids, {required int minimum}) {
+  var next = minimum;
+  for (final id in ids) {
+    if (id >= next) next = id + 1;
+  }
+  if (next > 2147483647) throw StateError('No supported identifier remains');
+  return next;
+}
+
+void _insertSlide(PmlPresentation deck, int index, PmlSlide slide) {
+  PmlSections.validate(deck);
+  deck.slides.insert(index, slide);
+  for (final section in deck.sections) {
+    if (section.startIndex > index ||
+        (index != 0 && section.startIndex == index)) {
+      section.startIndex++;
+    }
   }
 }
 

@@ -130,9 +130,11 @@ abstract class FileOperationBackend implements StorageScanSource {
   /// Listing-backed metadata can share fresh directory snapshots during
   /// preview. Execution always calls [stat] again without that cache.
   bool get statRequiresDirectoryListing => false;
+  bool get supportsSmallCopyWindow => false;
   bool isRootPath(String path) => paths.dirname(path) == path;
   @override
   Future<FileItem?> stat(String path);
+  Future<FileItem?> statForRead(FileItem file) => stat(file.path!);
   @override
   Future<List<FileItem>> list(String path);
   Future<void> createDirectory(String path);
@@ -552,11 +554,10 @@ class FileConflictResolution {
   final bool applyToAll;
 }
 
-typedef DetailedFileConflictResolver =
-    Future<FileConflictResolution> Function(
-      FileOperationEntry entry,
-      FileItem existing,
-    );
+typedef DetailedFileConflictResolver = Future<FileConflictResolution> Function(
+  FileOperationEntry entry,
+  FileItem existing,
+);
 
 class FileOperationNeedsDecision implements Exception {
   const FileOperationNeedsDecision();
@@ -564,11 +565,10 @@ class FileOperationNeedsDecision implements Exception {
   String toString() => 'Waiting for a conflict decision.';
 }
 
-typedef FileConflictResolver =
-    Future<FileConflictDecision> Function(
-      FileOperationEntry entry,
-      FileItem existing,
-    );
+typedef FileConflictResolver = Future<FileConflictDecision> Function(
+  FileOperationEntry entry,
+  FileItem existing,
+);
 
 /// Previews all paths, then executes in order. Directory moves are file-by-file:
 /// only empty source directories are removed, so filters/skips never lose data.
@@ -933,8 +933,7 @@ class FileOperationService {
       if (file.isFolder &&
           !options.matchesSharedCriteria(file, matcher: criteriaMatcher)) {
         entry.outcome = FileOperationOutcome.filtered;
-        entry.message =
-            'Folder excluded by shared criteria; matching descendants remain eligible.';
+        entry.message = 'Folder excluded by shared criteria; matching descendants remain eligible.';
       }
       final previous = destinations[destination.destinationPathKey(output)];
       if (previous != null && !(previous.source.isFolder && file.isFolder)) {
@@ -1289,6 +1288,7 @@ class FileOperationService {
     Future<void> Function(FileOperationEntry entry, String phase)? checkpoint,
     Future<void> Function(List<(FileOperationEntry, String)> changes)?
     checkpointMoveBatch,
+    void Function()? Function()? tryBorrowCopySlot,
     void Function(FileOperationEntry entry, int transferred, int? total)?
     onProgress,
     void Function(FileOperationEntry entry)? onEntryComplete,
@@ -1299,6 +1299,12 @@ class FileOperationService {
     final source = plan.source;
     final target = plan.destination;
     final options = plan.options;
+    final canStatSourceForRead =
+        options.kind == FileOperationKind.copy &&
+        source.identity != target.identity;
+    Future<FileItem?> statSource(FileItem file) => canStatSourceForRead
+        ? source.statForRead(file)
+        : source.stat(file.path!);
     final verifiedBlocks = options.copyMethod == FileCopyMethod.verifiedDelta;
     if (verifiedBlocks &&
         (!source.supportsVerifiedBlockCopyTo(target) ||
@@ -1332,15 +1338,15 @@ class FileOperationService {
     var stopped = false;
     FileConflictResolution? allFiles;
     FileConflictResolution? allFolders;
-    for (final entry in plan.entries) {
-      if (entry.outcome != FileOperationOutcome.pending) continue;
+    Future<void> executeEntry(FileOperationEntry entry) async {
+      if (entry.outcome != FileOperationOutcome.pending) return;
       if (stopped || control.isCancelled) {
         entry.outcome = FileOperationOutcome.cancelled;
         entry.message = stopped
             ? 'Not started after an earlier error.'
             : 'Cancelled before starting.';
         onEntryComplete?.call(entry);
-        continue;
+        return;
       }
       if (skippedDirectories.any(
         (path) => source.isWithin(path, entry.source.path!),
@@ -1348,12 +1354,12 @@ class FileOperationService {
         entry.outcome = FileOperationOutcome.skipped;
         entry.message = 'Parent directory was skipped.';
         onEntryComplete?.call(entry);
-        continue;
+        return;
       }
       try {
         await control.checkpoint();
         _checkSources(source, target);
-        final currentSource = await source.stat(entry.source.path!);
+        final currentSource = await statSource(entry.source);
         if (currentSource == null ||
             !_sameVersion(entry.source, currentSource)) {
           throw StateError(
@@ -1370,7 +1376,7 @@ class FileOperationService {
             cleanupRetainedFiles: retainPartialFileOnFailure,
           );
           onEntryComplete?.call(entry);
-          continue;
+          return;
         }
         var existing = await target.stat(entry.destination);
         _checkSources(source, target);
@@ -1445,12 +1451,12 @@ class FileOperationService {
               skippedDirectories.add(entry.source.path!);
             }
             onEntryComplete?.call(entry);
-            continue;
+            return;
           }
           // Conflict inspection can take time (or compare complete contents).
           // Revalidate both snapshots before a decision can rename or replace
           // an item that changed while the conflict dialog was open.
-          final checkedSource = await source.stat(entry.source.path!);
+          final checkedSource = await statSource(entry.source);
           final checkedDestination = await target.stat(entry.destination);
           _checkSources(source, target);
           if (checkedSource == null ||
@@ -1607,7 +1613,7 @@ class FileOperationService {
           entry.outcome = FileOperationOutcome.moved;
           await checkpoint?.call(entry, 'complete');
           onEntryComplete?.call(entry);
-          continue;
+          return;
         }
         if (entry.recovery?['wholeDirectoryMove'] == true) {
           throw StateError(
@@ -1641,7 +1647,7 @@ class FileOperationService {
               resumeOffset > 0 &&
               entry.recovery?['sourceSha256'] == null) {
             final digest = await _digest(source, entry.source, control, target);
-            final current = await source.stat(entry.source.path!);
+            final current = await statSource(entry.source);
             _checkSources(source, target);
             if (current == null || !_sameVersion(entry.source, current)) {
               throw StateError('The source changed while preparing resume.');
@@ -1791,7 +1797,7 @@ class FileOperationService {
             entry.outcome = FileOperationOutcome.moved;
             await checkpoint?.call(entry, 'complete');
             onEntryComplete?.call(entry);
-            continue;
+            return;
           }
           if (entry.source.isSymlink == true) {
             await target.copySymbolicLink(
@@ -1989,7 +1995,7 @@ class FileOperationService {
         entry.message = 'Waiting for a conflict decision.';
         await checkpoint?.call(entry, 'needsDecision');
         onEntryComplete?.call(entry);
-        break;
+        return;
       } on FileOperationCancelled {
         entry.outcome = FileOperationOutcome.cancelled;
         entry.message = 'Cancelled; source retained.';
@@ -2001,11 +2007,60 @@ class FileOperationService {
         await checkpoint?.call(entry, 'metadataFailed');
       } catch (error) {
         entry.outcome = FileOperationOutcome.failed;
-        entry.message = error.toString();
+        entry.message = error is StateError ? error.message : error.toString();
         stopped = options.stopOnError;
         await checkpoint?.call(entry, 'failed');
       }
       onEntryComplete?.call(entry);
+    }
+
+    final canOverlap =
+        tryBorrowCopySlot != null &&
+        canStatSourceForRead &&
+        source.supportsSmallCopyWindow &&
+        target.supportsSmallCopyWindow &&
+        options.fileConflict == FileConflictPolicy.skip &&
+        !options.requestsMetadataPreservation &&
+        !options.preallocate &&
+        rateLimiter == null &&
+        !verifiedBlocks &&
+        reserved.length == plan.entries.length;
+    bool canOverlapEntry(FileOperationEntry entry) =>
+        entry.outcome == FileOperationOutcome.pending &&
+        !entry.source.isFolder &&
+        entry.source.isSymlink != true &&
+        entry.existing == null &&
+        entry.recovery == null &&
+        (entry.source.size ?? (1024 * 1024 + 1)) <= 1024 * 1024;
+    for (var index = 0; index < plan.entries.length; index++) {
+      final entry = plan.entries[index];
+      if (canOverlap &&
+          !stopped &&
+          !control.isCancelled &&
+          index + 1 < plan.entries.length &&
+          canOverlapEntry(entry)) {
+        final next = plan.entries[index + 1];
+        if (canOverlapEntry(next) &&
+            target.samePath(
+              target.paths.dirname(entry.destination),
+              target.paths.dirname(next.destination),
+            )) {
+          final release = tryBorrowCopySlot?.call();
+          if (release != null) {
+            try {
+              // Directory rows and conflicts act as barriers. Wait for both
+              // journal checkpoints before starting a new pair.
+              await Future.wait([executeEntry(entry), executeEntry(next)]);
+            } finally {
+              release();
+            }
+            index++;
+            continue;
+          }
+        }
+      }
+      await executeEntry(entry);
+      if (entry.outcome == FileOperationOutcome.needsDecision) break;
     }
     if (options.requestsMetadataPreservation && !control.isCancelled) {
       // Restrictive modes/ACLs are applied after children. Do not lock a
@@ -2350,6 +2405,8 @@ class FileOperationService {
       (before.isSymlink == true) == (after.isSymlink == true) &&
       before.symlinkTarget == after.symlinkTarget &&
       _version(before) == _version(after) &&
+      (before.internxtFileId == null ||
+          before.internxtFileId == after.internxtFileId) &&
       (before.uuid == null || before.uuid == after.uuid) &&
       (before.isFolder ||
           ((before.size == null || before.size == after.size) &&

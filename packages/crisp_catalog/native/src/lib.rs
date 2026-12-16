@@ -4,16 +4,17 @@ use crispcat_format::{
     caf,
     index::{FileEntry, FileIndex},
 };
-use rusqlite::{params, Connection, OpenFlags};
-use serde_json::{json, Value};
+use rusqlite::{Connection, OpenFlags, params, params_from_iter, types::Value as SqlValue};
+use serde_json::{Value, json};
 use std::{
-    ffi::{c_char, CStr, CString},
+    ffi::{CStr, CString, c_char},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const MAX_BYTES: u64 = 9_007_199_254_740_991;
 const VERSION: i64 = 2;
+const FILE_NAME_SQL: &str = "substr(path, CASE WHEN parent='' THEN 1 ELSE length(parent)+2 END)";
 mod jobs;
 fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     v[key]
@@ -67,8 +68,8 @@ fn create(db: &Connection, root: &str, origin: &str) -> Result<()> {
     db.execute_batch("CREATE TABLE meta(id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, root TEXT NOT NULL,
         created INTEGER NOT NULL, origin TEXT NOT NULL, issues INTEGER NOT NULL DEFAULT 0,
         skipped_links INTEGER NOT NULL DEFAULT 0, skipped_special INTEGER NOT NULL DEFAULT 0,
-        visited INTEGER NOT NULL DEFAULT 0, excluded_catalogue INTEGER NOT NULL DEFAULT 0, complete INTEGER NOT NULL DEFAULT 1, header TEXT, catalogue_id TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))));
-      CREATE TABLE entries(path TEXT PRIMARY KEY, parent TEXT, kind INTEGER NOT NULL, depth INTEGER NOT NULL,
+        visited INTEGER NOT NULL DEFAULT 0, excluded_catalogue INTEGER NOT NULL DEFAULT 0, complete INTEGER NOT NULL DEFAULT 1, header TEXT, catalogue_id TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))), independent_paths INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE entries(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, parent TEXT, kind INTEGER NOT NULL, depth INTEGER NOT NULL,
         bytes INTEGER NOT NULL DEFAULT 0, files INTEGER NOT NULL DEFAULT 0, dirs INTEGER NOT NULL DEFAULT 0,
         complete INTEGER NOT NULL DEFAULT 1, mtime INTEGER);
       CREATE TABLE issues(path TEXT, code TEXT, detail TEXT);")?;
@@ -85,9 +86,12 @@ fn create(db: &Connection, root: &str, origin: &str) -> Result<()> {
 fn aggregate(db: &Connection, request: &Value) -> Result<()> {
     // Depth-ordered updates touch each edge once. Do not build the whole tree
     // in the Dart heap or run one subtree query per directory.
-    db.execute_batch("CREATE INDEX by_parent ON entries(parent,bytes DESC,path);")?;
-    let mut stmt = db.prepare(
-        "SELECT path,parent,bytes,files,dirs,complete,kind FROM entries ORDER BY depth DESC",
+    let mut stmt = db.prepare("SELECT path,parent FROM entries ORDER BY depth DESC")?;
+    let mut read_entry =
+        db.prepare("SELECT bytes,files,dirs,complete,kind FROM entries WHERE path=?1")?;
+    let mut add_to_parent = db.prepare(
+        "UPDATE entries SET bytes=bytes+?1,files=files+?2,dirs=dirs+?3,
+         complete=complete AND ?4 WHERE path=?5 AND bytes<=?6",
     )?;
     let mut rows = stmt.query([])?;
     let mut processed = 0u64;
@@ -102,25 +106,31 @@ fn aggregate(db: &Connection, request: &Value) -> Result<()> {
             continue;
         }
         // Values may have changed as deeper descendants were aggregated.
-        let (bytes, files, dirs, complete, kind): (i64, i64, i64, bool, i64) = db.query_row(
-            "SELECT bytes,files,dirs,complete,kind FROM entries WHERE path=?1",
-            [&path],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-        )?;
+        let (bytes, files, dirs, complete, kind): (i64, i64, i64, bool, i64) = read_entry
+            .query_row([&path], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?;
         let par: String = row.get(1)?;
-        let old: i64 = db.query_row("SELECT bytes FROM entries WHERE path=?1", [&par], |r| {
-            r.get(0)
-        })?;
-        if bytes > MAX_BYTES as i64 - old {
+        let applied = add_to_parent.execute(params![
+            bytes,
+            files,
+            dirs + i64::from(kind == 1),
+            complete,
+            par,
+            MAX_BYTES as i64 - bytes
+        ])?;
+        if applied != 1 {
+            db.query_row("SELECT bytes FROM entries WHERE path=?1", [&par], |row| {
+                row.get::<_, i64>(0)
+            })?;
             return Err(
                 "Catalogue exceeds the exact byte-reporting range; previous catalogue preserved"
                     .into(),
             );
         }
-        db.execute("UPDATE entries SET bytes=bytes+?1,files=files+?2,dirs=dirs+?3,complete=complete AND ?4 WHERE path=?5",
-            params![bytes,files,dirs+i64::from(kind==1),complete,par])?;
     }
-    db.execute_batch("CREATE INDEX largest_files ON entries(kind,bytes DESC,path); CREATE INDEX depth_rank ON entries(depth,bytes DESC,path);
+    db.execute_batch("CREATE INDEX by_parent ON entries(parent,bytes DESC,path);
+      CREATE INDEX largest_files ON entries(kind,bytes DESC,path); CREATE INDEX depth_rank ON entries(depth,bytes DESC,path);
       UPDATE meta SET complete=(issues=0 AND (SELECT complete FROM entries WHERE path='')) WHERE id=1;")?;
     Ok(())
 }
@@ -165,9 +175,48 @@ fn info(db: &Connection) -> Result<Value> {
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         .map(|v| v["date"].clone())
         .unwrap_or(Value::Null);
+    let has_independent_paths: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('meta') WHERE name='independent_paths')",
+        [], |row| row.get(0),
+    )?;
+    let independent_paths = has_independent_paths && db.query_row(
+        "SELECT independent_paths FROM meta WHERE id=1", [], |row| row.get::<_, bool>(0),
+    )?;
+    value["incrementalRefresh"] = json!(independent_paths &&
+        value["origin"] == "native_scan" && value["complete"] == true &&
+        value["linksSkipped"] == 0 && value["specialEntriesSkipped"] == 0 &&
+        value["catalogueFilesSkipped"] == 0);
     Ok(value)
 }
 fn staging(
+    destination: &Path,
+    replace: bool,
+    request: &Value,
+    build: impl FnOnce(&mut Connection) -> Result<()>,
+) -> Result<Value> {
+    publish_staged(destination, replace, request, |db| {
+        db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; BEGIN IMMEDIATE")?;
+        build(db)?;
+        aggregate(db, request)?;
+        if request["indexFilenames"] == true {
+            build_filename_index(db, request)?;
+        }
+        db.execute_batch("COMMIT; PRAGMA optimize;")?;
+        Ok(())
+    })
+}
+
+fn build_filename_index(db: &Connection, request: &Value) -> Result<()> {
+    jobs::check(request)?;
+    jobs::update(request, json!({"phase":"indexing_names"}));
+    db.execute_batch(&format!(
+        "CREATE VIRTUAL TABLE filename_search USING fts5(name,content='',tokenize='trigram');
+         INSERT INTO filename_search(rowid,name) SELECT rowid,{FILE_NAME_SQL} FROM entries WHERE kind=0;"
+    ))?;
+    Ok(())
+}
+
+fn publish_staged(
     destination: &Path,
     replace: bool,
     request: &Value,
@@ -186,10 +235,7 @@ fn staging(
     let mut db = Connection::open(temp.path())?;
     install_interrupt(&db, request)?;
     verify_output_receipt(destination, request)?;
-    db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; BEGIN IMMEDIATE")?;
     build(&mut db)?;
-    aggregate(&db, request)?;
-    db.execute_batch("COMMIT; PRAGMA optimize;")?;
     let result = info(&db)?;
     db.close().map_err(|(_, e)| e)?;
     temp.as_file().sync_all()?;
@@ -240,122 +286,392 @@ fn scan(v: &Value) -> Result<Value> {
                 excluded.insert(PathBuf::from(path));
             }
         }
-        let mut visited = 0u64;
-        let mut walker = jwalk::WalkDir::new(&root)
-            .skip_hidden(false)
-            .follow_links(false)
-            .parallelism(jwalk::Parallelism::RayonNewPool(4));
-        if depth_cap > 0 {
-            walker = walker.max_depth(depth_cap as usize);
-        }
-        let (mut files, mut directories, mut bytes) = (0u64, 0u64, 0u64);
-        for result in walker {
-            jobs::check(v)?;
-            if visited.is_multiple_of(256) {
-                jobs::update(
-                    v,
-                    json!({"phase":"scanning","entries":visited,"files":files,"directories":directories,"bytes":bytes}),
-                );
-            }
-            if cap > 0 && visited >= cap {
-                add_issue(db, "", "entry_limit", "Explicit entry budget reached")?;
-                break;
-            }
-            visited += 1;
-            let mut entry = match result {
-                Ok(e) => e,
-                Err(e) => {
-                    add_issue(db, "", "traversal", &e.to_string())?;
-                    continue;
-                }
-            };
-            if entry.depth() == 0 {
-                if let Some(e) = entry.read_children_error.take() {
-                    add_issue(db, "", "unreadable_directory", &e.to_string())?;
-                }
-                continue;
-            }
-            let path = entry.path();
-            if excluded.contains(&path) {
-                db.execute(
-                    "UPDATE meta SET excluded_catalogue=excluded_catalogue+1",
-                    [],
-                )?;
-                continue;
-            }
-            let rel = match path.strip_prefix(&root).ok().and_then(|p| relative(p).ok()) {
-                Some(x) => x,
-                None => {
-                    add_issue(
-                        db,
-                        "",
-                        "unrepresentable_path",
-                        "A pathname cannot be represented as UTF-8",
-                    )?;
-                    continue;
-                }
-            };
-            let par = parent(&rel);
-            if entry.file_type().is_symlink() {
-                db.execute("UPDATE meta SET skipped_links=skipped_links+1", [])?;
-                continue;
-            }
-            if !entry.file_type().is_dir() && !entry.file_type().is_file() {
-                db.execute("UPDATE meta SET skipped_special=skipped_special+1", [])?;
-                continue;
-            }
-            let metadata = match std::fs::symlink_metadata(&path) {
-                Ok(x)
-                    if (x.is_dir() && entry.file_type().is_dir())
-                        || (x.is_file() && entry.file_type().is_file()) =>
-                {
-                    x
-                }
-                Ok(_) => {
-                    add_issue(
-                        db,
-                        par,
-                        "changed_type",
-                        "Entry changed type during scanning",
-                    )?;
-                    continue;
-                }
-                Err(e) => {
-                    add_issue(db, par, "unreadable_metadata", &e.to_string())?;
-                    continue;
-                }
-            };
-            let is_dir = metadata.is_dir();
-            if is_dir {
-                directories += 1;
-            } else {
-                files += 1;
-                bytes = bytes.saturating_add(metadata.len());
-            }
-            if metadata.len() > MAX_BYTES && !is_dir {
-                return Err("File exceeds exact byte-reporting bound".into());
-            }
-            let mtime = metadata
-                .modified()
-                .ok()
-                .and_then(|x| x.duration_since(UNIX_EPOCH).ok())
-                .map(|x| x.as_secs());
-            db.execute("INSERT INTO entries(path,parent,kind,depth,bytes,files,mtime) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-                params![rel,par,i64::from(is_dir),entry.depth() as i64,if is_dir {0}else{metadata.len() as i64},i64::from(!is_dir),mtime.and_then(|x|i64::try_from(x).ok())])?;
-            if let Some(e) = entry.read_children_error.take() {
-                add_issue(db, &rel, "unreadable_directory", &e.to_string())?;
-            }
-            if is_dir && depth_cap > 0 && entry.depth() as u64 >= depth_cap {
-                add_issue(db, &rel, "depth_limit", "Explicit depth budget reached")?;
-            }
-        }
-        db.execute("UPDATE meta SET visited=?1", [visited as i64])?;
+        let (visited, hard_links) = scan_entries(db, v, &root, &root, &excluded, cap, depth_cap)?;
+        db.execute(
+            "UPDATE meta SET visited=?1,independent_paths=?2",
+            params![visited as i64, cfg!(unix) && !hard_links],
+        )?;
         let issues: i64 = db.query_row("SELECT issues FROM meta WHERE id=1", [], |r| r.get(0))?;
         if issues > 0 && destination.exists() && v["allowPartial"] != true {
             return Err("Incomplete refresh would replace an existing catalogue. Previous catalogue preserved; use --allow-partial only after reviewing the scan limits/access failures".into());
         }
         Ok(())
     })
+}
+fn scan_entries(
+    db: &Connection,
+    v: &Value,
+    root: &Path,
+    start: &Path,
+    excluded: &std::collections::HashSet<PathBuf>,
+    cap: u64,
+    depth_cap: u64,
+) -> Result<(u64, bool)> {
+    let (mut visited, mut files, mut directories) = (0u64, 0u64, 0u64);
+    let mut hard_links = false;
+    let depth_offset = start.strip_prefix(root)?.components().count();
+    let mut walker = jwalk::WalkDir::new(start)
+        .skip_hidden(false)
+        .follow_links(false)
+        .parallelism(if start == root {
+            jwalk::Parallelism::RayonNewPool(4)
+        } else {
+            jwalk::Parallelism::Serial
+        });
+    if depth_cap > 0 {
+        walker = walker.max_depth(depth_cap as usize);
+    }
+    let mut bytes = 0u64;
+    let mut insert = db.prepare("INSERT INTO entries(path,parent,kind,depth,bytes,files,mtime) VALUES(?1,?2,?3,?4,?5,?6,?7)")?;
+    for result in walker {
+        jobs::check(v)?;
+        if visited.is_multiple_of(256) {
+            jobs::update(
+                v,
+                json!({"phase":"scanning","entries":visited,"files":files,"directories":directories,"bytes":bytes}),
+            );
+        }
+        if cap > 0 && visited >= cap {
+            add_issue(db, "", "entry_limit", "Explicit entry budget reached")?;
+            break;
+        }
+        visited += 1;
+        let mut entry = match result {
+            Ok(e) => e,
+            Err(e) => {
+                add_issue(db, "", "traversal", &e.to_string())?;
+                continue;
+            }
+        };
+        if start == root && entry.depth() == 0 {
+            if let Some(e) = entry.read_children_error.take() {
+                add_issue(db, "", "unreadable_directory", &e.to_string())?;
+            }
+            continue;
+        }
+        let path = entry.path();
+        if excluded.contains(&path) {
+            db.execute(
+                "UPDATE meta SET excluded_catalogue=excluded_catalogue+1",
+                [],
+            )?;
+            continue;
+        }
+        let rel = match path.strip_prefix(root).ok().and_then(|p| relative(p).ok()) {
+            Some(x) => x,
+            None => {
+                add_issue(
+                    db,
+                    "",
+                    "unrepresentable_path",
+                    "A pathname cannot be represented as UTF-8",
+                )?;
+                continue;
+            }
+        };
+        let par = parent(&rel);
+        if entry.file_type().is_symlink() {
+            db.execute("UPDATE meta SET skipped_links=skipped_links+1", [])?;
+            continue;
+        }
+        if !entry.file_type().is_dir() && !entry.file_type().is_file() {
+            db.execute("UPDATE meta SET skipped_special=skipped_special+1", [])?;
+            continue;
+        }
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(x)
+                if (x.is_dir() && entry.file_type().is_dir())
+                    || (x.is_file() && entry.file_type().is_file()) =>
+            {
+                x
+            }
+            Ok(_) => {
+                add_issue(
+                    db,
+                    par,
+                    "changed_type",
+                    "Entry changed type during scanning",
+                )?;
+                continue;
+            }
+            Err(e) => {
+                add_issue(db, par, "unreadable_metadata", &e.to_string())?;
+                continue;
+            }
+        };
+        let is_dir = metadata.is_dir();
+        if is_dir {
+            directories += 1;
+        } else {
+            hard_links |= shares_inode(&metadata);
+            files += 1;
+            bytes = bytes.saturating_add(metadata.len());
+        }
+        if metadata.len() > MAX_BYTES && !is_dir {
+            return Err("File exceeds exact byte-reporting bound".into());
+        }
+        let depth = (depth_offset + entry.depth()) as i64;
+        insert.execute(params![
+            rel,
+            par,
+            i64::from(is_dir),
+            depth,
+            if is_dir { 0 } else { metadata.len() as i64 },
+            i64::from(!is_dir),
+            modified_seconds(&metadata)
+        ])?;
+        if let Some(e) = entry.read_children_error.take() {
+            add_issue(db, &rel, "unreadable_directory", &e.to_string())?;
+        }
+        if is_dir && depth_cap > 0 && entry.depth() as u64 >= depth_cap {
+            add_issue(db, &rel, "depth_limit", "Explicit depth budget reached")?;
+        }
+    }
+    Ok((visited, hard_links))
+}
+
+#[cfg(unix)]
+fn shares_inode(metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    metadata.nlink() > 1
+}
+
+#[cfg(not(unix))]
+fn shares_inode(_: &std::fs::Metadata) -> bool {
+    false
+}
+
+fn modified_seconds(metadata: &std::fs::Metadata) -> Option<i64> {
+    i64::try_from(
+        metadata
+            .modified()
+            .ok()?
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_secs(),
+    )
+    .ok()
+}
+
+fn contains_path(ancestor: &str, path: &str) -> bool {
+    ancestor == path
+        || path
+            .strip_prefix(ancestor)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+}
+
+fn changed_paths(request: &Value) -> Result<Vec<&str>> {
+    let raw = request["changedPaths"]
+        .as_array()
+        .ok_or("Missing catalogue changes")?;
+    if raw.is_empty() || raw.len() > 32 {
+        return Err("A delta refresh requires one to 32 affected paths".into());
+    }
+    let mut paths = Vec::new();
+    for path in raw {
+        let path = path.as_str().ok_or("Invalid affected path")?;
+        if path.contains(['\\', '\0', ':'])
+            || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+        {
+            return Err("Invalid relative catalogue change path".into());
+        }
+        paths.push(path);
+    }
+    paths.sort_unstable_by_key(|path| path.len());
+    let mut roots: Vec<&str> = Vec::new();
+    for path in paths {
+        if !roots.iter().any(|ancestor| contains_path(ancestor, path)) {
+            roots.push(path);
+        }
+    }
+    Ok(roots)
+}
+
+/// A disappeared final component represents a deletion. A vanished or linked
+/// ancestor means the change batch cannot prove its scope.
+fn changed_path_metadata(root: &Path, relative: &str) -> Result<Option<std::fs::Metadata>> {
+    let mut path = root.to_path_buf();
+    let mut parts = relative.split('/').peekable();
+    while let Some(part) = parts.next() {
+        path.push(part);
+        let last = parts.peek().is_none();
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if last => return Ok(Some(metadata)),
+            Ok(metadata) if metadata.is_dir() => {}
+            Err(error) if last && error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+            Ok(_) => {
+                return Err("An affected path now has a linked or non-directory ancestor".into())
+            }
+        }
+    }
+    Err("Empty catalogue change path".into())
+}
+
+fn refresh_changes(request: &Value) -> Result<Value> {
+    let changes = changed_paths(request)?;
+    let root = Path::new(text(request, "path")?).canonicalize()?;
+    let output = Path::new(text(request, "output")?);
+    let expected_root = text(request, "expectedRoot")?;
+    text(request, "expectedCatalogueId")?;
+    if !root.is_dir()
+        || utf8(&root)? != expected_root
+        || !std::fs::symlink_metadata(output)?.is_file()
+        || output.canonicalize()?.starts_with(&root)
+    {
+        return Err("Choose the indexed root and keep the catalogue outside that folder".into());
+    }
+    let previous = open(utf8(output)?)?;
+    verify_receipt(request, &previous)?;
+    let baseline = info(&previous)?;
+    if baseline["root"] != expected_root || baseline["incrementalRefresh"] != true {
+        return Err("This catalogue requires a full folder refresh".into());
+    }
+    publish_staged(output, true, request, move |db| {
+        backup_catalogue(&previous, db, request)?;
+        db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; BEGIN IMMEDIATE")?;
+        let mut visited = baseline["entriesVisited"]
+            .as_u64()
+            .ok_or("Missing catalogue scan count")?;
+        let indexed = has_filename_index(db)?;
+        let mut remove = db.prepare(&format!("DELETE FROM entries WHERE {SUBTREE_SQL}"))?;
+        let mut clear_names = indexed
+            .then(|| {
+                db.prepare(&format!(
+                    "INSERT INTO filename_search(filename_search,rowid,name)
+             SELECT 'delete',rowid,{FILE_NAME_SQL} FROM entries WHERE kind=0 AND {SUBTREE_SQL}"
+                ))
+            })
+            .transpose()?;
+        let mut add_names = indexed
+            .then(|| {
+                db.prepare(&format!(
+                    "INSERT INTO filename_search(rowid,name)
+             SELECT rowid,{FILE_NAME_SQL} FROM entries WHERE kind=0 AND {SUBTREE_SQL}"
+                ))
+            })
+            .transpose()?;
+        let mut directories = db.prepare(&format!(
+            "SELECT path FROM entries WHERE kind=1 AND {SUBTREE_SQL} ORDER BY depth DESC"
+        ))?;
+        let mut update_totals = db.prepare(
+            "UPDATE entries AS directory SET (bytes,files,dirs,complete) = (
+                SELECT coalesce(sum(bytes),0),coalesce(sum(files),0),
+                       coalesce(sum(dirs+(kind=1)),0),coalesce(min(complete),1)
+                FROM entries AS child WHERE child.parent=directory.path
+             ) WHERE path=?1 AND kind=1 RETURNING bytes",
+        )?;
+        let mut parents = std::collections::BTreeSet::new();
+        let mut ancestors = std::collections::BTreeSet::new();
+        for change in changes {
+            jobs::check(request)?;
+            // '/' immediately precedes '0' in SQLite's binary collation.
+            let start = format!("{change}/");
+            let end = format!("{change}0");
+            if let Some(clear) = &mut clear_names {
+                clear.execute(params![change, start, end])?;
+            }
+            visited = visited
+                .checked_sub(remove.execute(params![change, start, end])? as u64)
+                .ok_or("Catalogue scan count disagrees with its entries")?;
+            visited += rescan_changed_path(db, request, &root, change)?;
+            if let Some(add) = &mut add_names {
+                add.execute(params![change, start, end])?;
+            }
+            let mut rows = directories.query(params![change, start, end])?;
+            while let Some(row) = rows.next()? {
+                jobs::check(request)?;
+                recompute_directory(&mut update_totals, row.get_ref(0)?.as_str()?)?;
+            }
+            let parent_path = parent(change);
+            if !parent_path.is_empty() {
+                parents.insert(parent_path);
+            }
+            let mut ancestor = parent_path;
+            loop {
+                ancestors.insert(ancestor);
+                if ancestor.is_empty() {
+                    break;
+                }
+                ancestor = parent(ancestor);
+            }
+        }
+        let mut ancestors: Vec<_> = ancestors.into_iter().collect();
+        ancestors.sort_unstable_by_key(|path| std::cmp::Reverse(path.len()));
+        for path in ancestors {
+            recompute_directory(&mut update_totals, path)?;
+        }
+        for parent in parents {
+            let metadata = changed_path_metadata(&root, parent)?
+                .filter(std::fs::Metadata::is_dir)
+                .ok_or("An affected parent is missing or became a link")?;
+            db.execute(
+                "UPDATE entries SET mtime=?1 WHERE path=?2",
+                params![modified_seconds(&metadata), parent],
+            )?;
+        }
+        let issues: i64 =
+            db.query_row("SELECT issues FROM meta WHERE id=1", [], |row| row.get(0))?;
+        if issues != 0 {
+            return Err(
+                "An affected path could not be scanned; previous catalogue preserved".into(),
+            );
+        }
+        db.execute(
+            "UPDATE meta SET visited=?1,created=?2,catalogue_id=lower(hex(randomblob(16)))",
+            params![visited as i64, now()],
+        )?;
+        if !indexed && request["indexFilenames"] == true {
+            build_filename_index(db, request)?;
+        }
+        db.execute_batch("COMMIT")?;
+        Ok(())
+    })
+}
+
+const SUBTREE_SQL: &str = "(path=?1 OR (path>=?2 AND path<?3))";
+
+fn recompute_directory(update: &mut rusqlite::Statement<'_>, path: &str) -> Result<()> {
+    let bytes: i64 = update.query_row([path], |row| row.get(0))?;
+    if bytes > MAX_BYTES as i64 {
+        return Err(
+            "Catalogue exceeds the exact byte-reporting range; previous catalogue preserved".into(),
+        );
+    }
+    Ok(())
+}
+
+fn rescan_changed_path(db: &Connection, request: &Value, root: &Path, change: &str) -> Result<u64> {
+    let Some(metadata) = changed_path_metadata(root, change)? else {
+        return Ok(0);
+    };
+    if metadata.file_type().is_symlink() || (!metadata.is_file() && !metadata.is_dir()) {
+        db.execute(
+            "UPDATE meta SET skipped_links=skipped_links+?1,skipped_special=skipped_special+?2",
+            params![
+                metadata.file_type().is_symlink(),
+                !metadata.file_type().is_symlink()
+            ],
+        )?;
+        return Ok(1);
+    }
+    let start = root.join(change);
+    if start.canonicalize()? != start {
+        return Err("An affected path became a link".into());
+    }
+    let (visited, hard_links) = scan_entries(db, request, root, &start, &Default::default(), 0, 0)?;
+    if hard_links {
+        return Err("An affected file has hard links; refresh the whole folder".into());
+    }
+    Ok(visited)
+}
+
+fn has_filename_index(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='filename_search' AND type='table')",
+        [],
+        |row| row.get(0),
+    )?)
 }
 fn import_caf(v: &Value) -> Result<Value> {
     let path = Path::new(text(v, "path")?);
@@ -510,7 +826,10 @@ fn query(v: &Value) -> Result<Value> {
     if dirs {
         conditions.push("kind=1");
     }
-    conditions.push("(?4='' OR instr(lower(path),lower(?4))>0)");
+    let name_only = v["nameOnly"] == true;
+    let search_field = if name_only { FILE_NAME_SQL } else { "path" };
+    let search_condition = format!("(?4='' OR instr(lower({search_field}),lower(?4))>0)");
+    conditions.push(&search_condition);
     let minimum = number(v, "minBytes", 0)?;
     let maximum = number(v, "maxBytes", MAX_BYTES)?;
     if minimum > maximum || maximum > MAX_BYTES {
@@ -532,31 +851,47 @@ fn query(v: &Value) -> Result<Value> {
     ]);
     let exact = relative(Path::new(v["exactPath"].as_str().unwrap_or("")))?;
     conditions.push("(?10='' OR path=?10)");
+    let mut bindings: Vec<SqlValue> = vec![
+        sub.into(),
+        prefix.into(),
+        upper.into(),
+        search.to_owned().into(),
+        (minimum as i64).into(),
+        (maximum as i64).into(),
+        extension.to_owned().into(),
+        (after as i64).into(),
+        (before as i64).into(),
+        exact.into(),
+    ];
+    // Keep literal matching semantics. Trigrams reduce the candidate set for
+    // ordinary filename queries, while old catalogues and other terms use the scan.
+    if name_only && files && (3..=128).contains(&search.len())
+        && search.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_. ".contains(&byte))
+        && has_filename_index(&db)?
+    {
+        conditions.push("rowid IN (SELECT rowid FROM filename_search WHERE filename_search MATCH ?11)");
+        bindings.push(format!("\"{search}\"").into());
+    }
     let predicate = conditions.join(" AND ");
     let total: Option<i64> = if v["countMatches"] == true {
         Some(db.query_row(
             &format!("SELECT count(*) FROM entries WHERE {predicate}"),
-            params![
-                sub,
-                prefix,
-                upper,
-                search,
-                minimum as i64,
-                maximum as i64,
-                extension,
-                after as i64,
-                before as i64,
-                exact
-            ],
+            params_from_iter(&bindings),
             |r| r.get(0),
         )?)
     } else {
         None
     };
     jobs::check(v)?;
-    let sql=format!("SELECT path,kind,bytes,files,dirs,complete,mtime FROM entries WHERE {predicate} ORDER BY {order} LIMIT ?11 OFFSET ?12");
+    let sql = format!(
+        "SELECT path,kind,bytes,files,dirs,complete,mtime FROM entries WHERE {predicate} ORDER BY {order} LIMIT ? OFFSET ?"
+    );
+    bindings.extend([
+        SqlValue::Integer(top as i64),
+        SqlValue::Integer(offset as i64),
+    ]);
     let mut stmt = db.prepare(&sql)?;
-    let rows=stmt.query_map(params![sub,prefix,upper,search,minimum as i64,maximum as i64,extension,after as i64,before as i64,exact,top as i64,offset as i64],|r|{
+    let rows=stmt.query_map(params_from_iter(&bindings),|r|{
       let path:String=r.get(0)?;
       Ok(json!({"path":display(&path),"relativePath":path,"type":if r.get::<_,i64>(1)?==1{"directory"}else{"file"},
         "bytes":r.get::<_,i64>(2)?,"files":r.get::<_,i64>(3)?,"directories":r.get::<_,i64>(4)?,"complete":r.get::<_,bool>(5)?,"mtimeUnix":r.get::<_,Option<i64>>(6)?}))
@@ -570,9 +905,11 @@ fn query(v: &Value) -> Result<Value> {
     report["root"] = node;
     report["totalMatches"] = json!(total);
     report["offset"] = json!(offset);
-    report["hasMore"] = json!(total
-        .map(|n| (offset + rows.len() as u64) < n as u64)
-        .unwrap_or(rows.len() as u64 == top));
+    report["hasMore"] = json!(
+        total
+            .map(|n| (offset + rows.len() as u64) < n as u64)
+            .unwrap_or(rows.len() as u64 == top)
+    );
     report["entries"] = json!(rows);
     report["issues"] = json!(issues);
     Ok(report)
@@ -696,6 +1033,21 @@ fn verify_output_receipt(path: &Path, v: &Value) -> Result<()> {
     }
     Ok(())
 }
+fn backup_catalogue(source: &Connection, target: &mut Connection, request: &Value) -> Result<()> {
+    let backup = rusqlite::backup::Backup::new(source, target)?;
+    loop {
+        jobs::check(request)?;
+        match backup.step(256)? {
+            rusqlite::backup::StepResult::Done => return Ok(()),
+            rusqlite::backup::StepResult::More => (),
+            _ => return Err("Catalogue is busy; try again when its writer finishes".into()),
+        }
+        jobs::update(
+            request,
+            json!({"phase":"copying","remaining":backup.progress().remaining}),
+        );
+    }
+}
 fn copy_catalogue(v: &Value) -> Result<Value> {
     let source = open(text(v, "index")?)?;
     install_interrupt(&source, v)?;
@@ -718,21 +1070,7 @@ fn copy_catalogue(v: &Value) -> Result<Value> {
                 .unwrap_or(Path::new(".")),
         )?;
     let mut target = Connection::open(temp.path())?;
-    {
-        let backup = rusqlite::backup::Backup::new(&source, &mut target)?;
-        loop {
-            jobs::check(v)?;
-            match backup.step(256)? {
-                rusqlite::backup::StepResult::Done => break,
-                rusqlite::backup::StepResult::More => (),
-                _ => return Err("Catalogue is busy; try again when its writer finishes".into()),
-            }
-            jobs::update(
-                v,
-                json!({"phase":"copying","remaining":backup.progress().remaining}),
-            );
-        }
-    }
+    backup_catalogue(&source, &mut target, v)?;
     target.close().map_err(|(_, e)| e)?;
     temp.as_file().sync_all()?;
     jobs::check(v)?;
@@ -781,6 +1119,7 @@ pub fn execute(v: &Value) -> Result<Value> {
         jobs::check(v)?;
         match op {
             "scan" => scan(v),
+            "refresh_changes" => refresh_changes(v),
             "import" => import_caf(v),
             "query" => query(v),
             "info" => info(&open(text(v, "index")?)?),
@@ -859,6 +1198,82 @@ mod tests {
         let output = temp.path().join("volume.crispindex");
         (temp, root, output)
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn refresh_changes_updates_subtrees_totals_and_filename_index() {
+        let (_temp, root, output) = scan_fixture();
+        std::fs::write(root.join("untouched.txt"), [0; 3]).unwrap();
+        std::fs::write(root.join("obsolete.txt"), [0; 5]).unwrap();
+        let baseline = execute(&json!({"op":"scan","path":root,"output":output,"indexFilenames":true})).unwrap();
+        std::fs::write(root.join("untouched.txt"), [0; 99]).unwrap();
+        std::fs::write(root.join("a"), [1; 30]).unwrap();
+        std::fs::remove_file(root.join("obsolete.txt")).unwrap();
+        std::fs::rename(root.join("folder"), root.join("renamed")).unwrap();
+        std::fs::write(root.join("renamed/report.pdf"), [1; 9]).unwrap();
+        let request = json!({
+            "op":"refresh_changes", "path":root, "output":output,
+            "expectedRoot":baseline["root"], "expectedCatalogueId":baseline["catalogueId"],
+            "changedPaths":["renamed/report.pdf", "a", "folder", "renamed", "obsolete.txt"],
+            "indexFilenames":true,
+        });
+        let result = execute(&request).unwrap();
+        assert_eq!(result["bytes"], 92);
+        assert_eq!(result["files"], 4);
+        assert_eq!(result["directories"], 2);
+        assert_ne!(result["catalogueId"], baseline["catalogueId"]);
+        let found = execute(&json!({
+            "op":"query", "index":output, "nameOnly":true,
+            "filesOnly":true, "search":"report", "countMatches":true,
+        })).unwrap();
+        assert_eq!(found["totalMatches"], 1);
+        assert_eq!(found["entries"][0]["relativePath"], "renamed/report.pdf");
+        let removed = execute(&json!({
+            "op":"query", "index":output, "nameOnly":true,
+            "filesOnly":true, "search":"obsolete", "countMatches":true,
+        })).unwrap();
+        assert_eq!(removed["totalMatches"], 0);
+        assert!(execute(&request).is_err());
+
+        let mut next = request;
+        next["expectedCatalogueId"] = result["catalogueId"].clone();
+        next["changedPaths"] = json!(["../outside"]);
+        assert!(execute(&next).is_err());
+        assert_eq!(execute(&json!({"op":"info", "index":output})).unwrap()["catalogueId"], result["catalogueId"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delta_refresh_refuses_linked_ancestors_and_preserves_receipt() {
+        let (temp, root, output) = scan_fixture();
+        let baseline = execute(&json!({"op":"scan","path":root,"output":output})).unwrap();
+        let outside = temp.path().join("outside");
+        std::fs::rename(root.join("folder"), &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("folder")).unwrap();
+        assert!(execute(&json!({
+            "op":"refresh_changes", "path":root, "output":output,
+            "expectedRoot":baseline["root"], "expectedCatalogueId":baseline["catalogueId"],
+            "changedPaths":["folder/big"],
+        })).is_err());
+        assert_eq!(execute(&json!({"op":"info", "index":output})).unwrap()["catalogueId"], baseline["catalogueId"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hard_links_require_full_catalogue_reconciliation() {
+        let (_temp, root, output) = scan_fixture();
+        let baseline = execute(&json!({"op":"scan","path":root,"output":output})).unwrap();
+        assert_eq!(baseline["incrementalRefresh"], true);
+        std::fs::hard_link(root.join("a"), root.join("alias")).unwrap();
+        assert!(execute(&json!({
+            "op":"refresh_changes", "path":root, "output":output,
+            "expectedRoot":baseline["root"], "expectedCatalogueId":baseline["catalogueId"],
+            "changedPaths":["alias"],
+        })).is_err());
+        assert_eq!(execute(&json!({"op":"info", "index":output})).unwrap()["catalogueId"], baseline["catalogueId"]);
+        let full = execute(&json!({"op":"scan","path":root,"output":output,"replace":true})).unwrap();
+        assert_eq!(full["incrementalRefresh"], false);
+    }
     #[test]
     fn scan_aggregates_and_offline_queries() {
         let (_temp, root, output) = scan_fixture();
@@ -877,6 +1292,56 @@ mod tests {
         let sub = execute(&json!({"op":"query","index":output,"path":"folder"})).unwrap();
         assert_eq!(sub["root"]["bytes"], 50);
         assert_eq!(sub["entries"].as_array().unwrap().len(), 2);
+    }
+    #[test]
+    fn filename_search_ignores_matching_parent_paths() {
+        let (_temp, root, output) = scan_fixture();
+        execute(&json!({"op":"scan","path":root,"output":output})).unwrap();
+        let files = execute(
+            &json!({"op":"query","index":output,"filesOnly":true,"search":"folder","nameOnly":true,"countMatches":true}),
+        ).unwrap();
+        assert_eq!(files["totalMatches"], 0);
+        assert_eq!(files["entries"], json!([]));
+        let hits = execute(
+            &json!({"op":"query","index":output,"filesOnly":true,"search":"BIG","nameOnly":true,"countMatches":true}),
+        ).unwrap();
+        assert_eq!(hits["totalMatches"], 1);
+        assert_eq!(hits["entries"][0]["relativePath"], "folder/big");
+        let root_file = execute(
+            &json!({"op":"query","index":output,"filesOnly":true,"search":"A","nameOnly":true}),
+        )
+        .unwrap();
+        assert_eq!(root_file["entries"][0]["relativePath"], "a");
+    }
+    #[test]
+    fn indexed_and_linear_filename_search_agree() {
+        let (_temp, root, output) = scan_fixture();
+        let output_without_index = output.with_extension("linear.crispindex");
+        std::fs::write(root.join("folder/mixed-case-report.txt"), []).unwrap();
+        std::fs::write(root.join("folder/mixed-cases.txt"), []).unwrap();
+        std::fs::write(root.join("mixed-cases.txt"), []).unwrap();
+        execute(&json!({"op":"scan","path":root,"output":output,"indexFilenames":true})).unwrap();
+        execute(&json!({"op":"scan","path":root,"output":output_without_index})).unwrap();
+        // VACUUM is allowed to change implicit rowids. The generated index
+        // identifies entries by their explicit, stable INTEGER PRIMARY KEY.
+        Connection::open(&output)
+            .unwrap()
+            .execute_batch("VACUUM")
+            .unwrap();
+        for term in ["MIXED-CASE", "big", "a", "missing", "%", "folder"] {
+            let request = |index: &Path| {
+                execute(&json!({
+                    "op":"query","index":index,"filesOnly":true,"search":term,
+                    "nameOnly":true,"countMatches":true,"order":"name","top":1
+                }))
+                .unwrap()
+            };
+            let indexed = request(&output);
+            let linear = request(&output_without_index);
+            for key in ["entries", "totalMatches", "hasMore"] {
+                assert_eq!(indexed[key], linear[key], "search {term:?}: {key}");
+            }
+        }
     }
     #[test]
     fn partial_limits_and_existing_publication_are_explicit() {

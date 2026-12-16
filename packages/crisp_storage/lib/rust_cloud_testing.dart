@@ -17,6 +17,10 @@ class FakeRustCloudApi implements RustCloudApi {
   RustCloudException? loginError;
   RustCloudException? nextError;
   Completer<int>? downloadGate;
+  Map<String, List<Map<String, dynamic>>> internxtSearchResults = {
+    'folders': [],
+    'files': [],
+  };
 
   /// Optional hooks so IO tests can materialize/inspect transfer files.
   FutureOr<void> Function(String localPath)? onUploadFile;
@@ -147,7 +151,7 @@ class FakeRustCloudApi implements RustCloudApi {
   ) async {
     calls.add('internxtSearch:$query:$detailed');
     _maybeFail();
-    return jsonEncode({'folders': [], 'files': []});
+    return jsonEncode(internxtSearchResults);
   }
 
   @override

@@ -7,7 +7,8 @@ class TransferQueueSummary {
     this.scheduled = 0,
     this.paused = 0,
     this.waiting = 0,
-    this.needsReview = 0,
+    this.failed = 0,
+    this.interrupted = 0,
     this.completed = 0,
     this.cancelling = 0,
     this.cancelled = 0,
@@ -24,7 +25,8 @@ class TransferQueueSummary {
   final int scheduled;
   final int paused;
   final int waiting;
-  final int needsReview;
+  final int failed;
+  final int interrupted;
   final int completed;
   final int cancelling;
   final int cancelled;
@@ -43,7 +45,8 @@ class TransferQueueSummary {
 
   int get liveJobs => running + queued + scheduled + paused + cancelling;
   bool get hasLiveJobs => liveJobs > 0;
-  int get totalJobs => liveJobs + waiting + needsReview + completed + cancelled;
+  int get totalJobs =>
+      liveJobs + waiting + failed + interrupted + completed + cancelled;
 
   double? get progress {
     if (hasUnknownSize) return null;

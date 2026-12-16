@@ -37,6 +37,8 @@ bool sameTransferVersion(FileItem before, FileItem after) =>
         (after.updatedAt != null &&
             before.updatedAt!.isAtSameMomentAs(after.updatedAt!))) &&
     transferFileVersion(before) == transferFileVersion(after) &&
+    (before.internxtFileId == null ||
+        before.internxtFileId == after.internxtFileId) &&
     (_stableObjectId(before) == null ||
         _stableObjectId(before) == _stableObjectId(after));
 
@@ -126,6 +128,7 @@ class JournaledTransferRunner {
     void Function(FileOperationEntry, int, int?)? onProgress,
     void Function(FileOperationEntry)? onEntryComplete,
     void Function(FileOperationEntry, String)? onPhase,
+    void Function()? Function()? tryBorrowCopySlot,
   }) async {
     await journal.initialize();
     final saved = journal.job(id);
@@ -170,6 +173,7 @@ class JournaledTransferRunner {
         resolveDetailedConflict: resolveDetailedConflict,
         onProgress: onProgress,
         onEntryComplete: onEntryComplete,
+        tryBorrowCopySlot: tryBorrowCopySlot,
         checkpointMoveBatch: (changes) async {
           for (final (entry, phase) in changes) {
             recordPhase(entry, phase);
@@ -193,10 +197,15 @@ class JournaledTransferRunner {
                 expected != null ||
                 (!nativeMoveCandidate &&
                     ((plan.options.copyMethod != FileCopyMethod.verifiedDelta &&
-                            transferFileVersion(entry.source) == null) ||
+                            transferFileVersion(entry.source) == null &&
+                            entry.source.internxtFileId == null) ||
                         entry.source.isSymlink == true));
             if (needsDigest && validated.add(entry)) {
-              final current = await plan.source.stat(entry.source.path!);
+              final current =
+                  plan.options.kind == FileOperationKind.copy &&
+                      plan.source.identity != plan.destination.identity
+                  ? await plan.source.statForRead(entry.source)
+                  : await plan.source.stat(entry.source.path!);
               if (current == null ||
                   !sameTransferVersion(entry.source, current)) {
                 throw StateError(
@@ -285,7 +294,7 @@ class JournaledTransferRunner {
       final waiting = plan.entries.any(
         (entry) => entry.outcome == FileOperationOutcome.needsDecision,
       );
-      final failed = plan.entries.any((entry) => entry.failed);
+      final failures = plan.entries.where((entry) => entry.failed).toList();
       final cancelled =
           control.isCancelled ||
           plan.entries.any(
@@ -295,15 +304,15 @@ class JournaledTransferRunner {
         id,
         waiting
             ? TransferJobStatus.waitingForDecision
-            : failed
+            : failures.isNotEmpty
             ? TransferJobStatus.failed
             : cancelled
             ? TransferJobStatus.cancelled
             : TransferJobStatus.completed,
         message: waiting
             ? 'Waiting for a conflict decision.'
-            : failed
-            ? 'Some items need review. Completed items are retained.'
+            : failures.isNotEmpty
+            ? transferFailureSummary(failures.map((entry) => entry.message))
             : cancelled
             ? 'Stopped. Review saved progress to resume.'
             : null,
@@ -441,7 +450,7 @@ class TransferRecoveryService {
       } catch (error) {
         entry.outcome = FileOperationOutcome.pending;
         issues[saved.index] = error.toString();
-        actions[saved.index] = 'Needs review';
+        actions[saved.index] = 'Cannot prepare this item for recovery';
         continue;
       }
       if (const [
@@ -655,7 +664,7 @@ class TransferRecoveryService {
         }
       } catch (error) {
         issues[saved.index] = error.toString();
-        actions[saved.index] = 'Needs review';
+        actions[saved.index] = 'Cannot prepare this item for recovery';
       }
     }
     final options = FileOperationOptions.fromJson({

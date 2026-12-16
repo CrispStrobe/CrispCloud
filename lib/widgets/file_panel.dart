@@ -77,7 +77,25 @@ class _FilePanelState extends ConsumerState<FilePanel> {
   @override
   void initState() {
     super.initState();
-    _scrollController = ScrollController();
+    _scrollController = ScrollController()..addListener(_prioritizeVisibleRows);
+  }
+
+  void _prioritizeVisibleRows() {
+    if (_scrollController.positions.length != 1) return;
+    final position = _scrollController.position;
+    if (!position.hasContentDimensions || position.axis != Axis.vertical)
+      return;
+    final panel = ref.read(panelProvider(widget.side));
+    if (!panel.isLoading || !panel.hasVerifiedDirectoryListing) return;
+    final rows = panel.displayedFiles;
+    if (rows == null || rows.isEmpty) return;
+    final extent = position.maxScrollExtent + position.viewportDimension;
+    if (extent <= 0) return;
+    final index = (position.pixels / extent * rows.length).floor().clamp(
+      0,
+      rows.length - 1,
+    );
+    panel.prioritizeVisibleMetadata(rows[index]);
   }
 
   @override

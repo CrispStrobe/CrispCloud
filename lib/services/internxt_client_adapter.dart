@@ -17,6 +17,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:glob/glob.dart';
+import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:flutter/foundation.dart';
 import 'package:internxt_client/internxt_client.dart';
@@ -24,6 +25,7 @@ import 'package:crisp_storage/rust_cloud.dart';
 import 'package:crisp_storage/internxt.dart'
     show InternxtMoveBatch, InternxtMoveDirectoryCache, InternxtMoveHttpPool;
 
+import '../utils/async_lock.dart';
 import 'cloud_storage_interface.dart';
 import 'connection_failure.dart';
 import 'internxt_client.dart' show InternxtUrls;
@@ -38,16 +40,24 @@ import 'storage_trash.dart';
 
 class InternxtClientAdapter extends CloudStorageClient
     with CloudTransferOperations
-    implements FreshCloudDirectoryReader, StorageTrashOperations {
+    implements
+        FreshCloudDirectoryReader,
+        StorageTrashOperations,
+        CloudNativeSpoolUploader {
   static const _log = Log('InternxtClient');
   final InternxtClient _client;
   final InternxtStreamingTransfer _streaming;
   int _authGeneration = 0;
+  final _credentialsWrites = AsyncLock();
+  InternxtTransferAuthorization? _renewedAuthorization;
+  Future<InternxtTransferAuthorization>? _renewal;
   InternxtMoveDirectoryCache _moveCache = InternxtMoveDirectoryCache();
   InternxtMoveHttpPool _moveHttpPool = InternxtMoveHttpPool();
 
   void _newAuthGeneration() {
     _authGeneration++;
+    _renewedAuthorization = null;
+    _renewal = null;
     _moveCache.invalidate();
     _moveCache = InternxtMoveDirectoryCache();
     _moveHttpPool.close();
@@ -64,6 +74,23 @@ class InternxtClientAdapter extends CloudStorageClient
   RustCloudDelegate? _rust;
 
   CloudEngine? get effectiveEngine => _effectiveEngine;
+
+  @override
+  bool get supportsNativeSpoolUpload => _rust != null;
+
+  @override
+  Future<void> uploadNativeSpool(
+    String localPath,
+    int length,
+    String fileName,
+    String targetPath,
+  ) async {
+    if (length == 0) throw InternxtEmptyFileUnsupported();
+    final rust = _rust;
+    if (rust == null) throw StateError('The Rust Internxt session changed.');
+    await rust.uploadNativeSpool(localPath, fileName, targetPath);
+  }
+
   RustCloudApi get _rustApi => _rustApiOverride ?? defaultRustCloudApi();
 
   @override
@@ -91,12 +118,17 @@ class InternxtClientAdapter extends CloudStorageClient
           _client.rootFolderId,
         ]);
 
-  Future<void> _persistRust(String email, String envelope) =>
-      _client.config.saveCredentials({
+  Future<void> _persistRust(String email, String envelope) {
+    final generation = _authGeneration;
+    return _credentialsWrites.synchronized(() async {
+      if (generation != _authGeneration) return;
+      await _client.config.saveCredentials({
         'email': email,
         'engine': CloudEngine.rust.name,
         'rustSession': envelope,
       });
+    });
+  }
 
   void _closeRust() {
     _rust?.close();
@@ -188,7 +220,136 @@ class InternxtClientAdapter extends CloudStorageClient
 
   void setAuth(Map<String, dynamic> creds) {
     _newAuthGeneration();
-    _client.setAuth(creds);
+    // Older CrispCloud versions saved an empty override. The SDK falls
+    // back to userId only when the override is absent or null.
+    final bridgeId = creds['userIdForAuth'];
+    _client.setAuth(
+      bridgeId == '' ? (Map.of(creds)..remove('userIdForAuth')) : creds,
+    );
+  }
+
+  Future<void> saveLoginCredentials(String email) async {
+    final response = _lastLoginResponse;
+    if (response == null) return;
+    final generation = _authGeneration;
+    await _credentialsWrites.synchronized(() async {
+      if (generation != _authGeneration) return;
+      await config.saveCredentials({
+        'email': email,
+        'token': response['token'] ?? '',
+        'mnemonic': response['mnemonic'] ?? '',
+        'userId': response['userId'] ?? '',
+        'bridgeUser': response['bridgeUser'] ?? '',
+        'userIdForAuth': _client.userIdForAuth ?? '',
+        'bucketId': response['bucketId'] ?? '',
+        'rootFolderId': response['rootFolderId'] ?? '',
+        'newToken': response['newToken'] ?? '',
+      });
+    });
+  }
+
+  Future<InternxtTransferAuthorization> _refreshDartAuthorization(
+    String rejectedToken,
+    void Function() checkCurrent,
+  ) async {
+    checkCurrent();
+    final pending = _renewal;
+    if (pending != null) return pending;
+    final renewed = _renewedAuthorization;
+    if (renewed != null && renewed.token != rejectedToken) return renewed;
+
+    final refresh = _renewDartSession(rejectedToken, checkCurrent);
+    _renewal = refresh;
+    try {
+      return await refresh;
+    } finally {
+      if (identical(_renewal, refresh)) _renewal = null;
+    }
+  }
+
+  Future<InternxtTransferAuthorization> _renewDartSession(
+    String rejectedToken,
+    void Function() checkCurrent,
+  ) async {
+    final transport = http.Client();
+    final Map<String, dynamic> response;
+    try {
+      response = await apiRefreshToken(
+        Uri.base.resolve(_client.driveApiUrl).toString(),
+        rejectedToken,
+        client: transport,
+      ).timeout(const Duration(seconds: 15));
+    } catch (error) {
+      checkCurrent();
+      final rejected = RegExp(r'Token refresh failed: (401|403)\b')
+          .hasMatch(error.toString());
+      throw InternxtSessionRenewalFailed(
+        rejected
+            ? 'Internxt rejected the saved session. Sign in again.'
+            : 'Internxt could not renew the saved session. Try again.',
+      );
+    } finally {
+      transport.close();
+    }
+
+    return _credentialsWrites.synchronized(() async {
+      checkCurrent();
+      final user = response['user'];
+      final token = response['newToken'];
+      final legacyToken = response['token'];
+      if (user is! Map ||
+          token is! String ||
+          token.isEmpty ||
+          legacyToken is! String ||
+          legacyToken.isEmpty) {
+        throw InternxtSessionRenewalFailed(
+          'Internxt returned incomplete session credentials. Sign in again.',
+        );
+      }
+      final bridgeUser = user['bridgeUser']?.toString() ?? _client.bridgeUser;
+      final bridgeId = user['userId']?.toString() ?? _client.userIdForAuth;
+      if (bridgeUser == null ||
+          bridgeUser.isEmpty ||
+          bridgeId == null ||
+          bridgeId.isEmpty) {
+        throw InternxtSessionRenewalFailed(
+          'Internxt did not provide storage credentials during renewal. Sign in again.',
+        );
+      }
+      final root = user['rootFolderId']?.toString();
+      final bucket = user['bucket']?.toString();
+      if ((root != null && root != _client.rootFolderId) ||
+          (bucket != null && bucket != _client.bucketId)) {
+        throw InternxtSessionRenewalFailed(
+          'Internxt returned a different storage account during renewal. Sign in again.',
+        );
+      }
+      final creds = {
+        'email': _client.userEmail,
+        'token': legacyToken,
+        'newToken': token,
+        'bridgeUser': bridgeUser,
+        'userIdForAuth': bridgeId,
+        'mnemonic': _client.mnemonic,
+        'userId': _client.userId,
+        'bucketId': _client.bucketId,
+        'rootFolderId': _client.rootFolderId,
+      };
+      try {
+        await config.saveCredentials(creds);
+      } catch (_) {
+        throw InternxtSessionRenewalFailed(
+          'CrispCloud could not save the renewed Internxt session.',
+        );
+      }
+      checkCurrent();
+      _client.setAuth(creds);
+      return _renewedAuthorization = (
+        token: token,
+        bridgeUser: bridgeUser,
+        bridgeId: bridgeId,
+      );
+    });
   }
 
   @override
@@ -268,7 +429,7 @@ class InternxtClientAdapter extends CloudStorageClient
     _newAuthGeneration();
     _client.setAuth({});
     _lastLoginResponse = null;
-    await _client.config.clearCredentials();
+    await _credentialsWrites.synchronized(_client.config.clearCredentials);
   }
 
   InternxtTransferSession _capture({bool requireEncryption = true}) {
@@ -278,33 +439,53 @@ class InternxtClientAdapter extends CloudStorageClient
         root = _client.rootFolderId;
     final token = _client.newToken, mnemonic = _client.mnemonic;
     final bridge = _client.bridgeUser, bridgeId = _client.userIdForAuth;
-    if (user == null ||
-        user.isEmpty ||
-        token == null ||
-        token.isEmpty ||
-        root == null ||
-        root.isEmpty ||
-        (requireEncryption &&
-            (bucket == null ||
-                bucket.isEmpty ||
-                mnemonic == null ||
-                mnemonic.isEmpty ||
-                bridge == null ||
-                bridge.isEmpty ||
-                bridgeId == null ||
-                bridgeId.isEmpty))) {
+    if (user == null || user.isEmpty) {
       throw StateError('Sign in to Internxt before transferring files.');
     }
+    if (token == null || token.isEmpty) {
+      throw StateError(
+        'The Internxt session is missing its access token. Sign in again.',
+      );
+    }
+    if (root == null || root.isEmpty) {
+      throw StateError(
+        'The Internxt session is missing its root folder ID. Sign in again.',
+      );
+    }
+    if (requireEncryption) {
+      final missing = [
+        if (bucket == null || bucket.isEmpty) 'storage bucket',
+        if (mnemonic == null || mnemonic.isEmpty) 'encryption key',
+        if (bridge == null || bridge.isEmpty) 'storage username',
+        if (bridgeId == null || bridgeId.isEmpty) 'storage account ID',
+      ];
+      if (missing.isNotEmpty) {
+        throw StateError(
+          'The Internxt session is missing required transfer credentials '
+          '(${missing.join(', ')}). Sign in again.',
+        );
+      }
+    }
+
     void check() {
+      final originalAuthorization = (
+        token: token,
+        bridgeUser: bridge,
+        bridgeId: bridgeId,
+      );
+      final activeAuthorization = (
+        token: _client.newToken,
+        bridgeUser: _client.bridgeUser,
+        bridgeId: _client.userIdForAuth,
+      );
       if (!isAuthenticated ||
           generation != _authGeneration ||
           user != _client.userId ||
           bucket != _client.bucketId ||
           root != _client.rootFolderId ||
-          token != _client.newToken ||
           mnemonic != _client.mnemonic ||
-          bridge != _client.bridgeUser ||
-          bridgeId != _client.userIdForAuth) {
+          (activeAuthorization != originalAuthorization &&
+              activeAuthorization != _renewedAuthorization)) {
         throw StateError(
           'The original Internxt account is no longer available.',
         );
@@ -322,6 +503,8 @@ class InternxtClientAdapter extends CloudStorageClient
       bridgeUser: bridge ?? '',
       userIdForAuth: bridgeId ?? user,
       checkCurrent: check,
+      refreshAuthorization: (rejected) =>
+          _refreshDartAuthorization(rejected, check),
       moveCache: _moveCache,
       moveHttpPool: _moveHttpPool,
     );
@@ -653,7 +836,18 @@ class InternxtClientAdapter extends CloudStorageClient
   }
 
   @override
-  Future<void> renamePath(String path, String newName) async {
+  Future<void> renamePath(String path, String newName) =>
+      _renamePath(path, newName);
+
+  /// The transfer planner already checked the source UUID in a fresh listing.
+  Future<void> renameCapturedFile(String path, String uuid, String newName) =>
+      _renamePath(path, newName, fileUuid: uuid);
+
+  Future<void> _renamePath(
+    String path,
+    String newName, {
+    String? fileUuid,
+  }) async {
     if (newName.isEmpty ||
         newName == '.' ||
         newName == '..' ||
@@ -665,20 +859,17 @@ class InternxtClientAdapter extends CloudStorageClient
     final rust = _rust;
     if (rust != null) return rust.renamePath(path, newName);
     final session = _capture(requireEncryption: false);
-    final source = await _streaming.resolve(session, path);
-    session.checkCurrent();
-    await session.moveCache.withMutation(() async {
-      if (source['type'] == 'file') {
-        await _client.renameFile(
-          source['uuid'] as String,
-          p.posix.basenameWithoutExtension(newName),
-          p.posix.extension(newName).replaceFirst('.', ''),
-        );
-      } else {
-        await _client.renameFolder(source['uuid'] as String, newName);
-      }
-    });
-    session.checkCurrent();
+    final source = fileUuid == null
+        ? await _streaming.resolve(session, path)
+        : null;
+    await session.moveCache.withMutation(
+      () => _streaming.renameByUuid(
+        session,
+        fileUuid ?? source!['uuid'] as String,
+        newName,
+        folder: source?['type'] == 'folder',
+      ),
+    );
   }
 
   Future<Map<String, List<Map<String, dynamic>>>> search(

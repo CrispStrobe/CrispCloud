@@ -1383,6 +1383,23 @@ class _QudsWordEditorState extends State<QudsWordEditor>
         }
         return KeyEventResult.handled;
       }
+      if (key == LogicalKeyboardKey.pageUp ||
+          key == LogicalKeyboardKey.pageDown) {
+        final down = key == LogicalKeyboardKey.pageDown;
+        if (keyboard.isControlPressed || keyboard.isMetaPressed) {
+          _c.moveCaretToAdjacentPage(next: down, extend: shift);
+        } else {
+          _c.moveCaretScreen(down: down, extend: shift);
+        }
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.insert &&
+          keyboard.isControlPressed &&
+          !shift &&
+          !keyboard.isAltPressed) {
+        _c.copyToClipboard();
+        return KeyEventResult.handled;
+      }
       if (key == LogicalKeyboardKey.home || key == LogicalKeyboardKey.end) {
         _c.moveCaretToBoundary(
           end: key == LogicalKeyboardKey.end,
@@ -1427,29 +1444,40 @@ class _QudsWordEditorState extends State<QudsWordEditor>
       _c.redo();
       return KeyEventResult.handled;
     }
-    if (ctrl && event.logicalKey == LogicalKeyboardKey.keyX) {
+    // Shift+Delete and Shift+Insert are the older cut and paste keys.
+    final shiftOnly = shift && !ctrl && !HardwareKeyboard.instance.isAltPressed;
+    if (ctrl && event.logicalKey == LogicalKeyboardKey.keyX ||
+        shiftOnly &&
+            defaultTargetPlatform != TargetPlatform.macOS &&
+            !_c.caret.isCollapsed &&
+            event.logicalKey == LogicalKeyboardKey.delete) {
       _c.cutToClipboard();
       return KeyEventResult.handled;
     }
-    if (ctrl && event.logicalKey == LogicalKeyboardKey.keyV) {
+    final pasteKey = shiftOnly && event.logicalKey == LogicalKeyboardKey.insert;
+    if (pasteKey || ctrl && event.logicalKey == LogicalKeyboardKey.keyV) {
+      final keepTextOnly = shift && !pasteKey;
       final override = widget.onPasteOverride;
       if (override != null) {
-        unawaited(override(keepTextOnly: shift));
+        unawaited(override(keepTextOnly: keepTextOnly));
       } else {
         _c.pasteFromClipboard(
-          mode: shift
+          mode: keepTextOnly
               ? OfficePasteMode.keepTextOnly
               : OfficePasteMode.keepSource,
         );
       }
       return KeyEventResult.handled;
     }
-    if (event.logicalKey == LogicalKeyboardKey.backspace) {
-      _c.deleteSelectionOr(backward: true);
-      return KeyEventResult.handled;
-    }
-    if (event.logicalKey == LogicalKeyboardKey.delete) {
-      _c.deleteSelectionOr(backward: false);
+    if (event.logicalKey == LogicalKeyboardKey.backspace ||
+        event.logicalKey == LogicalKeyboardKey.delete) {
+      final keyboard = HardwareKeyboard.instance;
+      _c.deleteSelectionOr(
+        backward: event.logicalKey == LogicalKeyboardKey.backspace,
+        byWord: defaultTargetPlatform == TargetPlatform.macOS
+            ? keyboard.isAltPressed && !keyboard.isMetaPressed
+            : keyboard.isControlPressed && !keyboard.isAltPressed,
+      );
       return KeyEventResult.handled;
     }
     if (event.logicalKey == LogicalKeyboardKey.enter ||

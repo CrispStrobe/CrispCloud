@@ -45,6 +45,7 @@ Future<void> showCatalogueLibrary(
   String? initialPath,
   CatalogueFormat? initialFormat,
   CatalogueInput? incoming,
+  String? initialFilenameSearch,
   CatalogueReveal? onReveal,
   Future<void> Function()? onSavedReports,
 }) => showDialog<void>(
@@ -55,6 +56,7 @@ Future<void> showCatalogueLibrary(
     initialPath: initialPath,
     initialFormat: initialFormat,
     incoming: incoming,
+    initialFilenameSearch: initialFilenameSearch,
     onReveal: onReveal,
     onSavedReports: onSavedReports,
   ),
@@ -72,9 +74,11 @@ class CatalogueDialog extends StatefulWidget {
     this.initialPath,
     this.initialFormat,
     this.incoming,
+    this.initialFilenameSearch,
     this.chooseFolder,
     this.chooseOpen,
     this.chooseSave,
+    this.openChanges,
     this.onReveal,
     this.onSavedReports,
   });
@@ -86,18 +90,27 @@ class CatalogueDialog extends StatefulWidget {
   final String? initialPath;
   final CatalogueFormat? initialFormat;
   final CatalogueInput? incoming;
+  final String? initialFilenameSearch;
   final Future<String?> Function()? chooseFolder;
   final Future<String?> Function(bool caf)? chooseOpen;
   final Future<String?> Function(bool caf)? chooseSave;
+  final Future<Stream<List<String>>> Function(String root, String output)?
+  openChanges;
   @override
   State<CatalogueDialog> createState() => _CatalogueDialogState();
 }
 
 class _CatalogueSearchHit {
-  const _CatalogueSearchHit(this.record, this.row, this.catalogueId);
+  const _CatalogueSearchHit(
+    this.record,
+    this.row,
+    this.catalogueId,
+    this.indexedAt,
+  );
   final CatalogueRecord record;
   final Map<String, dynamic> row;
   final String catalogueId;
+  final DateTime? indexedAt;
 }
 
 class _CatalogueDialogState extends State<CatalogueDialog> {
@@ -118,6 +131,10 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
   String _exactPath = '';
   String? _linkedRoot, _linkedId;
   Timer? _debounce;
+  Timer? _watchTimer;
+  CatalogueWatch? _watch;
+  Future<void>? _watchStopping;
+  bool _publishingWatchedChanges = false;
   String _path = '', _mode = 'browse', _order = 'name', _visual = 'table';
   int _offset = 0, _generation = 0;
   bool _busy = false,
@@ -147,6 +164,9 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
         } else {
           await _open(widget.initialPath!);
         }
+      } else if ((widget.initialFilenameSearch ?? '').isNotEmpty) {
+        _librarySearch.text = widget.initialFilenameSearch!;
+        await _searchLibrary();
       }
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
@@ -156,6 +176,8 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
   @override
   void dispose() {
     _debounce?.cancel();
+    _watchTimer?.cancel();
+    unawaited(_watch?.stop());
     _search.dispose();
     _librarySearch.dispose();
     ++_libraryGeneration;
@@ -205,6 +227,8 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
           _busy = false;
           _job = null;
         });
+        final watch = _watch;
+        if (watch != null) _watchChanged(watch);
       }
     }
   }
@@ -266,6 +290,7 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
     CatalogueRecord record,
     Map<String, dynamic> info,
   ) async {
+    await _stopWatching();
     // The native publication already succeeded. Never delete its file because
     // registry acknowledgement failed; expose the path for recovery instead.
     try {
@@ -301,7 +326,7 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
       final id = const Uuid().v4();
       final output = await allocateCataloguePath(id);
       final result = await _run(
-        {'op': 'scan', 'path': root, 'output': output},
+        {'op': 'scan', 'path': root, 'output': output, 'indexFilenames': true},
         [root, p.dirname(output)],
       );
       final record = CatalogueRecord(
@@ -465,36 +490,168 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
         ),
       ) ??
       false;
-  Future<void> _refresh() async {
+  Future<void> _refresh({bool watchChanges = false}) async {
     final record = _record, info = _info;
     if (record == null || info == null) return;
     final root = await _folder();
     if (root == null || !mounted) return;
     if (!await _confirm(
-      'Refresh this catalogue from the selected folder?',
+      watchChanges
+          ? 'Refresh this catalogue and watch for changes while it is open?'
+          : 'Refresh this catalogue from the selected folder?',
       '${t('Choose the original root folder. To catalogue another folder, create a new catalogue.')}\n\n${record.root}\n→ $root',
     )) {
       return;
     }
     if (!mounted) return;
     await _action(() async {
-      final result = await _run(
-        {
-          'op': 'scan',
-          'path': root,
-          'output': record.path,
-          'replace': true,
-          'expectedRoot': record.root,
-          'expectedCatalogueId': info['catalogueId'],
-        },
-        [root, p.dirname(record.path)],
-      );
-      await _remember(record, result);
-      if (mounted) {
+      await _stopWatching();
+      CatalogueWatch? watch;
+      try {
+        // Subscribe before scanning so concurrent changes reach the delta queue.
+        if (watchChanges) {
+          watch = await CatalogueWatch.start(
+            local: widget.local,
+            root: root,
+            output: record.path,
+            onChange: _watchChanged,
+            open: widget.openChanges ?? openCatalogueWatch,
+          );
+        }
+        if (!mounted || _closing) return;
+        final result = await _run(
+          {
+            'op': 'scan',
+            'indexFilenames': true,
+            'path': root,
+            'output': record.path,
+            'replace': true,
+            'expectedRoot': record.root,
+            'expectedCatalogueId': info['catalogueId'],
+          },
+          [root, p.dirname(record.path)],
+        );
+        await _remember(record, result);
+        if (!mounted || _closing) return;
         setState(() {
           _linkedRoot = root;
           _linkedId = result['catalogueId'] as String;
+          final started = watch;
+          if (started != null) {
+            if (!started.lostEvents && _canApplyCatalogueChanges(result)) {
+              _watch = started;
+            } else {
+              _notice = t(
+                'Watching stopped. A full folder refresh is required.',
+              );
+            }
+          }
         });
+      } finally {
+        if (!identical(_watch, watch)) await watch?.stop();
+      }
+    });
+  }
+
+  bool _canApplyCatalogueChanges(Map<String, dynamic> info) =>
+      info['incrementalRefresh'] == true;
+
+  Future<void> _stopWatching() async {
+    _watchTimer?.cancel();
+    _watchTimer = null;
+    final watch = _watch;
+    if (watch != null) {
+      _watchStopping = watch.stop();
+      if (mounted) setState(() => _watch = null);
+    }
+    await _watchStopping;
+  }
+
+  void _watchChanged(CatalogueWatch watch) {
+    if (!mounted || _closing || !identical(watch, _watch)) return;
+    if (watch.lostEvents) {
+      final job = _job;
+      if (job?.request['op'] == 'refresh_changes') {
+        unawaited(job!.stop().catchError((Object _) {}));
+      }
+      setState(
+        () =>
+            _notice = t('Watching stopped. A full folder refresh is required.'),
+      );
+      unawaited(_stopWatching());
+      return;
+    }
+    if (_busy || !watch.hasChanges || _watchTimer != null) return;
+    _watchTimer = Timer(const Duration(seconds: 5), () {
+      _watchTimer = null;
+      if (mounted && !_busy && !_closing && identical(watch, _watch)) {
+        unawaited(_refreshWatchedChanges(watch));
+      }
+    });
+  }
+
+  Future<void> _refreshWatchedChanges(CatalogueWatch watch) async {
+    final record = _record, info = _info;
+    if (record == null || info == null) return;
+    final changes = watch.takeChanges();
+    if (changes.isEmpty) return;
+    await _action(() async {
+      _publishingWatchedChanges = true;
+      _debounce?.cancel();
+      // A late query against the previous catalogue receipt must settle before
+      // the replacement is published.
+      final query = _queryJob;
+      ++_generation;
+      try {
+        if (query != null) {
+          await query.stop().catchError((Object _) {});
+          await query.future.catchError((Object _) => <String, dynamic>{});
+        }
+        if (!mounted || _closing || !identical(watch, _watch)) return;
+        final result = await _run(
+          {
+            'op': 'refresh_changes',
+            'indexFilenames': true,
+            'path': watch.root,
+            'output': record.path,
+            'expectedRoot': record.root,
+            'expectedCatalogueId': info['catalogueId'],
+            'changedPaths': changes,
+          },
+          [watch.root, p.dirname(record.path)],
+        );
+        if (!mounted || _closing) return;
+        setState(() {
+          _info = result;
+          _linkedId = result['catalogueId'] as String;
+          if (changes.any(
+            (path) => _path == path || _path.startsWith('$path/'),
+          )) {
+            _path = '';
+          }
+          _selected = null;
+          _exactPath = '';
+        });
+        if (!_canApplyCatalogueChanges(result)) {
+          await _stopWatching();
+          if (mounted)
+            setState(
+              () => _notice = t(
+                'Watching stopped. A full folder refresh is required.',
+              ),
+            );
+        }
+      } catch (_) {
+        await _stopWatching();
+        if (mounted)
+          setState(() {
+            _loading = false;
+            _notice = t('Watching stopped. A full folder refresh is required.');
+          });
+        rethrow;
+      } finally {
+        _publishingWatchedChanges = false;
+        if (mounted && !_closing) await _query(reset: true);
       }
     });
   }
@@ -544,6 +701,7 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
     }
     if (!mounted) return;
     await _action(() async {
+      await _stopWatching();
       if (record.managed) await discardOwnedCatalogueFile(record.path);
       await _library.forget(record.id);
       await _loadLibrary();
@@ -597,6 +755,7 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
   }
 
   Future<void> _query({bool reset = false}) async {
+    if (_publishingWatchedChanges) return;
     final record = _record, info = _info;
     if (record == null || info == null) return;
     if (reset) _offset = 0;
@@ -640,6 +799,7 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
       }
     } catch (e) {
       if (mounted && generation == _generation) {
+        unawaited(_stopWatching());
         setState(() {
           _error = '$e';
           _linkedRoot = null;
@@ -677,6 +837,7 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
   Future<void> _close() async {
     if (_closing) return;
     _closing = true;
+    await _stopWatching();
     if (_busy) {
       await _stop();
       try {
@@ -1113,6 +1274,20 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
                   icon: const Icon(Icons.refresh),
                   label: Text(t('Refresh from folder')),
                 ),
+              if (info['origin'] == 'native_scan' &&
+                  _record!.managed &&
+                  (supportsCatalogueWatch || widget.openChanges != null))
+                TextButton.icon(
+                  onPressed: _busy
+                      ? null
+                      : () => _watch == null
+                            ? _refresh(watchChanges: true)
+                            : _stopWatching(),
+                  icon: Icon(_watch == null ? Icons.sync : Icons.sync_disabled),
+                  label: Text(
+                    t(_watch == null ? 'Watch for changes' : 'Stop watching'),
+                  ),
+                ),
               TextButton(
                 onPressed: _busy ? null : () => _export(true),
                 child: Text(t('Export CAF')),
@@ -1154,7 +1329,9 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
               ),
               Text(
                 t(
-                  'Historical metadata — source availability has not been checked.',
+                  _watch == null
+                      ? 'Historical metadata — source availability has not been checked.'
+                      : 'Watching for changes while this catalogue is open.',
                 ),
               ),
               if (info['complete'] != true)
@@ -1336,6 +1513,7 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
         'reading_caf' => 'Reading CAF…',
         'importing' => 'Importing…',
         'aggregating' => 'Calculating totals…',
+        'indexing_names' => 'Indexing filenames…',
         'exporting' => 'Exporting…',
         'copying' => 'Copying…',
         'publishing' => 'Publishing…',
@@ -1402,6 +1580,7 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
             'op': 'query',
             'index': record.path,
             'search': query,
+            if (widget.initialFilenameSearch != null) 'nameOnly': true,
             'recursive': true,
             'filesOnly': true,
             'top': 20,
@@ -1416,6 +1595,10 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
           final rows = (result['entries'] as List).map(
             (e) => Map<String, dynamic>.from(e as Map),
           );
+          final indexedAt = result['indexedAtUnix'];
+          final snapshotDate = indexedAt is int
+              ? DateTime.fromMillisecondsSinceEpoch(indexedAt * 1000)
+              : null;
           setState(
             () => _libraryHits.addAll(
               rows
@@ -1425,6 +1608,7 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
                       record,
                       row,
                       result['catalogueId'] as String,
+                      snapshotDate,
                     ),
                   ),
             ),
@@ -1482,13 +1666,19 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
             itemCount: _libraryHits.length,
             itemBuilder: (context, index) {
               final hit = _libraryHits[index];
+              final date = hit.indexedAt;
               return ListTile(
                 title: Text(
                   '${hit.row['relativePath']}',
                   textDirection: TextDirection.ltr,
                 ),
                 subtitle: Text(
-                  '${hit.record.label} · ${formatBytes(hit.row['bytes'] as int)}',
+                  [
+                    hit.record.label,
+                    formatBytes(hit.row['bytes'] as int),
+                    if (date != null)
+                      MaterialLocalizations.of(context).formatCompactDate(date),
+                  ].join(' · '),
                 ),
                 onTap: _busy ? null : () => _openHit(hit),
               );
@@ -1537,7 +1727,9 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
             key: const ValueKey('catalogue-library-search'),
             controller: _librarySearch,
             decoration: InputDecoration(
-              labelText: t('Search files across catalogues'),
+              labelText: widget.initialFilenameSearch == null
+                  ? t('Search files across catalogues')
+                  : t('Search filenames in catalogue snapshots'),
               prefixIcon: const Icon(Icons.search),
             ),
             onChanged: (_) {
@@ -1554,9 +1746,13 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Text(
-              t(
-                'Showing up to 200 matches. Open a catalogue to browse all matches.',
-              ),
+              [
+                if (widget.initialFilenameSearch != null)
+                  t('Catalogue snapshots may omit recent changes.'),
+                t(
+                  'Showing up to 200 matches. Open a catalogue to browse all matches.',
+                ),
+              ].join(' '),
             ),
           ),
         if (_libraryLoading) const LinearProgressIndicator(),
@@ -1607,6 +1803,7 @@ class _CatalogueDialogState extends State<CatalogueDialog> {
               onPressed: _busy
                   ? null
                   : () {
+                      unawaited(_stopWatching());
                       setState(() {
                         ++_generation;
                         _record = null;

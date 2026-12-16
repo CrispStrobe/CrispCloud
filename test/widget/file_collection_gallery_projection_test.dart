@@ -107,6 +107,7 @@ class _Media extends Fake implements GalleryMediaService {
     GalleryMediaRequest request, {
     int size = 256,
     bool retry = false,
+    MediaCancellation? cancellation,
   }) async => null;
 }
 

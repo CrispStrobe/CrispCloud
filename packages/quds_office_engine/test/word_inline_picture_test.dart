@@ -14,18 +14,27 @@ final _png = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
 );
 
-String _picture(String rid, int id, {int cx = 190500, int cy = 190500}) =>
-    '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
-    '<wp:extent cx="$cx" cy="$cy"/><wp:docPr id="$id" name="Picture $id"/>'
+String _picture(
+  String rid,
+  int id, {
+  int cx = 190500,
+  int cy = 190500,
+  int? drawingCx,
+  String? anchorPosition,
+}) =>
+    '<w:r><w:drawing><wp:${anchorPosition == null ? 'inline' : 'anchor layoutInCell="1" behindDoc="1"'}'
+    ' xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
+    '${anchorPosition ?? ''}<wp:extent cx="$cx" cy="$cy"/>'
+    '${anchorPosition == null ? '' : '<wp:wrapNone/>'}<wp:docPr id="$id" name="Picture $id"/>'
     '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
     '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
     '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
     '<pic:nvPicPr><pic:cNvPr id="$id" name="p$id"/><pic:cNvPicPr/></pic:nvPicPr>'
     '<pic:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="$rid"/>'
     '<a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
-    '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="$cx" cy="$cy"/></a:xfrm>'
+    '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${drawingCx ?? cx}" cy="$cy"/></a:xfrm>'
     '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>'
-    '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+    '</a:graphicData></a:graphic></wp:${anchorPosition == null ? 'inline' : 'anchor'}></w:drawing></w:r>';
 
 OpcPackage _package({bool withHeader = false}) {
   final package = OpcPackage.create(OpcPackageKind.word);
@@ -73,7 +82,90 @@ OpcPackage _package({bool withHeader = false}) {
 String _xml(WmlDocument doc) =>
     WordSerializer().write(doc).getPart('/word/document.xml')!.readText();
 
+WmlDocument _importParagraphOverlay({bool inTableCell = false}) {
+  final package = _package();
+  final drawing = _picture(
+    'rId9',
+    1,
+    cx: 300 * 12700,
+    drawingCx: 5 * 12700,
+    anchorPosition:
+        '<wp:positionH relativeFrom="column"><wp:posOffset>-127000</wp:posOffset></wp:positionH>'
+        '<wp:positionV relativeFrom="paragraph"><wp:posOffset>-63500</wp:posOffset></wp:positionV>',
+  );
+  const first = '<w:p><w:r><w:t>Opening line</w:t></w:r></w:p>';
+  final paragraph =
+      '<w:p><w:r><w:t>Before break</w:t><w:br/><w:t>After break</w:t></w:r>$drawing</w:p>';
+  final content = inTableCell
+      ? '<w:tbl><w:tblGrid><w:gridCol w:w="2800"/></w:tblGrid><w:tr><w:tc>$first$paragraph</w:tc></w:tr></w:tbl>'
+      : '<w:p><w:r><w:br w:type="column"/></w:r></w:p>$first$paragraph';
+  package
+      .getPart('/word/document.xml')!
+      .writeText(
+        '<w:document xmlns:w="$_w"><w:body>$content'
+        '<w:sectPr><w:cols w:num="2"/></w:sectPr></w:body></w:document>',
+      );
+  return WordDeserializer().read(package);
+}
+
 void main() {
+  for (final inTableCell in [false, true]) {
+    test(
+      'paragraph-relative overlay round trips in table=$inTableCell',
+      () async {
+        var doc = _importParagraphOverlay(inTableCell: inTableCell);
+        for (var cycle = 0; cycle < 3; cycle++) {
+          final engine = WordLayoutEngine(font: null);
+          final page = engine.layout(doc).pages.single;
+          final picture = page.frames.singleWhere((box) => box.visual != null);
+          final model = picture.visual!;
+          expect(picture.isParagraphAnchoredPicture, isTrue);
+          expect(model.picture.wrap, PictureWrap.behind);
+          expect(
+            model.picture.horizontalReference,
+            PictureHorizontalReference.column,
+          );
+          expect(
+            model.picture.verticalReference,
+            PictureVerticalReference.paragraph,
+          );
+          expect(picture.width, 300);
+          expect(picture.height, 15);
+          final anchor = page.lines.firstWhere(
+            (line) => line.sourceText?.contains('Before break') == true,
+          );
+          expect(picture.x, closeTo(anchor.x - 10, 0.01));
+          expect(picture.y, closeTo(anchor.y - 5, 0.01));
+
+          final paragraph = doc.paragraphs.firstWhere(
+            (paragraph) => paragraph.text.startsWith('Before break'),
+          );
+          final marker = paragraph.inlines.whereType<WmlRun>().singleWhere(
+            (run) => run.paragraphAnchoredPicture != null,
+          );
+          paragraph.inlines.remove(marker);
+          final withoutPicture = engine.layout(doc).pages.single;
+          expect(
+            withoutPicture.lines.map((line) => line.y),
+            page.lines.map((line) => line.y),
+          );
+          paragraph.inlines.add(marker);
+
+          final saved = WordSerializer().write(doc);
+          final xml = saved.getPart('/word/document.xml')!.readText();
+          expect(xml, contains('<wp:positionV relativeFrom="paragraph">'));
+          if (cycle == 0) {
+            doc = WordDeserializer().read(saved);
+          } else if (cycle == 1) {
+            doc = await OdtDocumentReader.readBytes(
+              OdtDocumentWriter.writeBytes(doc),
+            );
+          }
+        }
+      },
+    );
+  }
+
   test(
     'square wraps text beside the picture while top and bottom clears it',
     () {
@@ -2059,7 +2151,8 @@ void main() {
           height: 36,
           offsetX: dx,
           offsetY: switch (vertical) {
-            PictureVerticalReference.line => 7,
+            PictureVerticalReference.line ||
+            PictureVerticalReference.paragraph => 7,
             PictureVerticalReference.page => expectedY,
             PictureVerticalReference.margin => expectedY - 24,
           },

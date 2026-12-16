@@ -1159,8 +1159,8 @@ class _Flow {
   }) : trialColumnStarts = columnLimit == null ? null : <int>{},
        trialAuthoredColumnStarts = columnLimit == null ? null : <int>{},
        pageIndex = pages.length,
-       y = section.margins.top,
-       columnTop = section.margins.top;
+       y = section.margins.bodyTopInset,
+       columnTop = section.margins.bodyTopInset;
 
   /// section API.
   final WmlSection section;
@@ -1237,7 +1237,7 @@ class _Flow {
   double get bottom =>
       columnLimit ??
       (section.pageSize.height -
-          section.margins.bottom -
+          section.margins.bodyBottomInset -
           noteReserve(pageIndex));
 
   /// hasContent API.
@@ -1294,7 +1294,7 @@ class _Flow {
         !section.columnsFromPageStyle &&
         !limitToContent &&
         section.breakKind != WmlSectionBreakKind.continuous;
-    final start = legacyPageRule ? section.margins.top : columnTop;
+    final start = legacyPageRule ? section.margins.bodyTopInset : columnTop;
     final extent =
         limitToContent ||
             section.columnSeparatorStyle != null &&
@@ -1304,7 +1304,7 @@ class _Flow {
             WordLayoutEngine._occupiedBodyBottom(start, current, currentFrames),
           )
         : legacyPageRule
-        ? section.pageSize.height - section.margins.bottom
+        ? section.pageSize.height - section.margins.bodyBottomInset
         : bottom;
     final span = extent - start;
     if (span <= 0) return;
@@ -1628,7 +1628,9 @@ class WordLayoutEngine {
   }
 
   double _bodyBottom(WmlSection section, int page) =>
-      section.pageSize.height - section.margins.bottom - _noteReserve(page);
+      section.pageSize.height -
+      section.margins.bodyBottomInset -
+      _noteReserve(page);
 
   static double _occupiedBodyBottom(
     double bottom,
@@ -1693,11 +1695,13 @@ class WordLayoutEngine {
                     (double h, WmlNote n) => h + _story(n, section).firstHeight,
                   )
             : 0;
-        final double top = target == page ? bodyBottom : section.margins.top;
+        final double top = target == page
+            ? bodyBottom
+            : section.margins.bodyTopInset;
         final reserved = _noteReserve(target);
         final double available =
             section.pageSize.height -
-            section.margins.bottom -
+            section.margins.bodyBottomInset -
             top -
             reserved -
             (reserved == 0 ? _footnoteSeparatorHeight : 0) -
@@ -1792,11 +1796,15 @@ class WordLayoutEngine {
 
   /// Body Y that clears a header logo when content would sit underneath it.
   static double _bodyTopClearingLogo(WmlSection section) {
+    if (section.margins.top < 0) return section.margins.bodyTopInset;
     final double logoH = _headerLogoHeight(section);
     if (logoH <= 0) {
-      return section.margins.top;
+      return section.margins.bodyTopInset;
     }
-    return math.max(section.margins.top, section.margins.header + logoH + 2);
+    return math.max(
+      section.margins.bodyTopInset,
+      section.margins.header + logoH + 2,
+    );
   }
 
   /// Keep continued table rows below the running header and its artwork.
@@ -1810,6 +1818,7 @@ class WordLayoutEngine {
     int pageIndex, {
     required bool firstInSection,
   }) {
+    if (section.margins.top < 0) return section.margins.bodyTopInset;
     final preserved = section.preservedStories;
     final (story, key) =
         section.differentFirstPage &&
@@ -1825,7 +1834,7 @@ class WordLayoutEngine {
         : (section.header, 'header');
     final anchor = preserved[key]?.headerAnchor;
     final paragraphs = story.isEmpty && anchor != null ? [anchor] : story;
-    if (paragraphs.isEmpty) return section.margins.top;
+    if (paragraphs.isEmpty) return section.margins.bodyTopInset;
 
     var bottom = section.margins.header;
     _AdjacentWordParagraph? previous;
@@ -1862,7 +1871,7 @@ class WordLayoutEngine {
       if (previous != null) bottom -= _paragraphGapOverlap(previous, props);
       previous = _afterParagraph(props);
     }
-    return math.max(section.margins.top, bottom);
+    return math.max(section.margins.bodyTopInset, bottom);
   }
 
   /// Global switch for paragraph-level incremental relayout of local edits.
@@ -4902,6 +4911,9 @@ class WordLayoutEngine {
         paragraph.properties.rightToLeft == true ||
         paragraph.properties.bidiBaseLevel == 1;
     var wrapStart = current.length;
+    double paragraphAnchorY(double lineY) =>
+        current.length > wrapStart ? current[wrapStart].y : lineY;
+
     bool canReachEarlierLine(OfficeVisual picture) {
       final adjust = picture.picture;
       if (!_wrapsPicture(picture) && adjust.wrap != PictureWrap.topAndBottom) {
@@ -5179,6 +5191,7 @@ class WordLayoutEngine {
               box.visual!,
               flow!,
               line.y,
+              paragraphY: paragraphAnchorY(line.y),
               indent: paragraph.properties.indent,
               characterX: box.pictureHorizontalOffsetOrigin! + dx,
             );
@@ -5418,6 +5431,7 @@ class WordLayoutEngine {
                     anchor.picture,
                     flow,
                     placement.y,
+                    paragraphY: paragraphAnchorY(placement.y),
                     indent: paragraph.properties.indent,
                     characterX:
                         anchor.picture.picture.horizontalReference ==
@@ -5536,7 +5550,8 @@ class WordLayoutEngine {
         if (current.isEmpty &&
             currentFrames.isEmpty &&
             _noteReserve(idx) == 0 &&
-            (cursorY <= (flow?.columnTop ?? section.margins.top) + 0.01 ||
+            (cursorY <=
+                    (flow?.columnTop ?? section.margins.bodyTopInset) + 0.01 ||
                 tentativePictures.isNotEmpty &&
                     flow!.y <= flow.columnTop + 0.01)) {
           if (_minimumNotes(noteIds, section, idx) > 0) {
@@ -5582,8 +5597,9 @@ class WordLayoutEngine {
           );
           current.clear();
           currentFrames.clear();
+          startWrapFragment();
           idx++;
-          cursorY = section.margins.top;
+          cursorY = section.margins.bodyTopInset;
         }
         segmentStartLine = lineNumber;
         columnBreakOffset = planUnequalColumns
@@ -5706,6 +5722,7 @@ class WordLayoutEngine {
             anchor.picture,
             flow!,
             cursorY,
+            paragraphY: paragraphAnchorY(cursorY),
             indent: paragraph.properties.indent,
             characterX: fromCharacter
                 ? _pictureAnchorX(laid, anchor.offset)
@@ -6604,7 +6621,9 @@ class WordLayoutEngine {
             idx,
             math.min(
               math.max(cursorY + rowHeight, occupied),
-              section.pageSize.height - section.margins.bottom - minimum,
+              section.pageSize.height -
+                  section.margins.bodyBottomInset -
+                  minimum,
             ),
           );
         }
@@ -7287,7 +7306,10 @@ class WordLayoutEngine {
     }
     final double bandTop = isFooter
         ? section.pageSize.height -
-              math.max(section.margins.footer, section.margins.bottom * 0.55)
+              math.max(
+                section.margins.footer,
+                section.margins.bodyBottomInset * 0.55,
+              )
         : section.margins.header;
     final List<LaidOutBox> frames = <LaidOutBox>[];
     final listed = Set<WmlVisual>.identity()..addAll(visuals);
@@ -7337,7 +7359,7 @@ class WordLayoutEngine {
       final double vy = visual.offsetY != 0
           ? (isFooter
                 ? section.pageSize.height -
-                      section.margins.bottom +
+                      section.margins.bodyBottomInset +
                       visual.offsetY
                 : visual.offsetY)
           : bandTop;
@@ -7725,7 +7747,8 @@ class WordLayoutEngine {
       );
       return (y: y, pageIndex: pageIndex);
     }
-    final bool atTop = allowBreak && (y - section.margins.top).abs() < 0.5;
+    final bool atTop =
+        allowBreak && (y - section.margins.bodyTopInset).abs() < 0.5;
     final topBottom =
         visual.isPicture && visual.picture.wrap == PictureWrap.topAndBottom;
     final above = topBottom ? visual.picture.wrapDistT : 0.0;
@@ -7776,7 +7799,7 @@ class WordLayoutEngine {
         );
         width = fittedWidth(referenceWidth);
         x0 = _pictureX(visual, referenceX, referenceWidth, width, idx);
-        anchorY = section.margins.top;
+        anchorY = section.margins.bodyTopInset;
         cursorY = anchorY + (topBottom ? visual.offsetY : 0);
       }
     }
@@ -7841,6 +7864,7 @@ class WordLayoutEngine {
     OfficeVisual picture,
     _Flow flow,
     double y, {
+    double? paragraphY,
     double? characterX,
     required WmlIndent indent,
   }) {
@@ -7890,19 +7914,23 @@ class WordLayoutEngine {
         : horizontalReference?.isSideMargin == true
         ? section.pageSize.width
         : alignmentWidth;
+    final verticalReference = picture.picture.verticalReference;
     final (referenceY, maxHeight) = _pictureVerticalBounds(
       picture,
       section,
-      absolute &&
-              picture.picture.verticalReference != PictureVerticalReference.line
-          ? 0
-          : y,
+      switch (verticalReference) {
+        PictureVerticalReference.paragraph => paragraphY ?? y,
+        PictureVerticalReference.line => y,
+        _ => absolute ? 0 : y,
+      },
       absolute ? section.pageSize.height : section.contentHeight,
     );
+    final preserveExtent =
+        absolute && (horizontalReference != null || verticalReference != null);
     double fitExtent(double size, double limit) {
       // Small pictures keep their authored footprint, including for wrap.
       if (picture.isPicture && size > 0) {
-        return math.min(size, limit);
+        return preserveExtent ? size : math.min(size, limit);
       }
       return size.clamp(math.min(24, limit), limit);
     }
@@ -7965,10 +7993,12 @@ class WordLayoutEngine {
   ) => switch (picture.picture.verticalReference) {
     PictureVerticalReference.page => (0, section.pageSize.height),
     PictureVerticalReference.margin => (
-      section.margins.top,
+      section.margins.bodyTopInset,
       section.contentHeight,
     ),
-    PictureVerticalReference.line || null => (defaultY, defaultHeight),
+    PictureVerticalReference.paragraph ||
+    PictureVerticalReference.line ||
+    null => (defaultY, defaultHeight),
   };
 
   static double _pictureX(
@@ -8101,7 +8131,7 @@ class WordLayoutEngine {
       current.clear();
       currentFrames.clear();
       idx++;
-      cursorY = section.margins.top;
+      cursorY = section.margins.bodyTopInset;
     }
     final double x = equation.math.display == OmmlDisplay.display
         ? section.margins.left + (section.contentWidth - width) / 2
@@ -8167,13 +8197,16 @@ class WordLayoutEngine {
     );
     final double headerH = _chromeBandHeight(
       lines: headerLines,
-      fallback: math.max(section.margins.header, section.margins.top),
+      fallback: math.max(section.margins.header, section.margins.bodyTopInset),
       pageHeight: section.pageSize.height,
       footer: false,
     );
     final double footerH = _chromeBandHeight(
       lines: footerLines,
-      fallback: math.max(section.margins.footer, section.margins.bottom),
+      fallback: math.max(
+        section.margins.footer,
+        section.margins.bodyBottomInset,
+      ),
       pageHeight: section.pageSize.height,
       footer: true,
     );
@@ -8398,7 +8431,7 @@ class WordLayoutEngine {
     final WmlSection section = document.sections.last;
     final LaidOutPage last = pages.last;
     var y = last.lines.isEmpty
-        ? section.margins.top
+        ? section.margins.bodyTopInset
         : last.lines.last.y + last.lines.last.height + 16;
     for (final LaidOutBox frame in last.frames) {
       if (!frame.isNoteContent) {
@@ -8406,7 +8439,7 @@ class WordLayoutEngine {
       }
     }
     LaidOutPage target = pages.last;
-    var bottom = section.pageSize.height - section.margins.bottom;
+    var bottom = section.pageSize.height - section.margins.bodyBottomInset;
     for (final LaidOutBox frame in target.frames) {
       if (frame.kind == LaidOutBoxKind.footnote) {
         bottom = math.min(bottom, frame.y - 4);
@@ -8425,8 +8458,8 @@ class WordLayoutEngine {
         firstInSection: false,
       );
       pages.add(target);
-      y = section.margins.top;
-      bottom = section.pageSize.height - section.margins.bottom;
+      y = section.margins.bodyTopInset;
+      bottom = section.pageSize.height - section.margins.bodyBottomInset;
     }
 
     ensureRoom(32);
@@ -8694,7 +8727,7 @@ class WordLayoutEngine {
       final frame = flow.frame!;
       final origin = switch (frame.vertical) {
         'page' => 0.0,
-        'margin' => section.margins.top,
+        'margin' => section.margins.bodyTopInset,
         _ => top + (flow.textAnchor ?? (isFooter ? -flow.height : 0)),
       };
       for (final line in flow.lines) {

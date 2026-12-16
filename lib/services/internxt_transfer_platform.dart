@@ -18,3 +18,13 @@ Future<void> saveInternxtDownload(
   String path, {
   required void Function() checkCurrent,
 }) => platform.saveDownload(source, path, checkCurrent: checkCurrent);
+
+Future<void> publishNativeDownload(
+  String path, {
+  required Future<void> Function(String) writeStage,
+  required void Function() checkCurrent,
+}) => platform.publishNativeDownload(
+  path,
+  writeStage: writeStage,
+  checkCurrent: checkCurrent,
+);

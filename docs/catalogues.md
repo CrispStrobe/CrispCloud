@@ -8,6 +8,8 @@ Saved metadata can be browsed while the source disk is disconnected. It is histo
 
 Refresh chooses the original root and replaces the database only after successful publication. Cancelled or failed work preserves the previous catalogue. The library can rename entries, save SQLite copies, export CAF, and forget external files without deleting them. Removing an app-owned catalogue deletes only that metadata file. Existing storage-analyzer reports remain available.
 
+On macOS, **Watch for changes** takes a fresh baseline for an app-owned catalogue, then rescans affected files and folders while the catalogue is open. The catalogue must be stored outside the watched folder. Closing the catalogue releases the folder watch. Hard links, a lost event, an oversized change batch, or incomplete coverage require a full refresh.
+
 ## Database and CAF
 
 Use `.crispindex` as the working catalogue: it preserves coverage/errors, supports indexed queries and refresh, and stores a catalogue identity used to reject stale GUI actions. New databases use schema 2; schema 1 remains readable. Update old CLI installations before opening schema-2 databases.

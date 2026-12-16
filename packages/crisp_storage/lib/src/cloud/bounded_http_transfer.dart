@@ -11,11 +11,13 @@ Future<http.Response> sendTransferRequest(
   http.Client client,
   http.BaseRequest request, {
   required String operation,
+  bool meterUpload = true,
+  bool meterDownload = true,
 }) async {
   final context = TransferBandwidthContext.current;
   try {
     final response = await client.send(
-      bindHttpTransferBandwidth(request, context),
+      bindHttpTransferBandwidth(request, context, meterBody: meterUpload),
     );
     final bytes = BytesBuilder(copy: false);
     var received = 0;
@@ -28,7 +30,7 @@ Future<http.Response> sendTransferRequest(
       }
       return chunk;
     });
-    final input = context == null
+    final input = context == null || !meterDownload
         ? bounded
         : context.bind(bounded, direction: TransferBandwidthDirection.download);
     await for (final chunk in input) {

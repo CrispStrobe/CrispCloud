@@ -124,7 +124,12 @@ class OfficeInputBridge with TextInputClient {
   @override
   /// connectionClosed API.
   void connectionClosed() {
+    final TextInputConnection? connection = _connection;
     _connection = null;
+    // Let Flutter drop the closed client too. A newer client must stay.
+    if (connection != null && connection.attached) {
+      connection.connectionClosedReceived();
+    }
   }
 
   @override

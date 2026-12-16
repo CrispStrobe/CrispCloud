@@ -30,6 +30,7 @@ import '../model/word_toc.dart';
 import '../model/word_tree.dart';
 import '../model/word_zotero.dart';
 import '../properties/wml_properties.dart';
+import 'word_ai_origin_io.dart';
 import 'word_bibliography_io.dart';
 import 'word_bookmark_io.dart';
 import 'word_comment_io.dart';
@@ -192,10 +193,12 @@ class WordDeserializer {
         : package.packageRelationships.resolve(office);
     final PackagePart? part = package.getPart(docUri);
     if (part == null) {
-      return WmlDocument(
+      final document = WmlDocument(
         package: package,
         properties: OfficeDocumentProperties.fromPackage(package),
       );
+      WordAiOriginIo.read(document, package, docUri);
+      return document;
     }
     final XmlPullReader reader = WordMarkupCompatibilityReader(part.readText());
     final WmlDocument document = WmlDocument(
@@ -286,6 +289,7 @@ class WordDeserializer {
     _collapseTocFields(document);
     _readWatermark(document, package);
     WordBibliographyIo.read(document, package, docUri);
+    WordAiOriginIo.read(document, package, docUri);
     _readSettingsFlags(document, package, docUri);
     if (document.revisions.isNotEmpty) {
       final bodyIndices = <WmlParagraph, int>{

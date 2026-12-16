@@ -114,7 +114,7 @@ class _TrashHistoryDialogState extends ConsumerState<TrashHistoryDialog> {
                     TrashRecordState.trashed => 'In trash',
                     TrashRecordState.restoring => 'Restore interrupted; inspect the original path before retrying.',
                     TrashRecordState.restored => 'Restored',
-                    TrashRecordState.uncertain => 'Needs review',
+                    TrashRecordState.uncertain => 'Trash operation could not be confirmed',
                   };
                   return Card(
                     child: Padding(

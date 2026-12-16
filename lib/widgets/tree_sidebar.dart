@@ -22,6 +22,7 @@ import '../providers/providers.dart';
 import '../services/file_operation_backend.dart';
 import '../services/panel_source_service.dart';
 import 'bookmark_actions.dart';
+import 'file_link_badge.dart';
 
 class TreeSidebar extends ConsumerStatefulWidget {
   const TreeSidebar({super.key});
@@ -333,14 +334,16 @@ class _TreeSidebarState extends ConsumerState<TreeSidebar> {
     String currentPath,
     _TreeScope scope,
     int depth,
-    List<String> ancestors,
-  ) {
+    List<String> ancestors, {
+    FileItem? entry,
+  }) {
     final expanded = _expandedPaths.contains(path);
     final result = <Widget>[
       _TreeNode(
         key: ValueKey('tree:${scope.origin.storageId}:$path'),
         name: _pathLabel(path),
         path: path,
+        file: entry,
         depth: depth,
         isExpanded: expanded,
         isCurrent: path == currentPath,
@@ -374,22 +377,29 @@ class _TreeSidebarState extends ConsumerState<TreeSidebar> {
         ),
       );
     }
-    final children = <String>{
+    final children = <String, FileItem?>{
       for (final folder in _childCache[path] ?? const <FileItem>[])
-        folder.path!,
+        folder.path!: folder,
     };
     final ancestorIndex = ancestors.indexOf(path);
     if (ancestorIndex >= 0 && ancestorIndex + 1 < ancestors.length) {
-      children.add(ancestors[ancestorIndex + 1]);
+      children.putIfAbsent(ancestors[ancestorIndex + 1], () => null);
     }
-    final ordered = children.toList()
+    final ordered = children.keys.toList()
       ..sort(
         (a, b) =>
             _pathLabel(a).toLowerCase().compareTo(_pathLabel(b).toLowerCase()),
       );
     for (final child in ordered) {
       result.addAll(
-        _buildBranch(child, currentPath, scope, depth + 1, ancestors),
+        _buildBranch(
+          child,
+          currentPath,
+          scope,
+          depth + 1,
+          ancestors,
+          entry: children[child],
+        ),
       );
     }
     return result;
@@ -633,6 +643,7 @@ class _TreeSidebarState extends ConsumerState<TreeSidebar> {
 class _TreeNode extends StatelessWidget {
   final String name;
   final String path;
+  final FileItem? file;
   final int depth;
   final bool isExpanded;
   final bool isCurrent;
@@ -644,6 +655,7 @@ class _TreeNode extends StatelessWidget {
     super.key,
     required this.name,
     required this.path,
+    this.file,
     required this.depth,
     required this.isExpanded,
     required this.isCurrent,
@@ -656,6 +668,12 @@ class _TreeNode extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final indent = (8.0 + depth * 16.0).clamp(8.0, 120.0);
+    final item = file;
+    final folderIcon = Icon(
+      isExpanded ? Icons.folder_open : Icons.folder,
+      size: 16,
+      color: isCurrent ? theme.colorScheme.primary : Colors.amber.shade700,
+    );
 
     return InkWell(
       onTap: onTap,
@@ -686,13 +704,10 @@ class _TreeNode extends StatelessWidget {
                     ),
             ),
             const SizedBox(width: 4),
-            Icon(
-              isExpanded ? Icons.folder_open : Icons.folder,
-              size: 16,
-              color: isCurrent
-                  ? theme.colorScheme.primary
-                  : Colors.amber.shade700,
-            ),
+            if (item == null)
+              folderIcon
+            else
+              FileLinkBadge(file: item, size: 9, child: folderIcon),
             const SizedBox(width: 6),
             Expanded(
               child: Text(

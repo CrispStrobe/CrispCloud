@@ -43,6 +43,9 @@ class _NativeCloneUnavailable implements Exception {
 }
 
 class LocalOperationBackend extends FileOperationBackend {
+  @override
+  bool get supportsSmallCopyWindow => true;
+
   LocalOperationBackend(this.service, {required bool Function() isCurrent})
     // Keep the public named callback while storing it privately.
     // ignore: prefer_initializing_formals
@@ -1242,6 +1245,9 @@ class _NativeStageDigest implements Sink<Digest> {
 
 class CloudOperationBackend extends FileOperationBackend {
   @override
+  bool get supportsSmallCopyWindow => client is CloudExactSourceReader;
+
+  @override
   Future<(FileOperationBackend, List<FileItem>)> prepareCopySource(
     List<FileItem> files,
     FileOperationBackend destination,
@@ -1307,69 +1313,89 @@ class CloudOperationBackend extends FileOperationBackend {
         ? await (client as FreshCloudDirectoryReader).readDirectoryForEdit(path)
         : await client.listPath(path);
     _check();
-    final entries = <FileItem>[];
-    for (final group in ['folders', 'files']) {
-      for (final raw in (result[group] as List?) ?? const []) {
-        final item = Map<String, dynamic>.from(raw as Map);
-        var name = item['name']?.toString() ?? '';
-        final fileType = item['fileType']?.toString() ?? '';
-        if (group == 'files' &&
-            fileType.isNotEmpty &&
-            fileType.toLowerCase() != 'file' &&
-            !name.toLowerCase().endsWith('.${fileType.toLowerCase()}')) {
-          name = '$name.$fileType';
-        }
-        if (name.isEmpty ||
-            name == '.' ||
-            name == '..' ||
-            name.contains('/') ||
-            name.contains('\\')) {
-          throw StateError('Invalid filename returned by $label.');
-        }
-        final rawDate =
-            item['modificationTime'] ??
-            item['lastModified'] ??
-            item['timestamp'];
-        DateTime? modified;
-        if (rawDate is DateTime) {
-          modified = rawDate;
-        } else if (rawDate is num) {
-          modified = DateTime.fromMillisecondsSinceEpoch(rawDate.toInt());
-        } else if (rawDate != null) {
-          modified = DateTime.tryParse(rawDate.toString());
-        }
-        final metadata = item['metadata'];
-        final declaredDownloadSize =
-            item['downloadSize'] ??
-            (metadata is Map ? metadata['downloadSize'] : null);
-        int? downloadSize;
-        if (declaredDownloadSize != null) {
-          if (declaredDownloadSize is! num ||
-              !declaredDownloadSize.isFinite ||
-              declaredDownloadSize < 0 ||
-              declaredDownloadSize != declaredDownloadSize.toInt()) {
-            throw StateError('$label returned an invalid download length.');
-          }
-          downloadSize = declaredDownloadSize.toInt();
-        }
-        entries.add(
-          FileItem(
-            name: name,
-            path: paths.join(path, name),
-            isFolder: group == 'folders',
-            uuid: item['uuid']?.toString(),
-            // Transformed/encrypted adapters expose the byte count yielded by
-            // their stream separately from their stored object size. Retain
-            // that original stored size in metadata for provider operations.
-            size: downloadSize ?? (item['size'] as num?)?.toInt(),
-            updatedAt: modified,
-            isSymlink: item['isSymlink'] == true,
-            metadata: item,
-          ),
-        );
-      }
+    return [
+      for (final group in ['folders', 'files'])
+        for (final raw in (result[group] as List?) ?? const [])
+          _listingItem(path, raw as Map, directory: group == 'folders'),
+    ];
+  }
+
+  FileItem _listingItem(String path, Map raw, {required bool directory}) {
+    final item = Map<String, dynamic>.from(raw);
+    var name = item['name']?.toString() ?? '';
+    final fileType = item['fileType']?.toString() ?? '';
+    if (!directory &&
+        fileType.isNotEmpty &&
+        fileType.toLowerCase() != 'file' &&
+        !name.toLowerCase().endsWith('.${fileType.toLowerCase()}')) {
+      name = '$name.$fileType';
     }
-    return entries;
+    if (name.isEmpty ||
+        name == '.' ||
+        name == '..' ||
+        name.contains('/') ||
+        name.contains('\\')) {
+      throw StateError('Invalid filename returned by $label.');
+    }
+    final rawDate =
+        item['modificationTime'] ?? item['lastModified'] ?? item['timestamp'];
+    DateTime? modified;
+    if (rawDate is DateTime) {
+      modified = rawDate;
+    } else if (rawDate is num) {
+      modified = DateTime.fromMillisecondsSinceEpoch(rawDate.toInt());
+    } else if (rawDate != null) {
+      modified = DateTime.tryParse(rawDate.toString());
+    }
+    final metadata = item['metadata'];
+    final declaredDownloadSize =
+        item['downloadSize'] ??
+        (metadata is Map ? metadata['downloadSize'] : null);
+    int? downloadSize;
+    if (declaredDownloadSize != null) {
+      if (declaredDownloadSize is! num ||
+          !declaredDownloadSize.isFinite ||
+          declaredDownloadSize < 0 ||
+          declaredDownloadSize != declaredDownloadSize.toInt()) {
+        throw StateError('$label returned an invalid download length.');
+      }
+      downloadSize = declaredDownloadSize.toInt();
+    }
+    return FileItem(
+      name: name,
+      path: paths.join(path, name),
+      isFolder: directory,
+      uuid: item['uuid']?.toString(),
+      // Transformed/encrypted adapters expose the byte count yielded by
+      // their stream separately from their stored object size. Retain
+      // that original stored size in metadata for provider operations.
+      size: downloadSize ?? (item['size'] as num?)?.toInt(),
+      updatedAt: modified,
+      isSymlink: item['isSymlink'] == true,
+      isHardLink:
+          !directory && item['isHardLink'] == true && item['isSymlink'] != true,
+      symlinkTarget: item['symlinkTarget']?.toString(),
+      metadata: item,
+    );
+  }
+
+  @override
+  Future<FileItem?> statForRead(FileItem file) async {
+    final provider = client;
+    if (provider is! CloudExactSourceReader ||
+        file.isFolder ||
+        file.isSymlink == true) {
+      return super.statForRead(file);
+    }
+    _check();
+    final path = file.path!;
+    final result = await (provider as CloudExactSourceReader).statExactSource(
+      path,
+    );
+    _check();
+    return result == null
+        ? null
+        : _listingItem(paths.dirname(path), result, directory: false);
   }
 
   @override
@@ -1399,13 +1425,17 @@ class CloudOperationBackend extends FileOperationBackend {
 
   FileItem? _entryInDirectory(String path, List<FileItem> siblings) {
     final requestedName = destinationPathKey(paths.basename(path));
-    final matches = siblings
-        .where((file) => destinationPathKey(file.name) == requestedName)
-        .toList();
-    if (matches.length > 1) {
-      throw StateError('Several cloud items have case-ambiguous paths: $path');
+    FileItem? match;
+    for (final file in siblings) {
+      if (destinationPathKey(file.name) != requestedName) continue;
+      if (match != null) {
+        throw StateError(
+          'Several cloud items have case-ambiguous paths: $path',
+        );
+      }
+      match = file;
     }
-    return matches.isEmpty ? null : matches.single;
+    return match;
   }
 
   @override
@@ -1616,7 +1646,20 @@ class CloudOperationBackend extends FileOperationBackend {
         return chunk;
       });
       final provider = client;
-      if (streamInternxtSinglePart && provider is InternxtClientAdapter) {
+      final localSpool = spool?.localPath;
+      if (localSpool != null &&
+          provider is CloudNativeSpoolUploader &&
+          (provider as CloudNativeSpoolUploader).supportsNativeSpoolUpload) {
+        _check();
+        await (provider as CloudNativeSpoolUploader).uploadNativeSpool(
+          localSpool,
+          length,
+          stagedName,
+          parent,
+        );
+        received = length;
+      } else if (streamInternxtSinglePart &&
+          provider is InternxtClientAdapter) {
         await provider.uploadStream(
           counted,
           length,
@@ -1631,7 +1674,11 @@ class CloudOperationBackend extends FileOperationBackend {
       if (received != length) {
         throw StateError('Source length changed.');
       }
-      final staged = await stat(stagedPath);
+      // The upload just created this exact private path. Publication still
+      // checks both names together in the destination directory.
+      final staged = await statForRead(
+        FileItem(name: stagedName, path: stagedPath, isFolder: false),
+      );
       if (staged == null ||
           staged.isFolder ||
           (staged.size != null && staged.size != received)) {
@@ -1646,11 +1693,13 @@ class CloudOperationBackend extends FileOperationBackend {
         'stagedPath': stagedPath,
         'backupPath': backupPath,
       });
-      final existing = await stat(path);
-      if (!_sameCapturedFile(initialDestination, existing)) {
-        throw StateError('Destination changed while uploading: $path');
-      }
-      if (existing != null) {
+      // If the destination started vacant, the publication check below
+      // already lists both names together and rejects a concurrent occupant.
+      if (initialDestination != null) {
+        final existing = await stat(path);
+        if (existing == null || !_sameCapturedFile(initialDestination, existing)) {
+          throw StateError('Destination changed while uploading: $path');
+        }
         if (!replace || existing.isFolder || existing.isSymlink == true) {
           throw StateError(
             'Destination already exists or has an incompatible type: $path',
@@ -1842,6 +1891,8 @@ class CloudOperationBackend extends FileOperationBackend {
         (before.isSymlink == true) == (after.isSymlink == true) &&
         before.size == after.size &&
         _fileVersion(before) == _fileVersion(after) &&
+        (before.internxtFileId == null ||
+            before.internxtFileId == after.internxtFileId) &&
         before.uuid == after.uuid &&
         (before.updatedAt == null
             ? after.updatedAt == null
@@ -1873,8 +1924,9 @@ class CloudOperationBackend extends FileOperationBackend {
     _check();
     String? confirmedVersion;
     String? confirmedId;
+    final provider = client;
     final internxtId =
-        client is InternxtClientAdapter && source.uuid?.isNotEmpty == true
+        provider is InternxtClientAdapter && source.uuid?.isNotEmpty == true
         ? source.uuid
         : null;
     final sourcePath = paths.normalize(source.path!);
@@ -1908,7 +1960,12 @@ class CloudOperationBackend extends FileOperationBackend {
         );
       }
       onDispatch?.call();
-      await client.renamePath(source.path!, paths.basename(destination));
+      final newName = paths.basename(destination);
+      if (provider is InternxtClientAdapter && internxtId != null) {
+        await provider.renameCapturedFile(source.path!, internxtId, newName);
+      } else {
+        await provider.renamePath(source.path!, newName);
+      }
       confirmedId = internxtId;
     } else {
       final operations = client as CloudTransferOperations;

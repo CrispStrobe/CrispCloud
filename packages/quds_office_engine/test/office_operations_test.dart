@@ -311,6 +311,34 @@ void main() {
   );
 
   test(
+    'slide structure operations round trip with distinct identities',
+    () async {
+      final document = OfficeOperationDocument.open(
+        SlideSerializer().writeBytes(
+          PmlPresentation(
+            slides: [
+              PmlSlide(id: 256, notes: 'Original'),
+              PmlSlide(id: 257, notes: 'Later'),
+            ],
+          ),
+        ),
+        OfficeMacroFormat.pptx,
+      );
+      document.apply('pptx.slideDuplicate', {'slide': 0});
+      document.apply('pptx.slideAdd', {'after': -1, 'notes': 'First'});
+      document.apply('pptx.slideDelete', {'slide': 1});
+      final saved = SlideDeserializer().readBytes(await document.save());
+      expect(saved.slides.map((slide) => slide.notes), [
+        'First',
+        'Original',
+        'Later',
+      ]);
+      expect(saved.slides.map((slide) => slide.id).toSet(), hasLength(3));
+      expect(saved.slides[1].id, isNot(256));
+    },
+  );
+
+  test(
     'merge budget rejects an enormous legal Excel range before allocation',
     () async {
       final bytes = SheetSerializer().writeBytes(

@@ -37,6 +37,42 @@ const _epochMicroseconds = 11644473600000000;
 bool get supportsWindowsNativeMetadata =>
     Platform.isWindows && sizeOf<IntPtr>() == 8;
 
+final class _StandardInfo extends Struct {
+  @Int64()
+  external int allocationSize;
+  @Int64()
+  external int endOfFile;
+  @Uint32()
+  external int numberOfLinks;
+  @Uint8()
+  external int deletePending;
+  @Uint8()
+  external int directory;
+}
+
+int? windowsRegularFileLinkCount(String path) {
+  if (!supportsWindowsNativeMetadata) return null;
+  try {
+    final api = _WindowsApi();
+    return api.withHandle(path, 0, (handle, _) {
+      final info = calloc<_StandardInfo>();
+      try {
+        final read = api.kernel.lookupFunction<_BasicN, _BasicD>(
+          'GetFileInformationByHandleEx',
+        );
+        return read(handle, 1, info.cast(), sizeOf<_StandardInfo>()) != 0 &&
+                info.ref.directory == 0
+            ? info.ref.numberOfLinks
+            : null;
+      } finally {
+        calloc.free(info);
+      }
+    });
+  } catch (_) {
+    return null;
+  }
+}
+
 final class _BasicInfo extends Struct {
   @Int64()
   external int created;

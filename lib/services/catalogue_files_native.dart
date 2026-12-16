@@ -69,6 +69,52 @@ Future<void> rememberPickedCatalogue(String path) async {
   }
 }
 
+bool get supportsCatalogueWatch =>
+    Platform.isMacOS && FileSystemEntity.isWatchSupported;
+
+Future<Stream<List<String>>> openCatalogueWatch(
+  String folder,
+  String output,
+) async {
+  if (!supportsCatalogueWatch) {
+    throw UnsupportedError('Recursive catalogue watching is unavailable.');
+  }
+  final root = await Directory(folder).resolveSymbolicLinks();
+  final destination = await File(output).resolveSymbolicLinks();
+  if (p.isWithin(root, destination)) {
+    throw StateError(
+      'The catalogue must be stored outside the watched folder.',
+    );
+  }
+
+  String relative(String path) {
+    final normalized = p.normalize(
+      p.isAbsolute(path) ? path : p.join(root, path),
+    );
+    if (!p.isWithin(root, normalized)) {
+      throw StateError('A change could not be scoped to the watched folder.');
+    }
+    final parts = p.split(p.relative(normalized, from: root));
+    if (parts.any((part) => part.contains(RegExp(r'[\\:\x00]')))) {
+      throw StateError('The affected path requires a full folder refresh.');
+    }
+    return parts.join('/');
+  }
+
+  return Directory(root).watch(recursive: true).map((event) {
+    final source = relative(event.path);
+    if (event is FileSystemMoveEvent) {
+      final destination = event.destination;
+      if (destination == null) {
+        throw StateError('A file move could not be tracked.');
+      }
+      return [source, relative(destination)];
+    }
+    // A directory event may stand for several coalesced descendant changes.
+    return [source];
+  });
+}
+
 /// Resolve a user-linked catalogue reference inside that selected root. The
 /// catalogue cannot supply absolute paths, '..', or links escaping the root.
 Future<Map<String, dynamic>> resolveCatalogueReference(

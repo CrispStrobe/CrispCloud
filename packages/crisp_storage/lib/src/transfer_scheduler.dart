@@ -222,6 +222,7 @@ class TransferScheduler<T extends TransferOperation> {
 
   final List<ScheduledTransfer<T>> _pending = [];
   final Map<String, ScheduledTransfer<T>> _active = {};
+  final Map<String, Object> _extraSlots = {};
   final List<ScheduledTransfer<T>> _completed = [];
   final Map<ScheduledTransfer<T>, Future<void>> _pendingPauseSignals = {};
   final Map<String, ScheduledTransfer<T>> _settlingPending = {};
@@ -470,8 +471,44 @@ class TransferScheduler<T extends TransferOperation> {
     notifyListeners();
   }
 
-  int _activeCountForProvider(String provider) =>
-      _active.values.where((t) => t.providerNames.contains(provider)).length;
+  int get _usedSlots => _active.length + _extraSlots.length;
+
+  int _activeCountForProvider(String provider) => _active.values.fold(
+    0,
+    (count, task) =>
+        count +
+        (task.providerNames.contains(provider)
+            ? (_extraSlots.containsKey(task.id) ? 2 : 1)
+            : 0),
+  );
+
+  /// A running job can borrow one free slot while two independent files run
+  /// under its existing path reservations and bandwidth context.
+  void Function()? tryBorrowSlot(String taskId) {
+    final task = _active[taskId];
+    if (_disposed ||
+        _paused ||
+        task == null ||
+        _finishing.contains(task) ||
+        task.operation.isCancelled ||
+        task.operation.isPaused ||
+        _extraSlots.containsKey(taskId) ||
+        _usedSlots >= maxConcurrent)
+      return null;
+    for (final provider in task.providerNames) {
+      if ((_providerMinDelayMs[provider] ?? 0) > 0 ||
+          _activeCountForProvider(provider) >=
+              (_providerLimits[provider] ?? maxConcurrent))
+        return null;
+    }
+    final reservation = Object();
+    _extraSlots[taskId] = reservation;
+    return () {
+      if (!identical(_extraSlots[taskId], reservation)) return;
+      _extraSlots.remove(taskId);
+      _processQueue();
+    };
+  }
 
   void _watchPendingPause(ScheduledTransfer<T> task) {
     final signal = task.operation.pauseFuture;
@@ -496,7 +533,7 @@ class TransferScheduler<T extends TransferOperation> {
         _settlingPending[task.id] = task;
         unawaited(_finishTask(task, const TransferCancelled()));
       }
-      while (!_disposed && !_paused && _active.length < maxConcurrent) {
+      while (!_disposed && !_paused && _usedSlots < maxConcurrent) {
         ScheduledTransfer<T>? next;
         final now = _now();
         for (final task in _pending) {
@@ -539,7 +576,7 @@ class TransferScheduler<T extends TransferOperation> {
         return 'Path busy';
       }
     }
-    if (_active.length >= maxConcurrent) return 'Waiting for transfer slot';
+    if (_usedSlots >= maxConcurrent) return 'Waiting for transfer slot';
     return null;
   }
 
@@ -690,7 +727,10 @@ class TransferScheduler<T extends TransferOperation> {
         // The original completion failure remains available in callbackErrors.
       }
     } finally {
-      if (identical(_active[task.id], task)) _active.remove(task.id);
+      if (identical(_active[task.id], task)) {
+        _extraSlots.remove(task.id);
+        _active.remove(task.id);
+      }
       if (identical(_settlingPending[task.id], task)) {
         _settlingPending.remove(task.id);
       }

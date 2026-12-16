@@ -25,6 +25,7 @@ import '../model/word_tree.dart';
 import '../model/word_zotero.dart';
 import '../model/word_zotero_data.dart';
 import '../properties/wml_properties.dart';
+import 'word_ai_origin_io.dart';
 import 'word_bibliography_io.dart';
 import 'word_bookmark_io.dart';
 import 'word_comment_io.dart';
@@ -140,6 +141,11 @@ class WordSerializer {
     _mainPartUri = office == null
         ? '/word/document.xml'
         : package.packageRelationships.resolve(office);
+    final writeAiOrigin = WordAiOriginIo.prepareWrite(
+      document,
+      package,
+      _mainPartUri,
+    );
     if (package.getPart(_mainPartUri) == null) {
       package.createPart(
         _mainPartUri,
@@ -206,6 +212,7 @@ class WordSerializer {
     _syncSettings(document, package);
     document.properties.writeToPackage(package);
     writeZoteroData();
+    writeAiOrigin();
     document.package = package;
     _unchangedRunProperties = null;
     _unchangedNoteProperties = null;
@@ -2354,7 +2361,48 @@ class WordSerializer {
         ),
       );
     }
+    _dropStaleHeadersFooters(package, map.values);
     return map;
+  }
+
+  /// Every header and footer reference is rewritten on save. A story that
+  /// became empty leaves its old part behind, which readers would otherwise
+  /// still find through the main part's relationships.
+  void _dropStaleHeadersFooters(
+    OpcPackage package,
+    Iterable<_HeaderFooterIds> written,
+  ) {
+    final used = <String>{
+      for (final ids in written)
+        ...<String?>[
+          ids.header,
+          ids.footer,
+          ids.firstHeader,
+          ids.firstFooter,
+          ids.evenHeader,
+          ids.evenFooter,
+        ].whereType<String>(),
+    };
+    final RelationshipCollection rels = package.relationshipsFor(_mainPartUri);
+    final stale = rels.items
+        .where(
+          (rel) =>
+              (rel.type == RelationshipTypes.header ||
+                  rel.type == RelationshipTypes.footer) &&
+              rel.targetMode == RelationshipTargetMode.internal &&
+              !used.contains(rel.id),
+        )
+        .toList();
+    for (final rel in stale) {
+      final String target = rels.resolve(rel);
+      rels.removeById(rel.id);
+      final stillUsed = rels.items.any(
+        (other) =>
+            other.targetMode == RelationshipTargetMode.internal &&
+            rels.resolve(other) == target,
+      );
+      if (!stillUsed) package.deletePart(target);
+    }
   }
 
   /// Inline pictures carried by runs in a paragraph-only story (header,

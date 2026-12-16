@@ -187,11 +187,7 @@ KeyEventResult handleKeyEvent(
   }
   if (primary && shift && !alt) {
     if (key == LogicalKeyboardKey.keyC || key == LogicalKeyboardKey.keyN) {
-      _copySelectionToClipboard(
-        ref,
-        panel,
-        namesOnly: key == LogicalKeyboardKey.keyN,
-      );
+      copySelectionNamesOrPaths(ref, namesOnly: key == LogicalKeyboardKey.keyN);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.keyL) {
@@ -917,27 +913,6 @@ Future<void> _openCursorInPanel(
     if (context.mounted)
       ref.read(errorProvider).addError(error.toString(), cause: error);
   }
-}
-
-// ---------------------------------------------------------------------------
-// Clipboard helpers
-// ---------------------------------------------------------------------------
-
-/// Copy names or full paths of the current selection to the system clipboard.
-void _copySelectionToClipboard(
-  WidgetRef ref,
-  PanelNotifier panel, {
-  required bool namesOnly,
-}) {
-  final selection = panel.selection;
-  final items = selection.isEmpty
-      ? (panel.cursorItem != null ? {panel.cursorItem!} : <FileItem>{})
-      : selection;
-  if (items.isEmpty) return;
-  final lines = items
-      .map((f) => namesOnly ? f.name : (f.path ?? f.name))
-      .join('\n');
-  Clipboard.setData(ClipboardData(text: lines));
 }
 
 // ---------------------------------------------------------------------------

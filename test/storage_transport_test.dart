@@ -185,7 +185,8 @@ void main() {
   test('CrispCloud verifies and persists SSH trust before sending a password',
       () async {
     final root = await Directory.systemTemp.createTemp('crispcloud_ssh_');
-    await File('${root.path}/book.mp3').writeAsBytes([1, 2, 3]);
+    final payload = List.generate(384 * 1024 + 19, (index) => index % 251);
+    await File('${root.path}/book.mp3').writeAsBytes(payload);
     final process = await Process.start(
         python!, ['test/support/sftp_fixture.py', root.path]);
     final stderr = process.stderr.drain<void>();
@@ -211,7 +212,7 @@ void main() {
       };
       await accepted.login(identity, 'fixture-password');
       expect((await accepted.listPath('/'))['files'], isNotEmpty);
-      expect(await accepted.downloadFileBytes('/book.mp3'), [1, 2, 3]);
+      expect(await accepted.downloadFileBytes('/book.mp3'), payload);
       await accepted.logout();
       final remembered = client();
       await remembered.login(identity, 'fixture-password');

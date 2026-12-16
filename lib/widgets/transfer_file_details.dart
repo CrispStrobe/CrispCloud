@@ -308,7 +308,7 @@ class _TransferFileDetailsState extends State<TransferFileDetails> {
                   _FileState.pending => 'Pending',
                   _FileState.running => 'Running',
                   _FileState.paused => 'Paused',
-                  _FileState.attention => 'Needs review',
+                  _FileState.attention => 'Failed',
                   _FileState.completed => 'Completed',
                   _FileState.skipped => 'Skipped',
                   _FileState.cancelled => 'Cancelled',

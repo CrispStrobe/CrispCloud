@@ -1,4 +1,5 @@
 import '../../fonts/office_typeface.dart';
+import '../../office/office_ai_origin.dart';
 import '../../office/office_document_properties.dart';
 import '../../opc/ole/embedded_part.dart';
 import '../../opc/opc_archive.dart';
@@ -923,7 +924,7 @@ class WmlFrame extends WmlBlock {
 
   /// pageY API.
   double pageY(WmlSection section) =>
-      anchor == WmlFrameAnchor.margin ? section.margins.top + y : y;
+      anchor == WmlFrameAnchor.margin ? section.margins.bodyTopInset + y : y;
 }
 
 /// Class WmlEquation.
@@ -1410,7 +1411,8 @@ class WmlSection {
   double get contentWidth => pageSize.width - margins.left - margins.right;
 
   /// contentHeight API.
-  double get contentHeight => pageSize.height - margins.top - margins.bottom;
+  double get contentHeight =>
+      pageSize.height - margins.bodyTopInset - margins.bodyBottomInset;
 
   /// resolvedColumnCount API.
   int get resolvedColumnCount => columnCount < 1 ? 1 : columnCount;
@@ -1506,6 +1508,7 @@ class WmlDocument {
     this.sourceFootnoteSeparatorsPresent,
     this.footnoteSeparator,
     this.zoteroDocumentData,
+    this.aiOrigin,
   }) : sections = sections ?? <WmlSection>[WmlSection()],
        comments = comments ?? <WmlComment>[],
        footnotes = footnotes ?? <WmlNote>[],
@@ -1559,6 +1562,20 @@ class WmlDocument {
 
   /// properties API.
   OfficeDocumentProperties properties;
+
+  /// Bounded, immutable AI-origin declarations for exact body-text ranges.
+  ///
+  /// Imported malformed or future-version data remains available for an
+  /// unchanged save. Null explicitly removes the owned carrier on the next
+  /// save, including after a saved edit is undone. These declarations are not
+  /// provider signatures or proof of how the text was produced.
+  OfficeAiOriginData? aiOrigin;
+
+  /// Canonical body projection used by the shared AI-origin contract.
+  /// Headers, footers, comments and notes are outside this projection.
+  /// The origin contract normalizes CRLF/CR to LF before hashing and applies
+  /// entry offsets to that normalized UTF-16 text.
+  String get aiOriginBodyText => paragraphs.map((p) => p.text).join('\n');
 
   /// package API.
   OpcPackage? package;

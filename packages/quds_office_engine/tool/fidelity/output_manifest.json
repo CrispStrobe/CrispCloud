@@ -1,7 +1,7 @@
 {
   "version": 1,
   "package": "quds_office_engine",
-  "expected_file_count": 360,
+  "expected_file_count": 361,
   "description": "Authored from the scenarios and regression tests. These paths are an inventory, not a golden generated from current output. SHA receipts identify each run; the semantic and renderer oracles decide correctness.",
   "series": [
     {
@@ -951,6 +951,10 @@
     }
   ],
   "standalone": [
+    {
+      "path": "fidelity-extended-revisions/review.docx",
+      "producer": "test/word_extended_revision_test.dart"
+    },
     {
       "path": "fidelity-table-grid/source.docx",
       "producer": "test/word_table_grid_addressing_test.dart"

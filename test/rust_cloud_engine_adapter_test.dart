@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -284,6 +285,19 @@ void main() {
       expect(api.calls, isEmpty);
     });
 
+    test('Rust uploads can reuse an existing owned spool', () async {
+      await rustFilen();
+      final spool = await File('${temp.path}/owned-spool').writeAsBytes([1, 2]);
+      api.onUploadFile = (path) async {
+        expect(path, spool.path);
+        expect(await File(path).readAsBytes(), [1, 2]);
+      };
+      expect(filen.supportsNativeSpoolUpload, isTrue);
+      await filen.uploadNativeSpool(spool.path, 2, 'file.bin', '/');
+      expect(api.calls, ['upload:/:file.bin']);
+      expect(await spool.exists(), isTrue);
+    });
+
     test('downloadFileBytes and downloadStream return the file', () async {
       await rustFilen();
       expect(await filen.downloadFileBytes('/a.txt'), [1, 2, 3, 4, 5]);
@@ -291,11 +305,48 @@ void main() {
       expect(chunks.expand((c) => c).toList(), [1, 2, 3, 4, 5]);
     });
 
+    test('cancelled stream releases the private stage after native download stops',
+        () async {
+      await rustFilen();
+      final staged = Completer<File>();
+      final nativeStopped = Completer<void>();
+      addTearDown(() {
+        if (!nativeStopped.isCompleted) nativeStopped.complete();
+      });
+      api.onDownloadFile = (path) async {
+        final file = File(path);
+        await file.writeAsBytes([1, 2, 3]);
+        staged.complete(file);
+        await nativeStopped.future;
+      };
+      final subscription = filen.downloadStream('/a.txt').listen(
+        (_) => fail('A cancelled stream must not deliver staged bytes.'),
+      );
+      final file = await staged.future;
+      await subscription.cancel();
+      expect(api.cancelled, hasLength(1));
+      expect(await file.exists(), isTrue);
+      nativeStopped.complete();
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (await file.parent.exists() && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(await file.parent.exists(), isFalse);
+    });
+
     test('downloadFileByPath publishes the downloaded file', () async {
       await rustFilen();
-      final target = '${temp.path}/out.bin';
+      final output = await Directory('${temp.path}/downloads').create();
+      final target = '${output.path}/out.bin';
+      api.onDownloadFile = (path) async {
+        // The native engine writes into the publisher's sibling workspace.
+        // No second temporary download is copied to reach that stage.
+        expect(File(path).parent.parent.path, output.path);
+        await File(path).writeAsBytes([1, 2, 3, 4, 5]);
+      };
       await filen.downloadFileByPath('/a.txt', target);
       expect(await File(target).readAsBytes(), [1, 2, 3, 4, 5]);
+      expect((await output.list().toList()).single.path, target);
     });
 
     test('failed download keeps an existing destination', () async {
@@ -486,12 +537,30 @@ void main() {
 
     test('Rust search and glob find preserve remote paths', () async {
       await rustInternxt();
+      api.internxtSearchResults['folders'] = [
+        {'name': 'Docs', 'fullPath': '/Docs'},
+      ];
       final found = await internxt.search('DOC', detailed: true);
       expect(found['folders']!.single['fullPath'], '/Docs');
       expect(found['files'], isEmpty);
       final files = await internxt.findFiles('/', '*.TXT', maxDepth: 1);
       expect(files.single['fullPath'], '/a.txt');
-      expect(api.calls, ['list:/:false', 'list:/Docs:false', 'list:/:false']);
+      expect(api.calls, ['internxtSearch:DOC:true', 'list:/:false']);
+    });
+
+    test('Rust search walks listings when the index rejects a query', () async {
+      await rustInternxt();
+      api.nextError = const RustCloudException(
+        RustCloudErrorCode.invalidArgument,
+      );
+      final found = await internxt.search('DO', detailed: true);
+      expect(found['folders']!.single['fullPath'], '/Docs');
+      expect(found['files'], isEmpty);
+      expect(api.calls, [
+        'internxtSearch:DO:true',
+        'list:/:false',
+        'list:/Docs:false',
+      ]);
     });
 
     test(

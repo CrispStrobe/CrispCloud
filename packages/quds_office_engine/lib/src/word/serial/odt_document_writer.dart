@@ -24,6 +24,7 @@ import '../properties/wml_properties.dart';
 import 'odt_note_start_convention.dart';
 import 'odt_table_borders.dart';
 import 'odt_writer_zotero.dart';
+import 'word_ai_origin_io.dart';
 
 /// Bounded new-document ODT writer for the shared Word model.
 ///
@@ -2270,7 +2271,11 @@ abstract final class OdtDocumentWriter {
       w.writeStartElement('frame', prefix: 'draw');
       final lineRelative =
           visual.picture.verticalReference == PictureVerticalReference.line;
-      final characterAnchored = visual.picture.followsAnchorLine;
+      final characterAnchored =
+          visual.picture.followsAnchorLine &&
+          (visual.picture.verticalReference !=
+                  PictureVerticalReference.paragraph ||
+              visual.picture.anchorToCharacter);
       w.writeAttribute(
         'text:anchor-type',
         floatingStyle == null
@@ -2440,6 +2445,7 @@ abstract final class OdtDocumentWriter {
       noteStartOffsets ? odtZoteroNoteOffsetGenerator : 'CrispOffice',
     );
     zotero?.writePreferences(w);
+    WordAiOriginIo.writeOdt(document, w);
     w.writeEndElement();
     w.writeEndElement();
     return w.toXml();
@@ -4269,6 +4275,7 @@ class _OdtLayout {
       PictureVerticalReference.page => 'page',
       PictureVerticalReference.margin => 'page-content',
       PictureVerticalReference.line => 'line',
+      PictureVerticalReference.paragraph => 'paragraph',
       null => relation,
     };
     final horizontalPosition =

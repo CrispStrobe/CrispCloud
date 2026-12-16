@@ -17,15 +17,16 @@ const _browserTransport =
 /// unsupported and retains its ordinary delivery; it is not upload pacing.
 http.BaseRequest bindHttpTransferBandwidth(
   http.BaseRequest request,
-  TransferBandwidthContext? context,
-) {
+  TransferBandwidthContext? context, {
+  bool meterBody = true,
+}) {
   if (context == null) return request;
   if (context.isCancelled) throw const TransferBandwidthCancelled();
-  return _BandwidthRequest(request, context);
+  return _BandwidthRequest(request, context, meterBody: meterBody);
 }
 
 class _BandwidthRequest extends http.BaseRequest implements http.Abortable {
-  _BandwidthRequest(this._request, this._context)
+  _BandwidthRequest(this._request, this._context, {required this.meterBody})
     : abortTrigger = _abortSignal(_request, _context),
       super(_request.method, _request.url) {
     followRedirects = _request.followRedirects;
@@ -37,6 +38,7 @@ class _BandwidthRequest extends http.BaseRequest implements http.Abortable {
 
   final http.BaseRequest _request;
   final TransferBandwidthContext _context;
+  final bool meterBody;
 
   @override
   final Future<void>? abortTrigger;
@@ -64,7 +66,7 @@ class _BandwidthRequest extends http.BaseRequest implements http.Abortable {
       ..clear()
       ..addAll(_request.headers);
     super.finalize();
-    if (contentLength == 0) return body;
+    if (!meterBody || contentLength == 0) return body;
     return http.ByteStream(
       _context.bind(
         body,

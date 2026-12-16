@@ -73,7 +73,7 @@ enum PictureHorizontalReference {
 }
 
 /// Origin for the vertical position of a floating picture.
-enum PictureVerticalReference { page, margin, line }
+enum PictureVerticalReference { page, margin, paragraph, line }
 
 /// Vertical alignment of a floating picture within its explicit base.
 enum PictureVerticalAlignment {
@@ -2202,16 +2202,24 @@ class OfficeVisual {
   /// Whether changing the wrap can keep this picture in its cell paragraph.
   bool canAnchorInTableCellWith(PictureWrap wrap) =>
       isPicture &&
-      picture.horizontalReference == null &&
-      picture.verticalReference == null &&
       picture.verticalAlignment == null &&
       picture.horizontalAlignment == null &&
       switch (wrap) {
+        PictureWrap.behind || PictureWrap.inFront =>
+          picture.horizontalReference == PictureHorizontalReference.column &&
+              picture.verticalReference == PictureVerticalReference.paragraph &&
+              offsetX.isFinite &&
+              offsetY.isFinite,
         PictureWrap.square ||
         PictureWrap.tight ||
         PictureWrap.through ||
         PictureWrap.topAndBottom =>
-          offsetX.isFinite && offsetX >= 0 && offsetY.isFinite && offsetY >= 0,
+          picture.horizontalReference == null &&
+              picture.verticalReference == null &&
+              offsetX.isFinite &&
+              offsetX >= 0 &&
+              offsetY.isFinite &&
+              offsetY >= 0,
         _ => false,
       };
 

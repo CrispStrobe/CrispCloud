@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show compute, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -20,14 +20,21 @@ import '../services/file_operation_backend.dart';
 import '../services/folder_drop_service.dart';
 import '../services/keyboard_shortcut_service.dart';
 import '../services/local_file_service.dart';
+import '../services/native_system.dart' show regularFileLinkCount;
 import '../services/panel_source_service.dart';
 import '../utils/formatters.dart';
 import 'file_context_menu.dart';
+import 'file_link_badge.dart';
 import 'folder_drop_target.dart';
 import 'folder_size_presentation.dart';
 import 'panel_listing_placeholder.dart';
 import 'file_list_view.dart'
     show FileListView, FileInlineRenameField, getFileIcon;
+
+Set<String> _hardLinkedPaths(List<String> paths) => {
+  for (final path in paths)
+    if ((regularFileLinkCount(path) ?? 0) > 1) path,
+};
 
 /// A directory hierarchy with background ancestor snapshots. Only the final
 /// column is the live panel. Ancestors request navigation or a freshly verified
@@ -104,7 +111,7 @@ class _FileColumnViewState extends ConsumerState<FileColumnView> {
 
   PanelFileOrigin? _currentOrigin(PanelNotifier panel) {
     try {
-      return panel.captureCurrentOrigin();
+      return panel.captureDirectoryBrowsingOrigin();
     } on StateError {
       return null;
     }
@@ -265,6 +272,7 @@ class _FileColumnViewState extends ConsumerState<FileColumnView> {
     PanelFileOrigin origin,
     String root,
   ) {
+    if (panel.isLoading) return;
     final paths = _ancestorPaths(origin, root);
     if (paths.isEmpty) return;
     var request = _hydration;
@@ -368,13 +376,33 @@ class _FileColumnViewState extends ConsumerState<FileColumnView> {
                 hierarchy.indexOf(column.path) > position,
           );
           if (insertion < 0) continue;
+          final column = _DirectoryColumn(request.origin, files, path: path);
           setState(() {
-            _columns.insert(
-              insertion,
-              _DirectoryColumn(request.origin, files, path: path),
-            );
+            _columns.insert(insertion, column);
           });
           _revealCurrentColumn();
+          if (request.origin.source.isLocal && !kIsWeb) {
+            final filePaths = [
+              for (final file in files)
+                if (!file.isFolder && file.isSymlink != true) file.path!,
+            ];
+            if (filePaths.isEmpty) continue;
+            final hardLinks = await compute(_hardLinkedPaths, filePaths);
+            if (hardLinks.isEmpty ||
+                !_isCurrentHydration(request) ||
+                !_columns.contains(column)) {
+              continue;
+            }
+            setState(() {
+              column.files = List<FileItem>.unmodifiable(
+                files.map(
+                  (file) => hardLinks.contains(file.path)
+                      ? file.copyWith(isHardLink: true)
+                      : file,
+                ),
+              );
+            });
+          }
         } on Object {
           // Ancestor context is optional. Failed/denied reads stay skipped for
           // this listing and never become another pane's loading/error state.
@@ -448,6 +476,8 @@ class _FileColumnViewState extends ConsumerState<FileColumnView> {
     _DirectoryColumn column,
     FileItem folder,
   ) {
+    final panel = ref.read(panelProvider(widget.side));
+    if (panel.isLoading) return null;
     final origin = column.origin;
     final root = _trailRoot;
     final identity = _trailLocalIdentity;
@@ -458,7 +488,7 @@ class _FileColumnViewState extends ConsumerState<FileColumnView> {
         column.files.any((file) => identical(file, folder)) &&
         _matchesLocalTrail(origin, root, identity);
     return const FolderDropService().captureSnapshot(
-      ref.read(panelProvider(widget.side)),
+      panel,
       folder,
       ref.read(localFileServiceProvider),
       snapshotOrigin: origin,
@@ -472,7 +502,9 @@ class _FileColumnViewState extends ConsumerState<FileColumnView> {
   Future<FileItem?> _activate(_DirectoryColumn column, FileItem? item) async {
     final panel = ref.read(panelProvider(widget.side));
     final before = _currentOrigin(panel);
-    if (panel.isLoading ||
+    if ((panel.isLoading &&
+            (!panel.hasPartialDirectoryListing ||
+                before?.source.currentPath != column.path)) ||
         !column.origin.isCurrent ||
         !_columns.contains(column) ||
         !_matchesLocalTrail(column.origin, _trailRoot, _trailLocalIdentity) ||
@@ -577,7 +609,8 @@ class _FileColumnViewState extends ConsumerState<FileColumnView> {
       return KeyEventResult.ignored;
     }
     final panel = ref.read(panelProvider(widget.side));
-    if (panel.isLoading || panel.renamingItem != null) {
+    if ((panel.isLoading && !panel.hasPartialDirectoryListing) ||
+        panel.renamingItem != null) {
       return KeyEventResult.ignored;
     }
     final keyboard = HardwareKeyboard.instance;
@@ -828,7 +861,9 @@ class _FileColumnViewState extends ConsumerState<FileColumnView> {
           }));
     final nextPath = current ? null : _columns[index + 1].path;
     final paths = _pathsFor(column.origin);
-    final ready = !panel.isLoading && column.origin.isCurrent;
+    final ready =
+        (!panel.isLoading || (current && panel.hasPartialDirectoryListing)) &&
+        column.origin.isCurrent;
     final fontFamily = ref.read(fontFamilyProvider);
     return SizedBox(
       key: ValueKey('file-column:${column.path}'),
@@ -989,16 +1024,20 @@ class _FileColumnViewState extends ConsumerState<FileColumnView> {
                                       : null,
                                   child: Row(
                                     children: [
-                                      Icon(
-                                        file.isFolder
-                                            ? Icons.folder
-                                            : getFileIcon(file.name),
-                                        size: 18,
-                                        color: file.isFolder
-                                            ? theme.colorScheme.primary
-                                            : theme
-                                                  .colorScheme
-                                                  .onSurfaceVariant,
+                                      FileLinkBadge(
+                                        file: file,
+                                        size: 10,
+                                        child: Icon(
+                                          file.isFolder
+                                              ? Icons.folder
+                                              : getFileIcon(file.name),
+                                          size: 18,
+                                          color: file.isFolder
+                                              ? theme.colorScheme.primary
+                                              : theme
+                                                    .colorScheme
+                                                    .onSurfaceVariant,
+                                        ),
                                       ),
                                       const SizedBox(width: 8),
                                       Expanded(

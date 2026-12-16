@@ -202,6 +202,14 @@ class SearchNotifier extends ChangeNotifier {
   /// Last search/find results — kept for "Show as Folder" usage.
   List<FileItem> _searchResults = [];
   List<FileItem> get searchResults => List.unmodifiable(_searchResults);
+  int get searchResultCount => _searchResults.length;
+
+  Iterable<FileItem> get recentSearchResults sync* {
+    final length = _searchResults.length;
+    for (var index = length - 1; index >= 0 && index >= length - 6; index--) {
+      yield _searchResults[index];
+    }
+  }
 
   /// When true, the remote panel should display [searchResults] instead of
   /// the actual remote directory listing.
@@ -418,7 +426,7 @@ class SearchNotifier extends ChangeNotifier {
     modifiedBefore: _filterByDateBefore,
   );
 
-  /// All entry points now use the same recursive source-bound search engine.
+  /// Live searches share the same source-bound traversal.
   Future<Map<String, List<FileItem>>> searchFiles(String text) async {
     final files = await runQuery(
       queryWithFilters(
@@ -470,6 +478,19 @@ class SearchNotifier extends ChangeNotifier {
         local: _ref.read(localFileServiceProvider),
         isCurrent: () => !_disposed && origin.isCurrent,
       );
+      final resultPositions = <String?, int>{};
+      final collected = <FileItem>[];
+      final publication = Stopwatch()..start();
+      void publishProgress() {
+        if (!_disposed &&
+            origin.isCurrent &&
+            publication.elapsedMilliseconds >= 50) {
+          publication.reset();
+          _searchResults = collected;
+          notifyListeners();
+        }
+      }
+
       final result = await RecursiveSearchService().search(
         source,
         query,
@@ -477,35 +498,35 @@ class SearchNotifier extends ChangeNotifier {
         isCancelled: () => _cancelRequested || _disposed,
         onMatch: (match) {
           if (_disposed || !origin.isCurrent) return;
-          final index = _searchResults.indexWhere(
-            (item) => item.path == match.file.path,
-          );
+          final index = resultPositions[match.file.path];
           final file = match.groupedFile(
-            index < 0 ? null : _searchResults[index],
+            index == null ? null : collected[index],
           );
           var snippet = match.snippet;
           if (match.archiveMember != null) {
             snippet = '${match.archiveMember}: $snippet';
           }
-          if (index < 0) {
-            _searchResults.add(file);
+          if (index == null) {
+            resultPositions[file.path] = collected.length;
+            collected.add(file);
           } else {
-            _searchResults[index] = file;
+            collected[index] = file;
           }
           _recordResultOrigins([file], origin);
           _resultQueries[file] = savedQuery;
           if (snippet.isNotEmpty) _lastSnippets[file.path!] = snippet;
-          notifyListeners();
+          publishProgress();
         },
         onProgress: (count, path) {
           _scannedCount = count;
-          if (!_disposed && count % 32 == 0) notifyListeners();
+          publishProgress();
         },
       );
       if (_disposed) return [];
       _searchErrors = result.errors;
       _wasCancelled = result.cancelled;
       _scannedCount = result.scanned;
+      _searchResults = collected;
       if (!origin.isCurrent) {
         _searchResults = [];
         _lastSnippets = {};

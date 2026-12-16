@@ -14,6 +14,14 @@ class CatalogueStrings {
       'Open catalogue': 'Katalog öffnen',
       'Import CAF': 'CAF importieren',
       'Refresh from folder': 'Aus Ordner aktualisieren',
+      'Watch for changes': 'Änderungen überwachen',
+      'Stop watching': 'Überwachung beenden',
+      'Watching for changes while this catalogue is open.':
+          'Änderungen werden überwacht, solange dieser Katalog geöffnet ist.',
+      'Refresh this catalogue and watch for changes while it is open?':
+          'Diesen Katalog aktualisieren und Änderungen überwachen, solange er geöffnet ist?',
+      'Watching stopped. A full folder refresh is required.':
+          'Die Überwachung wurde beendet. Der Ordner muss vollständig aktualisiert werden.',
       'Export CAF': 'CAF exportieren',
       'Save a copy': 'Kopie speichern',
       'Remove from library': 'Aus Bibliothek entfernen',
@@ -22,6 +30,11 @@ class CatalogueStrings {
       'Largest files': 'Größte Dateien',
       'Largest folders': 'Größte Ordner',
       'Search all paths': 'Alle Pfade durchsuchen',
+      'Search catalogues': 'Kataloge durchsuchen',
+      'Search filenames in catalogue snapshots':
+          'Dateinamen in Katalog-Schnappschüssen suchen',
+      'Catalogue snapshots may omit recent changes.':
+          'Neuere Änderungen können im Katalog-Schnappschuss fehlen.',
       'Name': 'Name',
       'Size': 'Größe',
       'Modified': 'Geändert',
@@ -37,6 +50,7 @@ class CatalogueStrings {
       'Reading CAF…': 'CAF wird gelesen…',
       'Importing…': 'Import läuft…',
       'Calculating totals…': 'Summen werden berechnet…',
+      'Indexing filenames…': 'Dateinamen werden indiziert…',
       'Exporting…': 'Export läuft…',
       'Copying…': 'Kopieren…',
       'Publishing…': 'Wird gespeichert…',

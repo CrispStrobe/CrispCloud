@@ -371,12 +371,11 @@ class AuthNotifier extends ChangeNotifier {
           }
         } else if (_cloudClient is InternxtClientAdapter) {
           final adapter = _cloudClient as InternxtClientAdapter;
-          final rawCreds = await adapter.config.readCredentials();
-          final creds = rawCreds?.cast<String, String>();
+          final creds = await adapter.config.readCredentials();
           // Rust-format sessions restore only through the Rust engine.
           if (creds == null || !await adapter.restoreSavedSession(creds))
             return;
-          _userEmail = creds['email'];
+          _userEmail = creds['email']?.toString();
           _isConnected = true;
           notifyListeners();
         } else if (_cloudClient is FilenClientAdapter) {
@@ -483,20 +482,7 @@ class AuthNotifier extends ChangeNotifier {
   Future<void> _saveCredentialsAfterLogin(String email) async {
     if (_cloudClient is InternxtClientAdapter) {
       final adapter = _cloudClient as InternxtClientAdapter;
-      final response = adapter.lastLoginResponse;
-      if (response != null) {
-        await adapter.config.saveCredentials({
-          'email': email,
-          'token': response['token'] ?? '',
-          'mnemonic': response['mnemonic'] ?? '',
-          'userId': response['userId'] ?? '',
-          'bridgeUser': response['bridgeUser'] ?? '',
-          'userIdForAuth': response['userIdForAuth'] ?? '',
-          'bucketId': response['bucketId'] ?? '',
-          'rootFolderId': response['rootFolderId'] ?? '',
-          'newToken': response['newToken'] ?? '',
-        });
-      }
+      await adapter.saveLoginCredentials(email);
     }
     // Other providers save credentials internally during login
   }
