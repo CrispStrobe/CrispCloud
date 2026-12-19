@@ -95,6 +95,26 @@ For a macOS release build with version and git revision embedded:
 bash tool/build_macos_release.sh
 ```
 
+## Nightly builds
+
+[Download the rolling nightly prerelease](https://github.com/CrispStrobe/CrispCloud/releases/tag/nightly)
+for the latest published development build. The **Nightly** workflow checks
+`main` daily at **02:00 UTC** (03:00 CET / 04:00 CEST) or on manual dispatch
+from `main`. It compares the actual Git tag's commit, not GitHub's release
+`target_commitish` (which can simply be the branch name). An already published
+commit skips analysis, tests and platform builds; an incomplete publication is
+eligible for retry. All builders and the publisher use the same source commit.
+
+Only one public rolling nightly is retained. The Web package is required for
+publication; unavailable platform builds are listed in the notes, and no older
+platform binaries are silently carried over. Binaries and SHA-256 files are
+verified and privately staged before replacing the previous nightly. Nightly
+macOS DMG/ZIP and Android signing-certificate evidence are included when
+available. Intermediate Actions build artifacts have a five-day retention
+period. The app’s Nightly update channel compares the embedded Git revision
+against the published source commit and only offers a package for its own
+platform. Stable releases and App Store distribution remain separate.
+
 ## Tests
 
 ```bash

@@ -21,6 +21,8 @@ import 'package:flutter/foundation.dart' show kIsWeb, kDebugMode, debugPrint;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../utils/nightly_update.dart';
+
 // ---------------------------------------------------------------------------
 // Enums & models
 // ---------------------------------------------------------------------------
@@ -80,11 +82,20 @@ class UpdateInfo {
       final assets = json['assets'] as List<dynamic>? ?? [];
       final htmlUrl = json['html_url'] as String? ?? '';
 
-      final downloadUrl = _selectDownloadUrl(
-        assets: assets,
-        htmlFallback: htmlUrl,
-        platform: currentPlatform,
-      );
+      final String? downloadUrl;
+      if (tag == 'nightly') {
+        if (!pre || json['draft'] == true || nightlySourceCommit(body) == null) {
+          return null;
+        }
+        downloadUrl = nightlyDownloadUrl(assets, currentPlatform);
+      } else {
+        downloadUrl = _selectDownloadUrl(
+          assets: assets,
+          htmlFallback: htmlUrl,
+          platform: currentPlatform,
+        );
+      }
+      if (downloadUrl == null) return null;
 
       return UpdateInfo(
         version: tag,
@@ -249,6 +260,9 @@ class AutoUpdateService {
   /// Override in tests.
   final String currentVersion;
 
+  /// Source commit stamped at build time; overrides support tests.
+  final String currentCommit;
+
   /// HTTP client — injectable for testing.
   final http.Client _client;
 
@@ -256,6 +270,7 @@ class AutoUpdateService {
     required this.owner,
     required this.repo,
     this.currentVersion = _kAppVersion,
+    this.currentCommit = _kGitHash,
     http.Client? httpClient,
   }) : _client = httpClient ?? http.Client();
 
@@ -265,6 +280,7 @@ class AutoUpdateService {
   // default below.
   static const _kAppVersion =
       String.fromEnvironment('APP_VERSION', defaultValue: '0.1.0');
+  static const _kGitHash = String.fromEnvironment('GIT_HASH');
 
   String get _apiBase => 'https://api.github.com/repos/$owner/$repo';
 
@@ -333,8 +349,18 @@ class AutoUpdateService {
     final releases = await _fetchReleases();
     await _recordCheckTime();
 
-    final info = _pickRelease(releases, channel: channel, platform: platform);
+    final info = _pickRelease(
+      releases,
+      channel: channel,
+      platform: platform,
+      skipRollingNightly: !isKnownNightlyCommit(currentCommit),
+    );
     if (info == null) return null;
+
+    // The rolling tag remains `nightly` across builds and is not semver.
+    if (info.version == 'nightly') {
+      return hasNightlyUpdate(currentCommit, info.releaseNotes) ? info : null;
+    }
 
     final current = _Version.tryParse(currentVersion);
     final latest = _Version.tryParse(info.version);
@@ -435,6 +461,7 @@ class AutoUpdateService {
     List<Map<String, dynamic>> releases, {
     required UpdateChannel channel,
     required String platform,
+    bool skipRollingNightly = false,
   }) {
     // Sort by published_at descending (newest first) to find the latest.
     final sorted = List<Map<String, dynamic>>.from(releases)
@@ -451,12 +478,12 @@ class AutoUpdateService {
       final isPre = release['prerelease'] as bool? ?? false;
       final tag = release['tag_name'] as String? ?? '';
 
-      if (isDraft) continue;
+      if (isDraft || (skipRollingNightly && tag == 'nightly')) continue;
 
       // Filter by channel.
       switch (channel) {
         case UpdateChannel.stable:
-          if (isPre) continue;
+          if (isPre || tag == 'nightly') continue;
         case UpdateChannel.beta:
           // stable + pre-release, but not nightly tags.
           if (tag.contains('nightly')) continue;

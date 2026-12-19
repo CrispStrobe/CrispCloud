@@ -569,18 +569,22 @@ jobs:
 
       - name: Build APK
         run: |
-          # flutter build apk reports "failed to produce" when the APK path
-          # doesn't match its expectation, but Gradle does build it successfully.
-          # We allow the exit code and verify the APK exists ourselves.
-          flutter build apk --release --dart-define=APP_VERSION="${{ needs.create-release.outputs.app_version }}" --dart-define=GIT_HASH="$(git rev-parse --short HEAD)" || true
-          echo "=== Searching for APKs ==="
-          find . -name "app-release.apk" -not -path "*/intermediates/*" -type f 2>/dev/null
+          # Gradle outputs now match Flutter's build/app layout. Never accept
+          # files from a previous build or a failed Flutter invocation.
+          rm -f build/app/outputs/flutter-apk/app-release.apk build/app/outputs/apk/release/app-release.apk
+          flutter build apk --release --no-pub --dart-define=APP_VERSION="${{ needs.create-release.outputs.app_version }}" --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
 
       - name: Find and rename APK
         run: |
-          APK=$(find . -name "app-release.apk" -not -path "*/intermediates/*" -type f 2>/dev/null | head -1)
+          APK=""
+          for CANDIDATE in build/app/outputs/flutter-apk/app-release.apk build/app/outputs/apk/release/app-release.apk; do
+            if [ -s "$CANDIDATE" ]; then
+              APK="$CANDIDATE"
+              break
+            fi
+          done
           if [ -z "$APK" ]; then
-            echo "::error::No app-release.apk found — build genuinely failed"
+            echo "::error::Successful Flutter build did not produce an app-release.apk"
             exit 1
           fi
           SIZE=$(stat -c%s "$APK")
@@ -632,11 +636,11 @@ jobs:
           crispcloud-android.apk crispcloud-android-signing-cert.sha256.txt
           build/export-compliance/crypto-evidence.json --clobber
 
-  # ---------- iOS (unsigned .app for later signing/export) ----------
       - name: Remove temporary Android signing material
         if: always()
         run: rm -f android/play-upload.jks android/key.properties
 
+  # ---------- iOS (unsigned .app for later signing/export) ----------
   build-ios:
     name: Build iOS
     needs: [test, create-release]
@@ -683,6 +687,31 @@ jobs:
 
       - name: Build iOS (migrate plugins, no codesign)
         run: flutter build ios --release --no-codesign --dart-define=APP_VERSION="${{ needs.create-release.outputs.app_version }}" --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
+
+      # Every stable release requires the unsigned app ZIP, independently of
+      # the optional signed archive/export path. Stage it before any signing.
+      - name: Archive unsigned .app
+        run: |
+          shopt -s nullglob
+          apps=(build/ios/iphoneos/*.app)
+          if [[ ${#apps[@]} -ne 1 || ! -f "${apps[0]}/Info.plist" ]]; then
+            echo "::error::Expected one complete unsigned iOS app bundle"
+            exit 1
+          fi
+          python3 tool/check_distribution_components.py --artifact "${apps[0]}"
+          cd build/ios/iphoneos
+          zip -r -y "$GITHUB_WORKSPACE/crispcloud-ios-nosign.zip" "${apps[0]##*/}"
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: crispcloud-ios-nosign
+          path: crispcloud-ios-nosign.zip
+          if-no-files-found: error
+
+      - name: Upload to Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ needs.create-release.outputs.tag }}" crispcloud-ios-nosign.zip --clobber
 
       # ── API-key-driven archive + export + upload ────────────────────────
       - name: Install signing credentials
@@ -752,12 +781,8 @@ jobs:
             -authenticationKeyIssuerID 5f618ba3-98ef-42ad-835c-fbbef6c76cf5
 
       - name: Check distribution component boundary
-        run: |
-          if [ "${HAS_APPSTORE_KEY:-false}" = true ]; then
-            python3 tool/check_distribution_components.py --artifact build/ios/export/Runner.ipa
-          else
-            python3 tool/check_distribution_components.py --artifact build/ios/iphoneos/Runner.app
-          fi
+        if: env.HAS_APPSTORE_KEY == 'true'
+        run: python3 tool/check_distribution_components.py --artifact build/ios/export/Runner.ipa
 
       - name: Validate IPA
         if: env.HAS_APPSTORE_KEY == 'true'
@@ -782,28 +807,6 @@ jobs:
             --api-key 9RMU3C7422 \
             --api-issuer 5f618ba3-98ef-42ad-835c-fbbef6c76cf5
 
-      # ── Fallback: unsigned .app zip if no API key ───────────────────────
-      - name: Archive unsigned .app
-        if: env.HAS_APPSTORE_KEY != 'true'
-        run: |
-          APP_PATH=$(find build/ios/iphoneos -name "*.app" -maxdepth 1 2>/dev/null | head -1)
-          if [ -n "$APP_PATH" ]; then
-            zip -r -y crispcloud-ios-nosign.zip "$APP_PATH"
-          else
-            zip -r -y crispcloud-ios-nosign.zip build/ios/iphoneos/
-          fi
-
-      - uses: actions/upload-artifact@v5
-        if: env.HAS_APPSTORE_KEY != 'true'
-        with:
-          name: crispcloud-ios-nosign
-          path: crispcloud-ios-nosign.zip
-
-      - name: Upload to Release
-        if: env.HAS_APPSTORE_KEY != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ needs.create-release.outputs.tag }}" crispcloud-ios-nosign.zip --clobber
 
   build-cli:
     name: Standalone CLI bundles
