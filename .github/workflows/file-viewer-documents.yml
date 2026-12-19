@@ -7,6 +7,7 @@ on:
       - 'packages/file_viewer_documents/**'
       - '.github/workflows/file-viewer-documents.yml'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'packages/file_viewer_documents/**'
       - '.github/workflows/file-viewer-documents.yml'
@@ -21,6 +22,7 @@ permissions:
 
 jobs:
   runtime:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -76,7 +78,7 @@ jobs:
           retention-days: 30
   checkpoint:
     needs: runtime
-    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/apache-file-viewer-20261113'
+    if: "${{ (github.event_name == 'push' && github.ref == 'refs/heads/feature/apache-file-viewer-20261113') && github.event.pull_request.draft != true }}"
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # Only this job can save the user-requested checkpoint. Parser/build jobs
@@ -105,6 +107,7 @@ jobs:
           git push origin HEAD:refs/heads/feature/apache-file-viewer-20261113
 
   linux-consumer:
+    if: github.event.pull_request.draft != true
     name: Compile standalone Linux document host
     needs: runtime
     runs-on: ubuntu-latest

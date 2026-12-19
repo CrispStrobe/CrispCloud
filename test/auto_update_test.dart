@@ -10,6 +10,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:crisp_cloud/services/auto_update_service.dart';
 
@@ -40,6 +41,8 @@ Map<String, dynamic> _release({
 Map<String, dynamic> _asset(String name, String url) => {
       'name': name,
       'browser_download_url': url,
+      'state': 'uploaded',
+      'size': 100,
     };
 
 /// Create an [AutoUpdateService] backed by a mock HTTP client that returns
@@ -47,6 +50,7 @@ Map<String, dynamic> _asset(String name, String url) => {
 AutoUpdateService _svc(
   List<Map<String, dynamic>> releases, {
   String currentVersion = '0.1.0',
+  String currentCommit = '',
   int statusCode = 200,
   String? errorBody,
 }) {
@@ -63,6 +67,7 @@ AutoUpdateService _svc(
     owner: 'example',
     repo: 'repo',
     currentVersion: currentVersion,
+    currentCommit: currentCommit,
     httpClient: mockClient,
   );
 }
@@ -72,6 +77,124 @@ AutoUpdateService _svc(
 // ---------------------------------------------------------------------------
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  group('Rolling nightly updates', () {
+    const commit = 'a79fca948d8ce58c76a15de5482c5db0e8efdaf5';
+    const marker = '<!-- nightly-build-sha: $commit -->';
+    const legacy = 'Commit: `a79fca94` on `main`';
+    const names = [
+      'crispcloud-nightly-web.tar.gz',
+      'crispcloud-nightly-windows-x64.zip',
+      'crispcloud-nightly-linux-x64.tar.gz',
+      'crispcloud-nightly-macos.zip',
+      'crispcloud-nightly-macos.dmg',
+      'crispcloud-nightly-android.apk',
+      'crispcloud-nightly-ios-nosign.zip',
+    ];
+    final assets = names.map((name) => _asset(name, 'https://cdn/$name')).toList();
+
+    Map<String, dynamic> nightly({
+      String body = marker,
+      List<Map<String, dynamic>>? packages,
+      bool prerelease = true,
+      bool draft = false,
+    }) => _release(
+      tag: 'nightly',
+      prerelease: prerelease,
+      draft: draft,
+      publishedAt: '2025-07-01T00:00:00Z',
+      body: body,
+      assets: packages ?? assets,
+    );
+
+    test('different source revision is offered despite matching app version', () async {
+      final svc = _svc([nightly()], currentCommit: '01234567');
+      final info = await svc.checkForUpdate(channel: UpdateChannel.nightly);
+      expect(info?.version, 'nightly');
+      expect(info!.releaseNotes, marker);
+    });
+
+    test('full and abbreviated identical source hashes do not prompt', () async {
+      for (final running in [commit, 'a79fca94', 'A79FCA94']) {
+        final svc = _svc([nightly()], currentCommit: running);
+        expect(await svc.checkForUpdate(channel: UpdateChannel.nightly), isNull);
+      }
+    });
+
+    test('legacy abbreviated commit notes still support updates', () async {
+      final release = nightly(body: legacy);
+      expect(await _svc([release], currentCommit: commit)
+          .checkForUpdate(channel: UpdateChannel.nightly), isNull);
+      expect((await _svc([release], currentCommit: '01234567')
+          .checkForUpdate(channel: UpdateChannel.nightly))?.version, 'nightly');
+    });
+
+    test('unknown running revision or malformed source notes never prompt', () async {
+      for (final running in ['', 'main', '123']) {
+        expect(await _svc([nightly()], currentCommit: running)
+            .checkForUpdate(channel: UpdateChannel.nightly), isNull);
+      }
+      for (final body in ['', 'main', '$marker\n$marker', '$legacy\n$legacy',
+          '$legacy\n<!-- nightly-build-sha: bad -->']) {
+        expect(await _svc([nightly(body: body)], currentCommit: '01234567')
+            .checkForUpdate(channel: UpdateChannel.nightly), isNull);
+      }
+    });
+
+    test('only opt-in nightly channel accepts the rolling tag', () async {
+      for (final channel in [UpdateChannel.stable, UpdateChannel.beta]) {
+        expect(await _svc([nightly()], currentCommit: '01234567')
+            .checkForUpdate(channel: channel), isNull);
+      }
+      for (final release in [nightly(draft: true), nightly(prerelease: false)]) {
+        expect(await _svc([release], currentCommit: '01234567')
+            .checkForUpdate(channel: UpdateChannel.nightly), isNull);
+      }
+    });
+
+    test('legacy semver-tagged nightly and stable update comparisons unchanged', () async {
+      for (final tag in ['v0.2.0-nightly', 'v0.2.0']) {
+        final svc = _svc([_release(tag: tag, prerelease: tag.contains('nightly'))]);
+        expect((await svc.checkForUpdate(channel: UpdateChannel.nightly))?.version, tag);
+      }
+    });
+
+    test('unknown build hash skips rolling release but still allows semver update', () async {
+      final svc = _svc([nightly(), _release(tag: 'v0.2.0')]);
+      expect((await svc.getLatestRelease(channel: UpdateChannel.nightly))?.version, 'nightly');
+      expect((await svc.checkForUpdate(channel: UpdateChannel.nightly))?.version, 'v0.2.0');
+    });
+
+    test('each platform receives only its exact rolling-nightly binary', () {
+      const expected = {
+        'linux': 'crispcloud-nightly-linux-x64.tar.gz',
+        'macos': 'crispcloud-nightly-macos.zip',
+        'windows': 'crispcloud-nightly-windows-x64.zip',
+        'android': 'crispcloud-nightly-android.apk',
+        'ios': 'crispcloud-nightly-ios-nosign.zip',
+      };
+      for (final entry in expected.entries) {
+        final info = UpdateInfo.fromGitHubJson(nightly(), currentPlatform: entry.key);
+        expect(info?.downloadUrl, 'https://cdn/${entry.value}');
+      }
+      expect(UpdateInfo.fromGitHubJson(nightly(), currentPlatform: 'web'), isNull);
+    });
+
+    test('no cross-platform archive, checksum, unrelated filename, or failed upload fallback', () {
+      final packages = [
+        _asset('crispcloud-nightly-web.tar.gz', 'https://cdn/crispcloud-nightly-web.tar.gz'),
+        _asset('crispcloud-nightly-linux-x64.tar.gz.sha256', 'https://cdn/crispcloud-nightly-linux-x64.tar.gz.sha256'),
+        _asset('other-linux-x64.tar.gz', 'https://cdn/other-linux-x64.tar.gz'),
+        _asset('crispcloud-nightly-windows-x64.zip', 'https://cdn/crispcloud-nightly-windows-x64.zip'),
+        _asset('crispcloud-nightly-linux-x64.tar.gz', 'https://cdn/crispcloud-nightly-linux-x64.tar.gz')..['state'] = 'starter',
+      ];
+      expect(UpdateInfo.fromGitHubJson(nightly(packages: packages), currentPlatform: 'linux'), isNull);
+      expect(UpdateInfo.fromGitHubJson(nightly(packages: packages), currentPlatform: 'macos'), isNull);
+    });
+  });
+
   group('Version comparison', () {
     // Helper: use the service internals via checkForUpdate response ordering.
     // We test the ordering indirectly: if "latest" > "current" → returns info,

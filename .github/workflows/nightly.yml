@@ -4,16 +4,22 @@ name: Nightly
 # Builds all platforms from main and publishes/updates a "nightly" pre-release
 # on GitHub Releases.
 #
-# The job is skipped when there are no new commits since the last nightly run
-# (checked by comparing the nightly tag with HEAD).
+# Expensive jobs are skipped if this exact commit has already been published.
+# Compare the actual nightly Git tag (not a release's targetCommitish).
 
 on:
   schedule:
     - cron: '0 2 * * *'   # 02:00 UTC daily
   workflow_dispatch:       # allow manual trigger
 
+# Manual and scheduled runs share a rolling tag; never race publication or
+# cancel a run that is uploading its completed assets.
+concurrency:
+  group: crispcloud-nightly
+  cancel-in-progress: false
+
 permissions:
-  contents: write
+  contents: read
 
 env:
   FLUTTER_CHANNEL: stable
@@ -23,33 +29,35 @@ env:
 jobs:
   # ---------- Guard: skip if no new commits since last nightly ----------
   check-changes:
-    name: Check for new commits
+    name: Check for unpublished commits
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       has_changes: ${{ steps.check.outputs.has_changes }}
+      sha: ${{ steps.check.outputs.sha }}
+      app_version: ${{ steps.version.outputs.app_version }}
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0
-
-      - name: Check commits since last nightly
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Read version from the pinned pubspec
+        id: version
+        run: |
+          APP_VERSION=$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml)
+          if [[ ! "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Missing or invalid app version in pubspec.yaml"
+            exit 1
+          fi
+          printf 'app_version=%s\n' "$APP_VERSION" >> "$GITHUB_OUTPUT"
+      - name: Test nightly release decisions
+        run: python3 -m unittest discover -s tool -p test_nightly_release.py -v
+      - name: Compare exact commit to last published nightly tag
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          # Get the SHA the current nightly release points to (if any)
-          NIGHTLY_SHA=$(gh release view nightly --json targetCommitish \
-            --jq '.targetCommitish' 2>/dev/null || true)
-          HEAD_SHA=$(git rev-parse HEAD)
-          echo "Nightly SHA: ${NIGHTLY_SHA:-none}"
-          echo "HEAD SHA: ${HEAD_SHA}"
-          if [ -z "$NIGHTLY_SHA" ] || [ "$NIGHTLY_SHA" != "$HEAD_SHA" ]; then
-            echo "has_changes=true" >> "$GITHUB_OUTPUT"
-            echo "New commits detected — proceeding with nightly build."
-          else
-            echo "has_changes=false" >> "$GITHUB_OUTPUT"
-            echo "No new commits since last nightly — skipping build."
-          fi
+        run: python3 tool/nightly_release.py check --sha "$GITHUB_SHA" --output "$GITHUB_OUTPUT"
 
   # ---------- Test gate ----------
   test:
@@ -61,6 +69,8 @@ jobs:
     timeout-minutes: 100
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.check-changes.outputs.sha }}
 
       - name: Set up bundled ebook converter
         uses: ./.github/actions/setup-ebook-rust
@@ -71,7 +81,7 @@ jobs:
           path: |
             /opt/hostedtoolcache/flutter
             ~/.pub-cache
-          key: flutter-${{ env.FLUTTER_VERSION }}-${{ runner.os }}-${{ hashFiles('pubspec.yaml') }}
+          key: flutter-${{ env.FLUTTER_VERSION }}-${{ runner.os }}-${{ hashFiles('pubspec.yaml', 'pubspec.lock') }}
           restore-keys: |
             flutter-${{ env.FLUTTER_VERSION }}-${{ runner.os }}-
 
@@ -91,7 +101,7 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/*microsoft*
           sudo apt-get update && sudo apt-get install -y libsqlite3-dev liblz4-1
 
-      - run: flutter pub get
+      - run: flutter pub get --enforce-lockfile
 
       # Root analysis includes the vendored packages' tests. Without their own
       # dependency graphs, package:test is unresolved and every lint built on
@@ -102,10 +112,13 @@ jobs:
           (cd packages/quds_reports && dart pub get)
           (cd packages/quds_office_editor && flutter pub get)
           (cd packages/quds_proofing_spacy && dart pub get)
+          (cd packages/legacy_doc_parser && dart pub get)
           (cd packages/dart_pdf_editor && flutter pub get)
           (cd packages/dart_pdf_editor_secure_storage && flutter pub get)
           (cd packages/pdf_document && dart pub get)
           (cd packages/pdf_operations && dart pub get)
+          (cd packages/crisp_link_safety && dart pub get)
+          (cd packages/crisp_link_safety_flutter && flutter pub get)
 
       - name: Verify reviewed SSH runtime
         run: python3 tool/verify_dartssh2_vendor.py --require-tracked
@@ -130,6 +143,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.check-changes.outputs.sha }}
 
       - name: Set up bundled ebook converter
         uses: ./.github/actions/setup-ebook-rust
@@ -147,7 +162,7 @@ jobs:
           TOKEN="${{ secrets.GH_PAT || github.token }}"
           git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
 
-      - run: flutter pub get
+      - run: flutter pub get --enforce-lockfile
 
       - name: Native hardware AES-GCM integration test
         run: |
@@ -157,11 +172,14 @@ jobs:
   # ---------- Build Web ----------
   build-web:
     name: Build Web
-    needs: test
+    needs: [check-changes, test]
+    if: needs.check-changes.outputs.has_changes == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.check-changes.outputs.sha }}
 
       - name: Cache Flutter SDK + pub
         uses: actions/cache@v5
@@ -169,7 +187,7 @@ jobs:
           path: |
             /opt/hostedtoolcache/flutter
             ~/.pub-cache
-          key: flutter-${{ env.FLUTTER_VERSION }}-${{ runner.os }}-${{ hashFiles('pubspec.yaml') }}
+          key: flutter-${{ env.FLUTTER_VERSION }}-${{ runner.os }}-${{ hashFiles('pubspec.yaml', 'pubspec.lock') }}
           restore-keys: |
             flutter-${{ env.FLUTTER_VERSION }}-${{ runner.os }}-
 
@@ -184,23 +202,36 @@ jobs:
           TOKEN="${{ secrets.GH_PAT || github.token }}"
           git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
 
-      - run: flutter pub get
-      - run: flutter build web --release --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter build web --release --no-pub --dart-define=APP_VERSION="$APP_VERSION" --dart-define=GIT_HASH="$(git rev-parse HEAD)"
+        env:
+          APP_VERSION: ${{ needs.check-changes.outputs.app_version }}
       - run: tar czf crispcloud-nightly-web.tar.gz -C build/web .
+
+      - name: Checksum packaged binaries
+        run: python3 tool/nightly_release.py checksum crispcloud-nightly-web.tar.gz
 
       - uses: actions/upload-artifact@v5
         with:
           name: nightly-web
-          path: crispcloud-nightly-web.tar.gz
+          path: |
+            crispcloud-nightly-web.tar.gz
+            crispcloud-nightly-web.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 0
 
   # ---------- Build Linux ----------
   build-linux:
     name: Build Linux
-    needs: test
+    needs: [check-changes, test]
+    if: needs.check-changes.outputs.has_changes == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.check-changes.outputs.sha }}
 
       - name: Set up bundled ebook converter
         uses: ./.github/actions/setup-ebook-rust
@@ -211,7 +242,7 @@ jobs:
           path: |
             /opt/hostedtoolcache/flutter
             ~/.pub-cache
-          key: flutter-${{ env.FLUTTER_VERSION }}-${{ runner.os }}-${{ hashFiles('pubspec.yaml') }}
+          key: flutter-${{ env.FLUTTER_VERSION }}-${{ runner.os }}-${{ hashFiles('pubspec.yaml', 'pubspec.lock') }}
           restore-keys: |
             flutter-${{ env.FLUTTER_VERSION }}-${{ runner.os }}-
 
@@ -235,23 +266,42 @@ jobs:
             libwebkit2gtk-4.1-dev
 
       - run: flutter config --enable-linux-desktop
-      - run: flutter pub get
-      - run: flutter build linux --release --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter build linux --release --no-pub --dart-define=APP_VERSION="$APP_VERSION" --dart-define=GIT_HASH="$(git rev-parse HEAD)"
+        env:
+          APP_VERSION: ${{ needs.check-changes.outputs.app_version }}
+      - name: Verify Linux document host was packaged
+        run: |
+          if [ ! -x build/linux/x64/release/bundle/lib/file_viewer_documents_webkit_probe ]; then
+            echo "::error::The Linux document host probe is missing or not executable."
+            exit 1
+          fi
       - run: tar czf crispcloud-nightly-linux-x64.tar.gz -C build/linux/x64/release/bundle .
+
+      - name: Checksum packaged binaries
+        run: python3 tool/nightly_release.py checksum crispcloud-nightly-linux-x64.tar.gz
 
       - uses: actions/upload-artifact@v5
         with:
           name: nightly-linux-x64
-          path: crispcloud-nightly-linux-x64.tar.gz
+          path: |
+            crispcloud-nightly-linux-x64.tar.gz
+            crispcloud-nightly-linux-x64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 0
 
   # ---------- Build Windows ----------
   build-windows:
     name: Build Windows
-    needs: test
+    needs: [check-changes, test]
+    if: needs.check-changes.outputs.has_changes == 'true'
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.check-changes.outputs.sha }}
 
       - name: Set up bundled ebook converter
         uses: ./.github/actions/setup-ebook-rust
@@ -262,7 +312,7 @@ jobs:
           path: |
             C:\hostedtoolcache\windows\flutter
             ~\AppData\Local\Pub\Cache
-          key: flutter-${{ env.FLUTTER_VERSION }}-windows-${{ hashFiles('pubspec.yaml') }}
+          key: flutter-${{ env.FLUTTER_VERSION }}-windows-${{ hashFiles('pubspec.yaml', 'pubspec.lock') }}
           restore-keys: |
             flutter-${{ env.FLUTTER_VERSION }}-windows-
 
@@ -279,7 +329,7 @@ jobs:
           git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
 
       - run: flutter config --enable-windows-desktop
-      - run: flutter pub get
+      - run: flutter pub get --enforce-lockfile
 
       - name: Patch pdfx CMake (fix VERSION 2.8.12 rejected by CMake 3.30+)
         shell: bash
@@ -295,28 +345,40 @@ jobs:
           done
 
       - name: Build Windows
-        run: flutter build windows --release --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
+        run: flutter build windows --release --no-pub --dart-define=APP_VERSION="$env:APP_VERSION" --dart-define=GIT_HASH="$(git rev-parse HEAD)"
         env:
+          APP_VERSION: ${{ needs.check-changes.outputs.app_version }}
           CL: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
 
       - name: Package
         shell: pwsh
         run: Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath crispcloud-nightly-windows-x64.zip
 
+      - name: Checksum packaged binaries
+        run: python tool/nightly_release.py checksum crispcloud-nightly-windows-x64.zip
+
       - uses: actions/upload-artifact@v5
         with:
           name: nightly-windows-x64
-          path: crispcloud-nightly-windows-x64.zip
+          path: |
+            crispcloud-nightly-windows-x64.zip
+            crispcloud-nightly-windows-x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 0
 
   # ---------- Build macOS ----------
   build-macos:
     name: Build macOS
-    needs: test
+    needs: [check-changes, test]
+    if: needs.check-changes.outputs.has_changes == 'true'
     runs-on: macos-latest
     timeout-minutes: 40
     continue-on-error: true  # macOS runners scarce on free tier
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.check-changes.outputs.sha }}
 
       - name: Set up bundled ebook converter
         uses: ./.github/actions/setup-ebook-rust
@@ -329,7 +391,7 @@ jobs:
           path: |
             ~/hostedtoolcache/flutter
             ~/.pub-cache
-          key: flutter-${{ env.FLUTTER_VERSION }}-macos-${{ hashFiles('pubspec.yaml') }}
+          key: flutter-${{ env.FLUTTER_VERSION }}-macos-${{ hashFiles('pubspec.yaml', 'pubspec.lock') }}
           restore-keys: |
             flutter-${{ env.FLUTTER_VERSION }}-macos-
 
@@ -345,13 +407,21 @@ jobs:
           git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
 
       - run: flutter config --enable-macos-desktop
-      - run: flutter pub get
-      - run: flutter build macos --release --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter build macos --release --no-pub --dart-define=APP_VERSION="$APP_VERSION" --dart-define=GIT_HASH="$(git rev-parse HEAD)"
+        env:
+          APP_VERSION: ${{ needs.check-changes.outputs.app_version }}
 
       - name: Package (.zip + .dmg)
         run: |
           cd build/macos/Build/Products/Release
-          APP_NAME=$(ls -d *.app 2>/dev/null | head -1)
+          shopt -s nullglob
+          apps=(*.app)
+          if [[ ${#apps[@]} -ne 1 || ! -f "${apps[0]}/Contents/Info.plist" ]]; then
+            echo "::error::Expected one complete macOS app bundle"
+            exit 1
+          fi
+          APP_NAME=${apps[0]}
           zip -r -y "$GITHUB_WORKSPACE/crispcloud-nightly-macos.zip" "$APP_NAME"
           mkdir -p dmg_contents
           cp -R "$APP_NAME" dmg_contents/
@@ -359,21 +429,32 @@ jobs:
           hdiutil create -volname "CrispCloud" -srcfolder dmg_contents \
             -ov -format UDZO "$GITHUB_WORKSPACE/crispcloud-nightly-macos.dmg"
 
+      - name: Checksum packaged binaries
+        run: python3 tool/nightly_release.py checksum crispcloud-nightly-macos.zip crispcloud-nightly-macos.dmg
+
       - uses: actions/upload-artifact@v5
         with:
           name: nightly-macos
           path: |
             crispcloud-nightly-macos.zip
+            crispcloud-nightly-macos.zip.sha256
             crispcloud-nightly-macos.dmg
+            crispcloud-nightly-macos.dmg.sha256
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 0
 
   # ---------- Build Android ----------
   build-android:
     name: Build Android
-    needs: test
+    needs: [check-changes, test]
+    if: needs.check-changes.outputs.has_changes == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.check-changes.outputs.sha }}
 
       - name: Set up bundled ebook converter
         uses: ./.github/actions/setup-ebook-rust
@@ -392,7 +473,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('android/build.gradle', 'android/app/build.gradle') }}
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle', 'android/**/*.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             gradle-${{ runner.os }}-
 
@@ -402,7 +483,7 @@ jobs:
           path: |
             /opt/hostedtoolcache/flutter
             ~/.pub-cache
-          key: flutter-${{ env.FLUTTER_VERSION }}-${{ runner.os }}-${{ hashFiles('pubspec.yaml') }}
+          key: flutter-${{ env.FLUTTER_VERSION }}-${{ runner.os }}-${{ hashFiles('pubspec.yaml', 'pubspec.lock') }}
           restore-keys: |
             flutter-${{ env.FLUTTER_VERSION }}-${{ runner.os }}-
 
@@ -441,21 +522,32 @@ jobs:
           storeFile=play-upload.jks
           EOF
 
-      - run: flutter pub get
+      - run: flutter pub get --enforce-lockfile
 
       - name: Build APK
+        env:
+          APP_VERSION: ${{ needs.check-changes.outputs.app_version }}
         run: |
-          flutter build apk --release --dart-define=GIT_HASH="$(git rev-parse --short HEAD)" || true
-          find . -name "app-release.apk" -not -path "*/intermediates/*" -type f 2>/dev/null
+          # android/build.gradle.kts now aligns outputs with Flutter's build/app.
+          rm -f build/app/outputs/flutter-apk/app-release.apk build/app/outputs/apk/release/app-release.apk
+          flutter build apk --release --no-pub --dart-define=APP_VERSION="$APP_VERSION" --dart-define=GIT_HASH="$(git rev-parse HEAD)"
 
       - name: Find and rename APK
         run: |
-          APK=$(find . -name "app-release.apk" -not -path "*/intermediates/*" -type f 2>/dev/null | head -1)
-          if [ -z "$APK" ]; then
-            echo "::error::No app-release.apk found — build genuinely failed"
-            exit 1
-          fi
-          cp "$APK" crispcloud-nightly-android.apk
+          # Only accept a fresh, successful APK from the app's Gradle outputs.
+          for APK in build/app/outputs/flutter-apk/app-release.apk build/app/outputs/apk/release/app-release.apk; do
+            if [ -s "$APK" ]; then
+              SIZE=$(stat -c%s "$APK")
+              if [ "$SIZE" -lt 5000000 ]; then
+                echo "::error::APK too small ($SIZE bytes) — likely incomplete"
+                exit 1
+              fi
+              cp "$APK" crispcloud-nightly-android.apk
+              exit 0
+            fi
+          done
+          echo "::error::Successful Flutter build did not produce an app-release.apk"
+          exit 1
 
       - name: Verify the nightly uses the retained release key
         run: |
@@ -464,26 +556,36 @@ jobs:
             --apk crispcloud-nightly-android.apk --certificate "$RUNNER_TEMP/android-release.cer" \
             --output crispcloud-nightly-android-signing-cert.sha256.txt
 
+      - name: Checksum packaged binaries
+        run: python3 tool/nightly_release.py checksum crispcloud-nightly-android.apk
+
       - uses: actions/upload-artifact@v5
         with:
           name: nightly-android
           path: |
             crispcloud-nightly-android.apk
+            crispcloud-nightly-android.apk.sha256
             crispcloud-nightly-android-signing-cert.sha256.txt
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 0
 
-  # ---------- Build iOS ----------
       - name: Remove temporary Android signing files
         if: always()
         run: rm -f android/play-upload.jks android/key.properties
 
+  # ---------- Build iOS ----------
   build-ios:
     name: Build iOS (no-codesign)
-    needs: test
+    needs: [check-changes, test]
+    if: needs.check-changes.outputs.has_changes == 'true'
     runs-on: macos-latest
     timeout-minutes: 45
     continue-on-error: true  # macOS runners scarce on free tier
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.check-changes.outputs.sha }}
 
       - name: Set up bundled ebook converter
         uses: ./.github/actions/setup-ebook-rust
@@ -496,7 +598,7 @@ jobs:
           path: |
             ~/hostedtoolcache/flutter
             ~/.pub-cache
-          key: flutter-${{ env.FLUTTER_VERSION }}-macos-${{ hashFiles('pubspec.yaml') }}
+          key: flutter-${{ env.FLUTTER_VERSION }}-macos-${{ hashFiles('pubspec.yaml', 'pubspec.lock') }}
           restore-keys: |
             flutter-${{ env.FLUTTER_VERSION }}-macos-
 
@@ -511,86 +613,61 @@ jobs:
           TOKEN="${{ secrets.GH_PAT || github.token }}"
           git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
 
-      - run: flutter pub get
-      - run: flutter build ios --release --no-codesign --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter build ios --release --no-pub --no-codesign --dart-define=APP_VERSION="$APP_VERSION" --dart-define=GIT_HASH="$(git rev-parse HEAD)"
+        env:
+          APP_VERSION: ${{ needs.check-changes.outputs.app_version }}
 
       - name: Archive unsigned .app
         run: |
-          APP_PATH=$(find build/ios/iphoneos -name "*.app" -maxdepth 1 2>/dev/null | head -1)
-          if [ -n "$APP_PATH" ]; then
-            zip -r -y crispcloud-nightly-ios-nosign.zip "$APP_PATH"
-          else
-            zip -r -y crispcloud-nightly-ios-nosign.zip build/ios/iphoneos/
+          shopt -s nullglob
+          apps=(build/ios/iphoneos/*.app)
+          if [[ ${#apps[@]} -ne 1 || ! -f "${apps[0]}/Info.plist" ]]; then
+            echo "::error::Expected one complete unsigned iOS app bundle"
+            exit 1
           fi
+          # Preserve the existing unsigned .app ZIP delivery, but put the
+          # bundle at the archive root for direct extraction.
+          cd build/ios/iphoneos
+          zip -r -y "$GITHUB_WORKSPACE/crispcloud-nightly-ios-nosign.zip" "${apps[0]##*/}"
+
+      - name: Checksum packaged binaries
+        run: python3 tool/nightly_release.py checksum crispcloud-nightly-ios-nosign.zip
 
       - uses: actions/upload-artifact@v5
         with:
           name: nightly-ios-nosign
-          path: crispcloud-nightly-ios-nosign.zip
+          path: |
+            crispcloud-nightly-ios-nosign.zip
+            crispcloud-nightly-ios-nosign.zip.sha256
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 0
 
   # ---------- Publish nightly pre-release ----------
   publish-nightly:
     name: Publish nightly release
-    needs: [build-web, build-linux, build-windows, build-macos, build-android, build-ios]
-    if: always() && !cancelled() && needs.build-web.result == 'success'
+    needs: [check-changes, test, build-web, build-linux, build-windows, build-macos, build-android, build-ios]
+    # Web remains the mandatory artifact; optional-platform failures do not
+    # block a nightly, but must be listed rather than hidden by stale assets.
+    if: ${{ !cancelled() && needs.check-changes.outputs.has_changes == 'true' && needs.test.result == 'success' && needs.build-web.result == 'success' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ needs.check-changes.outputs.sha }}
           fetch-depth: 0
 
       - uses: actions/download-artifact@v5
         with:
+          pattern: nightly-*
           path: artifacts
 
-      - name: Generate nightly changelog
-        run: |
-          SHORT_SHA=$(git rev-parse --short HEAD)
-          BUILD_DATE=$(date -u '+%Y-%m-%d %H:%M UTC')
-          {
-            echo "## Nightly Build — ${BUILD_DATE}"
-            echo ""
-            echo "Commit: \`${SHORT_SHA}\` on \`main\`"
-            echo ""
-            echo "### Recent commits"
-            git log HEAD~10..HEAD --pretty=format:"- %s (%h)" --no-merges 2>/dev/null || true
-            echo ""
-            echo ""
-            echo "> **Note**: This is an automated nightly build from the \`main\` branch."
-            echo "> It may be unstable. For production use, see the [latest stable release](https://github.com/${{ github.repository }}/releases/latest)."
-          } > nightly-notes.md
-          cat nightly-notes.md
-
-      - name: Create or update nightly release
+      - name: Verify and publish current-run nightly packages
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          # Ensure the nightly tag points to HEAD
-          git tag -f nightly
-          git push origin nightly --force
-
-          # Delete old nightly release if it exists
-          gh release delete nightly --yes 2>/dev/null || true
-
-          # Collect artifacts
-          FILES=()
-          for f in \
-            artifacts/nightly-web/crispcloud-nightly-web.tar.gz \
-            artifacts/nightly-linux-x64/crispcloud-nightly-linux-x64.tar.gz \
-            artifacts/nightly-macos/crispcloud-nightly-macos.zip \
-            artifacts/nightly-windows-x64/crispcloud-nightly-windows-x64.zip \
-            artifacts/nightly-android/crispcloud-nightly-android.apk \
-            artifacts/nightly-ios-nosign/crispcloud-nightly-ios-nosign.zip; do
-            if [ -f "$f" ]; then
-              FILES+=("$f")
-              echo "Including: $f"
-            else
-              echo "Skipping (not found): $f"
-            fi
-          done
-
-          gh release create nightly \
-            --title "CrispCloud Nightly ($(date -u '+%Y-%m-%d'))" \
-            --notes-file nightly-notes.md \
-            --prerelease \
-            "${FILES[@]}"
+          NIGHTLY_SHA: ${{ needs.check-changes.outputs.sha }}
+        run: python3 tool/nightly_release.py publish --sha "$NIGHTLY_SHA" --artifacts artifacts

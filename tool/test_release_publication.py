@@ -1,13 +1,39 @@
 """Release publication failures and workflow dependency contracts; no network."""
 
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import sys
+import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
+import zipfile
 
 import release_publication as release
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def workflow_jobs(name):
+    workflow = (ROOT / f".github/workflows/{name}.yml").read_text().split("\njobs:\n", 1)[1]
+    return dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)", workflow))
+
+
+def job_steps(job):
+    return re.findall(r"(?ms)^      - .*?(?=^      - |\Z)", job)
+
+
+def step_named(job, name):
+    return next(s for s in job_steps(job) if s.startswith(f"      - name: {name}\n"))
+
+
+def script(step):
+    return textwrap.dedent(step.split("        run: |\n", 1)[1]).rstrip() + "\n"
 
 
 class ReleasePublicationTests(unittest.TestCase):
@@ -155,6 +181,125 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertIn('release_publication.py publish "$RELEASE_TAG"', final)
         self.assertIn("release_publication.py prepare", jobs["create-release"])
         self.assertNotIn("gh release delete", jobs["create-release"])
+
+    def test_unsigned_ios_zip_required_and_staged_before_optional_signing(self):
+        ios = workflow_jobs("release")["build-ios"]
+        steps = job_steps(ios)
+        archive = step_named(ios, "Archive unsigned .app")
+        upload = next(s for s in steps if "name: crispcloud-ios-nosign" in s)
+        to_release = step_named(ios, "Upload to Release")
+        signing = step_named(ios, "Install signing credentials")
+        build = step_named(ios, "Build iOS (migrate plugins, no codesign)")
+        self.assertIn("crispcloud-ios-nosign.zip", release.REQUIRED_ASSETS)
+        self.assertLess(steps.index(build), steps.index(archive))
+        self.assertLess(steps.index(archive), steps.index(upload))
+        self.assertLess(steps.index(upload), steps.index(to_release))
+        self.assertLess(steps.index(to_release), steps.index(signing))
+        for step in (archive, upload, to_release):
+            self.assertNotIn("        if:", step)
+        self.assertIn("if-no-files-found: error", upload)
+        self.assertIn("check_distribution_components.py", archive)
+        self.assertIn("crispcloud-ios-nosign.zip --clobber", to_release)
+        self.assertIn("if: env.HAS_APPSTORE_KEY == 'true'", signing)
+
+    def test_android_compile_smokes_require_success_and_known_app_outputs(self):
+        for workflow, job, build_step, mode in [
+            ("release", "build-android", "Build APK", "release"),
+            ("ci", "build-ubuntu", "Build Android debug APK (compile smoke; no release secrets)", "debug"),
+        ]:
+            with self.subTest(workflow=workflow):
+                android = workflow_jobs(workflow)[job]
+                build = step_named(android, build_step)
+                select = step_named(android, "Find and rename APK")
+                self.assertIn(f"flutter build apk --{mode}", build)
+                self.assertNotIn("|| true", build)
+                self.assertNotIn("find .", select)
+                for path in (f"build/app/outputs/flutter-apk/app-{mode}.apk",
+                             f"build/app/outputs/apk/{mode}/app-{mode}.apk"):
+                    self.assertIn(path, build)
+                    self.assertIn(path, select)
+                self.assertLess(build.index("rm -f"), build.index("flutter build apk"))
+                self.assertIn('[ -s "$CANDIDATE" ]', select)
+        stable = workflow_jobs("release")["build-android"]
+        self.assertIn('if [ "$SIZE" -lt 5000000 ]', stable)
+        self.assertIn("verify_android_signing.py --apksigner", stable)
+        self.assertIn("        if: always()", step_named(stable, "Remove temporary Android signing material"))
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("bash")
+                         and shutil.which("truncate"), "requires Linux shell tools from Android CI")
+    def test_android_build_script_rejects_failure_stale_and_unrelated_outputs(self):
+        for workflow, job, build_step, mode, output in [
+            ("release", "build-android", "Build APK", "release", "crispcloud-android.apk"),
+            ("ci", "build-ubuntu", "Build Android debug APK (compile smoke; no release secrets)",
+             "debug", "crispcloud-android-debug.apk"),
+        ]:
+            android = workflow_jobs(workflow)[job]
+            build = script(step_named(android, build_step)).replace(
+                '${{ needs.create-release.outputs.app_version }}', "1.2.3")
+            select = script(step_named(android, "Find and rename APK"))
+            known = f"build/app/outputs/flutter-apk/app-{mode}.apk"
+            secondary = f"build/app/outputs/apk/{mode}/app-{mode}.apk"
+            fake = f"mkdir -p {Path(secondary).parent}; truncate -s 5000001 {secondary}"
+            cases = [
+                ("failing build writes plausible APK", f"{fake}; return 1", False),
+                ("successful build produces nothing", "return 0", False),
+                ("successful build produces expected APK", fake, True),
+            ]
+            if mode == "release":
+                cases.append(("incomplete APK", f"mkdir -p {Path(secondary).parent}; echo tiny > {secondary}", False))
+            for case, flutter, succeeds in cases:
+                with self.subTest(workflow=workflow, case=case), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    # A stale valid-sized output and a broad-find false positive
+                    # must not substitute for the current app/Gradle output.
+                    for stale in (known, f"unrelated/app-{mode}.apk"):
+                        path = root / stale
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        with path.open("wb") as stream:
+                            stream.truncate(5000001)
+                    result = subprocess.run(
+                        ["bash", "-eo", "pipefail", "-c",
+                         f"flutter() {{ {flutter}; }}\ngit() {{ echo deadbeef; }}\n{build}{select}"],
+                        cwd=root, capture_output=True, text=True, timeout=15,
+                    )
+                    self.assertEqual(result.returncode == 0, succeeds, result.stdout + result.stderr)
+                    self.assertEqual((root / output).is_file(), succeeds)
+                    self.assertFalse((root / known).exists())
+                    if succeeds:
+                        self.assertEqual((root / output).stat().st_size, 5000001)
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("bash") and shutil.which("zip"),
+                         "requires POSIX shell and ZIP command from Apple CI")
+    def test_unsigned_ios_archive_rejects_missing_incomplete_and_duplicate_bundles(self):
+        for workflow, name in [("release", "Archive unsigned .app"), ("ci", "Archive .app for later signing")]:
+            archive = script(step_named(workflow_jobs(workflow)["build-ios"], name))
+            for case in ("missing", "incomplete", "duplicate", "valid"):
+                with self.subTest(workflow=workflow, case=case), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    (root / "tool").symlink_to(ROOT / "tool", target_is_directory=True)
+                    iphoneos = root / "build/ios/iphoneos"
+                    iphoneos.mkdir(parents=True)
+                    if case != "missing":
+                        (iphoneos / "Runner.app").mkdir()
+                    if case in ("valid", "duplicate"):
+                        (iphoneos / "Runner.app/Info.plist").write_text("plist")
+                        (iphoneos / "Runner.app/Runner").write_text("binary")
+                    if case == "duplicate":
+                        (iphoneos / "Other.app").mkdir()
+                        (iphoneos / "Other.app/Info.plist").write_text("plist")
+                    result = subprocess.run(
+                        ["bash", "-eo", "pipefail", "-c", archive],
+                        cwd=root, env={**os.environ, "GITHUB_WORKSPACE": str(root)},
+                        capture_output=True, text=True, timeout=15,
+                    )
+                    output = root / "crispcloud-ios-nosign.zip"
+                    succeeds = case == "valid"
+                    self.assertEqual(result.returncode == 0, succeeds, result.stdout + result.stderr)
+                    self.assertEqual(output.is_file(), succeeds)
+                    if succeeds:
+                        with zipfile.ZipFile(output) as zipped:
+                            self.assertIn("Runner.app/Info.plist", zipped.namelist())
+                            self.assertIn("Runner.app/Runner", zipped.namelist())
 
     def test_release_resolves_link_safety_analyzer_dependencies(self):
         root = Path(__file__).resolve().parents[1]

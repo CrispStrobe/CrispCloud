@@ -6,6 +6,7 @@ on:
     branches: ['**']
     paths: ['.gitattributes', 'packages/crisp_storage/**', 'cli/**', 'lib/**smb**', 'lib/widgets/connection_dialog.dart', 'test/**smb**', '.github/workflows/smb-rust.yml']
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: ['.gitattributes', 'packages/crisp_storage/**', 'cli/**', 'lib/**smb**', 'lib/widgets/connection_dialog.dart', 'test/**smb**', '.github/workflows/smb-rust.yml']
   workflow_dispatch:
 concurrency:
@@ -14,6 +15,7 @@ concurrency:
 
 jobs:
   host:
+    if: github.event.pull_request.draft != true
     strategy:
       fail-fast: false
       matrix:
@@ -49,6 +51,7 @@ jobs:
             packages/crisp_storage/licensing/
           if-no-files-found: error
   ios-compile:
+    if: github.event.pull_request.draft != true
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -64,6 +67,7 @@ jobs:
           path: packages/crisp_storage/rust/target/aarch64-apple-*/release/libcrisp_smb_bridge.a
           if-no-files-found: error
   surfaces:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

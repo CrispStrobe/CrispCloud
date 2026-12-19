@@ -2,6 +2,7 @@ name: PDF editor
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
   push:
     branches: [main]
@@ -20,6 +21,7 @@ env:
 
 jobs:
   integration:
+    if: github.event.pull_request.draft != true
     name: PDF integration and independent parser
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -108,6 +110,7 @@ jobs:
         run: exit 1
 
   packages:
+    if: github.event.pull_request.draft != true
     name: PDF package (${{ matrix.package }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -132,6 +135,7 @@ jobs:
         run: flutter test
 
   web:
+    if: github.event.pull_request.draft != true
     name: PDF web build
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -169,6 +173,7 @@ jobs:
           retention-days: 14
 
   operations:
+    if: github.event.pull_request.draft != true
     name: Shared PDF operations and CLI
     runs-on: ubuntu-latest
     timeout-minutes: 20

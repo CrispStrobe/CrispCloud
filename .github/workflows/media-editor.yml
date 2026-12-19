@@ -2,6 +2,7 @@ name: Media editor
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
   workflow_dispatch:
 
@@ -18,6 +19,7 @@ env:
 
 jobs:
   contracts:
+    if: github.event.pull_request.draft != true
     name: Media contracts and real audio exports
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -138,6 +140,7 @@ jobs:
         run: git diff --exit-code
 
   apple:
+    if: github.event.pull_request.draft != true
     name: Real AVFoundation exports and unsigned iOS build
     runs-on: macos-latest
     timeout-minutes: 45
@@ -179,6 +182,7 @@ jobs:
           path: build/media-review/
 
   android:
+    if: github.event.pull_request.draft != true
     name: Real Media3 exports on Android
     runs-on: ubuntu-latest
     timeout-minutes: 45
