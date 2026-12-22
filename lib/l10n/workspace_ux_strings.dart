@@ -176,6 +176,9 @@ class WorkspaceUxStrings {
       ShortcutAction.calculateFolderSizes => context.commanderTr(
         'Calculate all folder sizes',
       ),
+      ShortcutAction.calculateOccupiedSpace => context.commanderTr(
+        'Calculate occupied space',
+      ),
       ShortcutAction.openSettings =>
         (AppLocalizations.of(context) ??
                 lookupAppLocalizations(const Locale('en')))

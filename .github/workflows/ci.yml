@@ -570,7 +570,9 @@ jobs:
     if: github.event.pull_request.draft != true
     name: Build ${{ matrix.platform }} (Ubuntu)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The Android debug build alone takes 14 to 20 minutes, and up to 28 on a
+    # slow runner; at 30 it was cancelled on main and on PRs (2026-12-22).
+    timeout-minutes: 45
     # Native bridges build independently; the overall workflow still requires tests.
 
     strategy:

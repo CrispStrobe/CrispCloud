@@ -21,10 +21,21 @@ symlinks below the chosen canonical root are skipped; hard links count per
 path; byte totals are logical and must fit 2^53−1. Scan budgets are opt-in.
 SQLite scan rows and queries avoid loading the full tree into Dart. CAF
 import/export still materialize Rust's format model; they are not constant-memory
-streaming. Refresh rebuilds the catalogue. Desktop macOS/Linux/Windows target
+streaming. Full refresh rebuilds the catalogue. `refresh_changes` accepts a
+bounded set of affected relative paths and a matching native catalogue receipt.
+It rescans those paths and reuses the saved metadata for unaffected entries.
+Desktop macOS/Linux/Windows target
 mappings exist. Native mobile hooks are also supplied; this integration was qualified on macOS.
-The browser facade reports unsupported, and incremental watchers remain pending.
+The macOS GUI can watch app-owned catalogues while they are open. Catalogues with
+hard links require a full refresh because aliases outside an affected path can
+change together.
 Do not treat an imported catalogue as an access grant or source identity.
+
+Find can search filenames in saved catalogue snapshots. The library shows
+the indexing date when known. New and refreshed catalogues created in the GUI
+build a SQLite trigram filename index. Existing catalogues and search terms
+outside the indexed query range use a bounded-result SQLite query. Refresh a
+catalogue to pick up source changes.
 
 ```sh
 cargo test --locked --manifest-path native/Cargo.toml

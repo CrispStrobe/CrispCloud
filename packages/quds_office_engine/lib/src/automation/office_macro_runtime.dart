@@ -66,7 +66,9 @@ class OfficeMacroRunResult {
     required this.revision,
     required this.validatedOnly,
     required Iterable<String> tools,
-  }) : tools = List<String>.unmodifiable(tools);
+    Iterable<OfficeMacroStep> resolvedSteps = const [],
+  }) : tools = List<String>.unmodifiable(tools),
+       resolvedSteps = List<OfficeMacroStep>.unmodifiable(resolvedSteps);
 
   final String name;
   final OfficeMacroFormat format;
@@ -74,6 +76,9 @@ class OfficeMacroRunResult {
   final int revision;
   final bool validatedOnly;
   final List<String> tools;
+
+  /// Complete calls for the local host's review. Omitted from wire receipts.
+  final List<OfficeMacroStep> resolvedSteps;
 
   Map<String, Object?> toJson() => <String, Object?>{
     'name': name,
@@ -350,6 +355,7 @@ class OfficeMacroSession {
         revision: _revision,
         validatedOnly: validatedOnly,
         tools: calls.map((step) => step.tool),
+        resolvedSteps: calls,
       );
     } on OfficeMacroException {
       rethrow;

@@ -72,7 +72,6 @@ void _expectStaleInputRejected(WordEditorController controller) {
 
 Future<void> _finishDialog(WidgetTester tester, Future<void> closed) async {
   Navigator.of(tester.element(find.byKey(_editorKey))).pop();
-  // The editor runs a caret ticker, so an unbounded pumpAndSettle is unsuitable.
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
   await closed;
@@ -81,6 +80,41 @@ Future<void> _finishDialog(WidgetTester tester, Future<void> closed) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(OfficeHostFonts.ensureRegistered);
+
+  testWidgets('caret blinks without a frame ticker and settles when idle', (
+    tester,
+  ) async {
+    final controller = _controller('Some text');
+    final focus = FocusNode();
+    addTearDown(controller.dispose);
+    addTearDown(focus.dispose);
+    await tester.pumpWidget(_app(_editor(controller, focus)));
+    await _focusEditor(tester, controller, focus);
+    await tester.pump();
+
+    expect(tester.binding.transientCallbackCount, 0);
+    expect(controller.caret.visible, isTrue);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(controller.caret.visible, isFalse);
+    expect(tester.binding.transientCallbackCount, 0);
+
+    await tester.pump(const Duration(seconds: 10));
+    expect(controller.caret.visible, isTrue);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(controller.caret.visible, isTrue);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(controller.caret.visible, isFalse);
+
+    focus.unfocus();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(controller.caret.visible, isTrue);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('arrow navigation keeps input on the live paragraph', (_) async {
     final document = WmlDocument.empty(text: 'First');

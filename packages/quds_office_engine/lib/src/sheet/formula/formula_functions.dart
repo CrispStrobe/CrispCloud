@@ -39,7 +39,14 @@ part 'formula_batch_modern.dart';
 
 /// Broad catalog of spreadsheet functions (Excel-like names; not full Excel).
 abstract final class FormulaFunctions {
-  static const _numericAggregates = {'SUM', 'AVERAGE', 'MIN', 'MAX', 'COUNT'};
+  static const _numericAggregates = {
+    'SUM',
+    'PERCENTOF',
+    'AVERAGE',
+    'MIN',
+    'MAX',
+    'COUNT',
+  };
   static const _multiCriteriaAggregates = {
     'COUNTIFS',
     'SUMIFS',
@@ -280,6 +287,7 @@ abstract final class FormulaFunctions {
       case 'TEXTSPLIT':
         return _splitText(args, ctx);
     }
+    if (n == 'PERCENTOF' && args.length != 2) return ctx.error('#VALUE!');
     final numericOnly = _numericAggregates.contains(n);
     final List<Object?> vals = n == 'CELL'
         ? _cellArguments(args, ctx)
@@ -304,6 +312,7 @@ abstract final class FormulaFunctions {
           'XOR',
           'NOT',
           'SUM',
+          'PERCENTOF',
           'AVERAGE',
           'MIN',
           'MAX',
@@ -399,11 +408,25 @@ abstract final class FormulaFunctions {
           'TEXT',
         }.contains(n)) {
       final errors = flattenValues(vals).whereType<FormulaErrorValue>();
-      if (errors.isNotEmpty) return errors.first;
+      if (errors.isNotEmpty) {
+        // Excel reports an error-valued input as #NUM! for PERCENTOF,
+        // including errors stored in cells inside either input range.
+        return n == 'PERCENTOF' ? ctx.error('#NUM!') : errors.first;
+      }
     }
     switch (n) {
       case 'SUM' || 'AVERAGE' || 'MIN' || 'MAX' || 'COUNT':
         return _numericAggregate(n, args, vals, ctx);
+      case 'PERCENTOF':
+        final subset = ctx.finiteScalar(
+          _numericAggregate('SUM', [args[0]], [vals[0]], ctx),
+        );
+        final total = ctx.finiteScalar(
+          _numericAggregate('SUM', [args[1]], [vals[1]], ctx),
+        );
+        if (subset is! num) return subset;
+        if (total is! num) return total;
+        return total == 0 ? ctx.error('#DIV/0!') : subset / total;
       case 'ABS':
         return _n1(vals)?.abs();
       case 'ROUND':

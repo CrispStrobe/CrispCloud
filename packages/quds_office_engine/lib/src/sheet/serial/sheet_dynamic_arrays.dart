@@ -292,6 +292,7 @@ String _storedFutureFormula(String formula) {
     'T.TEST': '_xlfn.',
     'AGGREGATE': '_xlfn.',
     'PDURATION': '_xlfn.',
+    'PERCENTOF': '_xlfn.',
     'PERCENTRANK.EXC': '_xlfn.',
     'PERCENTRANK.INC': '_xlfn.',
     'RRI': '_xlfn.',

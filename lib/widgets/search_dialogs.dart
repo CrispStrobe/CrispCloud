@@ -5,6 +5,7 @@ import '../l10n/commander_strings.dart';
 // Used by both the context menu and the toolbar.
 
 import 'package:flutter/material.dart';
+import 'package:crisp_catalog/crisp_catalog.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
@@ -20,6 +21,8 @@ import 'saved_searches_dialog.dart'
     show showSavedSearchesDialog, showSaveSearchDialog;
 import '../l10n/app_localizations.dart';
 import '../l10n/search_dialog_strings.dart';
+import '../l10n/catalogue_strings.dart';
+import 'catalogue_actions.dart';
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -426,6 +429,22 @@ class _FindDialogState extends State<_FindDialog> {
     }
   }
 
+  void _findInCatalogues() {
+    final pattern = _patternCtrl.text.trim();
+    final literal =
+        !_useRegex &&
+        !_fullPath &&
+        !RegExp(r'[\\/\*?\[\]{}]').hasMatch(pattern);
+    final panelContext = widget.panelContext;
+    final ref = widget.ref;
+    Navigator.pop(context);
+    showCatalogues(
+      panelContext,
+      ref,
+      initialFilenameSearch: literal ? pattern : '',
+    );
+  }
+
   Future<void> _save() async {
     try {
       final query = _query();
@@ -707,9 +726,9 @@ class _FindDialogState extends State<_FindDialog> {
             if (_running) ...[
               const LinearProgressIndicator(),
               Text(
-                '${_search.scannedCount} items searched • ${_search.searchResults.length} results',
+                '${_search.scannedCount} items searched • ${_search.searchResultCount} results',
               ),
-              for (final item in _search.searchResults.reversed.take(6))
+              for (final item in _search.recentSearchResults)
                 Text(
                   item.path ?? item.name,
                   maxLines: 1,
@@ -721,6 +740,11 @@ class _FindDialogState extends State<_FindDialog> {
       ),
     ),
     actions: [
+      if (const CrispCatalog().supported)
+        TextButton(
+          onPressed: _running ? null : _findInCatalogues,
+          child: Text(CatalogueStrings(context).text('Search catalogues')),
+        ),
       TextButton(
         onPressed: _running
             ? null

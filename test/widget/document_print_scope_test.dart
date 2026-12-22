@@ -29,7 +29,7 @@ void main() {
                   autofocus: true,
                   child: Column(
                     children: [
-                      SizedBox(height: 40, child: DocumentPrintMenu()),
+                      SizedBox(height: 40, child: DocumentPrintButton()),
                       Text('Document'),
                     ],
                   ),
@@ -40,9 +40,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('document-print-file-menu')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('document-print-command')));
+      await tester.tap(find.byKey(const ValueKey('document-print-button')));
       await tester.pumpAndSettle();
       expect(calls, 1);
       job = Completer<void>();

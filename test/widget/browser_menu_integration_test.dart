@@ -24,7 +24,10 @@ import 'package:crisp_cloud/services/terminal_menu.dart';
 import 'package:crisp_cloud/services/theme_service.dart';
 import 'package:crisp_cloud/services/transfer_journal.dart';
 import 'package:crisp_cloud/services/transfer_journal_storage.dart';
+import 'package:crisp_cloud/providers/status_notice_provider.dart';
+import 'package:crisp_cloud/widgets/app_scaffold_messenger.dart';
 import 'package:crisp_cloud/widgets/configurable_browser_menu.dart';
+import 'package:crisp_cloud/widgets/operations_panel.dart';
 import 'package:crisp_cloud/widgets/help_guide_dialog.dart';
 import 'package:crisp_cloud/widgets/external_comparison_dialog.dart';
 import 'package:crisp_cloud/widgets/external_editing_dialog.dart';
@@ -126,6 +129,7 @@ void main() {
   Future<void> mount(
     WidgetTester tester, {
     Size size = const Size(1250, 950),
+    TransitionBuilder? builder,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -136,10 +140,11 @@ void main() {
         container: container,
         child: legacy.ChangeNotifierProvider<ThemeService>.value(
           value: theme,
-          child: const MaterialApp(
+          child: MaterialApp(
+            builder: builder,
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
-            home: FileBrowserScreen(),
+            home: const FileBrowserScreen(),
           ),
         ),
       ),
@@ -356,6 +361,120 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
   );
+
+  testWidgets('Alt+M, Down, Enter selects a group as in Double Commander', (
+    tester,
+  ) async {
+    await mount(tester);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyM, character: 'm');
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+    await tester.pumpAndSettle();
+    final first = find.widgetWithText(MenuItemButton, 'Select group…');
+    expect(first, findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(first, findsNothing);
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('F10 opens the first main menu', (tester) async {
+    await mount(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.f10);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('browser-menu-entry-default-0')),
+      findsOneWidget,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('browser-menu-entry-default-0')),
+      findsNothing,
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('the menu key opens the folder menu in an empty pane', (
+    tester,
+  ) async {
+    await mount(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pumpAndSettle();
+    expect(find.text('Select group…'), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('text notices use the status bar and keep their action', (
+    tester,
+  ) async {
+    await mount(
+      tester,
+      builder: (_, child) =>
+          AppScaffoldMessenger(useStatusBar: true, child: child!),
+    );
+    var undone = 0;
+    final messenger = ScaffoldMessenger.of(
+      tester.element(find.byType(ConfigurableBrowserMenu)),
+    );
+    messenger.showSnackBar(
+      SnackBar(
+        content: const Text('Folder "a" created'),
+        action: SnackBarAction(label: 'Undo', onPressed: () => undone++),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    final notice = find.byKey(const ValueKey('status-notice'));
+    expect(
+      find.descendant(of: notice, matching: find.text('Folder "a" created')),
+      findsOneWidget,
+    );
+    expect(tester.getSize(find.byType(SnackBar)).height, lessThan(2));
+    messenger.showSnackBar(const SnackBar(content: Text('Second')));
+    await tester.pumpAndSettle();
+    expect(find.text('Folder "a" created'), findsNothing);
+    expect(find.text('Second'), findsOneWidget);
+    messenger.showSnackBar(
+      SnackBar(
+        content: const Text('Third'),
+        action: SnackBarAction(label: 'Undo', onPressed: () => undone++),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('status-notice-action')));
+    await tester.pumpAndSettle();
+    expect(undone, 1);
+    expect(notice, findsNothing);
+
+    messenger.showSnackBar(const SnackBar(content: Text('Expires')));
+    await tester.pumpAndSettle();
+    expect(find.text('Expires'), findsOneWidget);
+    await tester.pump(const Duration(minutes: 2));
+    await tester.pumpAndSettle();
+    expect(notice, findsNothing);
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('the queue opens from the status bar and closes with Escape', (
+    tester,
+  ) async {
+    await mount(tester);
+    expect(find.byType(OperationsPanel), findsNothing);
+    container.read(operationsPanelOpenProvider.notifier).state = true;
+    await tester.pumpAndSettle();
+    expect(find.byType(OperationsPanel), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(OperationsPanel), findsNothing);
+    container.read(operationsPanelOpenProvider.notifier).state = true;
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('status-queue-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byType(OperationsPanel), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('Windows keeps one menu row when the toolbar is hidden', (
     tester,

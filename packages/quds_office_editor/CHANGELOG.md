@@ -4,6 +4,28 @@ All notable changes to `quds_office_editor` are documented here.
 
 ## Unreleased
 
+- Keep assistant inference payloads free of filenames and local edit guards.
+  Capture the actual endpoint, requested/reported models and an unsigned text
+  hash per response. Add English/German/Arabic response and document AI
+  information views plus explicit portable JSON copying. Reviewed edits attach
+  the record through the shared native plan and restore it with Undo/Redo.
+  Plain copying remains text-only; records are self-declared, not authenticated.
+
+- Add Studio's BYOK writing-assistant document bridge. Captured body/selection
+  context and reviewed text proposals use the shared `crispoffice_doc` contract
+  and canonical CLI/MCP operations. Apply creates one undo unit, restores the
+  original selection on Undo, and rejects stale documents, moved selections,
+  unsupported stories, read-only surfaces and active IME compositions.
+  `WordEditorController.restoreBodySelectionAfterHostEdit` refreshes layout,
+  list labels and IME state after a host-owned history operation.
+
+- The Word editor handles Page Up and Page Down (with Ctrl: previous and next
+  page; with Shift: select), Shift+Delete, Ctrl+Insert and Shift+Insert. Arrow
+  keys keep the caret in view.
+- Ctrl+Backspace and Ctrl+Delete (Option on macOS) delete a whole word in the
+  Word editor. When the platform closes the text input connection, Flutter now
+  releases the editor's client as well.
+
 - Preserve supported formatting when saving, reopening, editing and applying
   Mail templates. Keep the custom Word body editor and explicit whole-message
   replacement; preserve the live draft when saving a reusable snapshot. Refuse

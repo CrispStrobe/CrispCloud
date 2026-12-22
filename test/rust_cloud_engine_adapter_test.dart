@@ -1,10 +1,16 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crisp_cloud/services/file_operation_backend.dart';
+import 'package:crisp_cloud/services/file_operation_service.dart';
 import 'package:crisp_cloud/services/filen_client_adapter.dart';
 import 'package:crisp_cloud/services/filen_config_service.dart';
 import 'package:crisp_cloud/services/internxt_client_adapter.dart';
 import 'package:crisp_cloud/services/secure_storage_service.dart';
+import 'package:crisp_cloud/services/transfer_journal.dart';
+import 'package:crisp_cloud/services/transfer_journal_storage.dart';
+import 'package:crisp_cloud/services/transfer_recovery_service.dart';
 import 'package:crisp_storage/rust_cloud.dart';
 import 'package:crisp_storage/rust_cloud_testing.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -24,6 +30,33 @@ class _MemoryInternxtStorage implements inxt.ConfigStorage {
   Future<void> write(String key, String value) async => values[key] = value;
   @override
   Future<void> delete(String key) async => values.remove(key);
+}
+
+class _InternxtMoveApi extends FakeRustCloudApi {
+  _InternxtMoveApi({required this.loseReply});
+
+  final bool loseReply;
+  bool moved = false;
+
+  @override
+  Future<String> list(int session, String path, bool fresh) async {
+    calls.add('list:$path:$fresh');
+    return jsonEncode([
+      if (path == '/')
+        {'uuid': 'folder-id', 'name': 'pdf', 'directory': true, 'size': 0},
+      if (path == (moved ? '/pdf' : '/'))
+        {'uuid': 'file-id', 'name': 'a.pdf', 'directory': false, 'size': 3},
+    ]);
+  }
+
+  @override
+  Future<void> move(int session, String path, String targetFolder) async {
+    await super.move(session, path, targetFolder);
+    moved = true;
+    if (loseReply) {
+      throw const RustCloudException(RustCloudErrorCode.network);
+    }
+  }
 }
 
 void main() {
@@ -252,6 +285,19 @@ void main() {
       expect(api.calls, isEmpty);
     });
 
+    test('Rust uploads can reuse an existing owned spool', () async {
+      await rustFilen();
+      final spool = await File('${temp.path}/owned-spool').writeAsBytes([1, 2]);
+      api.onUploadFile = (path) async {
+        expect(path, spool.path);
+        expect(await File(path).readAsBytes(), [1, 2]);
+      };
+      expect(filen.supportsNativeSpoolUpload, isTrue);
+      await filen.uploadNativeSpool(spool.path, 2, 'file.bin', '/');
+      expect(api.calls, ['upload:/:file.bin']);
+      expect(await spool.exists(), isTrue);
+    });
+
     test('downloadFileBytes and downloadStream return the file', () async {
       await rustFilen();
       expect(await filen.downloadFileBytes('/a.txt'), [1, 2, 3, 4, 5]);
@@ -259,11 +305,48 @@ void main() {
       expect(chunks.expand((c) => c).toList(), [1, 2, 3, 4, 5]);
     });
 
+    test('cancelled stream releases the private stage after native download stops',
+        () async {
+      await rustFilen();
+      final staged = Completer<File>();
+      final nativeStopped = Completer<void>();
+      addTearDown(() {
+        if (!nativeStopped.isCompleted) nativeStopped.complete();
+      });
+      api.onDownloadFile = (path) async {
+        final file = File(path);
+        await file.writeAsBytes([1, 2, 3]);
+        staged.complete(file);
+        await nativeStopped.future;
+      };
+      final subscription = filen.downloadStream('/a.txt').listen(
+        (_) => fail('A cancelled stream must not deliver staged bytes.'),
+      );
+      final file = await staged.future;
+      await subscription.cancel();
+      expect(api.cancelled, hasLength(1));
+      expect(await file.exists(), isTrue);
+      nativeStopped.complete();
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (await file.parent.exists() && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(await file.parent.exists(), isFalse);
+    });
+
     test('downloadFileByPath publishes the downloaded file', () async {
       await rustFilen();
-      final target = '${temp.path}/out.bin';
+      final output = await Directory('${temp.path}/downloads').create();
+      final target = '${output.path}/out.bin';
+      api.onDownloadFile = (path) async {
+        // The native engine writes into the publisher's sibling workspace.
+        // No second temporary download is copied to reach that stage.
+        expect(File(path).parent.parent.path, output.path);
+        await File(path).writeAsBytes([1, 2, 3, 4, 5]);
+      };
       await filen.downloadFileByPath('/a.txt', target);
       expect(await File(target).readAsBytes(), [1, 2, 3, 4, 5]);
+      expect((await output.list().toList()).single.path, target);
     });
 
     test('failed download keeps an existing destination', () async {
@@ -383,6 +466,66 @@ void main() {
       expect(jsonDecode(internxt.transferIdentity)[0], 'internxt-rust');
     });
 
+    for (final loseReply in [false, true]) {
+      test(
+        'journaled move stays server-side (lost reply: $loseReply)',
+        () async {
+          final moveApi = _InternxtMoveApi(loseReply: loseReply);
+          internxt = InternxtClientAdapter(
+            config: internxt.config,
+            rustApi: moveApi,
+          );
+          await rustInternxt();
+          final source = CloudOperationBackend(internxt, isCurrent: () => true);
+          final destination = CloudOperationBackend(
+            internxt,
+            isCurrent: () => true,
+          );
+          final plan = await const FileOperationService().prepare(
+            files: [(await source.stat('/a.pdf'))!],
+            source: source,
+            destination: destination,
+            targetDirectory: '/pdf',
+            options: const FileOperationOptions(kind: FileOperationKind.move),
+          );
+          final journal = TransferJournal(MemoryTransferJournalStorage());
+          await journal.create('move', plan);
+          final phases = <String>[];
+          await JournaledTransferRunner(journal).execute(
+            'move',
+            plan,
+            control: FileOperationControl(),
+            onPhase: (entry, phase) => phases.add(phase),
+          );
+          expect(moveApi.calls.where((call) => !call.startsWith('list:')), [
+            'login:internxt:t@example.com:',
+            'open:internxt',
+            'move:/a.pdf:/pdf',
+          ]);
+          expect(phases, contains('movingIntoDirectory'));
+          expect(phases, isNot(contains('writing')));
+          expect(
+            plan.entries.single.outcome,
+            loseReply
+                ? FileOperationOutcome.failed
+                : FileOperationOutcome.moved,
+          );
+          if (loseReply) {
+            final recovered = await const TransferRecoveryService().prepare(
+              journal.job('move')!,
+              source: source,
+              destination: destination,
+              control: FileOperationControl(),
+            );
+            expect(
+              recovered.plan.entries.single.outcome,
+              FileOperationOutcome.moved,
+            );
+          }
+        },
+      );
+    }
+
     test('rename still validates names before the engine', () async {
       await rustInternxt();
       await expectLater(
@@ -392,11 +535,49 @@ void main() {
       expect(api.calls, isEmpty);
     });
 
-    test('Dart-only search is refused explicitly in Rust mode', () async {
+    test('Rust search and glob find preserve remote paths', () async {
       await rustInternxt();
-      await expectLater(internxt.search('q'), throwsUnsupportedError);
-      await expectLater(internxt.findFiles('/', '*'), throwsUnsupportedError);
+      api.internxtSearchResults['folders'] = [
+        {'name': 'Docs', 'fullPath': '/Docs'},
+      ];
+      final found = await internxt.search('DOC', detailed: true);
+      expect(found['folders']!.single['fullPath'], '/Docs');
+      expect(found['files'], isEmpty);
+      final files = await internxt.findFiles('/', '*.TXT', maxDepth: 1);
+      expect(files.single['fullPath'], '/a.txt');
+      expect(api.calls, ['internxtSearch:DOC:true', 'list:/:false']);
     });
+
+    test('Rust search walks listings when the index rejects a query', () async {
+      await rustInternxt();
+      api.nextError = const RustCloudException(
+        RustCloudErrorCode.invalidArgument,
+      );
+      final found = await internxt.search('DO', detailed: true);
+      expect(found['folders']!.single['fullPath'], '/Docs');
+      expect(found['files'], isEmpty);
+      expect(api.calls, [
+        'internxtSearch:DO:true',
+        'list:/:false',
+        'list:/Docs:false',
+      ]);
+    });
+
+    test(
+      'Rust trash restores by receipt and permanent delete purges by UUID',
+      () async {
+        await rustInternxt();
+        final receipt = await internxt.trashPath('/a.txt');
+        await internxt.restoreTrash(receipt);
+        await internxt.deletePermanently('/a.txt');
+        expect(api.calls, [
+          'trashWithReceipt:/a.txt',
+          'restoreTrash:/a.txt:f1:false:root-uuid',
+          'trashWithReceipt:/a.txt',
+          'purgeTrash:f1:false',
+        ]);
+      },
+    );
 
     test('downloadFileBytes applies the 32 MiB buffer limit', () async {
       await rustInternxt();

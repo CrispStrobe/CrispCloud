@@ -157,14 +157,15 @@ void main() {
   test('CIDToGIDMap selects glyphs instead of assuming CID == GID', () {
     final bytes = subset.bytes;
     final int aGid = subset.unicodeToNewGlyph[0x41]!;
-    // CID 1 is the only mapped code; its glyph is not glyph 1.
-    final cidToGid = <int>[0, aGid];
+    // The PDF can map different CIDs to the same glyph.
+    final cidToGid = <int>[0, aGid, aGid, aGid];
     final cmap = PdfToUnicode.parse(
       Uint8List.fromList(
         ('/CIDInit /ProcSet findresource begin\n'
                 '12 dict begin begincmap /CMapName /T def\n'
                 '1 begincodespacerange <0000><ffff> endcodespacerange\n'
-                '1 beginbfrange <0001><0001><0041> endbfrange\n'
+                '4 beginbfchar <0001><0041> <0002><D83DDE00> '
+                '<0003><D800> <0004><005A> endbfchar\n'
                 'endcmap CMapName currentdict /CMap defineresource pop end end\n')
             .codeUnits,
       ),
@@ -178,6 +179,9 @@ void main() {
       ),
     );
     expect(mapped.glyphIdFor(0x41), aGid);
+    expect(mapped.glyphIdFor(0x1F600), aGid);
+    expect(mapped.glyphIdFor(0xD800), 0);
+    expect(mapped.glyphIdFor(0x5A), 0);
 
     final identity = SfntFont.parse(
       PdfCffHost.forFlutter(bytes, toUnicode: cmap, cid: true),
@@ -217,6 +221,4 @@ Uint8List _paint(
       ),
     ],
   );
-
-
 }

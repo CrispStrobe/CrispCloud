@@ -1,7 +1,7 @@
 name: crisp
 description: CrispCloud CLI companion — manage cloud storage from the terminal.
 publish_to: 'none'
-version: 1.3.4
+version: 1.3.12
 
 executables:
   crispcloud:
@@ -40,3 +40,4 @@ hooks:
   user_defines:
     crisp_storage:
       rust_smb: true
+      rust_cloud: true

@@ -198,6 +198,13 @@ class _ArchiveWorkspaceDialogState
     if (widget.initialAction == ArchiveWorkspaceAction.copyOut &&
         _selection.isNotEmpty) {
       await _copyOut();
+      // F5 only asked for a copy. The archive view behind the finished copy
+      // dialog has nothing left to do; failures stay visible in it.
+      if (mounted &&
+          _error == null &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.pop(context);
+      }
     } else if (widget.initialAction == ArchiveWorkspaceAction.moveOut &&
         _selection.isNotEmpty) {
       if (_workspace!.canUpdate) {
@@ -944,6 +951,9 @@ class _ArchiveWorkspaceDialogState
       onPrint: _printDocument,
       child: PopScope(
         canPop: _workspaceHandedOff || (!_busy && workspace?.dirty != true),
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) unawaited(_close());
+        },
         child: Dialog(
           child: SizedBox(
             width: math.min(960, size.width * .95),

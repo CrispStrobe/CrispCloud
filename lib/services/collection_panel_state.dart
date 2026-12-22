@@ -137,6 +137,16 @@ class PanelSelection extends SetBase<FileItem> {
   @override
   bool contains(Object? element) =>
       element is FileItem && _values.containsKey(_key(element));
+
+  /// Update a selected row's snapshot without changing mark order or emitting
+  /// mark callbacks. Only the exact previously selected object can be changed.
+  void replaceSnapshot(FileItem previous, FileItem replacement) {
+    final key = _key(previous);
+    if (identical(_values[key], previous) && _key(replacement) == key) {
+      _values[key] = replacement;
+    }
+  }
+
   @override
   bool remove(Object? value) {
     if (!canMutate()) return false;

@@ -233,6 +233,12 @@ class WmlPageMargins {
   /// bottom API.
   final double bottom;
 
+  /// Distance from the top edge to the body, even when the header may overlap.
+  double get bodyTopInset => top.abs();
+
+  /// Distance from the bottom edge to the body, even when the footer may overlap.
+  double get bodyBottomInset => bottom.abs();
+
   /// left API.
   final double left;
 

@@ -266,7 +266,10 @@ void main() {
     await tester.tap(executable);
     await tester.pump(const Duration(milliseconds: 70));
     await tester.tap(executable);
-    await tester.pumpAndSettle();
+    // The viewer can keep animating a loading indicator while reading bytes.
+    // Here we only need the viewer route to open.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(InternalViewerDialog), findsOneWidget);
     expect(panel.isInArchive, isFalse);
     expect(tester.takeException(), isNull);

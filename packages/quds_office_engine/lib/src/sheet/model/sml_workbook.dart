@@ -207,6 +207,7 @@ class SmlCell {
     this._fontRgb = '',
     this.hasExplicitFontColorEdit = false,
     this.fontBold = false,
+    this.fontItalic,
     this.fontSize = 11,
     this.fontFamily = '',
     this.borderRgb = '',
@@ -332,6 +333,9 @@ class SmlCell {
 
   /// fontBold API.
   bool fontBold;
+
+  /// Italic font; null keeps the italic state of the cell's current style.
+  bool? fontItalic;
 
   /// Point size from the cell xf font; `11` is Calibri default.
   double fontSize;

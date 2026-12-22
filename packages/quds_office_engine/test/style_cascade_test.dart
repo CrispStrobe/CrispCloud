@@ -178,6 +178,32 @@ void main() {
     });
   });
 
+  test('scripts apply a named character style to only part of a run', () {
+    final doc = WordDeserializer().read(styleFixture());
+    final native = WordDeserializer().nativeStyles(doc);
+    expect(
+      native.any((style) => style.id == 'Accent' && style.type == 'character'),
+      isTrue,
+    );
+    final before = doc.paragraphs.elementAt(2).text;
+    expect(before.length, greaterThan(1));
+    cli.applyStep(doc, {
+      'op': 'characterStyle',
+      'paragraph': 2,
+      'start': 0,
+      'end': 1,
+      'style': 'Accent',
+    });
+    final reopened = WordDeserializer().readBytes(
+      WordSerializer().writeBytes(doc),
+    );
+    final paragraph = reopened.paragraphs.elementAt(2);
+    expect(paragraph.text, before);
+    expect(WmlRunEdit.propsAt(paragraph, 0).styleId, 'Accent');
+    expect(WmlRunEdit.propsAt(paragraph, 0).color, 'AA3300');
+    expect(WmlRunEdit.propsAt(paragraph, 1).styleId, isNot('Accent'));
+  });
+
   test(
     'scripts apply character/table styles and edit table run definitions',
     () {

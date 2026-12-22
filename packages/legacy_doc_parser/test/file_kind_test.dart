@@ -35,6 +35,14 @@ void main() {
       Uint8List.fromList([0x31, 0xBE, 0, 0, 0, 0xAB, 0, 0, 0, 0, 0, 0]),
       LegacyWordFileKind.wordForDos,
     ),
+    'write with objects': (
+      Uint8List.fromList([0x32, 0xBE, 0, 0, 0, 0xAB, 0, 0, 0, 0, 0, 0]),
+      LegacyWordFileKind.wordForDos,
+    ),
+    'word 1': (
+      Uint8List.fromList([0x9B, 0xA5, 0x21, 0, 0, 0, 9, 4]),
+      LegacyWordFileKind.wordForDos,
+    ),
     'word 2': (
       Uint8List.fromList([0xDB, 0xA5, 0x2D, 0, 0, 0, 9, 4]),
       LegacyWordFileKind.wordForDos,

@@ -495,11 +495,11 @@ extension _WordStories on _StructuredWordParser {
       // MS-DOC PlcftxbxTxt ignores the final spare range's text. Independent
       // Word exports can terminate that range with the document-wide final
       // sentinel (all stories + 1), rather than a textbox-relative endpoint.
-      // Recover only the observed main-story case with exactly one unused
-      // terminal character. _plc has already bounded every real endpoint;
-      // all real ranges, CRs, shape references and chains still validate.
-      if (header ||
-          plc.count < 2 ||
+      // Word writes the same sentinel for the header text-box story.
+      // Recover only the case with exactly one unused terminal character.
+      // _plc has already bounded every real endpoint; all real ranges, CRs,
+      // shape references and chains still validate.
+      if (plc.count < 2 ||
           plc.cps[plc.count - 1] != length - 1 ||
           plc.cps.last != source.totalLength + 1) {
         throw const FormatException('Missing or invalid Word textbox ranges.');

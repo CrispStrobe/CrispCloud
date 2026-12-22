@@ -19,8 +19,231 @@ enum ChartKind {
   combo,
 }
 
+/// A chart series bound to worksheet cells. [valuesRef] and [nameRef] are
+/// absolute references such as `'Sales'!$B$2:$B$4`; [values] is the cache.
+typedef LinkedChartSeries = ({
+  String name,
+  String? nameRef,
+  String valuesRef,
+  List<double?> values,
+});
+
 /// DrawingML chart parts shared by Word and PowerPoint.
 abstract final class DrawingmlCharts {
+  static const _linkedPalette = <String>[
+    '4472C4',
+    'ED7D31',
+    'A5A5A5',
+    'FFC000',
+    '5B9BD5',
+    '70AD47',
+    '264478',
+    '9E480E',
+    '636363',
+    '997300',
+  ];
+
+  /// A spreadsheet chart whose series reference worksheet cells, so the
+  /// consuming application recalculates it from the sheet.
+  ///
+  /// [kind] is one of bar, stackedBar, percentStackedBar, line, area,
+  /// stackedArea, pie, donut or scatter. [categoriesRef] holds the category
+  /// labels ([categories] is its cache); for scatter it holds the x values
+  /// ([xValues] is the cache). Without it, points are numbered from 1.
+  static String linked({
+    required ChartKind kind,
+    required String title,
+    required List<LinkedChartSeries> series,
+    String? categoriesRef,
+    List<String> categories = const <String>[],
+    List<double?> xValues = const <double?>[],
+    bool horizontal = false,
+  }) {
+    const supported = {
+      ChartKind.bar,
+      ChartKind.stackedBar,
+      ChartKind.percentStackedBar,
+      ChartKind.line,
+      ChartKind.area,
+      ChartKind.stackedArea,
+      ChartKind.pie,
+      ChartKind.donut,
+      ChartKind.scatter,
+    };
+    if (!supported.contains(kind)) {
+      throw ArgumentError.value(kind, 'kind', 'Unsupported linked chart');
+    }
+    if (series.isEmpty) throw ArgumentError('A chart needs a series');
+    final escape = OfficeMarkup.escape;
+    String number(double value) =>
+        value == value.roundToDouble() && value.abs() < 1e15
+        ? value.toInt().toString()
+        : value.toString();
+    String numRef(String ref, List<double?> values) {
+      final buf = StringBuffer(
+        '<c:numRef><c:f>${escape(ref)}</c:f><c:numCache>'
+        '<c:formatCode>General</c:formatCode>'
+        '<c:ptCount val="${values.length}"/>',
+      );
+      for (var i = 0; i < values.length; i++) {
+        final value = values[i];
+        if (value == null || !value.isFinite) continue;
+        buf.write('<c:pt idx="$i"><c:v>${number(value)}</c:v></c:pt>');
+      }
+      buf.write('</c:numCache></c:numRef>');
+      return buf.toString();
+    }
+
+    String strRef(String ref, List<String> values) {
+      final buf = StringBuffer(
+        '<c:strRef><c:f>${escape(ref)}</c:f><c:strCache>'
+        '<c:ptCount val="${values.length}"/>',
+      );
+      for (var i = 0; i < values.length; i++) {
+        buf.write('<c:pt idx="$i"><c:v>${escape(values[i])}</c:v></c:pt>');
+      }
+      buf.write('</c:strCache></c:strRef>');
+      return buf.toString();
+    }
+
+    String fill(String color) =>
+        '<a:solidFill><a:srgbClr val="$color"/></a:solidFill>';
+    final pie = kind == ChartKind.pie || kind == ChartKind.donut;
+    final scatter = kind == ChartKind.scatter;
+    final line = kind == ChartKind.line;
+    final bar =
+        kind == ChartKind.bar ||
+        kind == ChartKind.stackedBar ||
+        kind == ChartKind.percentStackedBar;
+    final serXml = StringBuffer();
+    for (var s = 0; s < series.length; s++) {
+      final item = series[s];
+      final color = _linkedPalette[s % _linkedPalette.length];
+      final nameRef = item.nameRef;
+      serXml.write(
+        '<c:ser><c:idx val="$s"/><c:order val="$s"/><c:tx>'
+        '${nameRef == null ? '<c:v>${escape(item.name)}</c:v>' : strRef(nameRef, [item.name])}'
+        '</c:tx>',
+      );
+      if (line || scatter) {
+        serXml.write(
+          '<c:spPr><a:ln w="28575" cap="rnd">${fill(color)}'
+          '${scatter ? '' : '<a:round/>'}</a:ln></c:spPr>',
+        );
+        serXml.write(
+          scatter
+              ? '<c:marker><c:symbol val="circle"/><c:size val="5"/>'
+                    '<c:spPr>${fill(color)}</c:spPr></c:marker>'
+              : '<c:marker><c:symbol val="none"/></c:marker>',
+        );
+      } else if (!pie) {
+        serXml.write('<c:spPr>${fill(color)}</c:spPr>');
+        if (bar) serXml.write('<c:invertIfNegative val="0"/>');
+      } else {
+        for (var i = 0; i < item.values.length; i++) {
+          serXml.write(
+            '<c:dPt><c:idx val="$i"/><c:bubble3D val="0"/><c:spPr>'
+            '${fill(_linkedPalette[i % _linkedPalette.length])}'
+            '<a:ln w="19050">${fill('FFFFFF')}</a:ln></c:spPr></c:dPt>',
+          );
+        }
+      }
+      final categoryRef = categoriesRef;
+      if (scatter) {
+        if (categoryRef != null) {
+          serXml.write('<c:xVal>${numRef(categoryRef, xValues)}</c:xVal>');
+        }
+        serXml.write(
+          '<c:yVal>${numRef(item.valuesRef, item.values)}</c:yVal>'
+          '<c:smooth val="0"/>',
+        );
+      } else {
+        if (categoryRef != null) {
+          serXml.write('<c:cat>${strRef(categoryRef, categories)}</c:cat>');
+        }
+        serXml.write('<c:val>${numRef(item.valuesRef, item.values)}</c:val>');
+        if (line) serXml.write('<c:smooth val="0"/>');
+      }
+      serXml.write('</c:ser>');
+    }
+    const axes = '<c:axId val="500000001"/><c:axId val="500000002"/>';
+    String axis(String tag, String id, String cross, String position) =>
+        '<c:$tag><c:axId val="$id"/>'
+        '<c:scaling><c:orientation val="minMax"/></c:scaling>'
+        '<c:delete val="0"/><c:axPos val="$position"/>'
+        '${tag == 'valAx' && (position == 'l' || !scatter && position == 'b') ? '<c:majorGridlines/>' : ''}'
+        '<c:numFmt formatCode="General" sourceLinked="1"/>'
+        '<c:majorTickMark val="out"/><c:minorTickMark val="none"/>'
+        '<c:tickLblPos val="nextTo"/><c:crossAx val="$cross"/>'
+        '<c:crosses val="autoZero"/>'
+        '${tag == 'catAx' ? '<c:auto val="1"/><c:lblAlgn val="ctr"/>'
+                  '<c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/>' : '<c:crossBetween val="${scatter ? 'midCat' : 'between'}"/>'}'
+        '</c:$tag>';
+    final categoryAxis = axis(
+      scatter ? 'valAx' : 'catAx',
+      '500000001',
+      '500000002',
+      horizontal ? 'l' : 'b',
+    );
+    final valueAxis = axis(
+      'valAx',
+      '500000002',
+      '500000001',
+      horizontal ? 'b' : 'l',
+    );
+    final grouping = switch (kind) {
+      ChartKind.stackedBar || ChartKind.stackedArea => 'stacked',
+      ChartKind.percentStackedBar => 'percentStacked',
+      ChartKind.bar => 'clustered',
+      _ => 'standard',
+    };
+    final plot = switch (kind) {
+      ChartKind.pie =>
+        '<c:pieChart><c:varyColors val="1"/>$serXml'
+            '<c:firstSliceAng val="0"/></c:pieChart>',
+      ChartKind.donut =>
+        '<c:doughnutChart><c:varyColors val="1"/>$serXml'
+            '<c:firstSliceAng val="0"/><c:holeSize val="50"/></c:doughnutChart>',
+      ChartKind.line =>
+        '<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>'
+            '$serXml<c:marker val="1"/>$axes</c:lineChart>'
+            '$categoryAxis$valueAxis',
+      ChartKind.area || ChartKind.stackedArea =>
+        '<c:areaChart><c:grouping val="$grouping"/><c:varyColors val="0"/>'
+            '$serXml$axes</c:areaChart>$categoryAxis$valueAxis',
+      ChartKind.scatter =>
+        '<c:scatterChart><c:scatterStyle val="lineMarker"/>'
+            '<c:varyColors val="0"/>$serXml$axes</c:scatterChart>'
+            '$categoryAxis$valueAxis',
+      _ =>
+        '<c:barChart><c:barDir val="${horizontal ? 'bar' : 'col'}"/>'
+            '<c:grouping val="$grouping"/><c:varyColors val="0"/>$serXml'
+            '<c:gapWidth val="150"/>'
+            '${grouping == 'clustered' ? '' : '<c:overlap val="100"/>'}'
+            '$axes</c:barChart>$categoryAxis$valueAxis',
+    };
+    final hasTitle = title.trim().isNotEmpty;
+    final titleXml = hasTitle
+        ? '<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr>'
+              '<a:defRPr sz="1400" b="0"/></a:pPr><a:r><a:rPr lang="en-US"/>'
+              '<a:t>${escape(title)}</a:t></a:r></a:p></c:rich></c:tx>'
+              '<c:overlay val="0"/></c:title>'
+        : '';
+    final legend = series.length > 1 || pie
+        ? '<c:legend><c:legendPos val="${pie ? 'r' : 'b'}"/>'
+              '<c:overlay val="0"/></c:legend>'
+        : '';
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<c:date1904 val="0"/><c:lang val="en-US"/><c:roundedCorners val="0"/>'
+        '<c:chart>$titleXml<c:autoTitleDeleted val="${hasTitle ? 0 : 1}"/>'
+        '<c:plotArea><c:layout/>$plot</c:plotArea>$legend'
+        '<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart>'
+        '</c:chartSpace>';
+  }
+
   /// pie API.
   static String pie({
     required String title,

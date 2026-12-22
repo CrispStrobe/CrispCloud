@@ -161,7 +161,7 @@ Befehle beachten, welche Oberfläche gerade die Eingabe übernimmt. Editoren und
 | Alt+F5 / Alt+F9 / Alt+Umschalt+F9 | Archiv packen / entpacken / testen |
 | Strg+R | Aktualisieren |
 | Strg+M (macOS ⇧⌘M oder ⌃M) | Mehrfachumbenennung |
-| Strg+G / Strg+L | Zu Ordner wechseln |
+| Strg+G | Zu Ordner wechseln |
 | Strg+Bild↑ / Strg+Bild↓ | Übergeordneter Ordner / Ordner oder Archiv unter dem Cursor öffnen |
 | Strg+H / Alt+↓ | Ordnerverlauf |
 | Strg+\ / Strg+Umschalt+Pos1 | Stammverzeichnis des Speichers / Benutzerordner |
@@ -172,7 +172,9 @@ Befehle beachten, welche Oberfläche gerade die Eingabe übernimmt. Editoren und
 | Strg+= / Alt+Z | Diesen Ordner im anderen Bereich anzeigen |
 | Strg+U | Bereiche tauschen |
 | Umschalt+F2 | Verzeichnisse vergleichen (Unterschiede markieren) |
-| Alt+Umschalt+Eingabe | Größe aller Ordner berechnen |
+| Strg+L / Alt+Umschalt+Eingabe | Belegter Speicherplatz der Auswahl / alle Ordnergrößen berechnen |
+| F10 / Umschalt+F10 oder Menütaste | Hauptmenü / Kontextmenü |
+| Umschalt+Pos1 / Ende / Bild↑ / Bild↓ | Bis zu dieser Position markieren |
 | Strg+A oder Strg+Num+ / Strg+Num− | Alles auswählen / Auswahl aufheben |
 | Alt+Num+ / Alt+Num− (Umschalt+Num±) | Gleiche Erweiterung auswählen / abwählen |
 | Alt+F7 / Strg+F oder Strg+S | Suchen / Filtern |
@@ -224,7 +226,7 @@ Auf nativen Desktop-Systemen öffnet **Archivaufträge** unter Werkzeuge oder in
 
 **Installiertes Packprogramm verwenden…** erstellt separate geprüfte ZIP-/7z-Ausgaben mit einem geprüften lokalen 7-Zip-Werkzeug und RAR5-Ausgaben mit einem geprüften lokalen RAR-Werkzeug. CrispCloud liefert diese Programme nicht mit und lädt sie nicht herunter. Ohne Kompression, Normal und Maximum müssen Laufzeitprüfungen bestehen. Für 7z stehen Wörterbücher mit 1/4/16 MiB, 1/2/4 Threads und solide Blöcke aus/16/32 MiB zur Verfügung; ein geändertes Profil muss erneut geprüft werden. Diese unverschlüsselten externen Profile behalten 64 MiB je Eintrag/dekodiertem Block und 256 MiB insgesamt/Ausgabe. Eine größere einzelne Datei darf innerhalb der 64-MiB-Grenze einen eigenen soliden Block belegen. Bei aktivem Passwortschutz im integrierten Erstellungsdialog ist die externe Aktion nicht verfügbar.
 
-**Ausgewählte Archive prüfen** unter Werkzeuge, im Kontextmenü oder in der Befehlspalette prüft eine erfasste Auswahl mit Ergebnissen je Archiv und Eintrag sowie einem kopierbaren Bericht. Fehler, passwortgesperrte, nicht unterstützte und ungeprüfte Inhalte bleiben sichtbar. Ein abgebrochener oder unvollständiger Lauf gilt nicht als vollständig erfolgreich. Passwortversuche nutzen die erfasste Eingabe; geänderte Archivteile erfordern einen neuen Vorgang.
+**Ausgewählte Archive prüfen** unter Dateien, im Kontextmenü oder in der Befehlspalette prüft eine erfasste Auswahl mit Ergebnissen je Archiv und Eintrag sowie einem kopierbaren Bericht. Fehler, passwortgesperrte, nicht unterstützte und ungeprüfte Inhalte bleiben sichtbar. Ein abgebrochener oder unvollständiger Lauf gilt nicht als vollständig erfolgreich. Passwortversuche nutzen die erfasste Eingabe; geänderte Archivteile erfordern einen neuen Vorgang.
 
 **Ausgewählte Archive entpacken** zeigt auf nativen Plattformen vor dem Schreiben eine Stapelvorschau. Wählen Sie das lokale Ziel, die Eintragsmaske, Namen oder vollständige Pfade sowie die Groß-/Kleinschreibung und anschließend einen Ordner je Archiv, einen gemeinsamen Ordner oder intelligente Ordner. Der intelligente Modus behält ein einzelnes Element auf oberster Ebene bei und erstellt sonst einen Archivordner. Beim Abflachen werden Dateien ohne ihre Archivverzeichnisse geschrieben und leere Verzeichnisse ausgelassen. **Vorschau** zeigt genaue Zielpfade und lehnt Dateikollisionen innerhalb des Stapels oder mit vorhandenen Dateien ab; vorhandene Verzeichnisse dürfen zusammengeführt werden. **Entpacken** prüft das Ziel erneut und schreibt geprüfte Dateien ohne Überschreiben. Bei Abbruch oder späteren Fehlern bleiben bereits fertiggestellte Dateien im Bericht aufgeführt; Quellarchive bleiben unverändert.
 

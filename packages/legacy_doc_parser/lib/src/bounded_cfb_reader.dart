@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import 'legacy_word_file_kind.dart';
+
 import 'dart:typed_data';
 
 import 'compound/cfbf_reader.dart'
@@ -14,9 +15,12 @@ export 'compound/cfbf_reader.dart' show CfbfDirectoryEntry, CfbfObjectType;
 /// In particular, repeated DIFAT references must not expand a tiny file into a
 /// very large FAT, and untrusted stream sizes must never drive allocations.
 class BoundedCfbReader {
+  /// The largest compound file admitted, and so the largest possible stream.
+  static const maxFileBytesDefault = 64 * 1024 * 1024;
+
   BoundedCfbReader(
     Uint8List bytes, {
-    int maxFileBytes = 64 * 1024 * 1024,
+    int maxFileBytes = maxFileBytesDefault,
     this.maxStreamBytes = 32 * 1024 * 1024,
     this.maxTotalReadBytes = 64 * 1024 * 1024,
   }) {
@@ -56,7 +60,9 @@ class BoundedCfbReader {
   CfbfDirectoryEntry? child(CfbfDirectoryEntry parent, String name) =>
       _file.child(parent, name);
 
-  Uint8List? readPath(String path) {
+  /// [maxBytes] replaces [maxStreamBytes] for this one stream; the total read
+  /// budget still applies.
+  Uint8List? readPath(String path, {int? maxBytes}) {
     final parts = path.split('/').where((part) => part.isNotEmpty).toList();
     if (parts.isEmpty) return null;
     var current = root;
@@ -64,7 +70,7 @@ class BoundedCfbReader {
       final entry = child(current, parts[index]);
       if (entry == null) return null;
       if (index == parts.length - 1) {
-        return entry.isStream ? readEntry(entry) : null;
+        return entry.isStream ? readEntry(entry, maxBytes: maxBytes) : null;
       }
       if (!entry.isStorage) return null;
       current = entry;
@@ -72,10 +78,10 @@ class BoundedCfbReader {
     return null;
   }
 
-  Uint8List readEntry(CfbfDirectoryEntry entry) {
+  Uint8List readEntry(CfbfDirectoryEntry entry, {int? maxBytes}) {
     if (!entry.isStream ||
         entry.streamSize < 0 ||
-        entry.streamSize > maxStreamBytes ||
+        entry.streamSize > (maxBytes ?? maxStreamBytes) ||
         _readBytes + entry.streamSize > maxTotalReadBytes) {
       throw const FormatException(
         'Compound stream exceeds the preview size limit',

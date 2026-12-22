@@ -6,7 +6,11 @@ import 'internxt_transfer_platform.dart';
 import 'spooled_http_upload.dart';
 
 export 'package:crisp_storage/src/cloud/internxt_streaming_transfer.dart'
-    show InternxtPathNotFound, InternxtTransferSession;
+    show
+        InternxtPathNotFound,
+        InternxtSessionRenewalFailed,
+        InternxtTransferAuthorization,
+        InternxtTransferSession;
 
 /// Preserve the GUI's browser/OPFS integrations while using the shared protocol.
 class InternxtStreamingTransfer extends core.InternxtStreamingTransfer {

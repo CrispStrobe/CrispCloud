@@ -105,12 +105,12 @@ class PdfToUnicode {
   /// mapCid API.
   String mapCid(int cid) => _map[cid] ?? '';
 
-  /// First CID for each Unicode code unit (copy / CFF cmap invert).
-  Map<int, int> invertCodeUnits() {
+  /// First CID for each leading Unicode scalar in ToUnicode destinations.
+  Map<int, int> invertLeadingScalars() {
     final Map<int, int> out = <int, int>{};
     _map.forEach((int cid, String text) {
       if (text.isNotEmpty) {
-        out.putIfAbsent(text.codeUnitAt(0), () => cid);
+        out.putIfAbsent(text.runes.first, () => cid);
       }
     });
     return out;

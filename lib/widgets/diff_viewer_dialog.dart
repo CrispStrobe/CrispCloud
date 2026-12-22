@@ -653,6 +653,9 @@ class _DiffViewerDialogState extends ConsumerState<_DiffViewerDialog> {
 
   Widget _buildDialog(BuildContext context) => PopScope(
     canPop: !_loading && !_binaryBusy && !_dirty,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) _close();
+    },
     child: Dialog(
       child: SizedBox(
         width: MediaQuery.sizeOf(context).width * .9,

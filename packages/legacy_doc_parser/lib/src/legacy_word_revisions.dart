@@ -486,6 +486,7 @@ extension _WordRevisions on _StructuredWordParser {
           _TableTextContext(_ResolvedStyle(const {}, characterBase)),
         ).character;
       },
+      recover: recover,
     );
     return character;
   }

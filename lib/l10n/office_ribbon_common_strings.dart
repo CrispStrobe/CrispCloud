@@ -252,7 +252,7 @@ class OfficeRibbonCommonStrings {
       "A presentation needs at least one slide.":
           "Une présentation doit contenir au moins une diapositive.",
       "About": "À propos",
-      "About the editor…": "À propos de l’éditeur…",
+      "About CrispOffice…": "À propos de CrispOffice…",
       "Animation": "Animation",
       "Animation Pane": "Volet Animation",
       "Appear": "Apparition",
@@ -626,7 +626,7 @@ class OfficeRibbonCommonStrings {
       "A presentation needs at least one slide.":
           "Una presentación necesita al menos una diapositiva.",
       "About": "Acerca de",
-      "About the editor…": "Acerca del editor…",
+      "About CrispOffice…": "Acerca de CrispOffice…",
       "Animation": "Animación",
       "Animation Pane": "Panel de animación",
       "Appear": "Aparecer",
@@ -1000,7 +1000,7 @@ class OfficeRibbonCommonStrings {
       "A presentation needs at least one slide.":
           "Uma apresentação precisa de pelo menos um diapositivo.",
       "About": "Acerca de",
-      "About the editor…": "Acerca do editor…",
+      "About CrispOffice…": "Acerca do CrispOffice…",
       "Animation": "Animação",
       "Animation Pane": "Painel de animação",
       "Appear": "Aparecer",
@@ -1368,7 +1368,7 @@ class OfficeRibbonCommonStrings {
           "文字、电子表格和演示文稿编辑由开源 Quds Office 引擎（MIT）提供支持。\n\n编辑器支持 OOXML 文档（.docx、.xlsx、.pptx）。保存会写回原始文件。",
       "A presentation needs at least one slide.": "演示文稿至少需要一张幻灯片。",
       "About": "关于",
-      "About the editor…": "关于编辑器…",
+      "About CrispOffice…": "关于 CrispOffice…",
       "Animation": "动画",
       "Animation Pane": "动画窗格",
       "Appear": "出现",
@@ -1735,7 +1735,7 @@ class OfficeRibbonCommonStrings {
       "A presentation needs at least one slide.":
           "プレゼンテーションには少なくとも1枚のスライドが必要です。",
       "About": "概要",
-      "About the editor…": "エディターについて…",
+      "About CrispOffice…": "CrispOffice について…",
       "Animation": "アニメーション",
       "Animation Pane": "アニメーションウィンドウ",
       "Appear": "出現",
@@ -2102,7 +2102,7 @@ class OfficeRibbonCommonStrings {
       "A presentation needs at least one slide.":
           "프레젠테이션에는 하나 이상의 슬라이드가 필요합니다.",
       "About": "정보",
-      "About the editor…": "편집기 정보…",
+      "About CrispOffice…": "CrispOffice 정보…",
       "Animation": "애니메이션",
       "Animation Pane": "애니메이션 창",
       "Appear": "나타내기",
@@ -2471,7 +2471,7 @@ class OfficeRibbonCommonStrings {
       "A presentation needs at least one slide.":
           "يجب أن يحتوي العرض التقديمي على شريحة واحدة على الأقل.",
       "About": "حول",
-      "About the editor…": "حول المحرر…",
+      "About CrispOffice…": "حول CrispOffice…",
       "Animation": "حركة",
       "Animation Pane": "جزء الحركات",
       "Appear": "ظهور",

@@ -1,16 +1,16 @@
 # Rust Filen/Internxt engines (experimental)
 
-CrispCloud can run Filen and Internxt through the vendored Rust clients
-(`crisp-filen`, `crisp-internxt`, pinned from CrispSorter `45c748d4`, see
-[UPSTREAM-CLOUD.md](../packages/crisp_storage/native/UPSTREAM-CLOUD.md))
-instead of the Dart clients. Dart remains the default; both engines stay
-supported. Design rules: [STORAGE_ENGINE_ARCHITECTURE.md](STORAGE_ENGINE_ARCHITECTURE.md).
+CrispCloud supports Dart and Rust clients for Filen and Internxt. The GUI
+defaults to Dart. The CLI defaults to Rust and supports `connect --engine dart`
+for Internxt. See [Rust client source pins](../packages/crisp_storage/native/UPSTREAM-CLOUD.md)
+and the [storage engine architecture](STORAGE_ENGINE_ARCHITECTURE.md).
 
 ## Choosing an engine
 
 | Where | How |
 | --- | --- |
 | GUI, per connection | Connection dialog → Filen/Internxt → **Storage engine**: Dart (default), Rust (experimental), Auto. Saved with the connection profile as the non-secret `engine` field. |
+| Current engine | The GUI status bar shows the engine of the open session. `crispcloud providers` shows which engine the CLI will use for each Filen and Internxt configuration. |
 | Build default | `--dart-define=CRISP_FILEN_BACKEND=dart|rust|auto`, `--dart-define=CRISP_INTERNXT_BACKEND=dart|rust|auto` (unknown values fail fast). |
 | Native library | `--dart-define=CRISP_CLOUD_LIBRARY=/abs/path` or the `CRISP_CLOUD_LIBRARY` environment variable; otherwise the code asset bundled by the build hook (`rust_cloud: true`, same locations as the SMB bridge, see [SMB_RUST_ROLLOUT.md](SMB_RUST_ROLLOUT.md)); otherwise the developer build in `rust_cloud/target/release`. |
 
@@ -41,8 +41,10 @@ folder, trash, upload from a local file and download to a local file with
 coalesced progress (100 ms polling) and cooperative cancellation. Uploads from
 memory/streams and stream/byte downloads are spooled through a private temp
 file, so memory stays bounded; downloads are published through the app's
-existing staging/atomic-replace path. Search/find stay Dart-only and are
-refused explicitly in Rust mode. Errors are normalized codes
+existing staging/atomic-replace path. Internxt Rust search and find walk the
+remote tree through the authenticated Rust session. Internxt Trash records the
+object and its original parent. Permanent deletion trashes the item and then
+sends a one-shot purge. Errors are normalized codes
 (`AuthFailed`, `NotFound`, `RateLimited`, `Integrity`, …) without paths,
 e-mail addresses or raw gateway text.
 
@@ -97,5 +99,5 @@ CRISP_CLOUD_LIBRARY=... flutter test test/rust_cloud_live_test.dart   # Dart + R
 
 Bundling in release/store builds (macOS signing/notarization, iOS
 XCFramework, Android ABIs), browser support (unavailable by design),
-resumable transfers across restarts, Internxt search in Rust mode, and the
+resumable transfers across restarts and the
 measured performance comparison required before any default change.

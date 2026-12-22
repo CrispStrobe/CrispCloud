@@ -2,6 +2,8 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <cstdio>
+
 #include "context_menu_registration.h"
 #include "flutter_window.h"
 #include "utils.h"
@@ -60,6 +62,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");
+  // Impeller needs about a second to set up its shaders at every start on
+  // Windows; Skia needs well under a tenth of that. macOS uses Skia as well.
+  project.set_impeller_switch(flutter::ImpellerSwitch::Disabled);
 
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
@@ -120,6 +125,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::DispatchMessage(&msg);
   }
 
-  ::CoUninitialize();
+  // The window, the engine and all plugins are already destroyed here. Some
+  // plugin DLLs still hold global WinRT objects, whose destructors crash after
+  // the system services behind them are gone. End without running them.
+  ::fflush(nullptr);
+  ::TerminateProcess(::GetCurrentProcess(), EXIT_SUCCESS);
   return EXIT_SUCCESS;
 }

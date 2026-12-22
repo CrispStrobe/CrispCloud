@@ -37,6 +37,7 @@ import '../models/panel_side.dart';
 import '../models/file_item.dart';
 import '../providers/finder_location_provider.dart';
 import '../services/finder_location_service.dart';
+import '../providers/status_notice_provider.dart';
 import '../providers/providers.dart';
 import '../providers/panel_source_provider.dart'
     show fkeyBarVisibleProvider, swapPanelSources;
@@ -469,7 +470,14 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
                 },
               ),
             ),
-            const OperationsPanel(autoDismiss: true),
+            if (isNarrow)
+              const OperationsPanel(autoDismiss: true)
+            else if (ref.watch(operationsPanelOpenProvider))
+              OperationsPanel(
+                onClose: () =>
+                    ref.read(operationsPanelOpenProvider.notifier).state =
+                        false,
+              ),
             // Hiding the viewport must not terminate an interactive process.
             const TerminalPanelHost(),
             FKeyBar(
@@ -647,7 +655,9 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
         context,
         ref,
         action,
-        labels.action(action),
+        action == ShortcutAction.findPattern
+            ? context.commanderTr('Select group…')
+            : labels.action(action),
       );
       final id = 'action:${action.name}';
       commands[id] = BrowserMenuCommandBinding(
@@ -735,7 +745,7 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
     );
     add(
       'deselectPattern',
-      context.commanderTr('Deselect by Wildcard or Regex...'),
+      context.commanderTr('Unselect group…'),
       () => showPatternSelectionDialog(
         context,
         ref,
@@ -940,7 +950,12 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
       () => showArchiveBatchExtractionForSelection(context, ref),
       available: () => canExtractArchiveSelection(ref),
     );
-    add('clearSelection', context.commanderTr('Clear'), () {
+    add(
+      'swapPanels',
+      AppLocalizations.of(context)!.swapPanels,
+      () => unawaited(_swapPanels()),
+    );
+    add('clearSelection', context.commanderTr('Deselect all'), () {
       ref.read(panelProvider(ref.read(activePanelProvider))).clearSelection();
     }, available: () => _activePanel(ref).selection.isNotEmpty);
     for (final (id, format, label) in <(String, ArchiveCreationFormat, String)>[
@@ -1096,6 +1111,8 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
       ('archiveTest', ShortcutAction.testArchives),
       ('archiveExtract', ShortcutAction.unpackFiles),
       ('compareDirectories', ShortcutAction.compareDirectories),
+      ('clearSelection', ShortcutAction.deselectAll),
+      ('terminal', ShortcutAction.terminal),
     ]) {
       final command = commands['workflow:$id'];
       if (command == null) continue;
@@ -1109,6 +1126,33 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
           macOS: !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS,
         ),
       );
+    }
+    // Fixed keys handled outside the rebindable service. Native macOS menus
+    // would claim them globally, so only the drawn menus show them.
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.macOS) {
+      for (final (id, shortcut) in const <(String, SingleActivator)>[
+        ('deselectPattern', SingleActivator(LogicalKeyboardKey.numpadSubtract)),
+        ('invertSelection', SingleActivator(LogicalKeyboardKey.numpadMultiply)),
+        ('swapPanels', SingleActivator(LogicalKeyboardKey.keyU, control: true)),
+        ('properties', SingleActivator(LogicalKeyboardKey.enter, alt: true)),
+        (
+          'copyNames',
+          SingleActivator(LogicalKeyboardKey.keyX, control: true, shift: true),
+        ),
+        (
+          'copyFullPaths',
+          SingleActivator(LogicalKeyboardKey.keyC, control: true, shift: true),
+        ),
+      ]) {
+        final command = commands['workflow:$id'];
+        if (command == null) continue;
+        commands[command.id] = BrowserMenuCommandBinding(
+          id: command.id,
+          label: command.label,
+          onSelected: command.onSelected,
+          shortcut: shortcut,
+        );
+      }
     }
     return commands;
   }

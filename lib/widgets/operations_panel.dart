@@ -30,12 +30,13 @@ enum _JobState {
   paused,
   cancelling,
   waiting,
-  needsReview,
+  failed,
+  interrupted,
   completed,
   cancelled,
 }
 
-/// Progress can be queued without active I/O; restored rows require review.
+/// Progress can be queued without active I/O.
 _JobState _stateOf(
   OperationProgress operation,
   TransferNotifier transfers, {
@@ -49,6 +50,9 @@ _JobState _stateOf(
   if (!live && saved?.status == TransferJobStatus.cancelled) {
     return _JobState.cancelled;
   }
+  if (!live && saved?.status == TransferJobStatus.interrupted) {
+    return _JobState.interrupted;
+  }
   if (operation.isWaitingForDecision) return _JobState.waiting;
   // A cleanup/checkpoint warning must not turn an installed, verified archive
   // into a retryable failed operation.
@@ -57,7 +61,7 @@ _JobState _stateOf(
     return _JobState.completed;
   }
   if (operation.error != null || operation.status == OperationStatus.failed) {
-    return _JobState.needsReview;
+    return _JobState.failed;
   }
   if (operation.isComplete) return _JobState.completed;
   if (operation.isPaused) return _JobState.paused;
@@ -88,7 +92,8 @@ String _stateLabel(_JobState state) => switch (state) {
   _JobState.paused => 'Paused',
   _JobState.cancelling => 'Cancelling',
   _JobState.waiting => 'Waiting for a conflict decision',
-  _JobState.needsReview => 'Needs review',
+  _JobState.failed => 'Failed',
+  _JobState.interrupted => 'Interrupted',
   _JobState.completed => 'Completed',
   _JobState.cancelled => 'Cancelled',
 };
@@ -131,14 +136,19 @@ String _phaseText(BuildContext context, String phase) {
     'archivePublication:restored' => 'Restoring original archive…',
     'archivePublication:complete' => 'Completed',
     'archivePublication:discarded' => 'Cancelled',
-    'archivePublication:needsReview' => 'Needs review',
+    'archivePublication:needsReview' =>
+      'Archive publication could not be confirmed',
     _ => phase,
   });
 }
 
 class OperationsPanel extends ConsumerStatefulWidget {
-  const OperationsPanel({super.key, this.autoDismiss = false});
+  const OperationsPanel({super.key, this.autoDismiss = false, this.onClose});
   final bool autoDismiss;
+
+  /// Set when the panel was opened from the status bar. It then closes on
+  /// request, on Escape, and after the work it showed has finished.
+  final VoidCallback? onClose;
 
   @override
   ConsumerState<OperationsPanel> createState() => _OperationsPanelState();
@@ -152,6 +162,7 @@ class _OperationsPanelState extends ConsumerState<OperationsPanel> {
   _QueueFilter _filter = _QueueFilter.all;
   String _search = '';
   Set<String>? _dismissedIds;
+  bool _sawUnfinished = false;
 
   @override
   void dispose() {
@@ -178,7 +189,9 @@ class _OperationsPanelState extends ConsumerState<OperationsPanel> {
             state == _JobState.cancelling,
       _QueueFilter.queued => isQueued,
       _QueueFilter.attention =>
-        state == _JobState.waiting || state == _JobState.needsReview,
+        state == _JobState.waiting ||
+            state == _JobState.failed ||
+            state == _JobState.interrupted,
       _QueueFilter.finished =>
         state == _JobState.completed || state == _JobState.cancelled,
       _QueueFilter.all => true,
@@ -355,6 +368,20 @@ class _OperationsPanelState extends ConsumerState<OperationsPanel> {
       // must not keep the queue open after a new action completes.
       return const SizedBox.shrink();
     }
+    final allFinished = states.values.every(
+      (state) => state == _JobState.completed || state == _JobState.cancelled,
+    );
+    if (!allFinished) {
+      _sawUnfinished = true;
+    } else if (widget.onClose != null &&
+        _sawUnfinished &&
+        settings.hideFinishedQueue &&
+        transfers.recoveryError == null) {
+      _sawUnfinished = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.onClose?.call();
+      });
+    }
     final selected = operations
         .where((operation) => _selectedIds.contains(operation.id))
         .toList();
@@ -401,7 +428,9 @@ class _OperationsPanelState extends ConsumerState<OperationsPanel> {
               key: const ValueKey('queue-dismiss'),
               tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
               onPressed: () {
-                if (widget.autoDismiss) {
+                if (widget.onClose case final close?) {
+                  close();
+                } else if (widget.autoDismiss) {
                   setState(() => _dismissedIds = ids);
                 } else {
                   Navigator.of(context).maybePop();
@@ -564,10 +593,14 @@ class _OperationsPanelState extends ConsumerState<OperationsPanel> {
                     summary.waiting,
                   ]),
                 ),
-              if (summary.needsReview > 0)
+              if (summary.failed > 0)
                 Text(
-                  context.commanderTr('{0} need review', [summary.needsReview]),
+                  context.commanderTr('{0} failed', [summary.failed]),
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              if (summary.interrupted > 0)
+                Text(
+                  context.commanderTr('{0} interrupted', [summary.interrupted]),
                 ),
               if (summary.completed > 0)
                 Text(context.commanderTr('{0} completed', [summary.completed])),
@@ -582,12 +615,21 @@ class _OperationsPanelState extends ConsumerState<OperationsPanel> {
             ],
           ),
           if (summary.liveJobs > summary.cancelling) ...[
-            if (summary.totalBytes > 0 || summary.bytesPerSecond > 0) ...[
+            if (summary.totalBytes > 0 ||
+                summary.bytesPerSecond > 0 ||
+                summary.metadataMoveItems > 0) ...[
               const SizedBox(height: 4),
               Wrap(
                 spacing: 12,
                 runSpacing: 3,
                 children: [
+                  if (summary.metadataMoveItems > 0)
+                    Text(
+                      context.commanderTr('{0}/{1} items moved', [
+                        summary.movedMetadataItems,
+                        summary.metadataMoveItems,
+                      ]),
+                    ),
                   if (summary.totalBytes > 0)
                     Text(
                       '${formatBytes(summary.transferredBytes)} / '
@@ -901,14 +943,15 @@ class _OperationTile extends StatelessWidget {
         ? strings.text('batchFiles', {'count': operation.totalFiles})
         : operation.fileName;
     final color = switch (state) {
-      _JobState.needsReview => theme.colorScheme.error,
+      _JobState.failed => theme.colorScheme.error,
       _JobState.cancelled => theme.colorScheme.onSurfaceVariant,
       _JobState.cancelling => theme.colorScheme.onSurfaceVariant,
       _ => theme.colorScheme.primary,
     };
     final icon = switch (state) {
       _JobState.waiting => Icons.help_outline,
-      _JobState.needsReview => Icons.error_outline,
+      _JobState.failed => Icons.error_outline,
+      _JobState.interrupted => Icons.warning_amber_outlined,
       _JobState.cancelled => Icons.cancel_outlined,
       _JobState.cancelling => Icons.hourglass_top,
       _JobState.completed => Icons.check_circle_outline,
@@ -1118,11 +1161,20 @@ class _OperationTile extends StatelessWidget {
                     context.commanderTr('Priority {0}', [priority]),
                     style: theme.textTheme.bodySmall,
                   ),
-                if (operation.isBatch)
+                if (operation.isBatch &&
+                    operation.metadataMoveItems != operation.totalFiles)
                   Text(
                     context.commanderTr('{0}/{1} items processed', [
                       operation.processedFiles,
                       operation.totalFiles,
+                    ]),
+                    style: theme.textTheme.bodySmall,
+                  ),
+                if (operation.metadataMoveItems > 0)
+                  Text(
+                    context.commanderTr('{0}/{1} items moved', [
+                      operation.movedMetadataItems,
+                      operation.metadataMoveItems,
                     ]),
                     style: theme.textTheme.bodySmall,
                   ),
@@ -1140,6 +1192,8 @@ class _OperationTile extends StatelessWidget {
               LinearProgressIndicator(
                 value: operation.totalBytes > 0
                     ? operation.progress.clamp(0, 1)
+                    : operation.metadataMoveItems > 0
+                    ? operation.movedMetadataItems / operation.metadataMoveItems
                     : state == _JobState.running
                     ? null
                     : 0.0,
@@ -1204,7 +1258,8 @@ class _OperationTile extends StatelessWidget {
                 style: theme.textTheme.bodySmall,
               ),
             ],
-            if (error != null && state == _JobState.needsReview)
+            if (error != null &&
+                (state == _JobState.failed || state == _JobState.interrupted))
               Padding(
                 padding: const EdgeInsets.only(top: 4),
                 child: Tooltip(

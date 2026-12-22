@@ -1,7 +1,7 @@
 name: crisp_cloud
 description: Flutter/Dart Cloud storage client
 publish_to: 'none'
-version: 1.3.10+58
+version: 1.3.12+61
 
 environment:
   # Keep the application and CI toolchain compatible with dart_pdf_editor.
@@ -97,7 +97,7 @@ dependencies:
   legacy_doc_parser:
     git:
       url: https://github.com/CrispStrobe/legacy-doc-parser.git
-      ref: 7dbf53b4d34e7dd911db63a5eefc268c03b2972e
+      ref: c4113363c0a37c168aabc23155eec0af8cf2e04e
 
   # File Handling
   file_viewer_documents:
@@ -174,7 +174,10 @@ dependencies:
   # gitignored pubspec_overrides.yaml for faster iteration.
   # 0.2.3 stops masking real API errors (e.g. 420 "Max space used") as a
   # bogus 401 — see ApiException.
-  internxt_client: ^0.2.3
+  internxt_client:
+    git:
+      url: https://github.com/CrispStrobe/internxt-dart.git
+      ref: 5b4d47e258f8847458926416869ab63bd7b39a8c
 
   # Filen protocol — the published pub.dev library (MPL-2.0), replacing
   # the previous embedded copy in lib/services/filen.dart. Published as
@@ -248,6 +251,10 @@ dependency_overrides:
   # See packages/flutter_pty2/UPSTREAM.md for the two desktop-only guards.
   flutter_pty2:
     path: packages/flutter_pty2
+  # Apache-2.0 0.11.0 runtime without the crash on window close (Windows).
+  # Source provenance and the patch are in packages/dart_pdf_printing/UPSTREAM.md.
+  dart_pdf_printing:
+    path: packages/dart_pdf_printing
   pro_video_editor:
     path: packages/pro_video_editor
   pro_image_editor:
@@ -371,3 +378,4 @@ hooks:
   user_defines:
     crisp_storage:
       rust_smb: true
+      rust_cloud: true

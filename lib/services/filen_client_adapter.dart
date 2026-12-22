@@ -19,7 +19,7 @@ import 'rust_cloud_delegate.dart';
 
 class FilenClientAdapter extends CloudStorageClient
     with CloudTransferOperations
-    implements FreshCloudDirectoryReader {
+    implements FreshCloudDirectoryReader, CloudNativeSpoolUploader {
   @override
   bool get supportsStreaming => true;
   @override
@@ -43,17 +43,35 @@ class FilenClientAdapter extends CloudStorageClient
 
   /// Engine of the current session (null before sign-in/restore).
   CloudEngine? get effectiveEngine => _effectiveEngine;
+
+  @override
+  bool get supportsNativeSpoolUpload => _rust != null;
+
+  @override
+  Future<void> uploadNativeSpool(
+    String localPath,
+    int length,
+    String fileName,
+    String targetPath,
+  ) async {
+    final rust = _rust;
+    if (rust == null) throw StateError('The Rust Filen session changed.');
+    await rust.uploadNativeSpool(localPath, fileName, targetPath);
+  }
+
   RustCloudApi get _rustApi => _rustApiOverride ?? defaultRustCloudApi();
 
-  FilenClientAdapter({required FilenConfigService config, RustCloudApi? rustApi})
-    : filenConfig = config,
-      _rustApiOverride = rustApi,
-      _client = FilenClient(
-        config: ConfigService(
-          configPath: config.configPath,
-          storage: config.sdkStorage,
-        ),
-      );
+  FilenClientAdapter({
+    required FilenConfigService config,
+    RustCloudApi? rustApi,
+  }) : filenConfig = config,
+       _rustApiOverride = rustApi,
+       _client = FilenClient(
+         config: ConfigService(
+           configPath: config.configPath,
+           storage: config.sdkStorage,
+         ),
+       );
 
   @visibleForTesting
   FilenClientAdapter.withClient(

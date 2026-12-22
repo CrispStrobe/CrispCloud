@@ -12,6 +12,13 @@ final _token = RegExp('$_numberPattern|[A-Za-z]');
 final _separator = RegExp(r'^[\s,]*$');
 final _hexColor = RegExp(r'^#[a-fA-F0-9]{6}$');
 final _localPaint = RegExp(r'^url\(#([A-Za-z_][\w.-]*)\)$');
+const _matrixSeparator = r'(?:\s*,\s*|\s+)';
+final _translationMatrix = RegExp(
+  r'^matrix\(\s*1'
+  '${_matrixSeparator}0${_matrixSeparator}0${_matrixSeparator}1'
+  '$_matrixSeparator($_numberPattern)$_matrixSeparator($_numberPattern)'
+  r'\s*\)$',
+);
 
 typedef _Bounds = ({double x, double y, double w, double h});
 typedef _PathStep = ({String command, List<double> args});
@@ -35,7 +42,13 @@ final class OfficePdfSvg {
       if (text.contains('<!DOCTYPE') || text.contains('<!ENTITY')) return null;
       final root = XmlDocument.parse(text).root;
       if (root == null || root.localName != 'svg') return null;
-      _attributes(root, const {'viewBox', 'version', 'overflow'});
+      _attributes(root, const {
+        'viewBox',
+        'version',
+        'overflow',
+        'width',
+        'height',
+      });
       if (root.getAttribute('overflow') case final String overflow
           when overflow != 'hidden') {
         throw const FormatException('Unsupported SVG overflow');
@@ -51,6 +64,16 @@ final class OfficePdfSvg {
         h: _value(values[3]),
       );
       if (bounds.w < 1e-6 || bounds.h < 1e-6) return null;
+      final width = root.getAttribute('width');
+      final height = root.getAttribute('height');
+      // These explicit dimensions preserve the viewBox aspect and mapping.
+      if ((width != null || height != null) &&
+          (width == null ||
+              height == null ||
+              _value(width) != bounds.w ||
+              _value(height) != bounds.h)) {
+        return null;
+      }
       final children = root.childElements.toList();
       final gradients = <String, PdfAxialGradient>{};
       for (final defs in children.where((e) => e.localName == 'defs')) {
@@ -168,11 +191,17 @@ final class OfficePdfSvg {
     canvas.scaleAround(0, 0, sx, sy, precision: 8);
     for (final mark in _marks) {
       final saved =
-          mark.opacity < 1 || mark.gradient != null || mark.metafile != null;
+          mark.opacity < 1 ||
+          mark.gradient != null ||
+          mark.metafile != null ||
+          mark.translation != null;
       if (saved) canvas.save();
       if (mark.opacity < 1) canvas.setAlpha(mark.opacity);
       final metafile = mark.metafile;
       if (metafile != null) canvas.translate(metafile.x, metafile.y);
+      if (mark.translation case final offset?) {
+        canvas.translate(offset.x, offset.y);
+      }
       if (mark.rect case final rect?) {
         canvas.rect(rect.x, rect.y, rect.w, rect.h);
       } else {
@@ -282,6 +311,7 @@ final class OfficePdfSvg {
           'd',
           'fill',
           'fill-rule',
+          'transform',
           if (generatedMetafile) ..._metafileAttributes,
         });
         if (gradient != null) {
@@ -293,10 +323,22 @@ final class OfficePdfSvg {
           path: _path(e.getAttribute('d') ?? ''),
           evenOdd: rule == 'evenodd',
           metafile: metafile,
+          translation: generatedMetafile
+              ? null
+              : _readPathTranslation(e.getAttribute('transform')),
         );
       default:
         throw const FormatException('Unsupported SVG shape');
     }
+  }
+
+  static ({double x, double y})? _readPathTranslation(String? transform) {
+    if (transform == null) return null;
+    final matrix = _translationMatrix.firstMatch(transform);
+    if (matrix == null) {
+      throw const FormatException('Unsupported SVG path transform');
+    }
+    return (x: _value(matrix[1]!), y: _value(matrix[2]!));
   }
 
   static const _metafileAttributes = {
@@ -407,6 +449,7 @@ final class _SvgMark {
     this.evenOdd = false,
     this.gradient,
     this.metafile,
+    this.translation,
   });
 
   final int? color;
@@ -416,6 +459,7 @@ final class _SvgMark {
   final bool evenOdd;
   final PdfAxialGradient? gradient;
   final _MetafileShape? metafile;
+  final ({double x, double y})? translation;
 }
 
 typedef _MetafileShape = ({

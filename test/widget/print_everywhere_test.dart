@@ -116,9 +116,7 @@ void main() {
             enabled: on,
             onPrint: () async => calls++,
             child: Scaffold(
-              appBar: AppBar(
-                actions: const [DocumentPrintMenu(), DocumentPrintButton()],
-              ),
+              appBar: AppBar(actions: const [DocumentPrintButton()]),
             ),
           ),
         ),
@@ -198,7 +196,7 @@ void main() {
         GalleryViewerDialog(
           files: [FileItem(name: 'red.png', path: '/red.png', isFolder: false)],
           imageLoader: (_) async => data,
-          thumbnailLoader: (_) async => null,
+          thumbnailLoader: (_, _) async => null,
         ),
       ),
     );

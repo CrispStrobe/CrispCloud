@@ -31,6 +31,7 @@ class _MemoryBackend extends FileOperationBackend {
   final StorageCaseSensitivity caseSensitivity;
   final bytes = <String, List<int>>{};
   final times = <String, DateTime>{};
+  final internxtFileIds = <String, String>{};
   final directories = <String>{'/', '/target', '/other'};
   final unknownSizes = <String>{};
   final writeGates = <String, Completer<void>>{};
@@ -101,6 +102,10 @@ class _MemoryBackend extends FileOperationBackend {
             isSymlink: false,
             size: unknownSizes.contains(path) ? null : content.length,
             updatedAt: times[path],
+            metadata: {
+              if (internxtFileIds[path] case final String id)
+                'internxtFileId': id,
+            },
           );
   }
 
@@ -509,7 +514,15 @@ void main() {
       final destination = _MemoryBackend('destination');
       final plan = await _plan(source, destination);
       await journal.create('failed', plan);
-      await journal.setStatus('failed', TransferJobStatus.failed);
+      plan.entries.single
+        ..outcome = FileOperationOutcome.failed
+        ..message = 'The destination denied write access.';
+      await journal.saveEntries('failed', plan.entries);
+      await journal.setStatus(
+        'failed',
+        TransferJobStatus.failed,
+        message: 'Some items need review. Completed items are retained.',
+      );
       await journal.create('cancelled', plan);
       await journal.setStatus('cancelled', TransferJobStatus.cancelled);
       await journal.create('completed', plan);
@@ -517,8 +530,12 @@ void main() {
 
       final transfers = await _notifier(journal);
       expect(transfers.savedJobs, hasLength(3));
-      // Failed and cancelled jobs both restore as review rows.
+      // Failed and cancelled jobs both remain visible after restart.
       expect(transfers.operations, hasLength(2));
+      expect(
+        transfers.operations.singleWhere((op) => op.id == 'failed').error,
+        'The destination denied write access.',
+      );
       expect(await transfers.clearQueue(), 3);
       expect(transfers.savedJobs, isEmpty);
       expect(transfers.operations, isEmpty);
@@ -751,6 +768,45 @@ void main() {
     expect(target.bytes['/target/b'], utf8.encode('second'));
   });
 
+  test('Internxt content identity avoids downloading the source for a recovery hash', () async {
+    final transfers = await _notifier(
+      TransferJournal(MemoryTransferJournalStorage()),
+    );
+    final source = _MemoryBackend('source')
+      ..file('/a', 'payload')
+      ..internxtFileIds['/a'] = 'network-object-a';
+    final target = _MemoryBackend('target');
+    await transfers.runFileOperation(
+      await _plan(source, target),
+      control: FileOperationControl(),
+    );
+
+    expect(source.reads, 1);
+    expect(target.bytes['/target/a'], utf8.encode('payload'));
+    final saved = transfers.savedJobs.single.entries.single;
+    expect(saved.source.internxtFileId, 'network-object-a');
+    expect(saved.recovery['contentSha256'], sha256.convert(utf8.encode('payload')).toString());
+  });
+
+  test('Internxt content identity catches a replaced object at the same path and size', () async {
+    final transfers = await _notifier(
+      TransferJournal(MemoryTransferJournalStorage()),
+    );
+    final source = _MemoryBackend('source')
+      ..file('/a', 'before')
+      ..internxtFileIds['/a'] = 'old-network-object';
+    final target = _MemoryBackend('target');
+    final plan = await _plan(source, target);
+    source.bytes['/a'] = utf8.encode('change');
+    source.internxtFileIds['/a'] = 'new-network-object';
+
+    await transfers.runFileOperation(plan, control: FileOperationControl());
+
+    expect(source.reads, 0);
+    expect(target.writes, 0);
+    expect(plan.entries.single.message, contains('Source changed'));
+  });
+
   test('queue summary excludes history and separates waiting, review, pause and schedule', () async {
     final transfers = await _notifier(
       TransferJournal(MemoryTransferJournalStorage()),
@@ -775,6 +831,11 @@ void main() {
     final invalid = await _plan(source, target, selected: ['/failed']);
     source.file('/failed', 'modified after review');
     await transfers.runFileOperation(invalid, control: FileOperationControl());
+    final failure = invalid.entries.single.message!;
+    final failedOperation = transfers.operations.singleWhere(
+      (operation) => operation.error == failure,
+    );
+    expect(transfers.savedJob(failedOperation.id)!.message, failure);
     await transfers.setQueuePaused(true);
     final pending = <Future<void>>[];
     for (final name in ['queued', 'scheduled', 'paused', 'unknown']) {
@@ -799,7 +860,7 @@ void main() {
     expect(summary.totalJobs, 7);
     expect(summary.completed, 1);
     expect(summary.waiting, 1);
-    expect(summary.needsReview, 1);
+    expect(summary.failed, 1);
     expect(summary.queued, 2);
     expect(summary.scheduled, 1);
     expect(summary.paused, 1);
@@ -812,7 +873,7 @@ void main() {
     transfers.clearFinishedOperations();
     expect(transfers.queueSummary.completed, 0);
     expect(transfers.queueSummary.waiting, 1);
-    expect(transfers.queueSummary.needsReview, 1);
+    expect(transfers.queueSummary.failed, 1);
     expect(transfers.savedJobs, hasLength(7));
     transfers.cancelOperations(transfers.queuedIds);
     await Future.wait(pending);
@@ -840,7 +901,7 @@ void main() {
       restarted.savedJob('scheduled_restart')!.status,
       TransferJobStatus.interrupted,
     );
-    expect(restarted.queueSummary.needsReview, 1);
+    expect(restarted.queueSummary.interrupted, 1);
     expect(restarted.queueSummary.scheduled, 0);
     expect(restarted.queuedCount, 0);
     expect(target.writes, 0);
@@ -991,7 +1052,7 @@ void main() {
       expect(storage.bytes.containsKey('/source/a.bin'), isFalse);
       expect(storage.bytes['/target/a.bin'], isNotNull);
       expect(transfers.queueSummary.completed, 1);
-      expect(transfers.queueSummary.needsReview, 0);
+      expect(transfers.queueSummary.failed, 0);
     },
   );
 

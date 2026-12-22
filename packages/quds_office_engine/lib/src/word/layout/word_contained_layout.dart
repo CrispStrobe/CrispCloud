@@ -243,6 +243,20 @@ double _placeCellParagraphPictures(
   for (final inline in paragraph.inlines.whereType<WmlRun>()) {
     final picture = inline.paragraphAnchoredPicture?.visual;
     if (picture == null || !picture.canAnchorInTableCell) continue;
+    if (picture.picture.verticalReference ==
+        PictureVerticalReference.paragraph) {
+      frames.add(
+        owner._visualBox(
+          picture,
+          x + picture.offsetX,
+          anchorY + picture.offsetY,
+          picture.width,
+          picture.height,
+          paragraphAnchor: true,
+        )..paragraphIndex = paragraphIndex,
+      );
+      continue;
+    }
     final physical = owner._containedPhysicalSection ?? section;
     // Keep an oversized drawing paintable in a tall-row slice. Reserve
     // room for cell padding, ancestor table gaps, and an opening line.

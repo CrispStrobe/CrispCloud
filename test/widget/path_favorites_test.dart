@@ -96,7 +96,7 @@ void main() {
       await menu(tester, PanelSide.remote);
       expect(find.byType(AlertDialog), findsNothing);
       expect(find.byKey(const ValueKey('path-favorites-search')), findsNothing);
-      expect(find.text('/one'), findsOneWidget);
+      expect(find.textContaining(': \u2066/one\u2069'), findsOneWidget);
       expect(find.textContaining('workspace@example.test'), findsOneWidget);
       await tester.tap(find.text('Cloud reports'));
       await tester.pumpAndSettle();
@@ -295,11 +295,14 @@ void main() {
     await bookmarks.add('Legacy', '/one', PanelSide.remote);
     await mount(tester);
     await menu(tester, PanelSide.remote);
-    final item = tester.widget<ListTile>(
-      find.ancestor(of: find.text('Legacy'), matching: find.byType(ListTile)),
+    final item = tester.widget<PopupMenuItem<Object>>(
+      find.ancestor(
+        of: find.text('Legacy'),
+        matching: find.byType(PopupMenuItem<Object>),
+      ),
     );
     expect(item.enabled, isFalse);
-    expect(find.text('Original source not set'), findsOneWidget);
+    expect(find.textContaining('Original source not set: '), findsOneWidget);
     await tester.tap(find.text('Edit path favorites…'));
     await tester.pumpAndSettle();
     expect(find.text('Bind original source…'), findsOneWidget);

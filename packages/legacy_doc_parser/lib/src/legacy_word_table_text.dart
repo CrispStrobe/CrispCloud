@@ -102,8 +102,8 @@ extension _WordTableText on _StructuredWordParser {
     List<_Sprm> character,
   ) {
     final p = <String, Object?>{}, c = <String, Object?>{};
-    _applyParagraph(paragraph, p, budget, warnings);
-    _applyCharacter(character, c, const {}, budget, warnings);
+    _applyParagraph(paragraph, p, budget, warnings, recover: recover);
+    _applyCharacter(character, c, const {}, budget, warnings, recover: recover);
     final toggles = <LegacyWordTableCharacterProperty, int>{};
     for (final operation in character) {
       final key = _toggleProperties[operation.code];
@@ -150,13 +150,20 @@ extension _WordTableText on _StructuredWordParser {
                 final paragraph = <String, Object?>{};
                 final character = <String, Object?>{};
                 void apply(List<_Sprm> p, List<_Sprm> ch) {
-                  _applyParagraph(p, paragraph, budget, warnings);
+                  _applyParagraph(
+                    p,
+                    paragraph,
+                    budget,
+                    warnings,
+                    recover: recover,
+                  );
                   _applyCharacter(
                     ch,
                     character,
                     Map.of(character),
                     budget,
                     warnings,
+                    recover: recover,
                   );
                 }
 
@@ -213,13 +220,20 @@ extension _WordTableText on _StructuredWordParser {
       if (style.builtinId >= 1 && style.builtinId <= 9) {
         paragraph['outline'] = style.builtinId - 1;
       }
-      _applyParagraph(style.paragraph, paragraph, budget, warnings);
+      _applyParagraph(
+        style.paragraph,
+        paragraph,
+        budget,
+        warnings,
+        recover: recover,
+      );
       _applyCharacter(
         style.character,
         character,
         parent.character,
         budget,
         warnings,
+        recover: recover,
       );
       active.remove(index);
       return context.styles[index] = _ResolvedStyle(paragraph, character);
@@ -243,6 +257,7 @@ extension _WordTableText on _StructuredWordParser {
       budget,
       warnings,
       resolveParagraphStyle: _paragraphStyleForSelection,
+      recover: recover,
     );
     return _PreparedParagraph(papx.styleIndex, operations, properties);
   }

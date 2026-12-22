@@ -1084,6 +1084,7 @@ class WordEditorController extends OfficeController {
     LaidOutDocument value, {
     bool sourceParagraphsAreLive = true,
   }) {
+    documentCaret.preferVisualLine(null);
     if (sourceParagraphsAreLive) {
       for (final entry in value.contentFitGrids.entries) {
         final table = entry.key;
@@ -1722,6 +1723,50 @@ class WordEditorController extends OfficeController {
     _dirty = false;
     notifyListeners();
   }
+
+  /// Publishes an already validated automation result as one undoable edit.
+  bool applyAutomationDocument(WmlDocument updated, {required int revision}) {
+    if (!canApplyAutomationDocument ||
+        contentRevision != revision ||
+        updated.restrictEditing ||
+        updated.paragraphs.isEmpty) {
+      return false;
+    }
+    final before = document;
+    final paragraph = documentCaret.paragraphIndex;
+    final offset = documentCaret.logicalIndex;
+    final anchorParagraph = documentCaret.selectionAnchorParagraph;
+    final anchorOffset = documentCaret.selectionAnchor;
+    void activate(WmlDocument value, {required bool restoreSelection}) {
+      document = value;
+      selectedCommentId = null;
+      selectedRevisionIndex = null;
+      findSession.clear();
+      restoreBodySelectionAfterHostEdit(
+        paragraphIndex: paragraph,
+        offset: offset,
+        anchorParagraphIndex: restoreSelection ? anchorParagraph : null,
+        anchorOffset: restoreSelection ? anchorOffset : null,
+      );
+    }
+
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () => activate(updated, restoreSelection: false),
+        undoFn: () => activate(before, restoreSelection: true),
+      ),
+    );
+    return true;
+  }
+
+  /// Whether a detached automation result can replace the active body model.
+  bool get canApplyAutomationDocument =>
+      !isDisposed &&
+      config.allowsMutation &&
+      !isEditingComment &&
+      !isEditingHeaderFooter &&
+      noteEditingTarget == null &&
+      !(input.composing.isValid && !input.composing.isCollapsed);
 
   @override
   void commitPendingEdits() => commitNoteEdits();
@@ -2799,16 +2844,30 @@ class WordEditorController extends OfficeController {
       }
       return;
     }
+    _moveTextCaret(
+      paras,
+      index,
+      _wordBoundary(text, position, forward: forward, rtl: rtl),
+      extend,
+    );
+  }
+
+  /// The next word boundary in logical text order.
+  static int _wordBoundary(
+    String text,
+    int position, {
+    required bool forward,
+    bool rtl = false,
+  }) {
     final painter = TextPainter(
       text: TextSpan(text: text),
       textDirection: rtl ? TextDirection.rtl : TextDirection.ltr,
     )..layout();
     try {
       final boundary = painter.wordBoundaries.moveByWordBoundary;
-      final target = forward
+      return forward
           ? boundary.getTrailingTextBoundaryAt(position) ?? text.length
           : boundary.getLeadingTextBoundaryAt(position - 1) ?? 0;
-      _moveTextCaret(paras, index, target, extend);
     } finally {
       painter.dispose();
     }
@@ -2845,6 +2904,7 @@ class WordEditorController extends OfficeController {
             index,
             end ? stops.last.index : stops.first.index,
             extend,
+            visualLine: current.line,
           );
           return;
         }
@@ -2865,12 +2925,14 @@ class WordEditorController extends OfficeController {
     List<WmlParagraph> paragraphs,
     int paragraphIndex,
     int logicalIndex,
-    bool extend,
-  ) {
+    bool extend, {
+    LaidOutLine? visualLine,
+  }) {
     final paragraph = paragraphs[paragraphIndex];
     caret
       ..paragraphIndex = paragraphIndex
       ..logicalIndex = logicalIndex.clamp(0, paragraph.text.length)
+      ..preferVisualLine(visualLine)
       ..resetBlink();
     if (!extend) caret.collapseSelection();
     selectedVisual = null;
@@ -2928,6 +2990,7 @@ class WordEditorController extends OfficeController {
     if (next != null) {
       caret.paragraphIndex = line.paragraphIndex;
       caret.logicalIndex = next;
+      caret.preferVisualLine(line);
     } else {
       _crossLaidOutLine(
         layout,
@@ -2943,6 +3006,7 @@ class WordEditorController extends OfficeController {
     }
     caret.resetBlink();
     selectedVisual = null;
+    _keepBodyCaretInView();
     _syncImeSelection(paragraph: paragraph);
     notifyListeners();
   }
@@ -2980,13 +3044,128 @@ class WordEditorController extends OfficeController {
     _stickyCaretX = x;
     caret.paragraphIndex = next.paragraphIndex;
     caret.logicalIndex = _logicalAtX(next, x);
+    caret.preferVisualLine(next);
     if (!extend) {
       caret.collapseSelection();
     }
     caret.resetBlink();
     selectedVisual = null;
+    _keepBodyCaretInView();
     _syncImeSelection(paragraph: _bodyParagraphOf(next));
     notifyListeners();
+  }
+
+  /// Moves the caret up or down by one screen, as Page Up and Page Down do.
+  void moveCaretScreen({required bool down, bool extend = false}) {
+    if (!config.allowsSelection) return;
+    final layout = laidOut;
+    final current = isEditingHeaderFooter || isEditingComment
+        ? null
+        : _contentLineOfCaret(layout);
+    if (current == null) {
+      moveCaretToBoundary(end: down, document: true, extend: extend);
+      return;
+    }
+    final scale = viewport.scale * (96 / 72);
+    double topOf(int page, LaidOutLine line) =>
+        layout.pageStackTop(page, scale) + line.y * scale;
+    final start = topOf(current.position.page, current.line);
+    final height = viewport.extent.height > 0 ? viewport.extent.height : 640.0;
+    // Keep one line of the old screen visible for orientation.
+    final step = math.max(
+      current.line.height * scale,
+      height - current.line.height * scale,
+    );
+    final target = down ? start + step : start - step;
+    final x = _stickyCaretX ?? _caretXOnLine(current.line);
+
+    LaidOutLine? next;
+    var nextTop = 0.0;
+    var best = (double.infinity, double.infinity);
+    for (
+      var page = current.position.page;
+      page >= 0 && page < layout.pages.length;
+      page += down ? 1 : -1
+    ) {
+      // Pages beyond the best match cannot hold a closer line.
+      final gap = down
+          ? layout.pageStackTop(page, scale) - target
+          : target - layout.pageStackTop(page + 1, scale);
+      if (next != null && gap > best.$1) break;
+      for (final line in layout.pages[page].lines) {
+        if (line.isRepeatedTableHeader || line.paragraphIndex < 0) continue;
+        final top = topOf(page, line);
+        if (down ? top <= start : top >= start) continue;
+        final left = line.glyphs.isEmpty ? x : line.glyphs.first.x;
+        final right = line.glyphs.isEmpty ? x : line.glyphs.last.x;
+        final aside = x < left
+            ? left - x
+            : x > right
+            ? x - right
+            : 0.0;
+        final rank = ((top - target).abs(), aside);
+        if (rank.$1 < best.$1 || rank.$1 == best.$1 && rank.$2 < best.$2) {
+          best = rank;
+          next = line;
+          nextTop = top;
+        }
+      }
+    }
+    if (next == null) {
+      moveCaretToBoundary(end: down, document: true, extend: extend);
+      return;
+    }
+    _stickyCaretX = x;
+    caret
+      ..paragraphIndex = next.paragraphIndex
+      ..logicalIndex = _logicalAtX(next, x)
+      ..resetBlink();
+    if (!extend) caret.collapseSelection();
+    selectedVisual = null;
+    // Scroll with the caret, so it keeps its place on the screen.
+    viewport.origin = Offset(
+      viewport.origin.dx,
+      math.max(0.0, viewport.origin.dy + nextTop - start),
+    );
+    _keepBodyCaretInView();
+    _syncImeSelection(paragraph: _bodyParagraphOf(next));
+    notifyListeners();
+  }
+
+  /// Moves the caret to the top of the previous or next page.
+  void moveCaretToAdjacentPage({required bool next, bool extend = false}) {
+    if (!config.allowsSelection) return;
+    final layout = laidOut;
+    final current = isEditingHeaderFooter || isEditingComment
+        ? null
+        : _contentLineOfCaret(layout);
+    if (current != null) {
+      for (
+        var page = current.position.page + (next ? 1 : -1);
+        page >= 0 && page < layout.pages.length;
+        page += next ? 1 : -1
+      ) {
+        for (final line in layout.pages[page].lines) {
+          if (line.isRepeatedTableHeader || line.paragraphIndex < 0) continue;
+          final paragraphs = _paragraphs;
+          if (line.paragraphIndex >= paragraphs.length) continue;
+          _moveTextCaret(
+            paragraphs,
+            line.paragraphIndex,
+            CaretEngine.visualStops(line).firstOrNull?.index ?? 0,
+            extend,
+          );
+          viewport.origin = Offset(
+            viewport.origin.dx,
+            layout.pageStackTop(page, viewport.scale * (96 / 72)),
+          );
+          _keepBodyCaretInView();
+          notifyListeners();
+          return;
+        }
+      }
+    }
+    moveCaretToBoundary(end: next, document: true, extend: extend);
   }
 
   /// moveParagraph API.
@@ -5559,6 +5738,7 @@ class WordEditorController extends OfficeController {
       return;
     }
     _preflightMultilineInsert(lines);
+    final replacementProperties = _selectionTypingProperties();
     commands.beginBatch();
     if (!caret.isCollapsed) {
       _deleteNormalizedSelection();
@@ -5577,7 +5757,15 @@ class WordEditorController extends OfficeController {
         final String line = lines[i];
         _commitParagraphInlines(
           para,
-          () => WmlRunEdit.replaceRange(para, start, start, line),
+          () => WmlRunEdit.replaceRange(
+            para,
+            start,
+            start,
+            line,
+            insertionProperties:
+                (i == 0 ? replacementProperties : null) ??
+                WmlRunEdit.typingPropsAt(para, start),
+          ),
           textEdit: (start: start, end: start, insertedLength: line.length),
         );
         caret.logicalIndex = start + lines[i].length;
@@ -6348,8 +6536,22 @@ class WordEditorController extends OfficeController {
   }
 
   /// activeRunProps API.
-  WmlRunProps get activeRunProps =>
-      WmlRunEdit.propsAt(_paragraphForCaretDisplay, caret.logicalIndex);
+  WmlRunProps get activeRunProps => caret.isCollapsed
+      ? WmlRunEdit.typingPropsAt(_paragraphForCaretDisplay, caret.logicalIndex)
+      : WmlRunEdit.propsAt(_paragraphForCaretDisplay, caret.logicalIndex);
+
+  WmlRunProps? _selectionTypingProperties() {
+    if (caret.isCollapsed) return null;
+    final range = caret.normalizedRange;
+    if (range.startPara != range.endPara) return null;
+    final paragraph = _activeParagraph;
+    final bounds = WmlRunEdit.normalizeRange(
+      paragraph,
+      range.startIdx,
+      range.endIdx,
+    );
+    return WmlRunEdit.propsAt(paragraph, bounds.start).copy();
+  }
 
   static List<WmlInline> _cloneInlines(WmlParagraph para) =>
       _cloneInlinesFrom(para.inlines);
@@ -6540,6 +6742,53 @@ class WordEditorController extends OfficeController {
     return true;
   }
 
+  /// Refreshes the body after a host-owned, undoable document operation.
+  ///
+  /// The host must authorize and apply its operation through [commands] first.
+  /// This method does not mutate text or create a history entry. It makes the
+  /// resulting caret/selection visible, refreshes lists and IME state, and
+  /// tells undo/redo to retain this explicitly restored selection.
+  void restoreBodySelectionAfterHostEdit({
+    required int paragraphIndex,
+    required int offset,
+    int? anchorParagraphIndex,
+    int? anchorOffset,
+  }) {
+    if (isDisposed) return;
+    detachInput();
+    clearNoteEditingTarget(notify: false);
+    _editingComment = false;
+    _editingHeaderFooter = false;
+    selectedVisual = null;
+    selectedEquation = null;
+    selectedFrame = null;
+    editingFrame = false;
+    selectedTable = null;
+    selectedTableBand = null;
+    final paragraphs = document.paragraphs.toList(growable: false);
+    if (paragraphs.isEmpty) return;
+    final current = paragraphIndex.clamp(0, paragraphs.length - 1);
+    final anchor = (anchorParagraphIndex ?? current).clamp(
+      0,
+      paragraphs.length - 1,
+    );
+    documentCaret
+      ..paragraphIndex = current
+      ..logicalIndex = offset.clamp(0, paragraphs[current].text.length)
+      ..selectionAnchorParagraph = anchor
+      ..selectionAnchor = (anchorOffset ?? offset).clamp(
+        0,
+        paragraphs[anchor].text.length,
+      );
+    documentCaret.resetBlink();
+    _historyRestoredSelection = true;
+    _refreshListLabels();
+    relayout();
+    _markLocalEdit();
+    _syncImeSelection();
+    notifyListeners();
+  }
+
   /// insertText API.
   void insertText(String text) =>
       _coalescingNotifications(() => _insertText(text));
@@ -6557,6 +6806,7 @@ class WordEditorController extends OfficeController {
     }
     _assertSelectionCanChange();
     final String previous = _activeParagraph.text;
+    final replacementProperties = _selectionTypingProperties();
     commands.beginBatch();
     if (!caret.isCollapsed) {
       _deleteNormalizedSelection();
@@ -6570,7 +6820,14 @@ class WordEditorController extends OfficeController {
     ).start;
     _commitParagraphInlines(
       para,
-      () => WmlRunEdit.replaceRange(para, start, start, text),
+      () => WmlRunEdit.replaceRange(
+        para,
+        start,
+        start,
+        text,
+        insertionProperties:
+            replacementProperties ?? WmlRunEdit.typingPropsAt(para, start),
+      ),
       textEdit: (start: start, end: start, insertedLength: text.length),
     );
     if (document.trackRevisions) {
@@ -6592,11 +6849,14 @@ class WordEditorController extends OfficeController {
     notifyListeners();
   }
 
-  /// deleteSelectionOr API.
-  void deleteSelectionOr({required bool backward}) =>
-      _coalescingNotifications(() => _deleteSelectionOr(backward: backward));
+  /// Deletes the selection, or the character next to the caret. With [byWord]
+  /// it deletes up to the next word boundary instead of one character.
+  void deleteSelectionOr({required bool backward, bool byWord = false}) =>
+      _coalescingNotifications(
+        () => _deleteSelectionOr(backward: backward, byWord: byWord),
+      );
 
-  void _deleteSelectionOr({required bool backward}) {
+  void _deleteSelectionOr({required bool backward, bool byWord = false}) {
     if (!config.allowsMutation) {
       return;
     }
@@ -6646,7 +6906,9 @@ class WordEditorController extends OfficeController {
         }
         return;
       }
-      start = _clusterStartBefore(text, index);
+      start = byWord
+          ? _wordBoundary(text, index, forward: false)
+          : _clusterStartBefore(text, index);
       end = index;
     } else {
       if (index >= text.length) {
@@ -6658,7 +6920,9 @@ class WordEditorController extends OfficeController {
         return;
       }
       start = index;
-      end = _clusterEndAfter(text, index);
+      end = byWord
+          ? _wordBoundary(text, index, forward: true)
+          : _clusterEndAfter(text, index);
     }
     if (end <= start) {
       return;
@@ -7243,6 +7507,9 @@ class WordEditorController extends OfficeController {
         deleteSelectionOr(backward: true);
       case 'deleteForward':
         deleteSelectionOr(backward: false);
+      case 'deleteWordBackward':
+      case 'deleteWordForward':
+        deleteSelectionOr(backward: name.endsWith('Backward'), byWord: true);
       case 'insertNewline':
         if (extend) {
           insertLineBreak();
@@ -7610,6 +7877,9 @@ class WordEditorController extends OfficeController {
       prefix,
       oldEnd,
       text.substring(prefix, newEnd),
+      insertionProperties: prefix == oldEnd
+          ? WmlRunEdit.typingPropsAt(para, prefix)
+          : null,
     );
   }
 
@@ -10149,11 +10419,13 @@ class WordEditorController extends OfficeController {
       next,
       toRight ? next.x : next.x + next.width,
     );
+    caret.preferVisualLine(next);
     if (!extend) {
       caret.collapseSelection();
     }
     caret.resetBlink();
     selectedVisual = null;
+    _keepBodyCaretInView();
     _syncImeSelection(paragraph: _bodyParagraphOf(next));
     notifyListeners();
   }
@@ -15088,6 +15360,56 @@ class SheetEditorController extends OfficeController {
     notifyListeners();
   }
 
+  /// Publishes an already validated automation result as one undoable edit.
+  /// Existing undo commands retain their references to the original workbook.
+  bool applyAutomationWorkbook(SmlWorkbook updated, {required int revision}) {
+    if (isDisposed ||
+        !config.allowsMutation ||
+        cellEditor.editing ||
+        contentRevision != revision ||
+        updated.sheets.isEmpty) {
+      return false;
+    }
+    final before = workbook;
+    final active = _activeSheet;
+    final anchor = selection.anchor;
+    final focus = selection.focus;
+    final selectionKind = selection.kind;
+    final drawing = selectedDrawingIndex;
+    final viewOrigin = viewport.origin;
+    final viewScale = viewport.scale;
+    final sheetName = sheet.name;
+    updated.formulaLocale ??= before.formulaLocale;
+    updated.resolveColumnMetrics(columnMetricsResolver);
+    final matchingSheet = updated.sheets.indexWhere(
+      (candidate) => candidate.name == sheetName && !candidate.hidden,
+    );
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () {
+          workbook = updated;
+          _activeSheet = _initialSheetIndex(matchingSheet);
+          selectedDrawingIndex = null;
+          _restoreSheetView();
+        },
+        undoFn: () {
+          workbook = before;
+          _activeSheet = active;
+          selectedDrawingIndex = drawing;
+          selection
+            ..anchor = anchor
+            ..focus = focus
+            ..kind = selectionKind;
+          viewport
+            ..origin = viewOrigin
+            ..scale = viewScale;
+        },
+      ),
+    );
+    findSession.clear();
+    return true;
+  }
+
   int _initialSheetIndex([int? requested]) {
     final sheets = workbook.sheets;
     final index = requested ?? workbook.importedActiveSheetIndex;
@@ -17450,6 +17772,52 @@ class SlideEditorController extends OfficeController {
     _cancelTextEditSilent();
     _dirty = false;
     notifyListeners();
+  }
+
+  /// Publishes an already validated automation result as one undoable edit.
+  bool applyAutomationPresentation(
+    PmlPresentation updated, {
+    required int revision,
+  }) {
+    if (isDisposed ||
+        !config.allowsMutation ||
+        isPresenting ||
+        textEditor.editing ||
+        contentRevision != revision ||
+        updated.slides.isEmpty) {
+      return false;
+    }
+    final before = presentation;
+    final active = _activeSlide;
+    final beforeSelection = selected;
+    final beforeSelections = selectedShapes.toList();
+    final animation = _selectedAnimationIndex;
+    final matchingSlide = updated.slides.indexWhere(
+      (slide) => slide.id == before.slides.elementAtOrNull(active)?.id,
+    );
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () {
+          presentation = updated;
+          _activeSlide = matchingSlide < 0
+              ? active.clamp(0, updated.slides.length - 1)
+              : matchingSlide;
+          selected = null;
+          _selectedAnimationIndex = null;
+        },
+        undoFn: () {
+          presentation = before;
+          _activeSlide = active;
+          selected = beforeSelection;
+          selectedShapes
+            ..clear()
+            ..addAll(beforeSelections);
+          _selectedAnimationIndex = animation;
+        },
+      ),
+    );
+    findSession.clear();
+    return true;
   }
 
   @override

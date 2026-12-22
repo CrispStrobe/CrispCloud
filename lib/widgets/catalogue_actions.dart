@@ -72,16 +72,20 @@ CatalogueReveal? captureCatalogueReveal(
   }
 }
 
-Future<void> showCatalogues(BuildContext context, WidgetRef ref) =>
-    showCatalogueLibrary(
-      context,
-      local: ref.read(localFileServiceProvider),
-      onReveal: captureCatalogueReveal(
-        context,
-        ProviderScope.containerOf(context, listen: false),
-      ),
-      onSavedReports: () => showDialog<void>(
-        context: context,
-        builder: (_) => const StorageAnalyzerDialog(historyOnly: true),
-      ),
-    );
+Future<void> showCatalogues(
+  BuildContext context,
+  WidgetRef ref, {
+  String? initialFilenameSearch,
+}) => showCatalogueLibrary(
+  context,
+  local: ref.read(localFileServiceProvider),
+  initialFilenameSearch: initialFilenameSearch,
+  onReveal: captureCatalogueReveal(
+    context,
+    ProviderScope.containerOf(context, listen: false),
+  ),
+  onSavedReports: () => showDialog<void>(
+    context: context,
+    builder: (_) => const StorageAnalyzerDialog(historyOnly: true),
+  ),
+);

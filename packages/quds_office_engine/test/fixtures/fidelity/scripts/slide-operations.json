@@ -1,0 +1,5 @@
+[
+  {"op":"slideAdd","after":0,"notes":"Added slide note"},
+  {"op":"slideDuplicate","slide":0},
+  {"op":"slideDelete","slide":2}
+]

@@ -53,10 +53,7 @@ class PdfViewerController extends ChangeNotifier {
     ),
   }) {
     final PdfFile file = PdfFile.open(bytes, password: password);
-    return PdfViewerController(
-      file: file,
-      config: config,
-    );
+    return PdfViewerController(file: file, config: config);
   }
 
   PdfFile? _file;
@@ -91,6 +88,11 @@ class PdfViewerController extends ChangeNotifier {
 
   /// Active viewer options. Updated by [QudsPdfViewer].
   PdfViewerOptions options = const PdfViewerOptions();
+
+  /// Whether a viewer has already placed this controller on its default page
+  /// and fit. A viewer mounted later, for instance after a host showed another
+  /// document, continues where the reader was.
+  bool hasInitialView = false;
 
   /// Whether pages are stacked horizontally.
   bool get swipeHorizontal => options.swipeHorizontal;

@@ -62,14 +62,14 @@ Future<String> fileHash(File file) async =>
 Future<List<int>> authenticate(File file, String sha, int maximum,
     {int? exact, int? mode}) async {
   require(validHash(sha), 'Invalid externally trusted SHA-256.');
-  require(await FileSystemEntity.type(file.path, followLinks: false) ==
+  require(FileSystemEntity.typeSync(file.path, followLinks: false) ==
       FileSystemEntityType.file, 'Artifact is missing, linked or non-regular.');
-  final before = await file.stat();
+  final before = file.statSync();
   require(before.size > 0 && before.size <= maximum &&
       (exact == null || before.size == exact), 'Artifact byte bound failed.');
   if (mode != null) require(before.mode & 0x1ff == mode, 'Artifact mode changed.');
   final bytes = await file.readAsBytes();
-  final after = await file.stat();
+  final after = file.statSync();
   require(bytes.length == before.size && before.size == after.size &&
       before.modified == after.modified && before.changed == after.changed &&
       digest(bytes) == sha, 'Artifact changed or failed its trusted hash.');
@@ -79,7 +79,7 @@ Future<List<int>> authenticate(File file, String sha, int maximum,
 Future<void> directAncestors(String path) async {
   var directory = File(path).absolute.parent;
   while (true) {
-    require(await FileSystemEntity.type(directory.path, followLinks: false) ==
+    require(FileSystemEntity.typeSync(directory.path, followLinks: false) ==
         FileSystemEntityType.directory, 'Linked artifact ancestor.');
     if (directory.parent.path == directory.path) break;
     directory = directory.parent;
@@ -91,7 +91,7 @@ Future<Map<String, Object?>> installed(String rootPath, String archiveSha) async
   await directAncestors('${root.path}/distribution.json');
   require(root.uri.pathSegments.where((p) => p.isNotEmpty).last == archiveSha,
       'Installation name differs from trusted archive identity.');
-  require((await root.stat()).mode & 0x1ff == 0x16d, 'Installation is not 0555.');
+  require(root.statSync().mode & 0x1ff == 0x16d, 'Installation is not 0555.');
   final bytes = await authenticate(File('${root.path}/distribution.json'),
       manifestSha, 65536, mode: 0x124);
   final manifest = readMap(jsonDecode(utf8.decode(bytes)), 'manifest');
@@ -102,7 +102,9 @@ Future<Map<String, Object?>> installed(String rootPath, String archiveSha) async
   for (final entry in pins.entries) {
     require(safeMember(entry.key), 'Unsafe pinned member.');
     final parts = entry.key.split('/');
-    for (var i = 1; i < parts.length; i++) directories.add(parts.take(i).join('/'));
+    for (var i = 1; i < parts.length; i++) {
+      directories.add(parts.take(i).join('/'));
+    }
     final pin = readMap(entry.value, 'payload pin');
     final size = readInt(pin['size_bytes'], 'payload size');
     await authenticate(File('${root.path}/${entry.key}'),
@@ -111,10 +113,10 @@ Future<Map<String, Object?>> installed(String rootPath, String archiveSha) async
   final seenFiles = <String>{}, seenDirectories = <String>{};
   await for (final entity in root.list(recursive: true, followLinks: false)) {
     final relative = entity.path.substring(root.path.length + 1);
-    final type = await FileSystemEntity.type(entity.path, followLinks: false);
+    final type = FileSystemEntity.typeSync(entity.path, followLinks: false);
     if (type == FileSystemEntityType.directory) {
       require(directories.contains(relative) &&
-          (await entity.stat()).mode & 0x1ff == 0x16d, 'Unexpected installation directory.');
+          entity.statSync().mode & 0x1ff == 0x16d, 'Unexpected installation directory.');
       seenDirectories.add(relative);
     } else {
       require(type == FileSystemEntityType.file &&
@@ -280,7 +282,7 @@ Future<void> save(File target, Map<String, Object?> report) async {
     await temporary.writeAsString('${const JsonEncoder.withIndent('  ').convert(report)}\n', flush: true);
     await temporary.rename(target.path);
   } finally {
-    if (await temporary.exists()) await temporary.delete();
+    if (temporary.existsSync()) await temporary.delete();
   }
 }
 

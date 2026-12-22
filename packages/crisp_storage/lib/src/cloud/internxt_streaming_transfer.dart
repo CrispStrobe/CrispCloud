@@ -13,6 +13,7 @@ import 'package:path/path.dart' as p;
 import 'bounded_http_transfer.dart';
 import 'bounded_transfer_stream.dart';
 import 'internxt_transfer_platform.dart';
+import 'internxt_move_batch.dart';
 import 'spooled_http_upload.dart';
 import 'transfer_spool.dart';
 import 'transfer_stream_request.dart';
@@ -44,22 +45,79 @@ typedef UploadBrowserSpool =
       void Function(int, int)? onProgress,
     });
 
+/// A metadata connection pool owned by one signed-in adapter generation.
+class InternxtMoveHttpPool {
+  InternxtMoveHttpPool({http.Client Function()? createClient})
+    : _createClient = createClient ?? http.Client.new;
+
+  final http.Client Function() _createClient;
+  http.Client? _client;
+  bool _closed = false;
+
+  http.Client get client {
+    if (_closed)
+      throw StateError('The Internxt metadata connection is closed.');
+    return _client ??= _createClient();
+  }
+
+  void close() {
+    _closed = true;
+    _client?.close();
+    _client = null;
+  }
+}
+
 /// Immutable credentials for one operation. Nothing here logs or persists them.
+typedef InternxtTransferAuthorization = ({
+  String token,
+  String bridgeUser,
+  String bridgeId,
+});
+
 class InternxtTransferSession {
   InternxtTransferSession({
     required this.driveUrl,
     required this.networkUrl,
-    required this.token,
+    required String token,
     required this.mnemonic,
     required this.bucket,
     required this.rootFolder,
-    required this.bridgeUser,
+    required String bridgeUser,
     required String userIdForAuth,
     required this.checkCurrent,
-  }) : bridgePassword = sdk_auth.computeBridgePass(userIdForAuth);
-  final String driveUrl, networkUrl, token, mnemonic, bucket, rootFolder;
-  final String bridgeUser, bridgePassword;
+    InternxtMoveDirectoryCache? moveCache,
+    this.moveHttpPool,
+    this.refreshAuthorization,
+  }) : _authorization = (
+         token: token,
+         bridgeUser: bridgeUser,
+         bridgeId: userIdForAuth,
+       ),
+       _bridgePassword = sdk_auth.computeBridgePass(userIdForAuth),
+       moveCache = moveCache ?? InternxtMoveDirectoryCache();
+  final String driveUrl, networkUrl, mnemonic, bucket, rootFolder;
   final void Function() checkCurrent;
+  final InternxtMoveDirectoryCache moveCache;
+  final InternxtMoveHttpPool? moveHttpPool;
+  final Future<InternxtTransferAuthorization> Function(String rejectedToken)?
+  refreshAuthorization;
+  InternxtTransferAuthorization _authorization;
+  String _bridgePassword;
+
+  String get token => _authorization.token;
+  String get bridgeUser => _authorization.bridgeUser;
+  String get bridgePassword => _bridgePassword;
+
+  Future<bool> renewRejectedAuthorization(String rejectedToken) async {
+    final refresh = refreshAuthorization;
+    if (refresh == null) return false;
+    checkCurrent();
+    final renewed = await refresh(rejectedToken);
+    checkCurrent();
+    _authorization = renewed;
+    _bridgePassword = sdk_auth.computeBridgePass(renewed.bridgeId);
+    return true;
+  }
 
   Map<String, String> get driveHeaders => {
     'authorization': 'Bearer $token',
@@ -87,6 +145,10 @@ class InternxtEmptyFileUnsupported extends StateError {
     : super('Internxt does not support empty files.');
 }
 
+class InternxtSessionRenewalFailed extends StateError {
+  InternxtSessionRenewalFailed(super.message);
+}
+
 /// A drive/network request answered with an unexpected HTTP status.
 class InternxtHttpStatusError extends StateError {
   InternxtHttpStatusError(String operation, this.status)
@@ -107,6 +169,10 @@ Map<String, dynamic> internxtListingFile(Map<dynamic, dynamic> file) {
   final name = (row['name'] ?? row['plainName'] ?? '').toString();
   final extension = (row['fileType'] ?? '').toString();
   row['name'] = extension.isEmpty ? name : '$name.$extension';
+  // The drive UUID can stay the same when new encrypted contents replace it.
+  if (row['fileId'] case final String id when id.isNotEmpty) {
+    row['internxtFileId'] = id;
+  }
   return row;
 }
 
@@ -215,22 +281,45 @@ class InternxtStreamingTransfer {
     String method = 'GET',
     Map<String, dynamic>? body,
     bool network = false,
+    Duration? timeout,
     required String operation,
   }) async {
     session.checkCurrent();
-    final client = http.Client();
+    // Requests with a deadline still own their client so timeout can abort
+    // the connection without cancelling other work on the session pool.
+    final borrowed = timeout == null ? session.moveHttpPool?.client : null;
+    final client = borrowed ?? http.Client();
     try {
-      final request = http.Request(method, uri)
-        ..followRedirects = false
-        ..headers.addAll(
-          network ? session.networkHeaders : session.driveHeaders,
+      Future<http.Response> send() {
+        final request = http.Request(method, uri)
+          ..followRedirects = false
+          ..headers.addAll(
+            network ? session.networkHeaders : session.driveHeaders,
+          );
+        if (body != null) request.body = jsonEncode(body);
+        final pending = sendTransferRequest(
+          client,
+          request,
+          operation: operation,
+          meterUpload: false,
+          meterDownload: false,
         );
-      if (body != null) request.body = jsonEncode(body);
-      final response = await sendTransferRequest(
-        client,
-        request,
-        operation: operation,
-      );
+        return timeout == null ? pending : pending.timeout(timeout);
+      }
+
+      final requestToken = session.token;
+      var response = await send();
+      // Replay only this JSON request when the gateway explicitly rejected it.
+      // Signed object uploads and downloads never enter this path.
+      if (response.statusCode == 401 &&
+          await session.renewRejectedAuthorization(requestToken)) {
+        response = await send();
+        if (response.statusCode == 401) {
+          throw InternxtSessionRenewalFailed(
+            'Internxt rejected the renewed session. Sign in again.',
+          );
+        }
+      }
       session.checkCurrent();
       if (response.statusCode != 200 &&
           !(method == 'POST' && response.statusCode == 201)) {
@@ -242,7 +331,7 @@ class InternxtStreamingTransfer {
         throw StateError('$operation returned invalid metadata.');
       }
     } finally {
-      client.close();
+      if (borrowed == null) client.close();
     }
   }
 
@@ -253,7 +342,7 @@ class InternxtStreamingTransfer {
     String path,
   ) async {
     session.checkCurrent();
-    final client = _MetadataClient(session.checkCurrent);
+    final client = _MetadataClient(session, session.moveHttpPool?.client);
     try {
       final value = await sdk_drive.resolvePath(
         _endpoint(session.driveUrl, []).toString(),
@@ -268,6 +357,8 @@ class InternxtStreamingTransfer {
       return value;
     } catch (error) {
       session.checkCurrent();
+      final renewalFailure = client.renewalFailure;
+      if (renewalFailure != null) throw renewalFailure;
       if (error.toString().startsWith('Exception: Path not found: ')) {
         throw const InternxtPathNotFound();
       }
@@ -281,46 +372,183 @@ class InternxtStreamingTransfer {
     InternxtTransferSession session,
     String path,
   ) async {
+    final revision = session.moveCache.revision;
+    final observed = DateTime.now();
     final folder = await resolve(session, path);
     if (folder['type'] != 'folder') {
       throw StateError('The selected path is not a folder.');
     }
-    final id = _id(folder['uuid'], 'folder identity');
-    final client = _MetadataClient(session.checkCurrent);
+    final uuid = _id(folder['uuid'], 'folder identity');
+    session.moveCache.rememberPath(path, uuid, revision, observedAt: observed);
+    return listByUuid(
+      session,
+      uuid,
+      includeRecentUploads: true,
+      knownPath: (path, revision, observed),
+    );
+  }
+
+  Future<Map<String, dynamic>> listByUuid(
+    InternxtTransferSession session,
+    String folderUuid, {
+    bool includeRecentUploads = false,
+    (String, int, DateTime)? knownPath,
+    http.Client? transport,
+  }) async {
+    final id = _id(folderUuid, 'folder identity');
+    final revision = session.moveCache.revision;
+    session.checkCurrent();
+    final client = _MetadataClient(
+      session,
+      transport ?? session.moveHttpPool?.client,
+    );
     try {
       final driveUrl = _endpoint(session.driveUrl, []).toString();
-      final folders = await sdk_drive.listFolders(
-        driveUrl,
-        session.token,
-        {},
-        id,
-        detailed: true,
-        client: client,
-      );
+      final [folders, files] = await Future.wait([
+        sdk_drive.listFolders(
+          driveUrl,
+          session.token,
+          {},
+          id,
+          detailed: true,
+          client: client,
+        ),
+        sdk_drive.listFolderFiles(
+          driveUrl,
+          session.token,
+          {},
+          id,
+          detailed: true,
+          client: client,
+        ),
+      ]);
       session.checkCurrent();
-      final files = await sdk_drive.listFolderFiles(
-        driveUrl,
-        session.token,
-        {},
-        id,
-        detailed: true,
-        client: client,
-      );
-      session.checkCurrent();
+      if (includeRecentUploads && folders.length + files.length <= 4096) {
+        final snapshot = _moveItems({
+          'folders': folders,
+          'files': files.map(internxtListingFile).toList(),
+        });
+        session.moveCache.rememberListing(id, snapshot, revision);
+        if (knownPath case (final path, final pathRevision, final observed)) {
+          session.moveCache.rememberChildFolders(
+            path,
+            snapshot,
+            pathRevision,
+            observed,
+          );
+        }
+      }
       return {
         'folders': folders,
         'files': [
-          for (final file in InternxtRecentUploads.merge(id, files))
+          for (final file
+              in includeRecentUploads
+                  ? InternxtRecentUploads.merge(id, files)
+                  : files)
             if (file is Map) internxtListingFile(file),
         ],
       };
     } catch (_) {
       session.checkCurrent();
+      final renewalFailure = client.renewalFailure;
+      if (renewalFailure != null) throw renewalFailure;
       throw StateError('Internxt could not list the selected folder.');
     } finally {
       client.close();
     }
   }
+
+  Future<void> moveByUuidOnce(
+    InternxtTransferSession session,
+    String uuid,
+    bool folder,
+    String targetUuid, {
+    http.Client? client,
+  }) async {
+    session.checkCurrent();
+    Future<void> send() => sdk_drive.moveIntoFolderOnce(
+      _endpoint(session.driveUrl, []).toString(),
+      session.token,
+      _id(uuid, 'move source identity'),
+      _id(targetUuid, 'move destination identity'),
+      folder: folder,
+      client: client ?? session.moveHttpPool?.client,
+    );
+    final token = session.token;
+    try {
+      await send();
+    } on sdk_api.ApiException catch (error) {
+      if (error.statusCode != 401 ||
+          !await session.renewRejectedAuthorization(token)) {
+        rethrow;
+      }
+      await send();
+    }
+    session.checkCurrent();
+  }
+
+  Future<void> renameByUuid(
+    InternxtTransferSession session,
+    String uuid,
+    String name, {
+    required bool folder,
+  }) async {
+    await _json(
+      session,
+      _endpoint(session.driveUrl, [
+        folder ? 'folders' : 'files',
+        _id(uuid, 'rename object identity'),
+        'meta',
+      ]),
+      method: 'PUT',
+      operation: 'Internxt rename',
+      body: folder
+          ? {'plainName': name}
+          : {
+              'plainName': p.posix.basenameWithoutExtension(name),
+              'type': p.posix.extension(name).replaceFirst('.', ''),
+            },
+    );
+  }
+
+  InternxtMoveBatch moveBatch(InternxtTransferSession session) =>
+      InternxtMoveBatch(
+        rootUuid: session.rootFolder,
+        cache: session.moveCache,
+        checkCurrent: session.checkCurrent,
+        listFolder: (uuid) async => _moveItems(await listByUuid(session, uuid)),
+        openTransport: () {
+          final pool = session.moveHttpPool;
+          final client = pool?.client ?? http.Client();
+          return (
+            listFolder: (uuid) async =>
+                _moveItems(await listByUuid(session, uuid, transport: client)),
+            moveOnce: (uuid, target) =>
+                moveByUuidOnce(session, uuid, false, target, client: client),
+            close: pool == null ? client.close : () {},
+          );
+        },
+        moveOnce: (uuid, target) =>
+            moveByUuidOnce(session, uuid, false, target),
+      );
+
+  static List<InternxtMoveItem> _moveItems(Map<String, dynamic> listing) => [
+    for (final (kind, folder) in [('folders', true), ('files', false)])
+      for (final row in (listing[kind] as List).cast<Map>())
+        InternxtMoveItem(
+          row['name'] as String,
+          uuid: row['uuid'] as String?,
+          size: int.tryParse('${row['size']}'),
+          modified: _moveModifiedTime(
+            row['modificationTime'] ?? row['lastModified'],
+          ),
+          folder: folder,
+        ),
+  ];
+
+  static DateTime? _moveModifiedTime(Object? value) => value is num
+      ? DateTime.fromMillisecondsSinceEpoch(value.toInt())
+      : DateTime.tryParse(value?.toString() ?? '');
 
   Stream<List<int>> download(
     InternxtTransferSession session,
@@ -332,11 +560,28 @@ class InternxtStreamingTransfer {
     if (resolved['type'] != 'file') {
       throw StateError('The selected path is not a file.');
     }
-    final uuid = _id(resolved['uuid'], 'file identity');
+    yield* downloadByUuid(
+      session,
+      _id(resolved['uuid'], 'file identity'),
+      onProgress: onProgress,
+      maxBytes: maxBytes,
+    );
+  }
+
+  /// Read the exact object from an already captured Drive listing.
+  Stream<List<int>> downloadByUuid(
+    InternxtTransferSession session,
+    String fileUuid, {
+    void Function(int, int)? onProgress,
+    int? maxBytes,
+    Duration? idleTimeout,
+  }) async* {
+    final uuid = _id(fileUuid, 'file identity');
     final meta = await _json(
       session,
       _endpoint(session.driveUrl, ['files', uuid, 'meta']),
       operation: 'Internxt file metadata',
+      timeout: idleTimeout,
     );
     final size = _size(meta['size']);
     if (maxBytes != null && size > maxBytes) {
@@ -347,6 +592,47 @@ class InternxtStreamingTransfer {
     }
     final bucket = _id(meta['bucket'], 'bucket identity');
     final fileId = _id(meta['fileId'], 'network file identity');
+    yield* _downloadNetworkObject(
+      session,
+      bucket,
+      fileId,
+      size,
+      idleTimeout: idleTimeout,
+      onProgress: onProgress,
+    );
+  }
+
+  /// Downloads a thumbnail referenced by an authenticated personal listing.
+  Stream<List<int>> downloadThumbnail(
+    InternxtTransferSession session,
+    Map<dynamic, dynamic> thumbnail, {
+    required int maxBytes,
+  }) async* {
+    final bucket = _id(thumbnail['bucket_id'], 'thumbnail bucket');
+    if (bucket != session.bucket) {
+      throw StateError('The thumbnail belongs to a different bucket.');
+    }
+    final size = _size(thumbnail['size']);
+    if (size <= 0 || size > maxBytes) {
+      throw StateError('The Internxt thumbnail exceeds the preview limit.');
+    }
+    yield* _downloadNetworkObject(
+      session,
+      bucket,
+      _id(thumbnail['bucket_file'], 'thumbnail identity'),
+      size,
+      idleTimeout: const Duration(seconds: 5),
+    );
+  }
+
+  Stream<List<int>> _downloadNetworkObject(
+    InternxtTransferSession session,
+    String bucket,
+    String fileId,
+    int size, {
+    Duration? idleTimeout,
+    void Function(int, int)? onProgress,
+  }) async* {
     final links = await _json(
       session,
       _endpoint(session.networkUrl, [
@@ -358,6 +644,7 @@ class InternxtStreamingTransfer {
       ]),
       network: true,
       operation: 'Internxt download link',
+      timeout: idleTimeout,
     );
     final index = links['index'];
     final shards = links['shards'];
@@ -387,6 +674,7 @@ class InternxtStreamingTransfer {
         Uri.parse(shard['url'] as String),
         operation: 'Internxt encrypted download',
         expectedLength: size,
+        idleTimeout: idleTimeout,
         followRedirects: false,
         checkCurrent: session.checkCurrent,
       )) {
@@ -403,7 +691,11 @@ class InternxtStreamingTransfer {
         }
       }
     } finally {
-      hash.close();
+      try {
+        hash.close();
+      } finally {
+        sdk_crypto.closeFileCipher(cipher);
+      }
     }
     session.checkCurrent();
     if (received != size) {
@@ -418,6 +710,9 @@ class InternxtStreamingTransfer {
     onProgress?.call(size, size);
   }
 
+  /// Staged desktop copies can stream a known-length single part directly to
+  /// the signed PUT. The network finish and Drive registration require a
+  /// fully consumed, length-checked stream and its ciphertext checksum.
   Future<void> upload(
     InternxtTransferSession session,
     Stream<List<int>> source,
@@ -425,6 +720,7 @@ class InternxtStreamingTransfer {
     String name,
     String targetPath, {
     void Function(int, int)? onProgress,
+    bool streamSinglePart = false,
   }) async {
     if (length < 0 || length > maxUploadSize) {
       throw ArgumentError.value(length, 'length', 'Expected 0–20 GiB.');
@@ -454,14 +750,14 @@ class InternxtStreamingTransfer {
               session.bucket,
             )['index']
             as String;
-    final cipher = sdk_crypto.downloadDecryptor(
-      session.mnemonic,
-      session.bucket,
-      index,
-    );
     final digest = _DigestSink();
     final hash = crypto.sha256.startChunkedConversion(digest);
     Stream<List<int>> encrypted() async* {
+      final cipher = sdk_crypto.downloadDecryptor(
+        session.mnemonic,
+        session.bucket,
+        index,
+      );
       try {
         await for (final part in validatedTransferParts(
           source,
@@ -475,19 +771,26 @@ class InternxtStreamingTransfer {
         }
         session.checkCurrent();
       } finally {
-        hash.close();
+        try {
+          hash.close();
+        } finally {
+          sdk_crypto.closeFileCipher(cipher);
+        }
       }
     }
 
-    final spool = await createSpool(
-      encrypted(),
-      expectedLength: length,
-      maxBytes: maxUploadSize,
-      checkpoint: () async => session.checkCurrent(),
-    );
+    final multipart = length >= multipartMinimum;
+    final direct = streamSinglePart && !_isWeb && !multipart;
+    final spool = direct
+        ? null
+        : await createSpool(
+            encrypted(),
+            expectedLength: length,
+            maxBytes: maxUploadSize,
+            checkpoint: () async => session.checkCurrent(),
+          );
     try {
       session.checkCurrent();
-      final multipart = length >= multipartMinimum;
       final partSize = math.max(
         preferredPartSize,
         (length + maxParts - 1) ~/ maxParts,
@@ -517,7 +820,6 @@ class InternxtStreamingTransfer {
       }
       final upload = uploads.single as Map;
       final shard = <String, dynamic>{
-        'hash': digest.value.toString(),
         'uuid': _id(upload['uuid'], 'upload identity'),
       };
       if (multipart) {
@@ -537,7 +839,7 @@ class InternxtStreamingTransfer {
         for (var part = 0; part < count; part++) {
           final start = part * partSize,
               end = math.min((part + 1) * partSize, length);
-          final slice = sliceSpool(spool, start, end);
+          final slice = sliceSpool(spool!, start, end);
           final response = await _put(
             session,
             Uri.parse(urls[part] as String),
@@ -560,13 +862,24 @@ class InternxtStreamingTransfer {
         if (upload['url'] is! String) {
           throw const FormatException('Internxt returned no upload address.');
         }
-        await _put(
-          session,
-          Uri.parse(upload['url'] as String),
-          spool,
-          onProgress: onProgress,
-        );
+        final url = Uri.parse(upload['url'] as String);
+        if (spool == null) {
+          await _putNativeStream(
+            session,
+            url,
+            encrypted(),
+            length,
+            onProgress: onProgress,
+          );
+        } else {
+          await _put(session, url, spool, onProgress: onProgress);
+        }
       }
+      final checksum = digest.value;
+      if (checksum == null) {
+        throw StateError('Internxt upload did not consume the source stream.');
+      }
+      shard['hash'] = checksum.toString();
       final finished = await _json(
         session,
         _endpoint(session.networkUrl, [
@@ -632,7 +945,7 @@ class InternxtStreamingTransfer {
       });
       onProgress?.call(length, length);
     } finally {
-      await spool.dispose();
+      await spool?.dispose();
     }
   }
 
@@ -709,7 +1022,7 @@ class InternxtStreamingTransfer {
     String folder,
     Map<String, dynamic> body,
   ) async {
-    final client = _MetadataClient(session.checkCurrent);
+    final client = _MetadataClient(session, session.moveHttpPool?.client);
     try {
       final files = await sdk_drive.listFolderFiles(
         _endpoint(session.driveUrl, []).toString(),
@@ -726,6 +1039,8 @@ class InternxtStreamingTransfer {
       }
       return null;
     } catch (_) {
+      final renewalFailure = client.renewalFailure;
+      if (renewalFailure != null) throw renewalFailure;
       return null;
     } finally {
       client.close();
@@ -738,50 +1053,79 @@ class InternxtStreamingTransfer {
     TransferSpool spool, {
     void Function(int, int)? onProgress,
   }) async {
+    if (!_isWeb) {
+      return _putNativeStream(
+        session,
+        uri,
+        spool.openRead(),
+        spool.length,
+        onProgress: onProgress,
+      );
+    }
+    _checkUploadUrl(uri);
+    session.checkCurrent();
+    final response = await uploadBrowser(
+      uri,
+      spool,
+      operation: 'Internxt encrypted upload',
+      checkCurrent: session.checkCurrent,
+      onProgress: onProgress,
+    );
+    return _checkUploadResponse(session, response);
+  }
+
+  void _checkUploadUrl(Uri uri) {
     if (uri.scheme != 'https' || uri.host.isEmpty || uri.userInfo.isNotEmpty) {
       throw StateError('Internxt returned an insecure upload address.');
     }
-    session.checkCurrent();
-    final http.Response response;
-    if (_isWeb) {
-      response = await uploadBrowser(
-        uri,
-        spool,
-        operation: 'Internxt encrypted upload',
-        checkCurrent: session.checkCurrent,
-        onProgress: onProgress,
-      );
-    } else {
-      var sent = 0;
-      Stream<List<int>> body() async* {
-        await for (final bytes in validatedTransferParts(
-          spool.openRead(),
-          spool.length,
-          chunkSize,
-        )) {
-          session.checkCurrent();
-          sent += bytes.length;
-          onProgress?.call(sent, spool.length);
-          yield bytes;
-        }
-        session.checkCurrent();
-      }
+  }
 
-      final client = http.Client();
-      try {
-        response = await sendTransferRequest(
-          client,
-          TransferStreamRequest('PUT', uri, body(), spool.length)
-            ..headers['content-type'] = 'application/octet-stream',
-          operation: 'Internxt encrypted upload',
-        );
-        if (sent != spool.length) {
-          throw StateError('Internxt did not consume the complete upload.');
-        }
-      } finally {
-        client.close();
+  Future<http.Response> _putNativeStream(
+    InternxtTransferSession session,
+    Uri uri,
+    Stream<List<int>> source,
+    int length, {
+    void Function(int, int)? onProgress,
+  }) async {
+    _checkUploadUrl(uri);
+    session.checkCurrent();
+    var sent = 0;
+    Stream<List<int>> body() async* {
+      await for (final bytes in validatedTransferParts(
+        source,
+        length,
+        chunkSize,
+      )) {
+        session.checkCurrent();
+        sent += bytes.length;
+        onProgress?.call(sent, length);
+        yield bytes;
       }
+      session.checkCurrent();
     }
+
+    final client = http.Client();
+    try {
+      final response = await sendTransferRequest(
+        client,
+        TransferStreamRequest('PUT', uri, body(), length)
+          ..headers['content-type'] = 'application/octet-stream',
+        operation: 'Internxt encrypted upload',
+        meterDownload: false,
+      );
+      if (sent != length) {
+        throw StateError('Internxt did not consume the complete upload.');
+      }
+      return _checkUploadResponse(session, response);
+    } finally {
+      client.close();
+    }
+  }
+
+  http.Response _checkUploadResponse(
+    InternxtTransferSession session,
+    http.Response response,
+  ) {
     session.checkCurrent();
     if (response.statusCode != 200 && response.statusCode != 201) {
       throw StateError(
@@ -803,24 +1147,53 @@ class _DigestSink implements Sink<crypto.Digest> {
 /// SDK read-only path helpers retain their parsing/pagination behavior while
 /// each response is bounded and every request checks its captured account.
 class _MetadataClient extends http.BaseClient {
-  _MetadataClient(this.checkCurrent);
-  final void Function() checkCurrent;
-  final _client = http.Client();
+  _MetadataClient(this.session, [http.Client? transport])
+    : _client = transport ?? http.Client(),
+      _ownsClient = transport == null;
+  final InternxtTransferSession session;
+  final http.Client _client;
+  final bool _ownsClient;
+  InternxtSessionRenewalFailed? renewalFailure;
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
-    checkCurrent();
+    session.checkCurrent();
     request.followRedirects = false;
-    final response = await sendTransferRequest(
+    Future<http.Response> send(http.BaseRequest request) => sendTransferRequest(
       _client,
       request,
       operation: 'Internxt path lookup',
+      meterUpload: false,
+      meterDownload: false,
     );
-    checkCurrent();
+    final token = session.token;
+    // The SDK may reuse the initially captured token across pages.
+    request.headers['authorization'] = 'Bearer $token';
+    var response = await send(request);
+    if (response.statusCode == 401 && request.method == 'GET') {
+      try {
+        if (renewalFailure == null &&
+            await session.renewRejectedAuthorization(token)) {
+          response = await send(
+            http.Request('GET', request.url)
+              ..followRedirects = false
+              ..headers.addAll(request.headers)
+              ..headers['authorization'] = 'Bearer ${session.token}',
+          );
+          if (response.statusCode == 401) {
+            renewalFailure = InternxtSessionRenewalFailed(
+              'Internxt rejected the renewed session. Sign in again.',
+            );
+          }
+        }
+      } on InternxtSessionRenewalFailed catch (error) {
+        renewalFailure = error;
+      }
+    }
+    session.checkCurrent();
     if (response.statusCode != 200) {
-      throw sdk_api.ApiException(
-        response.statusCode,
-        'Internxt path lookup failed.',
-      );
+      // Return the status to the SDK so it treats an HTTP rejection as a
+      // response instead of retrying it as a transport failure.
+      return http.StreamedResponse(const Stream.empty(), response.statusCode);
     }
     if (request.url.path.contains('/folders/content/')) {
       try {
@@ -832,10 +1205,7 @@ class _MetadataClient extends http.BaseClient {
         }
       } catch (_) {
         // Never let an incomplete/error response become an empty directory.
-        throw sdk_api.ApiException(
-          422,
-          'Internxt returned invalid directory metadata.',
-        );
+        return http.StreamedResponse(const Stream.empty(), 422);
       }
     }
     return http.StreamedResponse(
@@ -847,5 +1217,7 @@ class _MetadataClient extends http.BaseClient {
   }
 
   @override
-  void close() => _client.close();
+  void close() {
+    if (_ownsClient) _client.close();
+  }
 }

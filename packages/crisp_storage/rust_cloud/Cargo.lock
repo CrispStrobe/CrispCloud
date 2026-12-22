@@ -457,7 +457,8 @@ dependencies = [
 
 [[package]]
 name = "crisp-internxt"
-version = "0.1.0"
+version = "0.1.1"
+source = "git+https://github.com/CrispStrobe/crisp-cloud-rs.git?rev=c9feb6d22722bb0796987e07c705893ef0e514af#c9feb6d22722bb0796987e07c705893ef0e514af"
 dependencies = [
  "aes",
  "anyhow",

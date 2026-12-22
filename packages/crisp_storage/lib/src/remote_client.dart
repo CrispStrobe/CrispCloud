@@ -225,12 +225,14 @@ class RemoteConnection {
 class RemoteEntry {
   final String path, name, type, author;
   final int? size;
+  final DateTime? modifiedAt;
   const RemoteEntry(
     this.path,
     this.name,
     this.type, {
     this.author = '',
     this.size,
+    this.modifiedAt,
   });
   Map<String, Object?> toJson() => {
     'path': path,
@@ -238,6 +240,8 @@ class RemoteEntry {
     'type': type,
     'author': author,
     'size': size,
+    if (modifiedAt case final modified?)
+      'modifiedAt': modified.toIso8601String(),
   };
 }
 

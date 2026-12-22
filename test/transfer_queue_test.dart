@@ -14,6 +14,38 @@ OperationProgress _makeOp(String id) => OperationProgress(
 
 void main() {
   group('TransferQueue', () {
+    test('a borrowed file slot observes global and provider limits', () async {
+      final queue = TransferQueue(maxConcurrent: 2);
+      addTearDown(queue.dispose);
+      queue.setProviderLimit('nas', 1);
+      final finish = Completer<void>();
+      final started = Completer<void>();
+      queue.enqueue(TransferTask(
+        id: 'copy',
+        providerNames: {'nas'},
+        operation: _makeOp('copy'),
+        execute: () async {
+          started.complete();
+          await finish.future;
+        },
+      ));
+      await started.future;
+      expect(queue.tryBorrowSlot('copy'), isNull);
+      queue.setProviderLimit('nas', 2);
+      final release = queue.tryBorrowSlot('copy')!;
+      expect(queue.tryBorrowSlot('copy'), isNull);
+      final other = Completer<void>();
+      queue.enqueue(TransferTask(
+        id: 'other',
+        operation: _makeOp('other'),
+        execute: () async { other.complete(); },
+      ));
+      expect(queue.pendingCount, 1);
+      release();
+      await other.future;
+      finish.complete();
+    });
+
     test('executes tasks up to maxConcurrent', () async {
       final queue = TransferQueue(maxConcurrent: 2);
       final order = <String>[];

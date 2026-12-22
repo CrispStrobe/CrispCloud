@@ -7,10 +7,12 @@ import 'package:crisp_cloud/models/file_item.dart';
 import 'package:crisp_cloud/models/folder_size_measurement.dart';
 import 'package:crisp_cloud/models/panel_side.dart';
 import 'package:crisp_cloud/models/panel_tab.dart';
+import 'package:crisp_cloud/models/sort.dart';
 import 'package:crisp_cloud/providers/panel_source_provider.dart';
 import 'package:crisp_cloud/providers/providers.dart';
 import 'package:crisp_cloud/services/cloud_storage_interface.dart';
 import 'package:crisp_cloud/services/local_file_service.dart';
+import 'package:crisp_cloud/services/native_system.dart';
 import 'package:crisp_cloud/services/panel_source_service.dart';
 import 'package:crisp_cloud/services/storage_identity.dart';
 import 'package:crisp_cloud/widgets/storage_analysis_view.dart';
@@ -179,6 +181,172 @@ void main() {
 
   FileItem folder(PanelNotifier panel, [String name = 'box']) =>
       panel.files!.firstWhere((file) => file.isFolder && file.name == name);
+
+  test(
+    'two panes share one scan and one pane can stop independently',
+    () async {
+      final first = await remote();
+      final second = await remote(side: PanelSide.local);
+      final firstRow = folder(first);
+      final secondRow = folder(second);
+      cloud.scans.clear();
+      final gate = cloud.blocked['/box'] = Completer<void>();
+      final entered = cloud.entered['/box'] = Completer<void>();
+      Future<FolderSizeMeasurement?>? two;
+      void startSecond() {
+        if (first.folderSizeFor(firstRow)?.phase == FolderSizePhase.scanning) {
+          two ??= second.calculateFolderSize(secondRow);
+        }
+      }
+
+      first.addListener(startSecond);
+      final one = first.calculateFolderSize(firstRow);
+      await entered.future;
+      first.removeListener(startSecond);
+      expect(two, isNotNull);
+      first.cancelFolderSize(firstRow);
+      gate.complete();
+      expect((await one)?.phase, FolderSizePhase.cancelled);
+      expect((await two!)?.bytes, 3);
+      expect(folder(first).calculatedSize, isNull);
+      expect(folder(second).calculatedSize, 3);
+      expect(cloud.scans.where((path) => path == '/box'), ['/box']);
+    },
+  );
+
+  test(
+    'revisiting restores a recent size until an edit invalidates it',
+    () async {
+      final panel = await remote();
+      await panel.calculateFolderSize(folder(panel));
+      cloud.scans.clear();
+      await panel.navigateToPath('/elsewhere');
+      await panel.navigateToPath('/');
+      expect(folder(panel).calculatedSize, 3);
+      expect((await panel.calculateFolderSize(folder(panel)))?.bytes, 3);
+      expect(cloud.scans, isEmpty);
+      cloud.put('/box/file.bin', List.filled(5, 0));
+      await panel.applyFileListChanges({
+        '/box/file.bin': FileItem(
+          name: 'file.bin',
+          path: '/box/file.bin',
+          isFolder: false,
+          size: 5,
+        ),
+      }, origin: panel.captureCurrentOrigin());
+      await panel.navigateToPath('/elsewhere');
+      await panel.navigateToPath('/');
+      expect(folder(panel).calculatedSize, isNull);
+      expect((await panel.calculateFolderSize(folder(panel)))?.bytes, 5);
+      expect(cloud.scans.where((path) => path == '/box'), ['/box']);
+
+      cloud.scans.clear();
+      await panel.applyFileListChanges({
+        for (var index = 0; index < 33; index++) '/bulk/item-$index.bin': null,
+      }, origin: panel.captureCurrentOrigin());
+      await panel.navigateToPath('/elsewhere');
+      await panel.navigateToPath('/');
+      expect(folder(panel).calculatedSize, isNull);
+      expect((await panel.calculateFolderSize(folder(panel)))?.bytes, 5);
+      expect(cloud.scans.where((path) => path == '/box'), ['/box']);
+    },
+  );
+
+  test('a burst of sizes publishes one sorted listing', () async {
+    cloud.put('/aaa/file.bin', List.filled(8, 0));
+    final panel = await remote();
+    panel.setColumnSort('size');
+    panel.restoreCursorAndFocus(folder(panel, 'aaa'));
+    final a = cloud.blocked['/aaa'] = Completer<void>();
+    final b = cloud.blocked['/box'] = Completer<void>();
+    final enteredA = cloud.entered['/aaa'] = Completer<void>();
+    final enteredB = cloud.entered['/box'] = Completer<void>();
+    final pending = [
+      panel.calculateFolderSize(folder(panel, 'aaa')),
+      panel.calculateFolderSize(folder(panel)),
+    ];
+    await Future.wait([enteredA.future, enteredB.future]);
+    final published = <List<String>>[];
+    void onChange() {
+      final measured = panel.files!
+          .where((row) => row.calculatedSize != null)
+          .map((row) => row.name)
+          .toList();
+      if (measured.isNotEmpty) published.add(measured);
+    }
+
+    panel.addListener(onChange);
+    try {
+      a.complete();
+      b.complete();
+      await Future.wait(pending);
+      expect(published, [
+        ['box', 'aaa'],
+      ]);
+      expect(panel.cursorItem?.name, 'aaa');
+    } finally {
+      panel.removeListener(onChange);
+    }
+  });
+
+  test(
+    'measured folder sizes reorder the folder group and retain the cursor',
+    () async {
+      cloud.put('/aaa/large.bin', List.filled(120, 0));
+      cloud.put('/zzz/small.bin', [1]);
+      final panel = await remote();
+      panel.setSortBy(SortBy.size);
+      if (panel.sortOrder == SortOrder.descending) panel.toggleSortOrder();
+      panel.restoreCursorAndFocus(folder(panel, 'aaa'));
+      await panel.calculateFolderSize(folder(panel, 'aaa'));
+      await panel.calculateFolderSize(folder(panel, 'zzz'));
+      await panel.calculateFolderSize(folder(panel));
+      Iterable<String> folders() => panel.files!
+          .where((file) => file.isFolder && file.name != '..')
+          .map((file) => file.name);
+      expect(folders(), ['zzz', 'box', 'aaa']);
+      expect(panel.cursorItem?.name, 'aaa');
+      panel.toggleSortOrder();
+      expect(folders(), ['aaa', 'box', 'zzz']);
+      panel.setColumnSort('size');
+      expect(folders(), ['zzz', 'box', 'aaa']);
+      panel.setColumnSort('size');
+      expect(folders(), ['aaa', 'box', 'zzz']);
+    },
+  );
+
+  test(
+    'local listings distinguish symbolic links and hard-linked files',
+    () async {
+      final original = await File(p.join(root.path, 'original.txt'))
+          .writeAsString('source');
+      final ordinary = await File(p.join(root.path, 'ordinary.txt'))
+          .writeAsString('ordinary');
+      final directory = await Directory(p.join(root.path, 'folder')).create();
+      final hardLink = p.join(root.path, 'hard.txt');
+      expect(createHardLink(original.path, hardLink), isTrue);
+      final fileLink = await Link(p.join(root.path, 'file-link'))
+          .create(original.path);
+      final folderLink = await Link(p.join(root.path, 'folder-link'))
+          .create(directory.path);
+      final panel = await native();
+      FileItem row(String path) =>
+          panel.files!.singleWhere((file) => file.path == path);
+      expect(row(original.path).isHardLink, isTrue);
+      final stat = await original.stat();
+      expect(row(original.path).size, stat.size);
+      expect(row(original.path).updatedAt, stat.modified);
+      expect(row(hardLink).isHardLink, isTrue);
+      expect(row(ordinary.path).isHardLink, isFalse);
+      expect(row(directory.path).isHardLink, isFalse);
+      expect(row(fileLink.path).isSymlink, isTrue);
+      expect(row(fileLink.path).isHardLink, isFalse);
+      expect(row(folderLink.path).isSymlink, isTrue);
+      expect(row(folderLink.path).isFolder, isTrue);
+      expect(await panel.calculateFolderSize(row(folderLink.path)), isNull);
+    },
+    skip: !Platform.isMacOS && !Platform.isLinux,
+  );
 
   test(
     'a remote folder with a real local alias measures only its captured cloud',

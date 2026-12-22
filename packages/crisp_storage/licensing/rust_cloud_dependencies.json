@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope": "All packages resolved by the bridge Cargo.lock, including platform/build dependencies; excludes compiler/SDK and final packaged binaries.",
-  "cargo_lock_sha256": "81d41086210fc93d39d637a134b6793bed7737bd13132cc93f7f3dcf1fabeac3",
+  "cargo_lock_sha256": "3bafe8545c5553297b9b9cae18cbfa35ebad1b3de36e792c56e01aa8cd3183cc",
   "packages": [
     {
       "name": "addr2line",
@@ -919,8 +919,8 @@
     },
     {
       "name": "crisp-internxt",
-      "version": "0.1.0",
-      "source": "project-owned",
+      "version": "0.1.1",
+      "source": "git+https://github.com/CrispStrobe/crisp-cloud-rs.git?rev=c9feb6d22722bb0796987e07c705893ef0e514af#c9feb6d22722bb0796987e07c705893ef0e514af",
       "license_expression": "MPL-2.0",
       "selected_grant": "MPL-2.0",
       "evidence_source": "crate-archive",

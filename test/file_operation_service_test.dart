@@ -58,6 +58,29 @@ void main() {
     },
   );
 
+  test(
+    'native directory moves plan and move a single intact subtree',
+    () async {
+      final backend = _DirectoryMoveBackend()
+        ..file('/tree/nested/a.txt', 'payload')
+        ..directory('/target');
+      final plan = await service.prepare(
+        files: [backend.item('/tree')],
+        source: backend,
+        destination: backend,
+        targetDirectory: '/target',
+        options: const FileOperationOptions(kind: FileOperationKind.move),
+      );
+      expect(plan.entries.single.destination, '/target/tree');
+      expect(backend.listedPaths, isNot(contains('/tree')));
+      await execute(plan);
+      expect(plan.entries.single.outcome, FileOperationOutcome.moved);
+      expect(backend.text('/target/tree/nested/a.txt'), 'payload');
+      expect(backend.contains('/tree'), isFalse);
+      expect(backend.reads, isEmpty);
+    },
+  );
+
   group('bounded preview', () {
     test('entry budget disables a partial plan before any writes', () async {
       for (var i = 0; i < 100; i++) {
@@ -1616,6 +1639,33 @@ void main() {
       expect(target.contains('/target/link'), isFalse);
     });
   });
+}
+
+class _DirectoryMoveBackend extends _MemoryBackend {
+  _DirectoryMoveBackend() : super('native directory move');
+
+  @override
+  bool supportsMoveIntoDirectoryTo(FileOperationBackend destination) =>
+      identical(this, destination);
+
+  @override
+  Future<void> moveIntoDirectory(FileItem file, String directory) async {
+    final source = file.path!;
+    final destination = paths.join(directory, file.name);
+    final moving = nodes.keys
+        .where((path) => path == source || paths.isWithin(source, path))
+        .toList();
+    for (final path in moving) {
+      final node = nodes.remove(path)!;
+      final newPath = path == source
+          ? destination
+          : paths.join(destination, paths.relative(path, from: source));
+      nodes[newPath] = _MemoryNode(
+        node.item.copyWith(path: newPath),
+        node.bytes,
+      );
+    }
+  }
 }
 
 class _DecliningCloneBackend extends _MemoryBackend {

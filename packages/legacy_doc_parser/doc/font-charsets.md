@@ -107,3 +107,56 @@ evidence checkpoint. The first counterfactual attempt was rejected by the native
 application after an XML serializer changed OPC namespace spelling; that attempt
 is retained as a failed setup observation. Its failure is not silently replaced
 by the later successful, namespace-preserving package construction.
+
+## Word 6/95 text decoding
+
+Word 6.0/95 stores non-Unicode text as bytes in the code page of each run's
+font charset. The FIB `lid` records the language, not that code page: POI's
+`52117.doc` has a US-English FIB, while its Cyrillic runs use
+`Times New Roman Cyr` with charset `204`. Its runs were previously read as
+Windows-1252 and produced "Óñòàíîâêà" instead of "Установка".
+
+The text-only Word 6/95 reader now resolves each run's font as Word does.
+It reads the direct `sprmCFtc`, an explicit `sprmCChse` charset, `sprmCIstd`
+character styles, `sprmCPlain`, the paragraph style and its bases, the style
+sheet's standard font and, in fast-saved files, each piece's PRM. The font's
+FFN charset then selects the code page:
+
+| Charset | Code page |
+| --- | --- |
+| `0` ANSI, `2` Symbol | Windows-1252 (Symbol keeps its former projection) |
+| `77` Mac | Mac Roman |
+| `161` Greek, `162` Turkish, `163` Vietnamese | 1253, 1254, 1258 |
+| `177` Hebrew, `178` Arabic, `186` Baltic | 1255, 1256, 1257 |
+| `204` Russian, `222` Thai, `238` Eastern Europe | 1251, 874, 1250 |
+
+Text that does not fit this rule is still read, but the reader reports
+`LegacyWordTextLimitation.characterSetAssumed`:
+
+- **Font cannot be resolved or uses `DEFAULT_CHARSET` (`1`).** Examples are
+  missing or malformed property tables, an unknown sprm, or a missing style.
+  Windows resolves `DEFAULT_CHARSET` with the reading system's code page, and
+  the FIB `lid` is the only document-level signal for that system. The
+  reader therefore uses the `lid`'s Windows ANSI code page, mapped by primary
+  language for the Word 6/95-era languages. A `lid` below 999 is unspecified
+  and stays Windows-1252.
+- **`lid` without a single-byte code page.** Examples are Japanese, Chinese
+  and Korean. The reader refuses the text rather than guessing. The `lid` is
+  never used when the font names a charset: it is a proxy, and `52117.doc`
+  shows it can contradict the text.
+- **Unrecognised charset.** Examples are the double-byte `128`/`129`/`134`/
+  `136` charsets and OEM `255`. These keep the previous Windows-1252
+  projection.
+
+Bytes that a code page leaves undefined in 0x80–0x9F decode to the C1 control
+of the same value, as Windows does. Other undefined bytes are dropped and
+reported as `unmappedCharacters`.
+
+`tool/generate_code_page_reference.py` recorded the reference
+`test/fixtures/code_pages/windows-ansi.json` on Windows with
+`MultiByteToWideChar` and `GetLocaleInfoW`, cross-checked against Python's
+codecs. `tool/fidelity/test_code_page_reference.py` repeats the codec check
+on any platform. The Dart tests decode every high byte through every charset
+and every recorded `lid`, and compare the results with that reference.
+Windows maps the Hebrew byte 0xCA to U+05BA, which Python's older table
+leaves undefined; the reference follows Windows.

@@ -29,6 +29,88 @@ void main() {
     expect(client.cachedReads, isEmpty);
   });
 
+  test(
+    'copy revalidates exact remote source without listing its directory',
+    () async {
+      final remote = _ExactReadCloudClient()
+        ..directories.add('/folder')
+        ..put('/folder/item.txt', 'contents');
+      final targetClient = _CloudClient();
+      final source = CloudOperationBackend(remote, isCurrent: () => true);
+      final target = CloudOperationBackend(targetClient, isCurrent: () => true);
+      const service = FileOperationService();
+      final plan = await service.prepare(
+        source: source,
+        destination: target,
+        files: [(await source.stat('/folder/item.txt'))!],
+        targetDirectory: '/target',
+      );
+      expect(plan.errors, isEmpty);
+      remote.freshReads.clear();
+
+      await service.execute(plan, control: FileOperationControl());
+
+      expect(remote.exactReads, ['/folder/item.txt']);
+      expect(remote.freshReads, isEmpty);
+      expect(targetClient.text('/target/item.txt'), 'contents');
+    },
+  );
+
+  test(
+    'small independent copies borrow one slot and finish both files',
+    () async {
+      final workspace = await Directory.systemTemp.createTemp('copy-window-');
+      addTearDown(() => workspace.delete(recursive: true));
+      final originals = [
+        await File(p.join(workspace.path, 'a.txt')).writeAsString('a'),
+        await File(p.join(workspace.path, 'b.txt')).writeAsString('bb'),
+      ];
+      final source = LocalOperationBackend(
+        LocalFileService(),
+        isCurrent: () => true,
+      );
+      final remote = _ExactReadCloudClient()..directories.add('/target');
+      final target = CloudOperationBackend(remote, isCurrent: () => true);
+      const service = FileOperationService();
+      final plan = await service.prepare(
+        source: source,
+        destination: target,
+        files: [for (final file in originals) (await source.stat(file.path))!],
+        targetDirectory: '/target',
+        options: const FileOperationOptions(
+          fileConflict: FileConflictPolicy.skip,
+        ),
+      );
+      expect(plan.errors, isEmpty);
+      final bothStarted = Completer<void>();
+      var started = 0;
+      var borrowed = 0;
+      var released = 0;
+      await service.execute(
+        plan,
+        control: FileOperationControl(),
+        tryBorrowCopySlot: () {
+          borrowed++;
+          return () {
+            released++;
+          };
+        },
+        checkpoint: (_, phase) async {
+          if (phase != 'creatingParent') return;
+          if (++started == 2) bothStarted.complete();
+          await bothStarted.future.timeout(const Duration(seconds: 5));
+        },
+      );
+      expect((borrowed, released), (1, 1));
+      expect(remote.text('/target/a.txt'), 'a');
+      expect(remote.text('/target/b.txt'), 'bb');
+      expect(
+        plan.entries.map((entry) => entry.outcome),
+        everyElement(FileOperationOutcome.copied),
+      );
+    },
+  );
+
   for (final nested in [false, true]) {
     test(
       'transformed download length drives copy planning (nested: $nested)',
@@ -97,8 +179,9 @@ void main() {
       final store = MemoryTransferJournalStorage();
       final journal = TransferJournal(store);
       await journal.create('multipart', prepared);
-      await JournaledTransferRunner(journal)
-          .execute('multipart', prepared, control: FileOperationControl());
+      await JournaledTransferRunner(
+        journal,
+      ).execute('multipart', prepared, control: FileOperationControl());
       final initial = journal.job('multipart')!;
       final stage = initial.entries.single.recovery['stagedPath'] as String;
       expect(initial.entries.single.recovery['multipartUploadPending'], isTrue);
@@ -115,8 +198,9 @@ void main() {
       expect(preview.issues, isEmpty);
       expect(preview.actions[0], contains('multipart'));
       expect(preview.plan.entries.single.recovery?['resumeUploadPath'], stage);
-      await JournaledTransferRunner(restored)
-          .execute('multipart', preview.plan, control: FileOperationControl());
+      await JournaledTransferRunner(
+        restored,
+      ).execute('multipart', preview.plan, control: FileOperationControl());
       expect(cloud.uploads, [stage, stage]);
       expect(cloud.resumed, [stage]);
       expect(cloud.text('/target/source'), 'complete original');
@@ -142,8 +226,9 @@ void main() {
       );
       final journal = TransferJournal(MemoryTransferJournalStorage());
       await journal.create('multipart', prepared);
-      await JournaledTransferRunner(journal)
-          .execute('multipart', prepared, control: FileOperationControl());
+      await JournaledTransferRunner(
+        journal,
+      ).execute('multipart', prepared, control: FileOperationControl());
       final preview = await const TransferRecoveryService().prepare(
         journal.job('multipart')!,
         source: source,
@@ -153,61 +238,65 @@ void main() {
       );
       expect(preview.issues, isEmpty);
       expect(preview.plan.entries.single.recovery?['resumeUploadPath'], isNull);
-      await JournaledTransferRunner(journal)
-          .execute('multipart', preview.plan, control: FileOperationControl());
+      await JournaledTransferRunner(
+        journal,
+      ).execute('multipart', preview.plan, control: FileOperationControl());
       expect(cloud.uploads.last, isNot(cloud.uploads.first));
       expect(cloud.resumed, isEmpty);
     },
   );
 
-  test('expired, outside, occupied and malformed saved upload targets are rejected before reading source', () async {
-    const name = '.crisp-transfer-01234567-89ab-4cde-8f01-23456789abcd.tmp';
-    for (final path in [
-      '/other/$name',
-      '/target/../$name',
-      '/target/plain.tmp',
-      '/target/$name/child',
-      '/target/$name',
-    ]) {
-      final cloud = _ResumableCloudClient('destination');
-      final target = CloudOperationBackend(cloud, isCurrent: () => true);
-      var read = false;
-      Stream<List<int>> input() async* {
-        read = true;
-        yield [1];
-      }
+  test(
+    'expired, outside, occupied and malformed saved upload targets are rejected before reading source',
+    () async {
+      const name = '.crisp-transfer-01234567-89ab-4cde-8f01-23456789abcd.tmp';
+      for (final path in [
+        '/other/$name',
+        '/target/../$name',
+        '/target/plain.tmp',
+        '/target/$name/child',
+        '/target/$name',
+      ]) {
+        final cloud = _ResumableCloudClient('destination');
+        final target = CloudOperationBackend(cloud, isCurrent: () => true);
+        var read = false;
+        Stream<List<int>> input() async* {
+          read = true;
+          yield [1];
+        }
 
-      if (path != '/target/$name') cloud.pending[path] = 1;
+        if (path != '/target/$name') cloud.pending[path] = 1;
+        await expectLater(
+          target.writeConfiguredFile(
+            '/target/final',
+            input(),
+            1,
+            replace: false,
+            resumeUploadPath: path,
+          ),
+          throwsStateError,
+        );
+        expect(read, isFalse);
+        expect(cloud.uploads, isEmpty);
+      }
+      final cloud = _ResumableCloudClient('destination')
+        ..pending['/target/$name'] = 1;
+      cloud.put('/target/$name', 'external');
+      final target = CloudOperationBackend(cloud, isCurrent: () => true);
       await expectLater(
         target.writeConfiguredFile(
           '/target/final',
-          input(),
+          Stream.value([1]),
           1,
           replace: false,
-          resumeUploadPath: path,
+          resumeUploadPath: '/target/$name',
         ),
         throwsStateError,
       );
-      expect(read, isFalse);
+      expect(cloud.text('/target/$name'), 'external');
       expect(cloud.uploads, isEmpty);
-    }
-    final cloud = _ResumableCloudClient('destination')
-      ..pending['/target/$name'] = 1;
-    cloud.put('/target/$name', 'external');
-    final target = CloudOperationBackend(cloud, isCurrent: () => true);
-    await expectLater(
-      target.writeConfiguredFile(
-        '/target/final',
-        Stream.value([1]),
-        1,
-        replace: false,
-        resumeUploadPath: '/target/$name',
-      ),
-      throwsStateError,
-    );
-    expect(cloud.text('/target/$name'), 'external');
-    expect(cloud.uploads, isEmpty);
-  });
+    },
+  );
 
   group(
     'native transfer storage',
@@ -395,33 +484,36 @@ void main() {
         },
       );
 
-      test('guarded installation reaches the filesystem before a queued cancellation', () async {
-        final target = File(p.join(root.path, 'recovered.zip'));
-        final control = FileOperationControl();
-        bool? installedBeforeCancellation;
-        final phases = <String>[];
-        await backend.writeGuardedPreparedFile(
-          target.path,
-          Stream.value(utf8.encode('verified')),
-          8,
-          replace: false,
-          checkpoint: (state) async {
-            phases.add(state['phase'] as String);
-          },
-          canInstall: () {
-            scheduleMicrotask(() {
-              installedBeforeCancellation = target.existsSync();
-              control.cancel();
-            });
-            return true;
-          },
-        );
-        expect(installedBeforeCancellation, isTrue);
-        expect(control.isCancelled, isTrue);
-        expect(phases.last, 'committed');
-        expect(await target.readAsString(), 'verified');
-        await expectNoStages();
-      });
+      test(
+        'guarded installation reaches the filesystem before a queued cancellation',
+        () async {
+          final target = File(p.join(root.path, 'recovered.zip'));
+          final control = FileOperationControl();
+          bool? installedBeforeCancellation;
+          final phases = <String>[];
+          await backend.writeGuardedPreparedFile(
+            target.path,
+            Stream.value(utf8.encode('verified')),
+            8,
+            replace: false,
+            checkpoint: (state) async {
+              phases.add(state['phase'] as String);
+            },
+            canInstall: () {
+              scheduleMicrotask(() {
+                installedBeforeCancellation = target.existsSync();
+                control.cancel();
+              });
+              return true;
+            },
+          );
+          expect(installedBeforeCancellation, isTrue);
+          expect(control.isCancelled, isTrue);
+          expect(phases.last, 'committed');
+          expect(await target.readAsString(), 'verified');
+          await expectNoStages();
+        },
+      );
 
       test(
         'guarded publication rejects replacement before consuming input',
@@ -450,22 +542,25 @@ void main() {
         },
       );
 
-      test('stat is unaffected by unrelated siblings disappearing during enumeration', () async {
-        final requested = await existingFile();
-        final outer = Zone.current;
-        await IOOverrides.runZoned(
-          () async {
-            final result = await backend.stat(requested.path);
-            expect(result?.size, 8);
-            final files = await backend.list(root.path);
-            expect(files.map((item) => item.name), ['a.txt']);
-          },
-          createDirectory: (path) => path == root.path
-              ? _DirectoryWithDisappearedChild(root)
-              : outer.run(() => Directory(path)),
-        );
-        expect(await backend.stat(p.join(root.path, 'missing.txt')), isNull);
-      });
+      test(
+        'stat is unaffected by unrelated siblings disappearing during enumeration',
+        () async {
+          final requested = await existingFile();
+          final outer = Zone.current;
+          await IOOverrides.runZoned(
+            () async {
+              final result = await backend.stat(requested.path);
+              expect(result?.size, 8);
+              final files = await backend.list(root.path);
+              expect(files.map((item) => item.name), ['a.txt']);
+            },
+            createDirectory: (path) => path == root.path
+                ? _DirectoryWithDisappearedChild(root)
+                : outer.run(() => Directory(path)),
+          );
+          expect(await backend.stat(p.join(root.path, 'missing.txt')), isNull);
+        },
+      );
 
       test(
         'native stat propagates access errors suppressed by the type lookup',
@@ -642,32 +737,36 @@ void main() {
         },
       );
 
-      test('native replacement preserves mode without copying old contents into the stage', () async {
-        if (!supportsNativePermissions) return;
-        final file = await existingFile();
-        await setNativeFileMode(file.path, 0x1a0); // 0640
-        await backend.writeFile(
-          file.path,
-          Stream.value(utf8.encode('new')),
-          3,
-          replace: true,
-        );
-        expect((await file.stat()).mode & 0x1ff, 0x1a0);
-        final metadata = await backend.readMetadata(file.path);
-        expect(metadata.mode, 0x1a0);
-        await backend.writeMetadata(
-          file.path,
-          const TransferMetadata(mode: 0x1e0),
-        ); // 0740
-        expect((await file.stat()).mode & 0x1ff, 0x1e0);
-      });
+      test(
+        'native replacement preserves mode without copying old contents into the stage',
+        () async {
+          if (!supportsNativePermissions) return;
+          final file = await existingFile();
+          await setNativeFileMode(file.path, 0x1a0); // 0640
+          await backend.writeFile(
+            file.path,
+            Stream.value(utf8.encode('new')),
+            3,
+            replace: true,
+          );
+          expect((await file.stat()).mode & 0x1ff, 0x1a0);
+          final metadata = await backend.readMetadata(file.path);
+          expect(metadata.mode, 0x1a0);
+          await backend.writeMetadata(
+            file.path,
+            const TransferMetadata(mode: 0x1e0),
+          ); // 0740
+          expect((await file.stat()).mode & 0x1ff, 0x1e0);
+        },
+      );
 
       test(
         'a rejected clone verifier retains the original destination',
         () async {
           final target = await existingFile();
-          final source = await File(p.join(root.path, 'clone-source'))
-              .writeAsString('replacement');
+          final source = await File(
+            p.join(root.path, 'clone-source'),
+          ).writeAsString('replacement');
           var verified = false;
           try {
             final cloned = await backend.clonePreparedFile(
@@ -742,33 +841,36 @@ void main() {
         },
       );
 
-      test('retention without a durable staging checkpoint does not leave partial files', () async {
-        final file = await existingFile();
-        for (final failCheckpoint in [false, true]) {
-          Stream<List<int>> failingStream() async* {
-            yield utf8.encode('part');
-            throw StateError('source connection lost');
-          }
+      test(
+        'retention without a durable staging checkpoint does not leave partial files',
+        () async {
+          final file = await existingFile();
+          for (final failCheckpoint in [false, true]) {
+            Stream<List<int>> failingStream() async* {
+              yield utf8.encode('part');
+              throw StateError('source connection lost');
+            }
 
-          await expectLater(
-            backend.writeConfiguredFile(
-              file.path,
-              failingStream(),
-              20,
-              replace: true,
-              retainPartialFileOnFailure: true,
-              checkpoint: failCheckpoint
-                  ? (_) async {
-                      throw StateError('journal write failed');
-                    }
-                  : null,
-            ),
-            throwsStateError,
-          );
-          expect(await file.readAsString(), 'original');
-          await expectNoStages();
-        }
-      });
+            await expectLater(
+              backend.writeConfiguredFile(
+                file.path,
+                failingStream(),
+                20,
+                replace: true,
+                retainPartialFileOnFailure: true,
+                checkpoint: failCheckpoint
+                    ? (_) async {
+                        throw StateError('journal write failed');
+                      }
+                    : null,
+              ),
+              throwsStateError,
+            );
+            expect(await file.readAsString(), 'original');
+            await expectNoStages();
+          }
+        },
+      );
 
       test(
         'journal retention removes empty and oversized failed stages',
@@ -894,8 +996,9 @@ void main() {
       test(
         'symbolic-link destinations and parents cannot redirect a write',
         () async {
-          final outside = await Directory(p.join(root.path, 'outside'))
-              .create();
+          final outside = await Directory(
+            p.join(root.path, 'outside'),
+          ).create();
           final protected = File(p.join(outside.path, 'keep.txt'));
           await protected.writeAsString('keep');
           final direct = Link(p.join(root.path, 'direct'));
@@ -1015,6 +1118,63 @@ void main() {
       backend = CloudOperationBackend(client, isCurrent: () => true);
     });
 
+    test(
+      'same-folder publication checks one listing on each side of rename',
+      () async {
+        final observed = _FreshCloudClient();
+        final destination = CloudOperationBackend(
+          observed,
+          isCurrent: () => true,
+        );
+        var commitDirectoryReads = 0;
+        var preCommitDirectoryReads = 0;
+        await destination.writePreparedFile(
+          '/target/result.txt',
+          Stream.value(utf8.encode('copy')),
+          4,
+          replace: false,
+          checkpoint: (state) async {
+            if (state['phase'] == 'staged') observed.freshReads.clear();
+            if (state['phase'] == 'committing') {
+              preCommitDirectoryReads = observed.freshReads.length;
+              observed.freshReads.clear();
+            }
+            if (state['phase'] == 'committed') {
+              commitDirectoryReads = observed.freshReads
+                  .where((path) => path == '/target')
+                  .length;
+            }
+          },
+        );
+        expect(observed.text('/target/result.txt'), 'copy');
+        expect(preCommitDirectoryReads, 0);
+        expect(commitDirectoryReads, 2);
+      },
+    );
+
+    test('publication preserves a file that appears while the upload finishes', () async {
+      await expectLater(
+        backend.writePreparedFile(
+          '/target/result.txt',
+          Stream.value(utf8.encode('copy')),
+          4,
+          replace: true,
+          checkpoint: (state) async {
+            if (state['phase'] == 'staged') {
+              client.put('/target/result.txt', 'concurrent writer');
+            }
+          },
+        ),
+        throwsA(isA<StateError>().having(
+          (error) => error.message,
+          'message',
+          contains('Destination changed while committing'),
+        )),
+      );
+      expect(client.text('/target/result.txt'), 'concurrent writer');
+      expect(client.renames, isEmpty);
+    });
+
     test('cloud storage cannot fall back from guarded publication', () async {
       var consumed = false;
       Stream<List<int>> input() async* {
@@ -1102,39 +1262,42 @@ void main() {
       },
     );
 
-    test('an actual cloud destination matching the source blocks move and permits Keep both copy', () async {
-      client.put('/target/Photo.txt', 'original');
-      final source = (await backend.stat('/target/Photo.txt'))!;
-      const service = FileOperationService();
-      final move = await service.prepare(
-        files: [source],
-        source: backend,
-        destination: backend,
-        targetDirectory: '/TARGET',
-        options: const FileOperationOptions(
-          kind: FileOperationKind.move,
-          fileConflict: FileConflictPolicy.replace,
-        ),
-      );
-      expect(move.canExecute, isFalse);
-      expect(move.errors.join(), contains('into itself'));
-      final copy = await service.prepare(
-        files: [source],
-        source: backend,
-        destination: backend,
-        targetDirectory: '/TARGET',
-        options: const FileOperationOptions(
-          fileConflict: FileConflictPolicy.keepBoth,
-        ),
-      );
-      expect(copy.canExecute, isTrue);
-      expect(copy.entries.single.destination, '/target/Photo (1).txt');
-      await service.execute(copy, control: FileOperationControl());
-      expect(copy.entries.single.outcome, FileOperationOutcome.copied);
-      expect(client.text('/target/Photo.txt'), 'original');
-      expect(client.text('/target/Photo (1).txt'), 'original');
-      expect(client.deleted, isEmpty);
-    });
+    test(
+      'an actual cloud destination matching the source blocks move and permits Keep both copy',
+      () async {
+        client.put('/target/Photo.txt', 'original');
+        final source = (await backend.stat('/target/Photo.txt'))!;
+        const service = FileOperationService();
+        final move = await service.prepare(
+          files: [source],
+          source: backend,
+          destination: backend,
+          targetDirectory: '/TARGET',
+          options: const FileOperationOptions(
+            kind: FileOperationKind.move,
+            fileConflict: FileConflictPolicy.replace,
+          ),
+        );
+        expect(move.canExecute, isFalse);
+        expect(move.errors.join(), contains('into itself'));
+        final copy = await service.prepare(
+          files: [source],
+          source: backend,
+          destination: backend,
+          targetDirectory: '/TARGET',
+          options: const FileOperationOptions(
+            fileConflict: FileConflictPolicy.keepBoth,
+          ),
+        );
+        expect(copy.canExecute, isTrue);
+        expect(copy.entries.single.destination, '/target/Photo (1).txt');
+        await service.execute(copy, control: FileOperationControl());
+        expect(copy.entries.single.outcome, FileOperationOutcome.copied);
+        expect(client.text('/target/Photo.txt'), 'original');
+        expect(client.text('/target/Photo (1).txt'), 'original');
+        expect(client.deleted, isEmpty);
+      },
+    );
 
     test(
       'cloud collision reservations keep both case-distinct source rows',
@@ -1188,27 +1351,30 @@ void main() {
           replace: replace,
         );
 
-    test('a backup rename with a lost acknowledgement still reports the recovery file', () async {
-      client.put('/target/a.txt', 'original');
-      client.afterBackup = () {
-        throw StateError('Rename acknowledgement lost');
-      };
-      client.failRestore = true;
-      Object? failure;
-      try {
-        await write('replacement');
-      } catch (error) {
-        failure = error;
-      }
-      final backup = client.files.keys.singleWhere(
-        (name) => name.contains('/.crisp-replaced-'),
-      );
-      expect(client.text(backup), 'original');
-      expect(failure, isA<StateError>());
-      expect(failure.toString(), contains('Rename acknowledgement lost'));
-      expect(failure.toString(), contains(backup));
-      expect(client.deleted, isNot(contains(backup)));
-    });
+    test(
+      'a backup rename with a lost acknowledgement still reports the recovery file',
+      () async {
+        client.put('/target/a.txt', 'original');
+        client.afterBackup = () {
+          throw StateError('Rename acknowledgement lost');
+        };
+        client.failRestore = true;
+        Object? failure;
+        try {
+          await write('replacement');
+        } catch (error) {
+          failure = error;
+        }
+        final backup = client.files.keys.singleWhere(
+          (name) => name.contains('/.crisp-replaced-'),
+        );
+        expect(client.text(backup), 'original');
+        expect(failure, isA<StateError>());
+        expect(failure.toString(), contains('Rename acknowledgement lost'));
+        expect(failure.toString(), contains(backup));
+        expect(client.deleted, isNot(contains(backup)));
+      },
+    );
 
     test(
       'unknown-length uploads supply the actual length to the provider',
@@ -1347,37 +1513,46 @@ void main() {
       },
     );
 
-    test('a competing destination created during upload is never replaced in no-overwrite mode', () async {
-      client.afterUpload = () {
-        client.put('/target/a.txt', 'concurrent writer');
-      };
-      await expectLater(write('new data', replace: false), throwsStateError);
-      expect(client.text('/target/a.txt'), 'concurrent writer');
-      expect(client.renames, isEmpty);
-      expect(client.files.keys, ['/target/a.txt']);
-    });
+    test(
+      'a competing destination created during upload is never replaced in no-overwrite mode',
+      () async {
+        client.afterUpload = () {
+          client.put('/target/a.txt', 'concurrent writer');
+        };
+        await expectLater(write('new data', replace: false), throwsStateError);
+        expect(client.text('/target/a.txt'), 'concurrent writer');
+        expect(client.renames, isEmpty);
+        expect(client.files.keys, ['/target/a.txt']);
+      },
+    );
 
-    test('failure to remove a recovery backup does not invalidate a completed copy', () async {
-      client.put('/target/a.txt', 'original');
-      client.failBackupDeletion = true;
-      await write('replacement');
-      expect(client.text('/target/a.txt'), 'replacement');
-      final backup = client.files.keys.singleWhere(
-        (name) => name.contains('/.crisp-replaced-'),
-      );
-      expect(client.text(backup), 'original');
-    });
+    test(
+      'failure to remove a recovery backup does not invalidate a completed copy',
+      () async {
+        client.put('/target/a.txt', 'original');
+        client.failBackupDeletion = true;
+        await write('replacement');
+        expect(client.text('/target/a.txt'), 'replacement');
+        final backup = client.files.keys.singleWhere(
+          (name) => name.contains('/.crisp-replaced-'),
+        );
+        expect(client.text(backup), 'original');
+      },
+    );
 
-    test('cloud source directories are retained when conditional empty deletion is unavailable', () async {
-      client.directories.add('/target/folder');
-      client.put('/target/folder/keep.txt', 'keep');
-      await expectLater(
-        backend.deleteEmptyDirectory('/target/folder'),
-        throwsUnsupportedError,
-      );
-      expect(client.text('/target/folder/keep.txt'), 'keep');
-      expect(client.deleted, isEmpty);
-    });
+    test(
+      'cloud source directories are retained when conditional empty deletion is unavailable',
+      () async {
+        client.directories.add('/target/folder');
+        client.put('/target/folder/keep.txt', 'keep');
+        await expectLater(
+          backend.deleteEmptyDirectory('/target/folder'),
+          throwsUnsupportedError,
+        );
+        expect(client.text('/target/folder/keep.txt'), 'keep');
+        expect(client.deleted, isEmpty);
+      },
+    );
   });
 
   group('conditional object commit', () {
@@ -1399,36 +1574,39 @@ void main() {
       checkpoint: checkpoint,
     );
 
-    test('replacement uses conditional copy and version-specific cleanup throughout', () async {
-      client.put('/target/a.txt', 'original');
-      final checkpoints = <Map<String, dynamic>>[];
-      await write(
-        replace: true,
-        checkpoint: (state) async {
-          checkpoints.add(state);
-        },
-      );
-      expect(client.renames, isEmpty);
-      expect(client.text('/target/a.txt'), 'new');
-      expect(client.files.keys, ['/target/a.txt']);
-      expect(client.copies, hasLength(2));
-      expect(client.conditionalDeletes, hasLength(3));
-      expect(
-        checkpoints.map((state) => state['phase']),
-        containsAllInOrder([
-          'backupCopied',
-          'backedUp',
-          'commitCopied',
-          'committed',
-        ]),
-      );
-      expect(
-        checkpoints.firstWhere(
-          (state) => state['phase'] == 'commitCopied',
-        )['commitCopyVersion'],
-        isNotNull,
-      );
-    });
+    test(
+      'replacement uses conditional copy and version-specific cleanup throughout',
+      () async {
+        client.put('/target/a.txt', 'original');
+        final checkpoints = <Map<String, dynamic>>[];
+        await write(
+          replace: true,
+          checkpoint: (state) async {
+            checkpoints.add(state);
+          },
+        );
+        expect(client.renames, isEmpty);
+        expect(client.text('/target/a.txt'), 'new');
+        expect(client.files.keys, ['/target/a.txt']);
+        expect(client.copies, hasLength(2));
+        expect(client.conditionalDeletes, hasLength(3));
+        expect(
+          checkpoints.map((state) => state['phase']),
+          containsAllInOrder([
+            'backupCopied',
+            'backedUp',
+            'commitCopied',
+            'committed',
+          ]),
+        );
+        expect(
+          checkpoints.firstWhere(
+            (state) => state['phase'] == 'commitCopied',
+          )['commitCopyVersion'],
+          isNotNull,
+        );
+      },
+    );
 
     test(
       'a target created inside the exact commit is never overwritten',
@@ -1463,24 +1641,27 @@ void main() {
       },
     );
 
-    test('a failed copy checkpoint preserves both confirmed copy and original stage', () async {
-      await expectLater(
-        write(
-          checkpoint: (state) async {
-            if (state['phase'] == 'commitCopied') {
-              throw StateError('Journal unavailable');
-            }
-          },
-        ),
-        throwsStateError,
-      );
-      expect(client.text('/target/a.txt'), 'new');
-      expect(client.conditionalDeletes, isEmpty);
-      final stage = client.files.keys.singleWhere(
-        (path) => path.contains('.crisp-transfer-'),
-      );
-      expect(client.text(stage), 'new');
-    });
+    test(
+      'a failed copy checkpoint preserves both confirmed copy and original stage',
+      () async {
+        await expectLater(
+          write(
+            checkpoint: (state) async {
+              if (state['phase'] == 'commitCopied') {
+                throw StateError('Journal unavailable');
+              }
+            },
+          ),
+          throwsStateError,
+        );
+        expect(client.text('/target/a.txt'), 'new');
+        expect(client.conditionalDeletes, isEmpty);
+        final stage = client.files.keys.singleWhere(
+          (path) => path.contains('.crisp-transfer-'),
+        );
+        expect(client.text(stage), 'new');
+      },
+    );
 
     test(
       'a lost conditional delete reply reconciles exact destination version',
@@ -1492,21 +1673,24 @@ void main() {
       },
     );
 
-    test('a failed commit restores the original through exact conditional primitives', () async {
-      client.put('/target/a.txt', 'original');
-      client.beforeCopy = (source, target) {
-        if (source.contains('.crisp-transfer-')) {
-          throw StateError('Copy refused');
-        }
-      };
-      await expectLater(write(replace: true), throwsStateError);
-      expect(client.text('/target/a.txt'), 'original');
-      expect(client.renames, isEmpty);
-      expect(
-        client.files.keys.where((path) => path.contains('.crisp-replaced-')),
-        isEmpty,
-      );
-    });
+    test(
+      'a failed commit restores the original through exact conditional primitives',
+      () async {
+        client.put('/target/a.txt', 'original');
+        client.beforeCopy = (source, target) {
+          if (source.contains('.crisp-transfer-')) {
+            throw StateError('Copy refused');
+          }
+        };
+        await expectLater(write(replace: true), throwsStateError);
+        expect(client.text('/target/a.txt'), 'original');
+        expect(client.renames, isEmpty);
+        expect(
+          client.files.keys.where((path) => path.contains('.crisp-replaced-')),
+          isEmpty,
+        );
+      },
+    );
 
     test(
       'unsupported object stores fail before upload or source consumption',
@@ -1818,6 +2002,22 @@ class _FreshCloudClient extends _CloudClient
   Future<Map<String, dynamic>> readDirectoryForEdit(String path) {
     freshReads.add(path);
     return super.listPath(path);
+  }
+}
+
+class _ExactReadCloudClient extends _FreshCloudClient
+    implements CloudExactSourceReader {
+  final exactReads = <String>[];
+
+  @override
+  String get providerName => 'Fixture with exact source reads';
+
+  @override
+  Future<Map<String, dynamic>?> statExactSource(String path) async {
+    exactReads.add(path);
+    final file = files[path];
+    if (file == null) return null;
+    return {'uuid': path, 'name': p.posix.basename(path), 'size': file.length};
   }
 }
 

@@ -16,3 +16,10 @@ Future<Map<String, dynamic>> resolveCatalogueReference(
   String relative,
 ) async =>
     throw UnsupportedError('Local catalogue linking requires the native app.');
+bool get supportsCatalogueWatch => false;
+
+Future<Stream<List<String>>> openCatalogueWatch(
+  String folder,
+  String output,
+) async =>
+    throw UnsupportedError('Recursive catalogue watching is unavailable.');

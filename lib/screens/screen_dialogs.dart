@@ -205,7 +205,7 @@ void showKeyboardShortcutsHelp(BuildContext context) {
             _shortcutRow('Tab', 'Switch panels'),
             _actionRow(ShortcutAction.leftSourcePicker),
             _actionRow(ShortcutAction.rightSourcePicker),
-            _shortcutRow('Ctrl+G / Ctrl+L', 'Go to path'),
+            _shortcutRow('Ctrl+G', 'Go to path'),
             _shortcutRow('Alt+F7', 'Search all files'),
             _shortcutRow('Ctrl+F', 'Filter files'),
             _shortcutRow(
@@ -233,7 +233,10 @@ void showKeyboardShortcutsHelp(BuildContext context) {
             ),
             _shortcutRow('Space / Insert', 'Mark + advance'),
             _shortcutRow('Numpad 5', 'Select all'),
-            _shortcutRow('Shift+↑/↓', 'Extend selection'),
+            _shortcutRow(
+              'Shift+↑/↓ / Home / End / PgUp / PgDn',
+              'Extend selection',
+            ),
             _shortcutRow('Escape', 'Clear selection / type-ahead'),
             const Divider(),
             // File operations
@@ -243,10 +246,14 @@ void showKeyboardShortcutsHelp(BuildContext context) {
             _shortcutRow('Ctrl+Shift+L', 'Import file list'),
             _shortcutRow('Ctrl+Z', 'Undo last action'),
             _shortcutRow('Ctrl+Shift+C', 'Copy paths to clipboard'),
-            _shortcutRow('Ctrl+Shift+N', 'Copy names to clipboard'),
+            _shortcutRow(
+              'Ctrl+Shift+N / Ctrl+Shift+X',
+              'Copy names to clipboard',
+            ),
             _actionRow(ShortcutAction.mirrorToOtherPanel),
             _actionRow(ShortcutAction.compareDirectories),
             _actionRow(ShortcutAction.calculateFolderSizes),
+            _actionRow(ShortcutAction.calculateOccupiedSpace),
             const Divider(),
             // Sort
             _shortcutRow('Ctrl+F3', ShortcutStrings(context).description(30)),
@@ -271,6 +278,23 @@ void showKeyboardShortcutsHelp(BuildContext context) {
             _shortcutRow(
               'Shift+F10',
               ShortcutStrings(context).extra('contextMenu'),
+            ),
+            Consumer(
+              builder: (context, ref, _) {
+                ref.watch(shortcutBindingsProvider);
+                final service = ref.watch(keyboardShortcutServiceProvider);
+                // A command the user moved to F10 replaces the menu key.
+                return browserShortcutActions.any(
+                      (action) =>
+                          service.getBinding(action) ==
+                          const ShortcutBinding(key: 'F10'),
+                    )
+                    ? const SizedBox.shrink()
+                    : _shortcutRow(
+                        'F10',
+                        context.commanderTr('Open main menu'),
+                      );
+              },
             ),
             const Divider(),
             // View / Tabs
@@ -351,7 +375,7 @@ Widget _shortcutRow(String keys, String description) => Consumer(
         '${all(ShortcutAction.back)} / ${all(ShortcutAction.forward)}',
       'Backspace' => all(ShortcutAction.up),
       'Tab' => key(ShortcutAction.switchPanel),
-      'Ctrl+G / Ctrl+L' => all(ShortcutAction.goToFolder),
+      'Ctrl+G' => all(ShortcutAction.goToFolder),
       'Alt+F7' => key(ShortcutAction.search),
       'Ctrl+F' => all(ShortcutAction.filter),
       'Ctrl+A' => all(ShortcutAction.selectAll),

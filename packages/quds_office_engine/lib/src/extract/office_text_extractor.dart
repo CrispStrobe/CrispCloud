@@ -264,15 +264,7 @@ abstract final class OfficeTextExtractor {
   static OfficeTextExtract _pptx(Uint8List bytes, {String? password}) {
     final OpcPackage package = OpcPackage.openBytes(bytes, password: password);
     final List<OfficeExtractSlide> slides = <OfficeExtractSlide>[];
-    final List<String> names =
-        package.partNames
-            .where(
-              (String n) =>
-                  n.startsWith('/ppt/slides/slide') && n.endsWith('.xml'),
-            )
-            .toList()
-          ..sort();
-    for (final String uri in names) {
+    for (final String uri in _slideOrder(package)) {
       final PackagePart? part = package.getPart(uri);
       if (part == null) {
         continue;
@@ -301,6 +293,67 @@ abstract final class OfficeTextExtractor {
       );
     }
     return OfficeTextExtract(kind: OfficeExtractKind.slide, slides: slides);
+  }
+
+  /// Slide parts in the order the presentation shows them. Parts that the
+  /// presentation does not list follow in numeric order (slide2 before
+  /// slide10).
+  static List<String> _slideOrder(OpcPackage package) {
+    final List<String> parts =
+        package.partNames
+            .where(
+              (String n) =>
+                  n.startsWith('/ppt/slides/slide') && n.endsWith('.xml'),
+            )
+            .toList()
+          ..sort(_byNumber);
+    final List<String> ordered = <String>[];
+    try {
+      final PackagePart? presentation = package.getPart(
+        '/ppt/presentation.xml',
+      );
+      if (presentation != null) {
+        final RelationshipCollection rels = package.relationshipsFor(
+          '/ppt/presentation.xml',
+        );
+        final XmlPullReader reader = XmlPullReader(presentation.readText());
+        while (reader.next()) {
+          if (reader.eventType != XmlEventType.startElement ||
+              reader.localName != 'sldId') {
+            continue;
+          }
+          final String? id = reader.getAttribute(
+            'id',
+            namespaceUri: OfficeNamespaces.r,
+          );
+          final PackageRelationship? rel = id == null ? null : rels.byId(id);
+          if (rel == null) {
+            continue;
+          }
+          final String uri = rels.resolve(rel);
+          if (parts.contains(uri) && !ordered.contains(uri)) {
+            ordered.add(uri);
+          }
+        }
+      }
+    } on Object {
+      ordered.clear();
+    }
+    return <String>[
+      ...ordered,
+      for (final String uri in parts)
+        if (!ordered.contains(uri)) uri,
+    ];
+  }
+
+  static int _byNumber(String a, String b) {
+    final RegExp digits = RegExp(r'(\d+)\.xml$');
+    final int? x = int.tryParse(digits.firstMatch(a)?.group(1) ?? '');
+    final int? y = int.tryParse(digits.firstMatch(b)?.group(1) ?? '');
+    if (x != null && y != null && x != y) {
+      return x.compareTo(y);
+    }
+    return a.compareTo(b);
   }
 
   static OfficeTextExtract _odf(Uint8List bytes, OfficeExtractKind kind) {

@@ -1255,10 +1255,6 @@ class AppLocalizationsAr extends AppLocalizations {
   String get officeMail => 'البريد';
 
   @override
-  String get officeEditorAbout =>
-      'يعتمد التحرير في CrispOffice على محرك CrispOffice المستقل مفتوح المصدر (MIT). يدعم مستندات OOXML ‏(.docx و.xlsx و.pptx) ويحفظ في الملف الأصلي.';
-
-  @override
   String get officeTrademarkNotice =>
       'تُستخدم أسماء المنتجات فقط لوصف صيغ الملفات والتوافق. CrispOffice برنامج مستقل وغير تابع أو معتمد من Microsoft أو أي جهة أخرى.';
 }

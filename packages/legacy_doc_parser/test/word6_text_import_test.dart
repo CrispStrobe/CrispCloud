@@ -52,8 +52,8 @@ Uint8List _word6(
         Endian.little,
       );
     }
-    fib.setUint32(0x1a2, clxAt, Endian.little);
-    fib.setUint32(0x1a6, 5 + 4 * (n + 1) + 8 * n, Endian.little);
+    fib.setUint32(0x160, clxAt, Endian.little);
+    fib.setUint32(0x164, 5 + 4 * (n + 1) + 8 * n, Endian.little);
   }
   return (CfbfWriter()..addStream('WordDocument', word)).build();
 }

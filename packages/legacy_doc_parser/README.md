@@ -13,6 +13,10 @@ The codebase currently supports:
 - Word 6.0/95 main-text import and opt-in text recovery from damaged compound
   directories. These paths are deliberately text-only: they do not claim the
   rich formatting, stories or layout of the structured Word 97+ importer.
+- Lenient text extraction for search and preview across Word 97–2003, Word
+  6/95, Word for DOS, Windows Write, Word for Windows 1.x/2.x and WordPerfect
+  5.x (`extractLegacyWordDocumentText`); see
+  [Lenient text extraction](#lenient-text-extraction).
 
 - Main text, sections, headers, footers, footnotes, endnotes, comments and
   bookmarks, with original UTF-16 character positions retained in the model.
@@ -143,6 +147,52 @@ License: [Mozilla Public License 2.0](LICENSE). Third-party components and
 fixtures retain their applicable MIT, 0BSD and other notices; see
 [NOTICE](NOTICE) and [third_party](third_party/).
 
+## Lenient text extraction
+
+`extractLegacyWordDocumentText(bytes)` is meant for indexing and previews: it
+returns the text of every story (main text, then headers/footers, notes,
+comments and text boxes) and degrades instead of refusing when only a
+non-text part is damaged. For Word 97–2003 it uses the structured model with
+`recover: true`, so an undecodable picture or metafile, unreadable drawing
+data, a dangling style reference or an out-of-range formatting value costs
+only that feature (see `LegacyWordText.warnings`). If the model still cannot
+be built, the bounded piece-table reader supplies the text of all stories,
+and then the damaged-container recovery. `LegacyWordText.source` and
+`limitations` say which path was used and what it could not include.
+
+Hidden text is included by default (`includeHiddenText: false` omits it);
+field instructions never are, and optional hyphens are removed. Older formats
+are read text-only: Word for DOS and Windows Write (code page 437 or
+Windows-1252, chosen from the accented letters present; Write picture and
+object paragraphs are skipped), Word for Windows 1.x/2.x files that were not
+fast-saved, and WordPerfect 5.x document and header/footer text (footnotes
+are skipped). Encrypted files throw `LegacyWordEncryptedException`;
+recognised but unsupported variants (fast-saved Word 2, WordPerfect 6+)
+throw `LegacyWordUnsupportedFormatException`; other formats throw
+`LegacyWordNotCompoundException` with the detected `kind`. All size limits of
+the underlying readers apply.
+
+## JavaScript bundle
+
+Releases tagged `js-v*` carry `legacy-doc-parser.js`, a `dart compile js -O2`
+build of the lenient text extraction for JavaScript hosts without Dart,
+including embedded engines such as QuickJS. Evaluate
+`legacy-doc-parser.prelude.js` and then the bundle as classic scripts; they
+install, synchronously and without timers, I/O or DOM access:
+
+```js
+const result = JSON.parse(legacyDocExtractText(uint8Array, '{"includeHiddenText": true}'));
+// {ok: true, kind, source, text, warnings: [...], limitations: [...]}
+// {ok: false, error: {type, message, kind?}}  type: encrypted | unsupported |
+//                                             notLegacyWord | invalid | internal
+```
+
+The [JavaScript bundle workflow](.github/workflows/js-bundle.yml) builds it
+with a pinned Dart SDK, checks it under QuickJS for exact parity with the
+Dart VM on synthetic fixtures (`tool/js/`), and attaches the bundle, its
+SHA-256, `BUNDLE-INFO.json`, `LICENSE` and `THIRD_PARTY_NOTICES.txt` to the
+release.
+
 ## Bounded text recovery
 
 `convertLegacyWord(source, recover: true)` may return a text-only DOCX when
@@ -162,10 +212,13 @@ structure or exhausted recovery limits; it is not proof that no text exists.
 
 Word 98 Mac uses the Word97 layout and is recognized by structured, plain-text
 and damaged-container readers. Word6/95 text-only import supports `fExtChar`
-UTF-16 with scalar validation, Mac Roman, and Windows1252 for ANSI charset
-with an unspecified/legacy locale or explicit en-US locale. Other 8-bit
-charset/locale declarations are refused explicitly. Full Word6/95 formatting
-and additional legacy code-page decoders remain outside this profile.
+UTF-16 with scalar validation, Mac Roman, and 8-bit text in the code page of
+each run's font charset (Windows-1250 to 1258 and 874), as Word 6 reads it;
+the FIB language does not name that code page. Text whose font charset is
+unresolvable or `DEFAULT_CHARSET` uses the code page of the FIB `lid` and is
+reported as `LegacyWordTextLimitation.characterSetAssumed`; a `lid` without a
+single-byte code page is refused. Full Word6/95 formatting and double-byte
+code pages remain outside this profile.
 
 Opt-in comment recovery drops only the contradictory comment feature; valid
 bookmarks and fields at the start of the following story remain owned by that

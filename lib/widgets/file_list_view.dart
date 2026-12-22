@@ -27,6 +27,7 @@ import 'pattern_selection_dialog.dart';
 import 'folder_drop_target.dart';
 import 'folder_size_presentation.dart';
 import 'file_column_metrics.dart';
+import 'file_link_badge.dart';
 
 export '../models/panel_drag_data.dart';
 
@@ -152,7 +153,16 @@ class FileListView extends ConsumerWidget {
 
     try {
       if (files.isEmpty) {
-        return Center(child: Text(strings.text('Empty folder')));
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onSecondaryTapDown: (details) => showPanelFolderContextMenu(
+            context,
+            ref,
+            side,
+            details.globalPosition,
+          ),
+          child: Center(child: Text(strings.text('Empty folder'))),
+        );
       }
 
       final selectedFiles = panel.selection.toList();
@@ -359,11 +369,13 @@ class FileListView extends ConsumerWidget {
               return KeyEventResult.handled;
             }
             if (event.logicalKey == LogicalKeyboardKey.home) {
-              p.moveCursorTo(0);
+              isShift ? p.shiftMoveToEdge(-1) : p.moveCursorTo(0);
               return KeyEventResult.handled;
             }
             if (event.logicalKey == LogicalKeyboardKey.end) {
-              p.moveCursorTo((p.displayedFiles?.length ?? 1) - 1);
+              isShift
+                  ? p.shiftMoveToEdge(1)
+                  : p.moveCursorTo((p.displayedFiles?.length ?? 1) - 1);
               return KeyEventResult.handled;
             }
             if (event.logicalKey == LogicalKeyboardKey.pageDown ||
@@ -376,7 +388,7 @@ class FileListView extends ConsumerWidget {
               final delta = event.logicalKey == LogicalKeyboardKey.pageDown
                   ? pageSize
                   : -pageSize;
-              p.moveCursor(delta);
+              isShift ? p.shiftMoveCursor(delta) : p.moveCursor(delta);
               return KeyEventResult.handled;
             }
             if (event.logicalKey == LogicalKeyboardKey.numpadMultiply) {
@@ -423,7 +435,25 @@ class FileListView extends ConsumerWidget {
             }
             return KeyEventResult.ignored;
           },
-          child: listView,
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onSecondaryTapDown: (details) {
+              // Rows open their own menu; this is the free space below them.
+              final offset = scrollController.hasClients
+                  ? scrollController.offset
+                  : 0.0;
+              if (details.localPosition.dy + offset >
+                  files.length * itemHeight) {
+                showPanelFolderContextMenu(
+                  context,
+                  ref,
+                  side,
+                  details.globalPosition,
+                );
+              }
+            },
+            child: listView,
+          ),
         ),
       );
     } catch (e, stackTrace) {
@@ -515,23 +545,13 @@ class FileListTile extends ConsumerWidget {
       );
     }
 
-    // Symlink indicator
-    final isLink = file.isSymlink == true;
-    final iconWidget = Stack(
-      clipBehavior: Clip.none,
-      children: [
-        Icon(
-          file.isFolder ? Icons.folder : getFileIcon(file.name),
-          color: file.isFolder ? Colors.amber : fileColor,
-          size: 32,
-        ),
-        if (isLink)
-          const Positioned(
-            bottom: -2,
-            right: -2,
-            child: Icon(Icons.link, size: 14, color: Colors.grey),
-          ),
-      ],
+    final iconWidget = FileLinkBadge(
+      file: file,
+      child: Icon(
+        file.isFolder ? Icons.folder : getFileIcon(file.name),
+        color: file.isFolder ? Colors.amber : fileColor,
+        size: 32,
+      ),
     );
 
     final strings = FileListStrings(context);
@@ -847,10 +867,14 @@ class CompactFileTile extends ConsumerWidget {
               alignment: Alignment.centerLeft,
               child: Row(
                 children: [
-                  Icon(
-                    file.isFolder ? Icons.folder : getFileIcon(file.name),
-                    color: file.isFolder ? Colors.amber : fileColor,
-                    size: 14,
+                  FileLinkBadge(
+                    file: file,
+                    size: 9,
+                    child: Icon(
+                      file.isFolder ? Icons.folder : getFileIcon(file.name),
+                      color: file.isFolder ? Colors.amber : fileColor,
+                      size: 14,
+                    ),
                   ),
                   const SizedBox(width: 4),
                   Expanded(

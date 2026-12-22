@@ -3,17 +3,18 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use smb2::{
-    ClientConfig, DownloadCheckpoint, FileReader, FileVersion, FileWriter, ReadAhead, SmbClient,
-    Tree,
+    ClientConfig, DirectoryReader, DownloadCheckpoint, FileReader, FileVersion, FileWriter,
+    ReadAhead, SmbClient, Tree,
 };
 use std::io::Write;
 use std::{
     collections::HashMap,
     path::Path,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
-    time::Duration,
+    sync::Arc,
+    time::{Duration, Instant},
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
 pub const CHUNK: usize = 256 * 1024;
@@ -86,14 +87,16 @@ pub fn validate_path(path: &str) -> Result<()> {
 struct Live {
     client: SmbClient,
     tree: Tree,
-    readers: HashMap<u64, FileReader>,
+    readers: HashMap<u64, Arc<RwLock<Option<FileReader>>>>,
     writers: HashMap<u64, FileWriter>,
+    directories: HashMap<u64, DirectoryReader>,
     next: u64,
 }
 
 pub struct Session {
     config: Config,
     live: Mutex<Option<Live>>,
+    download_lock: Mutex<()>,
     cancel: CancellationToken,
     progress: AtomicU64,
     /// Set once a download knows its starting offset (0 or the resume point).
@@ -115,6 +118,7 @@ impl Session {
         Ok(Self {
             config,
             live: Mutex::new(None),
+            download_lock: Mutex::new(()),
             cancel: CancellationToken::new(),
             progress: AtomicU64::new(0),
             progress_started: AtomicBool::new(false),
@@ -174,6 +178,7 @@ impl Session {
             tree,
             readers: HashMap::new(),
             writers: HashMap::new(),
+            directories: HashMap::new(),
             next: 1,
         })
     }
@@ -189,16 +194,64 @@ impl Session {
         let target = self.path(target)?;
         self.guarded(async {
             let mut guard = self.live.lock().await;
-            if guard.is_none() { *guard = Some(self.connect().await?); }
+            let connection_us = if guard.is_none() {
+                let start = Instant::now();
+                *guard = Some(self.connect().await?);
+                start.elapsed().as_micros() as u64
+            } else {
+                0
+            };
             let live = guard.as_mut().unwrap();
-            let Live { client, tree, readers, writers, next } = live;
+            let Live { client, tree, readers, writers, directories, next } = live;
+            let open_handles = readers.len() + writers.len() + directories.len();
             match op {
                 "list" => {
                     let rows = client.list_directory(tree, &path).await?;
                     if rows.len() > 10000 { return Err(Error::new("FolderTooLarge")); }
                     Ok(Value::Array(rows.into_iter().filter(|e| !e.is_link() && e.name != "." && e.name != "..")
-                        .map(|e| json!({"name":e.name,"size":e.size,"directory":e.is_directory})).collect()))
+                        .map(|e| json!({"name":e.name,"size":e.size,"directory":e.is_directory,"modified":e.modified.0})).collect()))
                 },
+                "openList" | "openListTimed" => {
+                    if open_handles >= MAX_HANDLES {
+                        return Err(Error::new("TooManyHandles"));
+                    }
+                    let start = Instant::now();
+                    let directory = client.open_directory_reader(tree, &path).await?;
+                    let open_us = start.elapsed().as_micros() as u64;
+                    let id = *next;
+                    *next += 1;
+                    directories.insert(id, directory);
+                    if op == "openListTimed" {
+                        Ok(json!({"handle": id, "connectionUs": connection_us, "openUs": open_us}))
+                    } else {
+                        Ok(json!(id))
+                    }
+                }
+                "listNext" => {
+                    let directory = directories
+                        .get_mut(&handle)
+                        .ok_or_else(|| Error::new("InvalidHandle"))?;
+                    let Some(rows) = directory.next_batch().await? else {
+                        return Ok(Value::Null);
+                    };
+                    Ok(Value::Array(
+                        rows.into_iter()
+                            .filter(|entry| !entry.is_link() && entry.name != "." && entry.name != "..")
+                            .map(|entry| json!({
+                                "name": entry.name,
+                                "size": entry.size,
+                                "directory": entry.is_directory,
+                                "modified": entry.modified.0,
+                            }))
+                            .collect(),
+                    ))
+                }
+                "closeList" => {
+                    if let Some(directory) = directories.remove(&handle) {
+                        directory.close().await?;
+                    }
+                    Ok(Value::Null)
+                }
                 "stat" => {
                     match client.stat_with_identity(tree, &path).await {
                         Ok((s, identity)) => { if s.is_link() { return Err(Error::new("LinksUnsupported")); }
@@ -208,17 +261,25 @@ impl Session {
                     }
                 },
                 "openRead" => {
-                    if readers.len() + writers.len() >= MAX_HANDLES { return Err(Error::new("TooManyHandles")); }
+                    if open_handles >= MAX_HANDLES { return Err(Error::new("TooManyHandles")); }
                     let info = client.stat(tree, &path).await?;
                     if info.is_link() || info.is_directory { return Err(Error::new("InvalidFile")); }
                     let reader = client.open_file_reader(tree, &path).await?;
                     let id = *next; *next += 1;
                     let result = json!({"handle":id,"size":reader.size(),"version":normalized_version(reader.version())});
-                    readers.insert(id, reader); Ok(result)
+                    readers.insert(id, Arc::new(RwLock::new(Some(reader)))); Ok(result)
                 },
-                "closeRead" => { if let Some(reader) = readers.remove(&handle) { reader.close().await?; } Ok(Value::Null) },
+                "closeRead" => {
+                    if let Some(reader) = readers.remove(&handle) {
+                        let reader = reader.write().await.take();
+                        if let Some(reader) = reader {
+                            reader.close().await?;
+                        }
+                    }
+                    Ok(Value::Null)
+                },
                 "openWrite" => {
-                    if readers.len() + writers.len() >= MAX_HANDLES { return Err(Error::new("TooManyHandles")); }
+                    if open_handles >= MAX_HANDLES { return Err(Error::new("TooManyHandles")); }
                     let writer = client.create_file_writer(tree, &path).await?.with_chunk_size(CHUNK as u32);
                     let id = *next; *next += 1; writers.insert(id, writer); Ok(json!(id))
                 },
@@ -245,11 +306,13 @@ impl Session {
             return Err(Error::new("TooLarge"));
         }
         self.guarded(async {
-            let guard = self.live.lock().await;
-            let reader = guard
+            let reader = self.live.lock().await
                 .as_ref()
                 .and_then(|l| l.readers.get(&handle))
+                .cloned()
                 .ok_or_else(|| Error::new("InvalidHandle"))?;
+            let reader = reader.read().await;
+            let reader = reader.as_ref().ok_or_else(|| Error::new("InvalidHandle"))?;
             Ok(reader.read_at(offset, length as u64).await?)
         })
         .await
@@ -279,9 +342,10 @@ impl Session {
         limit: u64,
     ) -> Result<u64> {
         let path = self.path(path)?;
-        self.progress_started.store(false, Ordering::Release);
-        self.progress.store(0, Ordering::Relaxed);
         self.guarded(async {
+            let _download = self.download_lock.lock().await;
+            self.progress_started.store(false, Ordering::Release);
+            self.progress.store(0, Ordering::Relaxed);
             let mut guard = self.live.lock().await;
             if guard.is_none() {
                 *guard = Some(self.connect().await?);
@@ -318,6 +382,9 @@ impl Session {
                 .await?
                 .with_chunk_size(chunk_size)
                 .with_read_ahead(ReadAhead::Fixed(4));
+            // The opened transfer owns its connection. Browse requests can
+            // proceed while the download waits for reads or writes its stage.
+            drop(guard);
             // Bounded synchronous writes run on the native worker, not Dart.
             // Cancellation cannot leave an unjoined background write racing resume.
             let mut file = std::fs::OpenOptions::new()
@@ -350,7 +417,9 @@ impl Session {
             if received != version.size {
                 return Err(Error::new("Incomplete"));
             }
-            let (after, identity) = client.stat_with_identity(tree, &path).await?;
+            let mut guard = self.live.lock().await;
+            let live = guard.as_mut().ok_or_else(|| Error::new("Closed"))?;
+            let (after, identity) = live.client.stat_with_identity(&mut live.tree, &path).await?;
             let after = normalized_version(FileVersion::new(
                 after.size,
                 after.modified,

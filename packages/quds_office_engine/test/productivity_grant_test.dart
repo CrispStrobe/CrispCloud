@@ -195,6 +195,8 @@ void main() {
         ],
         includeParentEnvironment: false,
         environment: {
+          if (Platform.environment['SystemRoot'] case final String root)
+            'SystemRoot': root,
           ProductivityGrantTicket.environmentKey: grant.ticket.relayCredential,
         },
       );
@@ -218,7 +220,9 @@ void main() {
       expect(await stderr, isEmpty);
       final replies = await stdout;
       expect(replies, hasLength(3));
-      expect(_result(replies.last as Map<String, Object?>)['rows'], [
+      final reply = replies.last as Map<String, Object?>;
+      expect(reply, contains('result'));
+      expect(_result(reply)['rows'], [
         {'title': 'Local task', 'status': 'completed'},
       ]);
     },

@@ -2,9 +2,13 @@ import 'package:quds_office_engine/quds_office_engine.dart';
 import 'package:quds_office_engine/src/word/serial/word_property_io.dart';
 
 import 'step_input.dart';
+import 'word_ai_origin_steps.dart';
+import 'word_content_control_steps.dart';
+import 'word_document_steps.dart';
 import 'word_header_footer_guard.dart';
 import 'word_list_steps.dart';
 import 'word_page_setup_steps.dart';
+import 'word_review_steps.dart';
 import 'word_section_start_steps.dart';
 import 'word_shading_steps.dart';
 import 'word_spacing_steps.dart';
@@ -12,6 +16,7 @@ import 'word_structure_steps.dart';
 import 'word_style_steps.dart';
 import 'word_table_cell_text_steps.dart';
 import 'word_text_columns_steps.dart';
+import 'word_tracking.dart';
 
 const _storyFields = <String>['story', 'section', 'note', 'comment'];
 const _formatStoryFields = <String>[..._storyFields, 'table', 'row', 'column'];
@@ -25,14 +30,50 @@ const _cellFormattingOperations = <String>{
   'lineSpacing',
   'paragraphSpaceBefore',
 };
-const wordOperations = <String, List<String>>{
+
+/// Accepted arguments of each Word operation, including tracking controls
+/// where applicable.
+final Map<String, List<String>> wordOperations = Map.unmodifiable({
+  for (final MapEntry(:key, :value) in _wordOperations.entries)
+    key: List<String>.unmodifiable(
+      key == 'recordAiOrigin' ? value : {...value, ...wordTrackingFields},
+    ),
+});
+
+const _wordOperations = <String, List<String>>{
+  ...wordDocumentOperations,
+  ...wordContentControlOperations,
   ...wordStructureOperations,
+  ...wordReviewOperations,
+  'recordAiOrigin': ['entry'],
+  'replaceStyledParagraph': [
+    'paragraph',
+    'segments',
+    'expectText',
+    ..._storyFields,
+  ],
+  'replaceRunText': [
+    'paragraph',
+    'run',
+    'text',
+    'start',
+    'end',
+    'expectText',
+    ..._storyFields,
+  ],
   'replaceText': ['paragraph', 'text', 'start', 'end', ..._storyFields],
   'heading': ['paragraph', 'level', ..._storyFields],
   'applyStyle': ['paragraph', 'style', ..._storyFields],
   'paragraphStyle': ['paragraph', 'name', 'builtin', ..._formatStoryFields],
   'paragraphShading': ['paragraph', 'color', ..._formatStoryFields],
-  'characterStyle': ['paragraph', 'run', 'style', ..._storyFields],
+  'characterStyle': [
+    'paragraph',
+    'run',
+    'start',
+    'end',
+    'style',
+    ..._storyFields,
+  ],
   'tableStyle': ['table', 'style'],
   'styleDefinition': ['style', 'type', 'rPr', 'pPr', 'tblPr', 'tcPr'],
   'tabStop': [
@@ -136,12 +177,27 @@ const wordOperations = <String, List<String>>{
   ],
 };
 
+/// The paragraph a step's `paragraph` and story arguments select.
+WmlParagraph selectWordParagraph(WmlDocument doc, Map<String, Object?> values) {
+  final s = StepInput(values);
+  if (s.string('story', fallback: 'body') == 'tableCell') {
+    throw ArgumentError(
+      'Table cell edits cannot be recorded as tracked changes yet; pass '
+      '"track": false',
+    );
+  }
+  return s.item('paragraph', _paragraphs(doc, s));
+}
+
 /// Apply one validated word-processing operation. Indices follow inspect output.
 void applyStep(
   WmlDocument doc,
   Map<String, Object?> values, {
   OfficeMacroAssetResolver? resolveAsset,
 }) {
+  if (applyWordReviewStep(doc, values, resolveAsset: resolveAsset)) return;
+  if (applyWordDocumentStep(doc, values)) return;
+  if (applyWordContentControlStep(doc, values)) return;
   final s = StepInput(values);
   final op = s.string('op');
   final fields = wordOperations[op];
@@ -160,6 +216,102 @@ void applyStep(
   }
 
   switch (op) {
+    case 'recordAiOrigin':
+      recordWordAiOrigin(doc, s);
+    case 'replaceRunText':
+      final p = paragraph();
+      final runs = p.inlines.whereType<WmlRun>().toList();
+      final run = s.item('run', runs);
+      final source = run.text;
+      if (run.isAtomic || _fieldParagraph(_paragraphs(doc, s), p)) {
+        throw ArgumentError('Choose an ordinary text run outside fields.');
+      }
+      final start = s.integer('start', fallback: 0, max: source.length);
+      final end = s.integer(
+        'end',
+        fallback: source.length,
+        min: start,
+        max: source.length,
+      );
+      final offset = runs
+          .takeWhile((item) => !identical(item, run))
+          .fold(0, (length, item) => length + item.text.length);
+      _boundary(p, offset + start);
+      _boundary(p, offset + end);
+      final original = source.substring(start, end);
+      if (s.has('expectText') && s.string('expectText') != original) {
+        throw ArgumentError('The selected run text has changed.');
+      }
+      final text = s.string('text');
+      final controls = RegExp(r'[\x00-\x1f\uFFFC]');
+      if (controls.hasMatch(original) || controls.hasMatch(text)) {
+        throw ArgumentError('Run edits must keep embedded tabs and breaks.');
+      }
+      WordContentControls.assertCanEdit(p, offset + start, offset + end);
+      final previousText = p.text;
+      run.text = source.replaceRange(start, end, text);
+      WordRevisions.rebaseEdit(
+        doc,
+        p,
+        start: offset + start,
+        end: offset + end,
+        insertedLength: text.length,
+        previousText: previousText,
+      );
+    case 'replaceStyledParagraph':
+      final p = paragraph();
+      final original = p.text;
+      final controls = RegExp(r'[\x00-\x1f\uFFFC]');
+      if (original.isEmpty ||
+          original != s.string('expectText') ||
+          controls.hasMatch(original) ||
+          _fieldParagraph(_paragraphs(doc, s), p) ||
+          p.inlines.any(
+            (inline) =>
+                inline is! WmlRun ||
+                inline.isAtomic ||
+                inline.hyperlink != null ||
+                inline.commentIds.isNotEmpty ||
+                inline.text.isEmpty,
+          )) {
+        throw ArgumentError(
+          'Style remapping requires unchanged text in a paragraph of ordinary runs.',
+        );
+      }
+      WordContentControls.assertCanEdit(p, 0, original.length);
+      final runs = p.inlines.cast<WmlRun>();
+      final segments = values['segments'];
+      if (segments is! List<Object?> ||
+          segments.isEmpty ||
+          segments.length > 128) {
+        throw ArgumentError('Choose between 1 and 128 styled segments.');
+      }
+      final replacement = <WmlInline>[];
+      var length = 0;
+      for (final segment in segments) {
+        if (segment is! Map<String, Object?>) {
+          throw ArgumentError('A styled segment must be an object.');
+        }
+        final input = StepInput(segment);
+        input.fields(['run', 'text']);
+        final run = input.item('run', runs);
+        final text = input.string('text');
+        if (text.isEmpty || controls.hasMatch(text)) {
+          throw ArgumentError('A styled segment requires literal text.');
+        }
+        length += text.length;
+        if (length > 24000) throw ArgumentError('The replacement is too long.');
+        replacement.add(WmlRun(text: text, properties: run.properties.copy()));
+      }
+      p.inlines = replacement;
+      WordRevisions.rebaseEdit(
+        doc,
+        p,
+        start: 0,
+        end: original.length,
+        insertedLength: length,
+        previousText: original,
+      );
     case 'replaceText':
       final p = paragraph();
       final range = _range(p, s);
@@ -200,11 +352,25 @@ void applyStep(
     case 'characterStyle':
       final id = s.string('style');
       _sourceStyle(doc, id, 'character');
-      s
-              .item('run', paragraph().inlines.whereType<WmlRun>())
-              .properties
-              .styleId =
-          id;
+      final p = paragraph();
+      if (s.has('run')) {
+        if (s.has('start') || s.has('end')) {
+          throw ArgumentError('Use a run index or a character range.');
+        }
+        s.item('run', p.inlines.whereType<WmlRun>()).properties.styleId = id;
+      } else {
+        if (!s.has('start') || !s.has('end')) {
+          throw ArgumentError('A character range requires start and end.');
+        }
+        final range = _range(p, s);
+        if (range.$1 == range.$2) {
+          throw ArgumentError('Choose a nonempty character range.');
+        }
+        WordContentControls.assertCanEdit(p, range.$1, range.$2);
+        WmlRunEdit.applyRange(p, range.$1, range.$2, (props) {
+          props.styleId = id;
+        });
+      }
       WordDeserializer().refreshStyles(doc);
     case 'tableStyle':
       final id = s.string('style');
@@ -1164,6 +1330,24 @@ void _validateCellFormattingSelector(StepInput s, String op) {
   for (final field in const ['table', 'row', 'column']) {
     s.integer(field);
   }
+}
+
+// Complex fields can carry their result into a paragraph with no marker.
+bool _fieldParagraph(Iterable<WmlParagraph> story, WmlParagraph target) {
+  var depth = 0;
+  for (final paragraph in story) {
+    final boundaries = paragraph.inlines.whereType<WmlFieldBoundary>();
+    if (identical(paragraph, target)) {
+      return depth != 0 ||
+          boundaries.isNotEmpty ||
+          paragraph.properties.fieldInstruction != null;
+    }
+    for (final boundary in boundaries) {
+      if (boundary.kind == WmlFieldBoundaryKind.begin) depth++;
+      if (boundary.kind == WmlFieldBoundaryKind.end && depth > 0) depth--;
+    }
+  }
+  return true;
 }
 
 Iterable<WmlParagraph> _paragraphs(WmlDocument doc, StepInput s) {

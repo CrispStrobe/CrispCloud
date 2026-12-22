@@ -71,6 +71,7 @@ class RecursiveSearchService {
     final matches = <FileSearchMatch>[];
     final errors = <String>[];
     final seen = <String>{};
+    final traversalSlice = Stopwatch()..start();
     var scanned = 0;
     var cancelled = false;
 
@@ -249,6 +250,10 @@ class RecursiveSearchService {
       }
       check();
       for (final file in children) {
+        if (traversalSlice.elapsedMilliseconds >= 8) {
+          await Future<void>.delayed(Duration.zero);
+          traversalSlice.reset();
+        }
         check();
         if (file.path == null ||
             source.paths.dirname(file.path!) != directory ||

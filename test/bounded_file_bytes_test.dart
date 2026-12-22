@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:crisp_cloud/models/file_item.dart';
 import 'package:crisp_cloud/services/file_bytes_loader.dart';
 import 'package:crisp_cloud/services/file_operation_service.dart';
+import 'package:crisp_cloud/services/media_editor_backend.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Backend extends Fake implements FileOperationBackend {
@@ -8,10 +11,15 @@ class _Backend extends Fake implements FileOperationBackend {
   bool isCurrent = true;
   bool closed = false;
   int reads = 0;
+  Stream<List<int>>? streamOverride;
   void Function(int)? onChunk;
   @override
   Stream<List<int>> readFile(FileItem file) async* {
     try {
+      if (streamOverride case final stream?) {
+        yield* stream;
+        return;
+      }
       for (var i = 0; i < 5; i++) {
         reads++;
         onChunk?.call(i);
@@ -80,5 +88,28 @@ void main() {
       throwsA(isA<FileBytesTooLargeException>()),
     );
     expect(large.reads, 0);
+  });
+
+  test('superseding a preview cancels a download before its first chunk', () async {
+    final cancellation = MediaCancellation();
+    final started = Completer<void>();
+    final stopped = Completer<void>();
+    final stream = StreamController<List<int>>(
+      onListen: () => started.complete(),
+      onCancel: () => stopped.complete(),
+    );
+    addTearDown(stream.close);
+    final backend = _Backend()..streamOverride = stream.stream;
+    final read = readFileBytesBounded(
+      backend,
+      file,
+      maxBytes: 100,
+      cancellation: cancellation,
+    );
+    final rejected = expectLater(read, throwsA(isA<FileBytesLoadException>()));
+    await started.future;
+    cancellation.cancel();
+    await stopped.future;
+    await rejected;
   });
 }

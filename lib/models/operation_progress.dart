@@ -184,6 +184,15 @@ class OperationProgress implements TransferOperation {
   int get processedFiles =>
       files?.where((file) => file.isProcessed).length ?? 0;
 
+  int get metadataMoveItems =>
+      files?.where((file) => file.isMetadataMove).length ?? 0;
+
+  int get movedMetadataItems =>
+      files
+          ?.where((file) => file.isMetadataMove && file.statusLabel == 'moved')
+          .length ??
+      0;
+
   void complete() {
     status = OperationStatus.completed;
     errorMessage = null;
@@ -343,6 +352,7 @@ class FileProgress {
   final String name;
   final String path;
   final int size;
+  final bool isMetadataMove;
   bool isComplete;
   String? error;
 
@@ -361,6 +371,7 @@ class FileProgress {
     required this.name,
     required this.path,
     required this.size,
+    this.isMetadataMove = false,
     this.isComplete = false,
     this.error,
     this.statusLabel,

@@ -2,12 +2,15 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'remote_client.dart';
 import 'smb_backend.dart';
+import 'smb_listing_timing.dart';
 export 'smb_backend.dart' show SmbBackend, parseSmbBackend;
+export 'smb_listing_timing.dart';
 
 /// Browsers cannot connect to SMB TCP sockets.
 class SmbSession {
+  final RemoteConnection connection;
   final SmbBackend backend;
-  SmbSession(RemoteConnection connection, {SmbBackend? backend})
+  SmbSession(this.connection, {SmbBackend? backend})
     : backend = backend ?? connection.smbBackend ?? configuredSmbBackend();
   SmbBackend? get effectiveBackend => null;
   Never _unsupported() => throw RemoteUnsupportedError(
@@ -16,6 +19,10 @@ class SmbSession {
   );
   String urlForPath(String path) => _unsupported();
   Future<List<RemoteEntry>> browse(String path) => _unsupported();
+  Stream<List<RemoteEntry>> browsePages(
+    String path, {
+    void Function(SmbListingTiming)? onTiming,
+  }) => _unsupported();
   Future<RemoteEntry?> stat(String path) => _unsupported();
   Stream<List<int>> stream(
     String path, {

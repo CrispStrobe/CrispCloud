@@ -105,7 +105,9 @@ Future<void> main(List<String> args) async {
       final fileEntry = (item['files'] as List)
           .cast<Map<String, dynamic>>()
           .singleWhere((entry) => entry['path'] == '$id/case.json');
-      final bytes = File('$fixtureRoot/$id/case.json').readAsBytesSync();
+      // The "nul" case is stored as "_nul": Windows reserves the plain name.
+      final directory = id == 'nul' ? '_nul' : id;
+      final bytes = File('$fixtureRoot/$directory/case.json').readAsBytesSync();
       require(
         bytes.length == fileEntry['size_bytes'] &&
             sha256.convert(bytes).toString() == fileEntry['sha256'],

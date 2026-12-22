@@ -100,7 +100,8 @@ class NativeRustCloudApi implements RustCloudApi {
 
   @override
   Future<int> open(RustCloudProvider provider, String envelope) => _async(
-    () => native.cloudOpenSession(provider: provider.name, sessionJson: envelope),
+    () =>
+        native.cloudOpenSession(provider: provider.name, sessionJson: envelope),
   );
 
   @override
@@ -137,13 +138,68 @@ class NativeRustCloudApi implements RustCloudApi {
 
   @override
   Future<void> move(int session, String path, String targetFolder) => _async(
-    () =>
-        native.cloudMove(id: session, path: path, targetFolder: targetFolder),
+    () => native.cloudMove(id: session, path: path, targetFolder: targetFolder),
+  );
+
+  @override
+  Future<String> internxtListUuid(int session, String folderUuid) => _async(
+    () => native.cloudInternxtListUuid(id: session, folderUuid: folderUuid),
+  );
+
+  @override
+  Future<String> internxtSearch(int session, String query, bool detailed) =>
+      _async(
+        () => native.cloudInternxtSearch(
+          id: session,
+          query: query,
+          detailed: detailed,
+        ),
+      );
+
+  @override
+  Future<void> internxtMoveUuidOnce(
+    int session,
+    String uuid,
+    bool folder,
+    String targetUuid,
+  ) => _async(
+    () => native.cloudInternxtMoveUuidOnce(
+      id: session,
+      uuid: uuid,
+      isDir: folder,
+      targetUuid: targetUuid,
+    ),
   );
 
   @override
   Future<void> trash(int session, String path) =>
       _async(() => native.cloudTrash(id: session, path: path));
+
+  @override
+  Future<String> trashWithReceipt(int session, String path) =>
+      _async(() => native.cloudTrashWithReceipt(id: session, path: path));
+
+  @override
+  Future<void> restoreTrash(
+    int session,
+    String path,
+    String uuid,
+    bool folder,
+    String parent,
+  ) => _async(
+    () => native.cloudRestoreTrash(
+      id: session,
+      originalPath: path,
+      uuid: uuid,
+      isDir: folder,
+      originalParent: parent,
+    ),
+  );
+
+  @override
+  Future<void> purgeTrash(int session, String uuid, bool folder) => _async(
+    () => native.cloudPurgeTrash(id: session, uuid: uuid, isDir: folder),
+  );
 
   @override
   Future<int> upload(
@@ -181,8 +237,9 @@ class NativeRustCloudApi implements RustCloudApi {
   int newTransfer() => _sync(native.cloudNewTransfer);
 
   @override
-  List<int> progress(int transfer) =>
-      _sync(() => List<int>.of(native.cloudTransferProgress(transfer: transfer)));
+  List<int> progress(int transfer) => _sync(
+    () => List<int>.of(native.cloudTransferProgress(transfer: transfer)),
+  );
 
   @override
   void cancel(int transfer) =>

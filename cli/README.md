@@ -127,7 +127,8 @@ migration or live actions from imported CAFs are enabled.
 | SFTP | Dart `dartssh2` adapter | Existing adapter |
 | WebDAV | Dart HTTP adapter | Existing adapter |
 | SMB | Shared `crisp_storage` adapter | Rust (default and sole bundled engine); old `libsmb2`/`auto` profiles migrate |
-| Filen / Internxt | Not implemented in this CLI factory | Proposed shared Dart/Rust adapters; no engine flag exists yet |
+| Filen | Shared Rust engine | Uses the bundled Rust cloud bridge |
+| Internxt | Dart and shared Rust engines | Rust by default. Choose Dart with `connect internxt --engine dart` |
 
 The CLI runs independently of the GUI. Its profiles and credentials are in its
 private YAML configuration (owner-only permissions on Unix), not the GUI's secure
@@ -135,13 +136,16 @@ store. SMB values and security behavior match the GUI, even though the stores
 are separate. Current commands and native build instructions are in
 [SMB_RUST_ROLLOUT.md](../docs/SMB_RUST_ROLLOUT.md).
 
-The proposed Filen/Internxt integration keeps application scheduling in Dart and
-reuses Rust provider code with the GUI and other Crisp apps. Native library
-absence may permit an explicitly configured Auto fallback before login/work;
-authentication, crypto or transfer failures must not replay work through another
-engine. Proposed modes are not accepted by today's CLI. See
-[the complete storage-engine design](../docs/STORAGE_ENGINE_ARCHITECTURE.md) for
-capabilities, session/resume compatibility, web limits and acceptance tests.
+Internxt profiles can list, upload, download, search, sync, create remote
+folders, move, rename, and trash files or folders.
+
+```sh
+crispcloud mkdir /Archive --provider work
+crispcloud move /report.txt /Archive --provider work
+crispcloud move /Inbox/report.txt /Inbox/notes.txt /Archive --provider work
+crispcloud rename /Archive/report.txt report-final.txt --provider work
+crispcloud trash /Archive/report-final.txt --provider work
+```
 
 ## PDF operations
 

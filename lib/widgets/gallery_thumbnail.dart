@@ -41,6 +41,7 @@ class GalleryThumbnail extends ConsumerStatefulWidget {
 
 class _GalleryThumbnailState extends ConsumerState<GalleryThumbnail> {
   int _generation = 0;
+  MediaCancellation? _cancellation;
   String? _revision;
   Uint8List? _bytes;
   bool _loading = false;
@@ -72,6 +73,8 @@ class _GalleryThumbnailState extends ConsumerState<GalleryThumbnail> {
 
   Future<void> _load({bool retry = false}) async {
     final generation = ++_generation;
+    _cancellation?.cancel();
+    _cancellation = null;
     _bytes = null;
     _error = null;
     _revision = null;
@@ -86,8 +89,10 @@ class _GalleryThumbnailState extends ConsumerState<GalleryThumbnail> {
       final request = widget.request ??
           captureGalleryMediaRequest(ref, widget.side, widget.file);
       _revision = request.revisionKey;
+      final cancellation = _cancellation = MediaCancellation();
       final bytes = await ref.read(galleryMediaServiceProvider)
-          .loadThumbnail(request, size: widget.size, retry: retry);
+          .loadThumbnail(request, size: widget.size, retry: retry,
+              cancellation: cancellation);
       if (!mounted || generation != _generation) return;
       request.assertCurrent();
       setState(() {
@@ -107,6 +112,7 @@ class _GalleryThumbnailState extends ConsumerState<GalleryThumbnail> {
   @override
   void dispose() {
     _generation++;
+    _cancellation?.cancel();
     super.dispose();
   }
 

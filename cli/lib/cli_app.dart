@@ -11,6 +11,7 @@ import 'commands/config.dart';
 import 'commands/connect.dart';
 import 'commands/download.dart';
 import 'commands/du.dart';
+import 'commands/entry.dart';
 import 'commands/catalog.dart';
 import 'commands/ls.dart';
 import 'commands/pdf.dart';
@@ -59,6 +60,9 @@ CommandRunner<int> buildRunner({
     ..addCommand(PdfCommand(config))
     ..addCommand(CompletionCommand());
 
+  for (final operation in EntryOperation.values) {
+    runner.addCommand(EntryCommand(config, operation));
+  }
   return runner;
 }
 
@@ -113,7 +117,7 @@ _crisp_completion() {
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-  local commands="connect ls upload download sync search du catalog share providers config pdf completion"
+  local commands="connect ls upload download mkdir move rename trash sync search du catalog share providers config pdf completion"
 
   if [[ ${COMP_CWORD} -eq 1 ]]; then
     COMPREPLY=( $(compgen -W "${commands}" -- "${cur}") )
@@ -138,7 +142,7 @@ _crisp_completion() {
       COMPREPLY=( $(compgen -f -- "${cur}") )
       ;;
     connect)
-      COMPREPLY=( $(compgen -W "s3 sftp smb webdav" -- "${cur}") )
+      COMPREPLY=( $(compgen -W "s3 sftp smb webdav filen internxt" -- "${cur}") )
       ;;
     config)
       COMPREPLY=( $(compgen -W "show path set-default remove smb-backend" -- "${cur}") )
@@ -188,7 +192,7 @@ _crisp() {
     args)
       case $words[2] in
         connect)
-          _values 'type' s3 sftp smb webdav
+          _values 'type' s3 sftp smb webdav filen internxt
           ;;
         config)
           _values 'subcommand' show path set-default remove smb-backend
@@ -227,13 +231,17 @@ _crisp "$@"
   static const _fishCompletion = r'''
 # crisp fish completion
 
-set -l commands connect ls upload download sync search du catalog share providers config pdf completion
+set -l commands connect ls upload download mkdir move rename trash sync search du catalog share providers config pdf completion
 
 # Top-level commands
 complete -c crisp -f -n "not __fish_seen_subcommand_from $commands" -a connect -d "Connect a provider"
 complete -c crisp -f -n "not __fish_seen_subcommand_from $commands" -a ls -d "List files"
 complete -c crisp -f -n "not __fish_seen_subcommand_from $commands" -a upload -d "Upload a file"
 complete -c crisp -f -n "not __fish_seen_subcommand_from $commands" -a download -d "Download a file"
+complete -c crisp -f -n "not __fish_seen_subcommand_from $commands" -a mkdir -d "Create a remote directory"
+complete -c crisp -f -n "not __fish_seen_subcommand_from $commands" -a move -d "Move a remote item"
+complete -c crisp -f -n "not __fish_seen_subcommand_from $commands" -a rename -d "Rename a remote item"
+complete -c crisp -f -n "not __fish_seen_subcommand_from $commands" -a trash -d "Trash a remote item"
 complete -c crisp -f -n "not __fish_seen_subcommand_from $commands" -a sync -d "Sync local to remote"
 complete -c crisp -f -n "not __fish_seen_subcommand_from $commands" -a search -d "Search for files"
 complete -c crisp -f -n "not __fish_seen_subcommand_from $commands" -a share -d "Generate share link"
@@ -260,7 +268,7 @@ complete -c crisp -n "__fish_seen_subcommand_from catalog" -l allow-lossy
 complete -c crisp -n "__fish_seen_subcommand_from du" -l index -r
 
 # connect provider types
-complete -c crisp -f -n "__fish_seen_subcommand_from connect" -a "s3 sftp smb webdav"
+complete -c crisp -f -n "__fish_seen_subcommand_from connect" -a "s3 sftp smb webdav filen internxt"
 
 # config subcommands
 complete -c crisp -f -n "__fish_seen_subcommand_from config" -a "show path set-default remove smb-backend"
@@ -276,7 +284,7 @@ complete -c crisp -n "__fish_seen_subcommand_from pdf" -l password-file -r -d "P
 complete -c crisp -n "__fish_seen_subcommand_from pdf" -l json -s j -d "JSON output"
 
 # common flags
-complete -c crisp -n "__fish_seen_subcommand_from ls download search share sync" -l provider -s p -d "Provider name"
+complete -c crisp -n "__fish_seen_subcommand_from ls download search share sync mkdir move rename trash" -l provider -s p -d "Provider name"
 complete -c crisp -n "__fish_seen_subcommand_from ls download search share sync upload" -l json -s j -d "JSON output"
 ''';
 }

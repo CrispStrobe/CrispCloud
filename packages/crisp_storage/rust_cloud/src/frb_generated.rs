@@ -37,7 +37,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.11.1";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -553979630;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1098370837;
 
 // Section: executor
 
@@ -211,6 +211,129 @@ fn wire__crate__api__cloud_export_session_impl(
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
                     (move || async move {
                         let output_ok = crate::api::cloud_export_session(api_id).await?;
+                        Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__cloud_internxt_list_uuid_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "cloud_internxt_list_uuid",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_id = <u64>::sse_decode(&mut deserializer);
+            let api_folder_uuid = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::cloud_internxt_list_uuid(api_id, api_folder_uuid).await?;
+                        Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__cloud_internxt_move_uuid_once_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "cloud_internxt_move_uuid_once",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_id = <u64>::sse_decode(&mut deserializer);
+            let api_uuid = <String>::sse_decode(&mut deserializer);
+            let api_is_dir = <bool>::sse_decode(&mut deserializer);
+            let api_target_uuid = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || async move {
+                        let output_ok = crate::api::cloud_internxt_move_uuid_once(
+                            api_id,
+                            api_uuid,
+                            api_is_dir,
+                            api_target_uuid,
+                        )
+                        .await?;
+                        Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__cloud_internxt_search_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "cloud_internxt_search",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_id = <u64>::sse_decode(&mut deserializer);
+            let api_query = <String>::sse_decode(&mut deserializer);
+            let api_detailed = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::cloud_internxt_search(api_id, api_query, api_detailed)
+                                .await?;
                         Ok(output_ok)
                     })()
                     .await,
@@ -447,6 +570,45 @@ fn wire__crate__api__cloud_open_session_impl(
         },
     )
 }
+fn wire__crate__api__cloud_purge_trash_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "cloud_purge_trash",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_id = <u64>::sse_decode(&mut deserializer);
+            let api_uuid = <String>::sse_decode(&mut deserializer);
+            let api_is_dir = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::cloud_purge_trash(api_id, api_uuid, api_is_dir).await?;
+                        Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__cloud_release_transfer_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -510,6 +672,53 @@ fn wire__crate__api__cloud_rename_impl(
                     (move || async move {
                         let output_ok =
                             crate::api::cloud_rename(api_id, api_path, api_new_name).await?;
+                        Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__cloud_restore_trash_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "cloud_restore_trash",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_id = <u64>::sse_decode(&mut deserializer);
+            let api_original_path = <String>::sse_decode(&mut deserializer);
+            let api_uuid = <String>::sse_decode(&mut deserializer);
+            let api_is_dir = <bool>::sse_decode(&mut deserializer);
+            let api_original_parent = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || async move {
+                        let output_ok = crate::api::cloud_restore_trash(
+                            api_id,
+                            api_original_path,
+                            api_uuid,
+                            api_is_dir,
+                            api_original_parent,
+                        )
+                        .await?;
                         Ok(output_ok)
                     })()
                     .await,
@@ -688,6 +897,44 @@ fn wire__crate__api__cloud_trash_impl(
         },
     )
 }
+fn wire__crate__api__cloud_trash_with_receipt_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "cloud_trash_with_receipt",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_id = <u64>::sse_decode(&mut deserializer);
+            let api_path = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::cloud_trash_with_receipt(api_id, api_path).await?;
+                        Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__cloud_upload_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -833,15 +1080,23 @@ fn pde_ffi_dispatcher_primary_impl(
     match func_id {
         4 => wire__crate__api__cloud_download_impl(port, ptr, rust_vec_len, data_len),
         5 => wire__crate__api__cloud_export_session_impl(port, ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__cloud_list_impl(port, ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__cloud_login_impl(port, ptr, rust_vec_len, data_len),
-        8 => wire__crate__api__cloud_mkdir_impl(port, ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__cloud_move_impl(port, ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__cloud_open_session_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__cloud_rename_impl(port, ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__cloud_stat_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__cloud_trash_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__cloud_upload_impl(port, ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__cloud_internxt_list_uuid_impl(port, ptr, rust_vec_len, data_len),
+        7 => {
+            wire__crate__api__cloud_internxt_move_uuid_once_impl(port, ptr, rust_vec_len, data_len)
+        }
+        8 => wire__crate__api__cloud_internxt_search_impl(port, ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__cloud_list_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__cloud_login_impl(port, ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__cloud_mkdir_impl(port, ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__cloud_move_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__cloud_open_session_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__cloud_purge_trash_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__cloud_rename_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__cloud_restore_trash_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__cloud_stat_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__cloud_trash_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__cloud_trash_with_receipt_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__cloud_upload_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -857,11 +1112,11 @@ fn pde_ffi_dispatcher_sync_impl(
         1 => wire__crate__api__cloud_bridge_info_impl(ptr, rust_vec_len, data_len),
         2 => wire__crate__api__cloud_cancel_transfer_impl(ptr, rust_vec_len, data_len),
         3 => wire__crate__api__cloud_close_session_impl(ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__cloud_new_transfer_impl(ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__cloud_release_transfer_impl(ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__cloud_session_info_impl(ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__cloud_session_revision_impl(ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__cloud_transfer_progress_impl(ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__cloud_new_transfer_impl(ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__cloud_release_transfer_impl(ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__cloud_session_info_impl(ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__cloud_session_revision_impl(ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__cloud_transfer_progress_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

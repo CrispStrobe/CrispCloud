@@ -1262,10 +1262,6 @@ class AppLocalizationsPt extends AppLocalizations {
   String get officeMail => 'Correio';
 
   @override
-  String get officeEditorAbout =>
-      'A edição no CrispOffice utiliza o motor de documentos independente e de código aberto CrispOffice (MIT). Suporta documentos OOXML (.docx, .xlsx, .pptx) e guarda as alterações no ficheiro original.';
-
-  @override
   String get officeTrademarkNotice =>
       'Os nomes de produtos são usados apenas para descrever formatos de ficheiro e compatibilidade. O CrispOffice é software independente e não é afiliado, patrocinado nem aprovado pela Microsoft ou por qualquer outro fornecedor de aplicações de escritório.';
 }

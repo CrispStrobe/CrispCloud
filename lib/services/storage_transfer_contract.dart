@@ -16,6 +16,7 @@ class StorageTransferCapabilities {
     this.nativeCopy = false,
     this.nativeMove = false,
     this.atomicMove = false,
+    this.moveIntoDirectoryNoReplace = false,
     this.noReplaceMove = false,
     this.noReplaceCopy = false,
     this.conditionalCopy = false,
@@ -48,6 +49,10 @@ class StorageTransferCapabilities {
   /// Local callers must additionally handle cross-volume failure.
   final bool atomicMove;
   final bool noReplaceMove;
+
+  /// The provider can move an item to another directory under its existing
+  /// name and rejects destination collisions.
+  final bool moveIntoDirectoryNoReplace;
   final bool noReplaceCopy;
   final bool conditionalCopy;
   final bool conditionalMove;

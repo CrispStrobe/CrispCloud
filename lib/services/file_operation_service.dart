@@ -2,6 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:crisp_storage/internxt.dart'
+    show
+        InternxtMoveBatch,
+        InternxtMoveDirectoryCache,
+        InternxtMoveItem,
+        InternxtMoveState;
 import 'package:path/path.dart' as p;
 
 import '../models/file_item.dart';
@@ -124,9 +130,11 @@ abstract class FileOperationBackend implements StorageScanSource {
   /// Listing-backed metadata can share fresh directory snapshots during
   /// preview. Execution always calls [stat] again without that cache.
   bool get statRequiresDirectoryListing => false;
+  bool get supportsSmallCopyWindow => false;
   bool isRootPath(String path) => paths.dirname(path) == path;
   @override
   Future<FileItem?> stat(String path);
+  Future<FileItem?> statForRead(FileItem file) => stat(file.path!);
   @override
   Future<List<FileItem>> list(String path);
   Future<void> createDirectory(String path);
@@ -188,6 +196,14 @@ abstract class FileOperationBackend implements StorageScanSource {
   );
 
   Future<bool> moveNoReplace(FileItem file, String destination) async => false;
+
+  bool supportsMoveIntoDirectoryTo(FileOperationBackend destination) => false;
+
+  InternxtMoveBatch? internxtMoveBatchTo(FileOperationBackend destination) =>
+      null;
+
+  Future<void> moveIntoDirectory(FileItem file, String directory) async =>
+      throw UnsupportedError('Native move into a directory is unavailable.');
   Future<bool> hasPendingUpload(String path, {int? length}) async => false;
   Future<bool> copyNative(
     FileItem file,
@@ -342,6 +358,9 @@ class FileOperationPlan {
   /// Selected sources belonging to this destination account, including sources
   /// captured by other groups in a mixed-account collection operation.
   final List<String> protectedDestinationPaths;
+  final _internxtMoveFolderHints = <String, (String, DateTime)>{};
+  InternxtMoveDirectoryCache? _internxtMoveCache;
+  int? _internxtMoveRevision;
 
   bool overlapsProtectedDestination(String path) {
     final key = destination.destinationPathKey(path);
@@ -361,6 +380,24 @@ class FileOperationPlan {
       );
     }
   }
+
+  bool canMoveEntryIntoDirectory(FileOperationEntry entry) =>
+      options.kind == FileOperationKind.move &&
+      options.preferNative &&
+      options.copyMethod == FileCopyMethod.automatic &&
+      !options.preallocate &&
+      !options.verifyContents &&
+      !options.requestsMetadataPreservation &&
+      (!entry.source.isFolder ||
+          entry.recovery?['wholeDirectoryMove'] == true) &&
+      entry.source.isSymlink != true &&
+      entry.recovery?['resumeAfterCommit'] != true &&
+      entry.recovery?['resumeStagePath'] == null &&
+      entry.recovery?['resumeUploadPath'] == null &&
+      source.identity == destination.identity &&
+      source.supportsMoveIntoDirectoryTo(destination) &&
+      destination.paths.basename(entry.destination) ==
+          source.paths.basename(entry.source.path!);
 
   bool get canExecute =>
       errors.isEmpty &&
@@ -590,6 +627,12 @@ class FileOperationService {
     }
     final sourceMetadata = _PlanningMetadata(source, maxEntries);
     final targetMetadata = _PlanningMetadata(destination, maxEntries);
+    if (options.kind == FileOperationKind.move &&
+        source.identity == destination.identity) {
+      final cache = source.internxtMoveBatchTo(destination)?.cache;
+      plan._internxtMoveCache = cache;
+      plan._internxtMoveRevision = cache?.revision;
+    }
     options.validateSearchCriteria();
     options.validateTransferSettings();
     final duplicateNames = DuplicateNameTemplate(options.duplicateNameTemplate);
@@ -748,6 +791,35 @@ class FileOperationService {
       }
       return true;
     }).toList();
+    final rootNames = <String, int>{};
+    for (final root in unique) {
+      final name = destination.destinationPathKey(
+        source.destinationNameFor(root.value),
+      );
+      rootNames.update(name, (count) => count + 1, ifAbsent: () => 1);
+    }
+    final canMoveWholeDirectories =
+        options.kind == FileOperationKind.move &&
+        options.preferNative &&
+        options.copyMethod == FileCopyMethod.automatic &&
+        !options.preallocate &&
+        !options.verifyContents &&
+        !options.requestsMetadataPreservation &&
+        options.recursive &&
+        !options.preserveRelativePaths &&
+        options.destinationName == null &&
+        options.destinationMask == '*.*' &&
+        options.pattern == null &&
+        options.searchCriteria == null &&
+        options.minimumSize == null &&
+        options.maximumSize == null &&
+        options.modifiedAfter == null &&
+        options.modifiedBefore == null &&
+        options.excludedDirectories == null &&
+        !options.excludeEmptyDirectories &&
+        options.includeHidden &&
+        source.identity == destination.identity &&
+        source.supportsMoveIntoDirectoryTo(destination);
     final destinations = <String, FileOperationEntry>{};
     final reservedDestinations = <String>{};
     final nextCopySuffix = <String, int>{};
@@ -944,6 +1016,14 @@ class FileOperationService {
       destinations[destination.destinationPathKey(output)] = entry;
       reservedDestinations.add(destination.destinationPathKey(output));
       if (file.isFolder && file.isSymlink != true) {
+        if (canMoveWholeDirectories &&
+            depth == 0 &&
+            entry.existing == null &&
+            rootNames[destination.destinationPathKey(file.name)] == 1 &&
+            destination.paths.basename(output) == file.name) {
+          entry.recovery = {...?entry.recovery, 'wholeDirectoryMove': true};
+          return;
+        }
         final children = await source.list(path);
         if (children.length > maxEntries - visited.length) {
           throw _PlanningLimitReached(
@@ -1064,8 +1144,138 @@ class FileOperationService {
     } on _PlanningLimitReached catch (error) {
       errors.add(error.message);
     }
+    if (options.kind == FileOperationKind.move &&
+        source.identity == destination.identity) {
+      for (final entry in entries.where(
+        (entry) => entry.outcome == FileOperationOutcome.pending,
+      )) {
+        final from = source.paths.dirname(entry.source.path!);
+        final to = destination.paths.dirname(entry.destination);
+        final sourceHint = sourceMetadata.folderHint(from);
+        final targetHint = targetMetadata.folderHint(to);
+        if (sourceHint != null)
+          plan._internxtMoveFolderHints[from] = sourceHint;
+        if (targetHint != null) plan._internxtMoveFolderHints[to] = targetHint;
+      }
+    }
     _checkSources(source, destination);
     return plan;
+  }
+
+  Future<bool> _tryInternxtMoveBatch(
+    FileOperationPlan plan,
+    FileOperationControl control,
+    Future<void> Function(FileOperationEntry, String)? checkpoint,
+    Future<void> Function(List<(FileOperationEntry, String)>)?
+    checkpointMoveBatch,
+    void Function(FileOperationEntry)? onEntryComplete,
+  ) async {
+    if (plan.options.kind != FileOperationKind.move || control.isCancelled) {
+      return false;
+    }
+    final pending = plan.entries
+        .where((entry) => entry.outcome == FileOperationOutcome.pending)
+        .toList();
+    if (pending.length < 2) return false;
+    final source = plan.source;
+    final target = plan.destination;
+    final from = source.paths.dirname(pending.first.source.path!);
+    final to = target.paths.dirname(pending.first.destination);
+    final byName = <String, FileOperationEntry>{};
+    for (final entry in pending) {
+      if (entry.source.isFolder ||
+          entry.source.uuid == null ||
+          entry.source.uuid!.isEmpty ||
+          entry.existing != null ||
+          !plan.canMoveEntryIntoDirectory(entry) ||
+          source.paths.dirname(entry.source.path!) != from ||
+          target.paths.dirname(entry.destination) != to ||
+          byName.containsKey(entry.source.name))
+        return false;
+      plan.assertDestinationUnprotected(entry.destination);
+      byName[entry.source.name] = entry;
+    }
+    final batch = source.internxtMoveBatchTo(target);
+    if (batch == null) return false;
+    Future<bool> admit(List<InternxtMoveItem> items) async {
+      try {
+        await control.checkpoint();
+        _checkSources(source, target);
+        final group = [
+          for (final item in items) (byName[item.name]!, 'movingIntoDirectory'),
+        ];
+        if (checkpointMoveBatch != null) {
+          await checkpointMoveBatch(group);
+        } else {
+          final (entry, phase) = group.single;
+          await checkpoint?.call(entry, phase);
+        }
+        await control.checkpoint();
+        _checkSources(source, target);
+        return true;
+      } on FileOperationCancelled {
+        return false;
+      }
+    }
+
+    final results = await batch.run(
+      from,
+      to,
+      [
+        for (final entry in pending)
+          InternxtMoveItem(
+            entry.source.name,
+            uuid: entry.source.uuid,
+            size: entry.source.size,
+            modified: entry.source.updatedAt,
+          ),
+      ],
+      stopOnError: plan.options.stopOnError,
+      folderHints:
+          identical(plan._internxtMoveCache, batch.cache) &&
+              plan._internxtMoveRevision == batch.cache?.revision
+          ? plan._internxtMoveFolderHints
+          : const {},
+      beforeMove: checkpointMoveBatch == null ? (item) => admit([item]) : null,
+      beforeMoves: checkpointMoveBatch == null ? null : admit,
+    );
+    if (results == null) return false;
+    final finished = <(FileOperationEntry, String)>[];
+    for (final result in results) {
+      final entry = byName[result.item.name]!;
+      final phase = switch (result.state) {
+        InternxtMoveState.moved => 'complete',
+        InternxtMoveState.unconfirmed => 'failed',
+        InternxtMoveState.notStarted =>
+          result.error == null ? 'cancelled' : 'failed',
+      };
+      entry.outcome = switch (phase) {
+        'complete' => FileOperationOutcome.moved,
+        'failed' => FileOperationOutcome.failed,
+        _ => FileOperationOutcome.cancelled,
+      };
+      entry.message = switch (result.state) {
+        InternxtMoveState.moved => null,
+        InternxtMoveState.unconfirmed =>
+          'Move could not be confirmed by file UUID. ${result.error ?? ''}'
+              .trim(),
+        InternxtMoveState.notStarted =>
+          result.error?.toString() ?? 'Not started.',
+      };
+      if (checkpointMoveBatch == null) {
+        await checkpoint?.call(entry, phase);
+        onEntryComplete?.call(entry);
+      } else {
+        finished.add((entry, phase));
+      }
+    }
+    if (checkpointMoveBatch != null) {
+      await checkpointMoveBatch(finished);
+      for (final (entry, _) in finished) {
+        onEntryComplete?.call(entry);
+      }
+    }
+    return true;
   }
 
   Future<void> execute(
@@ -1076,6 +1286,9 @@ class FileOperationService {
     FileConflictResolver? resolveConflict,
     DetailedFileConflictResolver? resolveDetailedConflict,
     Future<void> Function(FileOperationEntry entry, String phase)? checkpoint,
+    Future<void> Function(List<(FileOperationEntry, String)> changes)?
+    checkpointMoveBatch,
+    void Function()? Function()? tryBorrowCopySlot,
     void Function(FileOperationEntry entry, int transferred, int? total)?
     onProgress,
     void Function(FileOperationEntry entry)? onEntryComplete,
@@ -1086,6 +1299,12 @@ class FileOperationService {
     final source = plan.source;
     final target = plan.destination;
     final options = plan.options;
+    final canStatSourceForRead =
+        options.kind == FileOperationKind.copy &&
+        source.identity != target.identity;
+    Future<FileItem?> statSource(FileItem file) => canStatSourceForRead
+        ? source.statForRead(file)
+        : source.stat(file.path!);
     final verifiedBlocks = options.copyMethod == FileCopyMethod.verifiedDelta;
     if (verifiedBlocks &&
         (!source.supportsVerifiedBlockCopyTo(target) ||
@@ -1102,6 +1321,15 @@ class FileOperationService {
     final rateLimiter = options.clientBytesPerSecond == null
         ? null
         : rateLimiterFactory(options.clientBytesPerSecond!);
+    if (await _tryInternxtMoveBatch(
+      plan,
+      control,
+      checkpoint,
+      checkpointMoveBatch,
+      onEntryComplete,
+    )) {
+      return;
+    }
     final duplicateNames = DuplicateNameTemplate(options.duplicateNameTemplate);
     final skippedDirectories = <String>[];
     final reserved = plan.entries
@@ -1110,15 +1338,15 @@ class FileOperationService {
     var stopped = false;
     FileConflictResolution? allFiles;
     FileConflictResolution? allFolders;
-    for (final entry in plan.entries) {
-      if (entry.outcome != FileOperationOutcome.pending) continue;
+    Future<void> executeEntry(FileOperationEntry entry) async {
+      if (entry.outcome != FileOperationOutcome.pending) return;
       if (stopped || control.isCancelled) {
         entry.outcome = FileOperationOutcome.cancelled;
         entry.message = stopped
             ? 'Not started after an earlier error.'
             : 'Cancelled before starting.';
         onEntryComplete?.call(entry);
-        continue;
+        return;
       }
       if (skippedDirectories.any(
         (path) => source.isWithin(path, entry.source.path!),
@@ -1126,12 +1354,12 @@ class FileOperationService {
         entry.outcome = FileOperationOutcome.skipped;
         entry.message = 'Parent directory was skipped.';
         onEntryComplete?.call(entry);
-        continue;
+        return;
       }
       try {
         await control.checkpoint();
         _checkSources(source, target);
-        final currentSource = await source.stat(entry.source.path!);
+        final currentSource = await statSource(entry.source);
         if (currentSource == null ||
             !_sameVersion(entry.source, currentSource)) {
           throw StateError(
@@ -1148,7 +1376,7 @@ class FileOperationService {
             cleanupRetainedFiles: retainPartialFileOnFailure,
           );
           onEntryComplete?.call(entry);
-          continue;
+          return;
         }
         var existing = await target.stat(entry.destination);
         _checkSources(source, target);
@@ -1159,6 +1387,11 @@ class FileOperationService {
         }
         if (existing?.path != null) {
           plan.assertDestinationUnprotected(existing!.path!);
+        }
+        if (existing != null && entry.recovery?['wholeDirectoryMove'] == true) {
+          throw StateError(
+            'The destination folder appeared after planning. Prepare the move again.',
+          );
         }
         var replace = false;
         var resumeOffset = 0;
@@ -1218,12 +1451,12 @@ class FileOperationService {
               skippedDirectories.add(entry.source.path!);
             }
             onEntryComplete?.call(entry);
-            continue;
+            return;
           }
           // Conflict inspection can take time (or compare complete contents).
           // Revalidate both snapshots before a decision can rename or replace
           // an item that changed while the conflict dialog was open.
-          final checkedSource = await source.stat(entry.source.path!);
+          final checkedSource = await statSource(entry.source);
           final checkedDestination = await target.stat(entry.destination);
           _checkSources(source, target);
           if (checkedSource == null ||
@@ -1370,7 +1603,23 @@ class FileOperationService {
           resumeOffset = staged.size!;
         }
         await checkpoint?.call(entry, 'creatingParent');
-        await _ensureDirectory(target, target.paths.dirname(entry.destination));
+        final destinationParent = target.paths.dirname(entry.destination);
+        await _ensureDirectory(target, destinationParent);
+        if (existing == null && plan.canMoveEntryIntoDirectory(entry)) {
+          await checkpoint?.call(entry, 'movingIntoDirectory');
+          await control.checkpoint();
+          _checkSources(source, target);
+          await source.moveIntoDirectory(entry.source, destinationParent);
+          entry.outcome = FileOperationOutcome.moved;
+          await checkpoint?.call(entry, 'complete');
+          onEntryComplete?.call(entry);
+          return;
+        }
+        if (entry.recovery?['wholeDirectoryMove'] == true) {
+          throw StateError(
+            'The original storage no longer supports this directory move.',
+          );
+        }
         if (entry.source.isFolder && entry.source.isSymlink != true) {
           await _ensureDirectory(target, entry.destination);
           entry.outcome = FileOperationOutcome.directoryCreated;
@@ -1398,7 +1647,7 @@ class FileOperationService {
               resumeOffset > 0 &&
               entry.recovery?['sourceSha256'] == null) {
             final digest = await _digest(source, entry.source, control, target);
-            final current = await source.stat(entry.source.path!);
+            final current = await statSource(entry.source);
             _checkSources(source, target);
             if (current == null || !_sameVersion(entry.source, current)) {
               throw StateError('The source changed while preparing resume.');
@@ -1548,7 +1797,7 @@ class FileOperationService {
             entry.outcome = FileOperationOutcome.moved;
             await checkpoint?.call(entry, 'complete');
             onEntryComplete?.call(entry);
-            continue;
+            return;
           }
           if (entry.source.isSymlink == true) {
             await target.copySymbolicLink(
@@ -1746,7 +1995,7 @@ class FileOperationService {
         entry.message = 'Waiting for a conflict decision.';
         await checkpoint?.call(entry, 'needsDecision');
         onEntryComplete?.call(entry);
-        break;
+        return;
       } on FileOperationCancelled {
         entry.outcome = FileOperationOutcome.cancelled;
         entry.message = 'Cancelled; source retained.';
@@ -1758,11 +2007,60 @@ class FileOperationService {
         await checkpoint?.call(entry, 'metadataFailed');
       } catch (error) {
         entry.outcome = FileOperationOutcome.failed;
-        entry.message = error.toString();
+        entry.message = error is StateError ? error.message : error.toString();
         stopped = options.stopOnError;
         await checkpoint?.call(entry, 'failed');
       }
       onEntryComplete?.call(entry);
+    }
+
+    final canOverlap =
+        tryBorrowCopySlot != null &&
+        canStatSourceForRead &&
+        source.supportsSmallCopyWindow &&
+        target.supportsSmallCopyWindow &&
+        options.fileConflict == FileConflictPolicy.skip &&
+        !options.requestsMetadataPreservation &&
+        !options.preallocate &&
+        rateLimiter == null &&
+        !verifiedBlocks &&
+        reserved.length == plan.entries.length;
+    bool canOverlapEntry(FileOperationEntry entry) =>
+        entry.outcome == FileOperationOutcome.pending &&
+        !entry.source.isFolder &&
+        entry.source.isSymlink != true &&
+        entry.existing == null &&
+        entry.recovery == null &&
+        (entry.source.size ?? (1024 * 1024 + 1)) <= 1024 * 1024;
+    for (var index = 0; index < plan.entries.length; index++) {
+      final entry = plan.entries[index];
+      if (canOverlap &&
+          !stopped &&
+          !control.isCancelled &&
+          index + 1 < plan.entries.length &&
+          canOverlapEntry(entry)) {
+        final next = plan.entries[index + 1];
+        if (canOverlapEntry(next) &&
+            target.samePath(
+              target.paths.dirname(entry.destination),
+              target.paths.dirname(next.destination),
+            )) {
+          final release = tryBorrowCopySlot?.call();
+          if (release != null) {
+            try {
+              // Directory rows and conflicts act as barriers. Wait for both
+              // journal checkpoints before starting a new pair.
+              await Future.wait([executeEntry(entry), executeEntry(next)]);
+            } finally {
+              release();
+            }
+            index++;
+            continue;
+          }
+        }
+      }
+      await executeEntry(entry);
+      if (entry.outcome == FileOperationOutcome.needsDecision) break;
     }
     if (options.requestsMetadataPreservation && !control.isCancelled) {
       // Restrictive modes/ACLs are applied after children. Do not lock a
@@ -2107,6 +2405,8 @@ class FileOperationService {
       (before.isSymlink == true) == (after.isSymlink == true) &&
       before.symlinkTarget == after.symlinkTarget &&
       _version(before) == _version(after) &&
+      (before.internxtFileId == null ||
+          before.internxtFileId == after.internxtFileId) &&
       (before.uuid == null || before.uuid == after.uuid) &&
       (before.isFolder ||
           ((before.size == null || before.size == after.size) &&
@@ -2296,7 +2596,23 @@ class _PlanningMetadata {
   final int maxEntries;
   final Map<String, FileItem?> _items = {};
   final Map<String, Map<String, FileItem>> _directories = {};
+  final Map<String, DateTime> _directoryObservedAt = {};
   int _listedEntries = 0;
+
+  (String, DateTime)? folderHint(String path) {
+    final item = _items[backend.destinationPathKey(path)];
+    if (item == null ||
+        !item.isFolder ||
+        item.isSymlink == true ||
+        item.uuid == null ||
+        item.path != path)
+      return null;
+    final observed =
+        _directoryObservedAt[backend.destinationPathKey(
+          backend.paths.dirname(path),
+        )];
+    return observed == null ? null : (item.uuid!, observed);
+  }
 
   Future<FileItem?> stat(String path) async {
     path = backend.paths.normalize(path);
@@ -2317,6 +2633,7 @@ class _PlanningMetadata {
     final parentKey = backend.destinationPathKey(parentPath);
     var directory = _directories[parentKey];
     if (directory == null) {
+      final observed = DateTime.now();
       final listed = await backend.list(parentPath);
       if (_listedEntries + listed.length > maxEntries) {
         throw _PlanningLimitReached(
@@ -2339,6 +2656,7 @@ class _PlanningMetadata {
         directory[nameKey] = item;
       }
       _directories[parentKey] = directory;
+      _directoryObservedAt[parentKey] = observed;
     }
     if (!backend.isCurrent) throw StateError('The storage account changed.');
     return _items[key] =

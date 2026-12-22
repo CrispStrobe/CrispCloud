@@ -72,7 +72,7 @@ Future<void> _open(
                     Widget viewer(bool current) => GalleryViewerDialog(
                       files: images,
                       imageLoader: loader ?? (_) async => data,
-                      thumbnailLoader: thumbnailLoader ?? (_) async => null,
+                      thumbnailLoader: thumbnailLoader ?? (_, _) async => null,
                       originalExporter: exporter,
                       canEdit: editable ? (_) => true : null,
                       compare: compare,
@@ -184,7 +184,7 @@ void main() {
           reads++;
           return data;
         },
-        thumbnailLoader: (_) async => data.bytes,
+        thumbnailLoader: (_, _) async => data.bytes,
         exporter: (_) async {
           exports++;
           return null;
@@ -240,7 +240,7 @@ void main() {
         tester,
         sourceCurrent: current,
         loader: (_) => full.future,
-        thumbnailLoader: (_) => thumbnail.future,
+        thumbnailLoader: (_, _) => thumbnail.future,
       );
       current.value = false;
       await tester.pump();

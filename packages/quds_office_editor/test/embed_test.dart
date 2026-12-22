@@ -16,6 +16,66 @@ Future<void> _disposeWordHost(
 }
 
 void main() {
+  test('typing and replacing a heading preserve its original formatting', () {
+    const heading = 'Rückblick auf die Tagung';
+    final document = WmlDocument.empty();
+    final paragraph = document.paragraphs.single;
+    paragraph.inlines
+      ..clear()
+      ..addAll([
+        WmlRun(
+          text: '09.00 Uhr\t',
+          properties: WmlRunProps(fontSizeHalfPoints: 20),
+        ),
+        WmlRun(
+          text: heading,
+          properties: WmlRunProps(bold: true, fontSizeHalfPoints: 24),
+        ),
+        WmlRun(
+          text: ' 2026 \n',
+          properties: WmlRunProps(bold: true, fontSizeHalfPoints: 20),
+        ),
+        WmlRun(
+          text: 'Agenda details',
+          properties: WmlRunProps(fontSizeHalfPoints: 20),
+        ),
+      ]);
+    final controller = WordEditorController(document: document);
+    addTearDown(controller.dispose);
+    final headingStart = '09.00 Uhr\t'.length;
+    final headingEnd = headingStart + heading.length;
+    controller.caret
+      ..logicalIndex = headingEnd
+      ..collapseSelection();
+    controller.insertText('!');
+    expect(WmlRunEdit.propsAt(paragraph, headingEnd).bold, isTrue);
+    expect(WmlRunEdit.propsAt(paragraph, headingEnd).fontSizeHalfPoints, 24);
+    controller.undo();
+
+    final breakOffset = paragraph.text.indexOf('\n');
+    controller.caret
+      ..selectionAnchor = headingStart
+      ..logicalIndex = breakOffset;
+    const replacement = '$heading 2027';
+    controller.insertText(replacement);
+    expect(paragraph.text, '09.00 Uhr\t$replacement\nAgenda details');
+    for (
+      var offset = headingStart;
+      offset < controller.caret.logicalIndex;
+      offset++
+    ) {
+      final properties = WmlRunEdit.propsAt(paragraph, offset);
+      expect(properties.bold, isTrue);
+      expect(properties.fontSizeHalfPoints, 24);
+    }
+    expect(
+      WmlRunEdit.propsAt(paragraph, paragraph.text.indexOf('Agenda')).bold,
+      isFalse,
+    );
+    controller.undo();
+    expect(paragraph.text, '09.00 Uhr\t$heading 2026 \nAgenda details');
+  });
+
   test('word controller inserts, undoes, and respects viewing mode', () {
     final WordEditorController controller = WordEditorController(
       document: WmlDocument.empty(text: 'Hi'),

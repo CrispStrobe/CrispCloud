@@ -927,20 +927,34 @@ class _WordMediaReader {
             format == LegacyWordImageFormat.wmf) &&
         node.version == 0 &&
         validInstance) {
-      final decoded = decodeOfficeArtMetafile(
-        node.data.slice(0, node.data.length),
-        format: format,
-        twoUids: twoUids,
-        maxDecodedBytes: _byteLimit - _retainedBytes,
-      );
-      bytes = decoded.bytes;
-      metafile = decoded.info;
-      reference = _reference(
-        node.path,
-        node.absoluteStart + 8 + decoded.dataOffset,
-        decoded.encodedLength,
-        'OfficeArtMetafileData',
-      );
+      DecodedOfficeArtMetafile? decoded;
+      try {
+        decoded = decodeOfficeArtMetafile(
+          node.data.slice(0, node.data.length),
+          format: format,
+          twoUids: twoUids,
+          maxDecodedBytes: _byteLimit - _retainedBytes,
+        );
+      } on FormatException {
+        // A metafile this reader cannot validate costs that picture, not
+        // the document: keep the exact OfficeArt record as an opaque blob
+        // (reported below as an unsupported image).
+        if (!recover) rethrow;
+      }
+      if (decoded != null) {
+        bytes = decoded.bytes;
+        metafile = decoded.info;
+        reference = _reference(
+          node.path,
+          node.absoluteStart + 8 + decoded.dataOffset,
+          decoded.encodedLength,
+          'OfficeArtMetafileData',
+        );
+      } else {
+        bytes = node.input.slice(node.start, node.end - node.start);
+        reference = node.reference('OfficeArtBlip');
+        format = LegacyWordImageFormat.unknown;
+      }
     } else if (format == LegacyWordImageFormat.dib &&
         node.version == 0 &&
         validInstance &&

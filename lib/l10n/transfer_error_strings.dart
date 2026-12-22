@@ -1,13 +1,16 @@
 import 'package:flutter/widgets.dart';
+
 import '../models/operation_progress.dart';
+import 'provider_operation_strings.dart';
 
 /// Render app-authored transfer errors without modifying provider details.
 class TransferErrorStrings {
   TransferErrorStrings(BuildContext context)
-      : language = Localizations.maybeLocaleOf(context)?.languageCode ?? 'en';
+    : language = Localizations.maybeLocaleOf(context)?.languageCode ?? 'en';
   final String language;
   String text(String key, [Map<String, Object> values = const {}]) {
-    var result = (_messages[language] ?? _messages['en']!)[key] ??
+    var result =
+        (_messages[language] ?? _messages['en']!)[key] ??
         _messages['en']![key]!;
     for (final entry in values.entries) {
       result = result.replaceAll('{${entry.key}}', '${entry.value}');
@@ -17,9 +20,22 @@ class TransferErrorStrings {
 
   String? error(OperationProgress operation) {
     final code = operation.errorCode;
-    return code == null
-        ? operation.error
-        : text(code.name, operation.errorArguments);
+    if (code == null) return operation.error;
+    final summary = text(code.name, operation.errorArguments);
+    if (code == TransferErrorCode.cancelled) return summary;
+    final reason = operation.files
+        ?.map(
+          (file) => switch (file.errorCause) {
+            null => file.error,
+            final cause =>
+              localizedKnownProviderErrorForLanguage(language, cause) ??
+                  file.error,
+          },
+        )
+        .nonNulls
+        .where((message) => message.isNotEmpty)
+        .firstOrNull;
+    return reason == null ? summary : '$summary. $reason';
   }
 
   static const Map<String, Map<String, String>> _messages = {

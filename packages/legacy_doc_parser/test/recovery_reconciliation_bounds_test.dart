@@ -100,8 +100,8 @@ Uint8List _word6({
     clx.setUint32(5, 0, Endian.little);
     clx.setUint32(9, characters, Endian.little);
     clx.setUint32(15, textAt, Endian.little);
-    fib.setUint32(0x1a2, clxAt, Endian.little);
-    fib.setUint32(0x1a6, 21, Endian.little);
+    fib.setUint32(0x160, clxAt, Endian.little);
+    fib.setUint32(0x164, 21, Endian.little);
   }
   return (CfbfWriter()..addStream('WordDocument', word)).build();
 }
@@ -222,7 +222,9 @@ void main() {
     );
   });
 
-  for (final (charset, locale) in [(204, 0), (0, 0x0419)]) {
+  // A FIB charset other than ANSI/Mac is not a Word 6 value; a language
+  // without a single-byte code page cannot stand in for a missing font.
+  for (final (charset, locale) in [(204, 0), (0, 0x0411)]) {
     test(
       'Word 6 refuses an unsupported 8-bit charset/locale $charset/$locale',
       () {
@@ -240,6 +242,15 @@ void main() {
       },
     );
   }
+
+  test('Word 6 without fonts reads 8-bit text in the lid code page', () {
+    final bytes = _word6(encoded: [0xc0, 13], characters: 2, locale: 0x0419);
+    expect(extractLegacyWordText(bytes), 'А');
+    expect(
+      extractLegacyWordDocumentText(bytes).limitations,
+      contains(LegacyWordTextLimitation.characterSetAssumed),
+    );
+  });
 
   test('Word 6 explicitly declared en-US ANSI keeps Windows-1252 text', () {
     final bytes = _word6(

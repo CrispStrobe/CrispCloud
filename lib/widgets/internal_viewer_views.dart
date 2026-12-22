@@ -10,7 +10,9 @@ import 'dart:math' as math;
 import '../services/pdf_zoom_transform.dart';
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HardwareKeyboard;
 
 import '../l10n/page_navigation_strings.dart';
 
@@ -22,6 +24,7 @@ import '../services/internal_viewer_service.dart';
 import '../services/viewer_search_service.dart';
 import '../services/viewer_text_decoder.dart';
 import '../l10n/commander_strings.dart';
+import 'document_page_controls.dart';
 
 /// Monospace text style helper shared by the line-mode views.
 TextStyle monoTextStyle(double fontSize, Color color) {
@@ -572,6 +575,8 @@ class _WindowsPdfRaster extends StatefulWidget {
     required this.zoom,
     required this.vertical,
     required this.horizontal,
+    required this.landAtEnd,
+    required this.onShown,
   });
 
   final PdfDocument document;
@@ -582,6 +587,10 @@ class _WindowsPdfRaster extends StatefulWidget {
   final ScrollController vertical;
   final ScrollController horizontal;
 
+  /// Open the next shown page at its bottom, for scrolling backwards.
+  final bool landAtEnd;
+  final ValueChanged<int> onShown;
+
   @override
   State<_WindowsPdfRaster> createState() => _WindowsPdfRasterState();
 }
@@ -590,7 +599,8 @@ typedef _PdfRaster = ({int page, Size size, Uint8List bytes});
 
 class _WindowsPdfRasterState extends State<_WindowsPdfRaster> {
   Object? _request;
-  Future<_PdfRaster?>? _raster;
+  _PdfRaster? _shown;
+  bool _failed = false;
   Future<void> _queue = Future<void>.value();
 
   Future<_PdfRaster?> _render(
@@ -629,6 +639,10 @@ class _WindowsPdfRasterState extends State<_WindowsPdfRaster> {
         backgroundColor: '#FFFFFF',
       );
       if (raster == null) throw const FormatException('PDF rendering failed');
+      // Decode before showing, so the new page replaces the old one in a
+      // single frame.
+      if (!mounted || request != _request) return null;
+      await precacheImage(MemoryImage(raster.bytes), context);
       return (page: number, size: size, bytes: raster.bytes);
     } finally {
       await page.close();
@@ -648,58 +662,76 @@ class _WindowsPdfRasterState extends State<_WindowsPdfRaster> {
     );
     if (_request != request) {
       _request = request;
-      final next = _queue.then(
-        (_) => _render(
-          request,
-          request.$1,
-          request.$2,
-          request.$3,
-          request.$4,
-          request.$5,
-          request.$6,
-        ),
-      );
-      _queue = next.then<void>((_) {}, onError: (Object _, StackTrace _) {});
-      _raster = next;
+      _queue = _queue.then((_) async {
+        _PdfRaster? next;
+        var failed = false;
+        try {
+          next = await _render(
+            request,
+            request.$1,
+            request.$2,
+            request.$3,
+            request.$4,
+            request.$5,
+            request.$6,
+          );
+        } catch (_) {
+          failed = true;
+        }
+        if (!mounted || request != _request || (next == null && !failed)) {
+          return;
+        }
+        // The old page keeps its scroll position until it is replaced.
+        if (_shown != null && next != null && next.page != _shown!.page) {
+          // Set before layout, so the new page never paints elsewhere first.
+          final end = next.size.height + 12 - widget.viewport.height;
+          if (widget.vertical.hasClients) {
+            widget.vertical.jumpTo(widget.landAtEnd ? math.max(0, end) : 0);
+          }
+          if (widget.horizontal.hasClients) widget.horizontal.jumpTo(0);
+        }
+        setState(() {
+          _failed = failed;
+          _shown = next ?? _shown;
+        });
+        widget.onShown(request.$2);
+      });
     }
-    return FutureBuilder<_PdfRaster?>(
-      future: _raster,
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return Center(child: Text(context.commanderTr('Could not open PDF')));
-        }
-        final raster = snapshot.data;
-        if (raster == null || raster.page != widget.pageNumber) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        return Scrollbar(
-          controller: widget.horizontal,
-          child: SingleChildScrollView(
-            controller: widget.horizontal,
-            scrollDirection: Axis.horizontal,
-            child: SizedBox(
-              width: math.max(widget.viewport.width, raster.size.width + 12),
-              height: widget.viewport.height,
-              child: Scrollbar(
-                controller: widget.vertical,
-                child: SingleChildScrollView(
-                  controller: widget.vertical,
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Center(
-                    child: Image.memory(
-                      raster.bytes,
-                      width: raster.size.width,
-                      height: raster.size.height,
-                      filterQuality: FilterQuality.high,
-                      gaplessPlayback: true,
-                    ),
-                  ),
+    if (_failed) {
+      return Center(child: Text(context.commanderTr('Could not open PDF')));
+    }
+    // Keep the previous page visible while the next one renders. A spinner
+    // here would flash the dark background on every page change.
+    final raster = _shown;
+    if (raster == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    return Scrollbar(
+      controller: widget.horizontal,
+      child: SingleChildScrollView(
+        controller: widget.horizontal,
+        scrollDirection: Axis.horizontal,
+        child: SizedBox(
+          width: math.max(widget.viewport.width, raster.size.width + 12),
+          height: widget.viewport.height,
+          child: Scrollbar(
+            controller: widget.vertical,
+            child: SingleChildScrollView(
+              controller: widget.vertical,
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Center(
+                child: Image.memory(
+                  raster.bytes,
+                  width: raster.size.width,
+                  height: raster.size.height,
+                  filterQuality: FilterQuality.high,
+                  gaplessPlayback: true,
                 ),
               ),
             ),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }
@@ -820,17 +852,37 @@ class PdfPagePanelState extends State<PdfPagePanel> {
     super.dispose();
   }
 
-  void _jumpWindowsPage(int page) {
+  int? _shownPage;
+  bool _landAtEnd = false;
+
+  /// The page's own scroll view takes the wheel first. At its edge, or when
+  /// the whole page fits, the wheel turns the page.
+  void _onWheel(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent ||
+        event.scrollDelta.dy == 0 ||
+        HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isShiftPressed) {
+      return;
+    }
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      // One page at a time; wait until the requested one is visible.
+      if (_shownPage != _windowsPage) return;
+      final back = event.scrollDelta.dy < 0;
+      _jumpWindowsPage(_windowsPage + (back ? -1 : 1), landAtEnd: back);
+    });
+  }
+
+  void _jumpWindowsPage(int page, {bool landAtEnd = false}) {
     final count = widget.document?.pagesCount ?? 0;
     if (page == _windowsPage || page < 1 || page > count) return;
-    if (_pdfVertical.hasClients) _pdfVertical.jumpTo(0);
-    if (_pdfHorizontal.hasClients) _pdfHorizontal.jumpTo(0);
-    setState(() => _windowsPage = page);
+    setState(() {
+      _windowsPage = page;
+      _landAtEnd = landAtEnd;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final BasePdfController pages = _usesSimpleViewer
         ? widget.controller
         : controller;
@@ -842,125 +894,108 @@ class PdfPagePanelState extends State<PdfPagePanel> {
       }
     }
 
-    return Column(
-      children: [
-        Expanded(
-          child: LayoutBuilder(
-            builder: (context, box) {
-              _viewport = Size(box.maxWidth, box.maxHeight);
-              // The Windows pdfx implementation renders images, not textures.
-              if (_usesSimpleViewer) {
-                final doc = widget.document;
-                return doc == null
-                    ? const Center(child: CircularProgressIndicator())
-                    : _WindowsPdfRaster(
-                        key: ObjectKey(doc),
-                        document: doc,
-                        pageNumber: _windowsPage,
-                        viewport: _viewport,
-                        fitWidth: _windowsFitWidth,
-                        zoom: _windowsZoom,
-                        vertical: _pdfVertical,
-                        horizontal: _pdfHorizontal,
-                      );
-              }
-              return PdfViewPinch(
-                controller: controller,
-                minScale: .25,
-                maxScale: 16,
-                scrollDirection: Axis.vertical,
-              );
-            },
-          ),
+    return DocumentPageControlsLayout(
+      controls: [
+        IconButton(
+          tooltip: PageNavigationStrings(context).text('first'),
+          icon: const Icon(Icons.first_page, size: 20),
+          onPressed: () => jumpToPage(1),
         ),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-          decoration: BoxDecoration(
-            color: theme.colorScheme.surfaceContainerHighest,
-            border: Border(top: BorderSide(color: theme.dividerColor)),
+        IconButton(
+          tooltip: PageNavigationStrings(context).text('previous'),
+          icon: const Icon(Icons.chevron_left, size: 20),
+          onPressed: () {
+            final current = _usesSimpleViewer ? _windowsPage : pages.page;
+            if (current > 1) {
+              jumpToPage(current - 1);
+            }
+          },
+        ),
+        IconButton(
+          tooltip: context.commanderTr('Zoom out'),
+          onPressed: () => zoomBy(1 / 1.2),
+          icon: const Icon(Icons.zoom_out),
+        ),
+        if (_usesSimpleViewer)
+          Text('${(_windowsZoom * 100).round()}%')
+        else
+          ValueListenableBuilder<Matrix4>(
+            valueListenable: controller,
+            builder: (context, value, _) =>
+                Text('${(value.getMaxScaleOnAxis() * 100).round()}%'),
           ),
-          child: Wrap(
-            alignment: WrapAlignment.center,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              IconButton(
-                tooltip: PageNavigationStrings(context).text('first'),
-                icon: const Icon(Icons.first_page, size: 20),
-                onPressed: () => jumpToPage(1),
-              ),
-              IconButton(
-                tooltip: PageNavigationStrings(context).text('previous'),
-                icon: const Icon(Icons.chevron_left, size: 20),
-                onPressed: () {
-                  final current = _usesSimpleViewer ? _windowsPage : pages.page;
-                  if (current > 1) {
-                    jumpToPage(current - 1);
-                  }
-                },
-              ),
-              IconButton(
-                tooltip: context.commanderTr('Zoom out'),
-                onPressed: () => zoomBy(1 / 1.2),
-                icon: const Icon(Icons.zoom_out),
-              ),
-              if (_usesSimpleViewer)
-                Text('${(_windowsZoom * 100).round()}%')
-              else
-                ValueListenableBuilder<Matrix4>(
-                  valueListenable: controller,
-                  builder: (context, value, _) =>
-                      Text('${(value.getMaxScaleOnAxis() * 100).round()}%'),
-                ),
-              IconButton(
-                tooltip: context.commanderTr('Zoom in'),
-                onPressed: () => zoomBy(1.2),
-                icon: const Icon(Icons.zoom_in),
-              ),
-              TextButton(
-                onPressed: () {
-                  _fit(true);
-                },
-                child: Text(context.commanderTr('Fit width')),
-              ),
-              TextButton(
-                onPressed: () => _fit(false),
-                child: Text(context.commanderTr('Fit page')),
-              ),
-              if (_usesSimpleViewer)
-                Text('$_windowsPage / ${widget.document?.pagesCount ?? 0}')
-              else
-                PdfPageNumber(
-                  controller: pages,
-                  builder: (_, __, page, total) => Text(
-                    '$page / $total',
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                ),
-              IconButton(
-                tooltip: PageNavigationStrings(context).text('next'),
-                icon: const Icon(Icons.chevron_right, size: 20),
-                onPressed: () {
-                  final current = _usesSimpleViewer ? _windowsPage : pages.page;
-                  final count = _usesSimpleViewer
-                      ? widget.document?.pagesCount
-                      : pages.pagesCount;
-                  if (count == null || current < count) jumpToPage(current + 1);
-                },
-              ),
-              IconButton(
-                tooltip: PageNavigationStrings(context).text('last'),
-                icon: const Icon(Icons.last_page, size: 20),
-                onPressed: () {
-                  final count = _usesSimpleViewer
-                      ? widget.document?.pagesCount
-                      : pages.pagesCount;
-                  if (count != null && count > 0) jumpToPage(count);
-                },
-              ),
-            ],
+        IconButton(
+          tooltip: context.commanderTr('Zoom in'),
+          onPressed: () => zoomBy(1.2),
+          icon: const Icon(Icons.zoom_in),
+        ),
+        ...documentFitButtons(
+          context,
+          onWidth: () => _fit(true),
+          onPage: () => _fit(false),
+        ),
+        if (_usesSimpleViewer)
+          Text('$_windowsPage / ${widget.document?.pagesCount ?? 0}')
+        else
+          PdfPageNumber(
+            controller: pages,
+            builder: (_, __, page, total) =>
+                Text('$page / $total', style: const TextStyle(fontSize: 12)),
           ),
+        IconButton(
+          tooltip: PageNavigationStrings(context).text('next'),
+          icon: const Icon(Icons.chevron_right, size: 20),
+          onPressed: () {
+            final current = _usesSimpleViewer ? _windowsPage : pages.page;
+            final count = _usesSimpleViewer
+                ? widget.document?.pagesCount
+                : pages.pagesCount;
+            if (count == null || current < count) jumpToPage(current + 1);
+          },
+        ),
+        IconButton(
+          tooltip: PageNavigationStrings(context).text('last'),
+          icon: const Icon(Icons.last_page, size: 20),
+          onPressed: () {
+            final count = _usesSimpleViewer
+                ? widget.document?.pagesCount
+                : pages.pagesCount;
+            if (count != null && count > 0) jumpToPage(count);
+          },
         ),
       ],
+      child: LayoutBuilder(
+        builder: (context, box) {
+          _viewport = Size(box.maxWidth, box.maxHeight);
+          // The Windows pdfx implementation renders images, not textures.
+          if (_usesSimpleViewer) {
+            final doc = widget.document;
+            return doc == null
+                ? const Center(child: CircularProgressIndicator())
+                : Listener(
+                    onPointerSignal: _onWheel,
+                    child: _WindowsPdfRaster(
+                      key: ObjectKey(doc),
+                      landAtEnd: _landAtEnd,
+                      onShown: (page) => _shownPage = page,
+                      document: doc,
+                      pageNumber: _windowsPage,
+                      viewport: _viewport,
+                      fitWidth: _windowsFitWidth,
+                      zoom: _windowsZoom,
+                      vertical: _pdfVertical,
+                      horizontal: _pdfHorizontal,
+                    ),
+                  );
+          }
+          return PdfViewPinch(
+            controller: controller,
+            minScale: .25,
+            maxScale: 16,
+            scrollDirection: Axis.vertical,
+          );
+        },
+      ),
     );
   }
 }

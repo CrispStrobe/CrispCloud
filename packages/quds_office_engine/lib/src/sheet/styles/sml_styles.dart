@@ -24,6 +24,13 @@ typedef SmlCellBorders = ({
   SmlBorderEdge? bottom,
 });
 
+/// An authored border line: a SpreadsheetML style name such as `thin`,
+/// `medium`, `thick`, `dashed`, `dotted` or `double`, and an `RRGGBB` color.
+typedef SmlBorderLine = ({String style, String color});
+
+/// Physical cell sides addressed by authored borders.
+const smlBorderSides = <String>['left', 'right', 'top', 'bottom'];
+
 /// A native cell fill with a visual appearance beyond a single color.
 sealed class SmlNativeCellFill {
   const SmlNativeCellFill();
@@ -90,6 +97,8 @@ class SmlStyleSheet {
   List<XmlElement>? _sourceFonts;
   List<XmlElement>? _sourceFills;
   final Map<int, int> _fontBases = {};
+  // Italic overrides for authored fonts; other fonts follow their base/native.
+  final Map<int, bool> _fontItalics = {};
   final Set<int> _explicitFontColors = {};
   final Map<int, int> _xfBases = {};
   final List<SmlCellBorders> _borders = [];
@@ -100,6 +109,16 @@ class SmlStyleSheet {
   final List<int> _textRotations = [];
   final List<bool> _horizontalJustification = [];
   final List<int> _indentations = [];
+  // Authored decorations. Lines per border id (native borders included, so a
+  // partial edit can merge with them); overrides per derived xf and font.
+  final List<Map<String, SmlBorderLine>> _borderLines = [];
+  var _parsedBorderCount = 0;
+  final Map<int, int> _xfBorderIds = {};
+  final Map<int, String> _xfVerticals = {};
+  final Map<int, String> _fontUnderlines = {};
+  final Map<int, bool> _fontStrikes = {};
+  final Map<String, int> _decoratedXfs = {};
+  final Map<String, int> _decoratedFonts = {};
 
   /// SmlStyleSheet API.
   SmlStyleSheet({
@@ -522,7 +541,18 @@ class SmlStyleSheet {
     }
     for (final border in entries('borders', 'border')) {
       sheet._borders.add(borderEdges(border));
+      sheet._borderLines.add({
+        for (final side in smlBorderSides)
+          if (border.firstChild(side, namespaceUri: namespace) case final node?)
+            if (_attribute(node, 'style') case final style?
+                when style != 'none')
+              side: (
+                style: style,
+                color: color(node.firstChild('color', namespaceUri: namespace)),
+              ),
+      });
     }
+    sheet._parsedBorderCount = sheet._borders.length;
     String? vertical(XmlElement? alignment) =>
         alignment == null ? null : _attribute(alignment, 'vertical');
     int? indent(XmlElement? alignment) => alignment == null
@@ -781,15 +811,8 @@ class SmlStyleSheet {
 
   /// Returns the visible borders associated with a native cell style.
   SmlCellBorders? bordersAt(int styleIndex) {
-    var index = styleIndex;
-    // A font/fill edit can derive several xfs from the same native style.
-    while (index >= _cellXfsBorderIds.length) {
-      final base = _xfBases[index];
-      if (base == null) return null;
-      index = base;
-    }
-    if (index < 0 || index >= _cellXfsBorderIds.length) return null;
-    final id = _cellXfsBorderIds[index];
+    if (styleIndex < 0) return null;
+    final id = _borderIdAt(styleIndex);
     if (id < 0 || id >= _borders.length) return null;
     final edges = _borders[id];
     if (edges.left == null &&
@@ -837,12 +860,41 @@ class SmlStyleSheet {
 
   String? _verticalAlignmentNameAt(int styleIndex) {
     var index = styleIndex;
-    while (index >= _verticalAlignments.length) {
+    while (true) {
+      final authored = _xfVerticals[index];
+      if (authored != null) return authored.isEmpty ? null : authored;
+      if (index < 0) return null;
+      if (index < _verticalAlignments.length) return _verticalAlignments[index];
       final base = _xfBases[index];
       if (base == null) return null;
       index = base;
     }
-    return index < 0 ? null : _verticalAlignments[index];
+  }
+
+  /// Border id selected by a cell xf, following styles derived by edits.
+  /// A font/fill edit can derive several xfs from the same native style.
+  int _borderIdAt(int styleIndex) {
+    var index = styleIndex;
+    while (true) {
+      final authored = _xfBorderIds[index];
+      if (authored != null) return authored;
+      if (index >= 0 && index < _cellXfsBorderIds.length) {
+        return _cellXfsBorderIds[index];
+      }
+      final base = _xfBases[index];
+      if (base == null) return 0;
+      index = base;
+    }
+  }
+
+  /// Authored border lines of a cell style by side (left/right/top/bottom),
+  /// including native styles such as dashed lines.
+  Map<String, SmlBorderLine> borderLinesAt(int styleIndex) {
+    if (styleIndex < 0) return const {};
+    final id = _borderIdAt(styleIndex);
+    return id >= 0 && id < _borderLines.length
+        ? Map.unmodifiable(_borderLines[id])
+        : const {};
   }
 
   /// The signed angle of the worksheet label, positive counterclockwise.
@@ -988,21 +1040,53 @@ class SmlStyleSheet {
   /// Italic from the retained native font. Scalar cell edits keep these source
   /// attributes, so a derived style follows its font base without rewriting it.
   bool italicAt(int styleIndex) {
-    final font = _nativeFontAt(styleIndex);
+    if (styleIndex < 0 || styleIndex >= cellXfsFontId.length) return false;
+    return _italicOfFont(cellXfsFontId[styleIndex]);
+  }
+
+  /// Italic of font [id]: an authored override, else the native base font.
+  bool _italicOfFont(int id) {
+    final start = id;
+    final visited = <int>{};
+    while (true) {
+      final override = _fontItalics[id];
+      if (override != null) return override;
+      final base = _fontBases[id];
+      if (base == null) break;
+      if (!visited.add(id)) return false;
+      id = base;
+    }
+    final font = _nativeFontById(id);
     final value = font?.firstChild('i', namespaceUri: font.namespaceUri);
     if (value == null) {
-      return _generatedNormalFont?.italic == true &&
-          styleIndex >= 0 &&
-          styleIndex < cellXfsFontId.length &&
-          cellXfsFontId[styleIndex] == 0;
+      return start == 0 && _generatedNormalFont?.italic == true;
     }
     final enabled = value.getAttribute('val', namespaceUri: '');
     return enabled == null || enabled == '1' || enabled.toLowerCase() == 'true';
   }
 
-  /// Underline from the retained native cell font.
+  /// Underline of the cell font: an authored value, else the native font's.
   String underlineAt(int styleIndex) {
-    final font = _nativeFontAt(styleIndex);
+    if (styleIndex < 0 || styleIndex >= cellXfsFontId.length) return 'none';
+    return _underlineOfFont(cellXfsFontId[styleIndex]);
+  }
+
+  /// Strikethrough of the cell font: an authored value, else the native one.
+  bool strikeAt(int styleIndex) {
+    if (styleIndex < 0 || styleIndex >= cellXfsFontId.length) return false;
+    return _strikeOfFont(cellXfsFontId[styleIndex]);
+  }
+
+  String _underlineOfFont(int id) {
+    var current = id;
+    while (true) {
+      final authored = _fontUnderlines[current];
+      if (authored != null) return authored;
+      final base = _fontBases[current];
+      if (base == null) break;
+      current = base;
+    }
+    final font = _nativeFontById(current);
     final underline = font?.firstChild('u', namespaceUri: font.namespaceUri);
     if (underline == null) return 'none';
     return underline.getAttribute('val', namespaceUri: '') ?? 'single';
@@ -1011,6 +1095,22 @@ class SmlStyleSheet {
   XmlElement? _nativeFontAt(int styleIndex) {
     if (styleIndex < 0 || styleIndex >= cellXfsFontId.length) return null;
     return _nativeFontById(cellXfsFontId[styleIndex]);
+  }
+
+  bool _strikeOfFont(int id) {
+    var current = id;
+    while (true) {
+      final authored = _fontStrikes[current];
+      if (authored != null) return authored;
+      final base = _fontBases[current];
+      if (base == null) break;
+      current = base;
+    }
+    final font = _nativeFontById(current);
+    final strike = font?.firstChild('strike', namespaceUri: font.namespaceUri);
+    if (strike == null) return false;
+    final enabled = strike.getAttribute('val', namespaceUri: '');
+    return enabled == null || enabled == '1' || enabled.toLowerCase() == 'true';
   }
 
   /// Registers a format code and returns its `.xlsx` number-format id.
@@ -1044,6 +1144,7 @@ class SmlStyleSheet {
     int? baseStyleIndex,
     String? numFmtCode,
     bool? wrapText,
+    bool? italic,
   }) {
     if (cellXfsAlign.isEmpty) {
       cellXfsNumFmt.add(0);
@@ -1093,6 +1194,7 @@ class SmlStyleSheet {
         boldAt(base) == bold &&
         sizeAt(base) == size &&
         (wrapText == null || cellXfsWrap[base] == desiredWrap) &&
+        (italic == null || italicAt(base) == italic) &&
         _familyOf(cellXfsFontId[base]) == desiredFamily &&
         (desiredFormat == null || cellXfsNumFmt[base] == desiredFormat)) {
       return base;
@@ -1105,8 +1207,11 @@ class SmlStyleSheet {
         : _fillId(fill);
     final int? baseFont = base == null ? null : cellXfsFontId[base];
     final int fontId;
+    final italicChanged =
+        baseFont != null && italic != null && _italicOfFont(baseFont) != italic;
     if (baseFont != null &&
         (explicitColor ||
+            italicChanged ||
             fontRgbs[baseFont] != font ||
             fontBolds[baseFont] != bold ||
             fontSizes[baseFont] != size ||
@@ -1118,10 +1223,17 @@ class SmlStyleSheet {
       fontFamilies.add(desiredFamily);
       _fontBases[fontId] = baseFont;
       if (explicitColor) _explicitFontColors.add(fontId);
+      if (italicChanged) _fontItalics[fontId] = italic;
     } else {
       fontId =
           baseFont ??
-          _fontId(rgb: font, bold: bold, size: size, family: desiredFamily);
+          _fontId(
+            rgb: font,
+            bold: bold,
+            size: size,
+            family: desiredFamily,
+            italic: italic ?? false,
+          );
     }
 
     for (int i = 0; i < cellXfsAlign.length; i++) {
@@ -1131,6 +1243,7 @@ class SmlStyleSheet {
       if (base == null &&
           cellXfsAlign[i] == align &&
           _verticalAlignmentNameAt(i) == null &&
+          _borderIdAt(i) == 0 &&
           xfFill == fillId &&
           xfFont == fontId &&
           cellXfsWrap[i] == desiredWrap &&
@@ -1150,6 +1263,160 @@ class SmlStyleSheet {
     cellXfsFillId.add(fillId);
     cellXfsFontId.add(fontId);
     return cellXfsAlign.length - 1;
+  }
+
+  /// Derives a cell xf from [styleIndex] with authored borders, vertical
+  /// alignment, underline (`none`, `single`, `double`) or strikethrough.
+  ///
+  /// [borders] maps a side of [smlBorderSides] to its new line, or to null to
+  /// remove it; unmentioned sides and all other properties are inherited, so
+  /// the result merges with the cell's existing native style. Equal requests
+  /// share one derived xf.
+  int xfWithDecorations(
+    int styleIndex, {
+    Map<String, SmlBorderLine?> borders = const {},
+    SmlVAlign? vertical,
+    String? underline,
+    bool? strike,
+  }) {
+    if (cellXfsAlign.isEmpty) xfFor();
+    final base = styleIndex >= 0 && styleIndex < cellXfsAlign.length
+        ? styleIndex
+        : 0;
+    final baseBorder = _borderIdAt(base);
+    var borderId = baseBorder;
+    if (borders.isNotEmpty) {
+      final lines = <String, SmlBorderLine>{
+        if (baseBorder >= 0 && baseBorder < _borderLines.length)
+          ..._borderLines[baseBorder],
+      };
+      for (final MapEntry(key: side, value: line) in borders.entries) {
+        if (!smlBorderSides.contains(side)) {
+          throw ArgumentError.value(side, 'borders', 'Unknown border side');
+        }
+        if (line == null) {
+          lines.remove(side);
+        } else {
+          lines[side] = (style: line.style, color: normalizeRgb(line.color));
+        }
+      }
+      borderId = _borderIdFor(lines);
+    }
+    final baseVertical = _verticalAlignmentNameAt(base);
+    final verticalName = vertical?.name ?? baseVertical;
+    final baseFont = base < cellXfsFontId.length ? cellXfsFontId[base] : 0;
+    final baseUnderline = _underlineOfFont(baseFont);
+    final baseStrike = _strikeOfFont(baseFont);
+    final desiredUnderline = underline ?? baseUnderline;
+    final desiredStrike = strike ?? baseStrike;
+    var fontId = baseFont;
+    if (desiredUnderline != baseUnderline || desiredStrike != baseStrike) {
+      fontId = _decoratedFonts['$baseFont|$desiredUnderline|$desiredStrike'] ??=
+          _deriveFont(baseFont, desiredUnderline, desiredStrike);
+    }
+    if (borderId == baseBorder &&
+        verticalName == baseVertical &&
+        fontId == baseFont) {
+      return base;
+    }
+    return _decoratedXfs['$base|$borderId|$verticalName|$fontId'] ??= () {
+      final index = cellXfsAlign.length;
+      while (cellXfsWrap.length < index) {
+        cellXfsWrap.add(false);
+      }
+      _xfBases[index] = base;
+      cellXfsWrap.add(cellXfsWrap[base]);
+      cellXfsNumFmt.add(base < cellXfsNumFmt.length ? cellXfsNumFmt[base] : 0);
+      cellXfsAlign.add(cellXfsAlign[base]);
+      cellXfsFillId.add(base < cellXfsFillId.length ? cellXfsFillId[base] : 0);
+      cellXfsFontId.add(fontId);
+      if (borderId != baseBorder) _xfBorderIds[index] = borderId;
+      if (verticalName != baseVertical) {
+        _xfVerticals[index] = verticalName ?? '';
+      }
+      return index;
+    }();
+  }
+
+  int _deriveFont(int baseFont, String underline, bool strike) {
+    final id = fontRgbs.length;
+    while (fontBolds.length < id) {
+      fontBolds.add(false);
+    }
+    while (fontSizes.length < id) {
+      fontSizes.add(11);
+    }
+    while (fontFamilies.length < id) {
+      fontFamilies.add('Calibri');
+    }
+    fontRgbs.add(fontRgbs[baseFont]);
+    fontBolds.add(fontBolds[baseFont]);
+    fontSizes.add(fontSizes[baseFont]);
+    fontFamilies.add(_familyOf(baseFont));
+    _fontBases[id] = baseFont;
+    _fontUnderlines[id] = underline;
+    _fontStrikes[id] = strike;
+    return id;
+  }
+
+  int _borderIdFor(Map<String, SmlBorderLine> lines) {
+    if (_borderLines.isEmpty) {
+      _borders.add((left: null, top: null, right: null, bottom: null));
+      _borderLines.add(const {});
+    }
+    bool same(Map<String, SmlBorderLine> other) =>
+        other.length == lines.length &&
+        lines.entries.every((entry) => other[entry.key] == entry.value);
+    if (lines.isEmpty && _borderLines.first.isEmpty) return 0;
+    // Native borders may carry diagonals or theme colors beyond the modeled
+    // lines, so only authored entries are reused.
+    for (var i = _parsedBorderCount; i < _borderLines.length; i++) {
+      if (same(_borderLines[i])) return i;
+    }
+    SmlBorderEdge? edge(String side) {
+      final line = lines[side];
+      final width = switch (line?.style) {
+        'hair' => 0.35,
+        'thin' => 0.75,
+        'double' => 1.0,
+        'medium' => 1.5,
+        'thick' => 2.25,
+        _ => null,
+      };
+      if (line == null || width == null) return null;
+      return (
+        color: line.color.isEmpty ? '000000' : line.color,
+        widthPoints: width,
+        isDouble: line.style == 'double',
+      );
+    }
+
+    _borders.add((
+      left: edge('left'),
+      top: edge('top'),
+      right: edge('right'),
+      bottom: edge('bottom'),
+    ));
+    _borderLines.add(Map.unmodifiable(lines));
+    return _borderLines.length - 1;
+  }
+
+  String _borderXml(Map<String, SmlBorderLine> lines) {
+    final buf = StringBuffer('<border>');
+    for (final side in smlBorderSides) {
+      final line = lines[side];
+      if (line == null) {
+        buf.write('<$side/>');
+      } else {
+        final color = line.color.isEmpty ? '000000' : line.color;
+        buf.write(
+          '<$side style="${_escapeFormatCode(line.style)}">'
+          '<color rgb="FF$color"/></$side>',
+        );
+      }
+    }
+    buf.write('<diagonal/></border>');
+    return buf.toString();
   }
 
   bool _hasDirectFontColor(int styleIndex, String rgb) {
@@ -1186,6 +1453,7 @@ class SmlStyleSheet {
     required bool bold,
     required double size,
     String family = 'Calibri',
+    bool italic = false,
   }) {
     final int n = fontRgbs.length;
     while (fontBolds.length < n) {
@@ -1201,7 +1469,10 @@ class SmlStyleSheet {
       if (fontRgbs[i] == rgb &&
           fontBolds[i] == bold &&
           fontSizes[i] == size &&
-          fontFamilies[i] == family) {
+          fontFamilies[i] == family &&
+          _italicOfFont(i) == italic &&
+          _underlineOfFont(i) == 'none' &&
+          !_strikeOfFont(i)) {
         return i;
       }
     }
@@ -1209,6 +1480,9 @@ class SmlStyleSheet {
     fontBolds.add(bold);
     fontSizes.add(size);
     fontFamilies.add(family);
+    if (italic != _italicOfFont(fontRgbs.length - 1)) {
+      _fontItalics[fontRgbs.length - 1] = italic;
+    }
     return fontRgbs.length - 1;
   }
 
@@ -1346,8 +1620,19 @@ class SmlStyleSheet {
       if (bold) {
         buf.write('<b/>');
       }
-      if (i == 0 && _generatedNormalFont?.italic == true) {
+      if (_italicOfFont(i)) {
         buf.write('<i/>');
+      }
+      if (_strikeOfFont(i)) {
+        buf.write('<strike/>');
+      }
+      final underline = _underlineOfFont(i);
+      if (underline != 'none') {
+        buf.write(
+          underline == 'single'
+              ? '<u/>'
+              : '<u val="${_escapeFormatCode(underline)}"/>',
+        );
       }
       buf.write('<sz val="$size"/>');
       if (font.isNotEmpty) {
@@ -1370,9 +1655,20 @@ class SmlStyleSheet {
         );
       }
     }
+    buf.write('</fills>');
+    if (_borderLines.isEmpty) {
+      buf.write(
+        '<borders count="1">'
+        '<border><left/><right/><top/><bottom/><diagonal/></border></borders>',
+      );
+    } else {
+      buf.write('<borders count="${_borderLines.length}">');
+      for (final lines in _borderLines) {
+        buf.write(_borderXml(lines));
+      }
+      buf.write('</borders>');
+    }
     buf.write(
-      '</fills><borders count="1">'
-      '<border><left/><right/><top/><bottom/><diagonal/></border></borders>'
       '<cellStyleXfs count="1">'
       '<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>'
       '</cellStyleXfs>'
@@ -1383,9 +1679,10 @@ class SmlStyleSheet {
       final int fillId = i < cellXfsFillId.length ? cellXfsFillId[i] : 0;
       final int fontId = i < cellXfsFontId.length ? cellXfsFontId[i] : 0;
       final SmlHAlign align = cellXfsAlign[i];
+      final borderId = _borderIdAt(i);
       buf.write(
         '<xf numFmtId="$numFmtId" fontId="$fontId" fillId="$fillId" '
-        'borderId="0" xfId="0"',
+        'borderId="$borderId" xfId="0"',
       );
       if (fillId > 0) {
         buf.write(' applyFill="1"');
@@ -1393,11 +1690,16 @@ class SmlStyleSheet {
       if (fontId > 0) {
         buf.write(' applyFont="1"');
       }
+      if (borderId > 0) {
+        buf.write(' applyBorder="1"');
+      }
       final wrap = i < cellXfsWrap.length && cellXfsWrap[i];
-      if (align != SmlHAlign.general || wrap) {
+      final vertical = _verticalAlignmentNameAt(i);
+      if (align != SmlHAlign.general || wrap || vertical != null) {
         buf.write(' applyAlignment="1">');
         final attrs = <String>[
           if (align != SmlHAlign.general) 'horizontal="${hAlignName(align)}"',
+          if (vertical != null) 'vertical="$vertical"',
           if (wrap) 'wrapText="1"',
         ];
         buf.write('<alignment ${attrs.join(' ')}/></xf>');
@@ -1469,6 +1771,7 @@ class SmlStyleSheet {
     for (final (name, entryName) in [
       ('fonts', 'font'),
       ('fills', 'fill'),
+      if (_borderLines.length > _parsedBorderCount) ('borders', 'border'),
       ('cellXfs', 'xf'),
     ]) {
       final old = root.firstChild(name, namespaceUri: namespace);
@@ -1501,11 +1804,14 @@ class SmlStyleSheet {
             // replace an imported size/property which the user did not edit.
             final changed = <String>[
               if (fontBolds[i] != fontBolds[base]) 'b',
+              if (_italicOfFont(i) != _italicOfFont(base)) 'i',
               if (fontSizes[i] != fontSizes[base]) 'sz',
               if (_explicitFontColors.contains(i) ||
                   fontRgbs[i] != fontRgbs[base])
                 'color',
               if (_familyOf(i) != _familyOf(base)) 'name',
+              if (_strikeOfFont(i) != _strikeOfFont(base)) 'strike',
+              if (_underlineOfFont(i) != _underlineOfFont(base)) 'u',
             ];
             for (final key in changed) {
               final previous = template.firstChild(
@@ -1516,7 +1822,8 @@ class SmlStyleSheet {
                 key,
                 namespaceUri: namespace,
               );
-              if (previous != null && (replacement != null || key == 'b')) {
+              if (previous != null &&
+                  (replacement != null || key == 'b' || key == 'i')) {
                 // Preserve extension attributes and children attached to the
                 // property which is changing, as well as unrelated properties.
                 final attributes = key == 'color'
@@ -1558,6 +1865,10 @@ class SmlStyleSheet {
             if (cellXfsFillId[i] != cellXfsFillId[base]) {
               _setAttribute(template, 'fillId', '${cellXfsFillId[i]}');
               _setAttribute(template, 'applyFill', '1');
+            }
+            if (cellXfsNumFmt[i] != cellXfsNumFmt[base]) {
+              _setAttribute(template, 'numFmtId', '${cellXfsNumFmt[i]}');
+              _setAttribute(template, 'applyNumberFormat', '1');
             }
             final wrapChanged =
                 cellXfsWrap[i] !=
@@ -1613,6 +1924,55 @@ class SmlStyleSheet {
               final vertical = _verticalAlignmentNameAt(base);
               if (vertical != null) {
                 _setAttribute(alignment, 'vertical', vertical);
+              }
+            }
+            final borderId = _borderIdAt(i);
+            if (borderId != _borderIdAt(base)) {
+              _setAttribute(template, 'borderId', '$borderId');
+              _setAttribute(template, 'applyBorder', '1');
+            }
+            final authoredVertical = _verticalAlignmentNameAt(i);
+            if (authoredVertical != _verticalAlignmentNameAt(base)) {
+              _setAttribute(template, 'applyAlignment', '1');
+              var alignment = template.firstChild(
+                'alignment',
+                namespaceUri: namespace,
+              );
+              if (alignment == null) {
+                alignment = _generatedCopy(
+                  XmlElement(localName: 'alignment', namespaceUri: namespace),
+                  namespace,
+                );
+                if (cellXfsAlign[i] != SmlHAlign.general) {
+                  _setAttribute(
+                    alignment,
+                    'horizontal',
+                    hAlignName(cellXfsAlign[i]),
+                  );
+                }
+                if (cellXfsWrap[i]) _setAttribute(alignment, 'wrapText', '1');
+                final after = template.children.indexWhere(
+                  (node) =>
+                      node is XmlElement &&
+                      node.namespaceUri == namespace &&
+                      (node.localName == 'protection' ||
+                          node.localName == 'extLst'),
+                );
+                alignment.parent = template;
+                template.children.insert(
+                  after < 0 ? template.children.length : after,
+                  alignment,
+                );
+              }
+              if (authoredVertical == null) {
+                alignment.attributes.removeWhere(
+                  (attribute) =>
+                      attribute.localName == 'vertical' &&
+                      attribute.prefix.isEmpty &&
+                      attribute.namespaceUri.isEmpty,
+                );
+              } else {
+                _setAttribute(alignment, 'vertical', authoredVertical);
               }
             }
           }

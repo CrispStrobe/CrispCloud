@@ -8,8 +8,9 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:crisp_storage/rust_cloud.dart';
+import 'package:crisp_storage/internxt.dart' show InternxtMoveBatch;
 
-import 'internxt_transfer_platform.dart' show saveInternxtDownload;
+import 'internxt_transfer_platform.dart' show publishNativeDownload;
 import 'rust_cloud_temp_file_stub.dart'
     if (dart.library.io) 'rust_cloud_temp_file_io.dart';
 
@@ -70,6 +71,11 @@ class RustCloudDelegate {
         };
       });
 
+  Future<Map<String, List<Map<String, dynamic>>>> searchInternxt(
+    String query, {
+    required bool detailed,
+  }) => _run(() => session.internxtSearch(query, detailed: detailed));
+
   Future<Map<String, dynamic>?> resolvePath(String path) => _run(() async {
     try {
       final entry = await session.stat(path);
@@ -92,11 +98,43 @@ class RustCloudDelegate {
 
   Future<void> deletePath(String path) => _run(() => session.trash(path));
 
+  Future<String> trashWithReceipt(String path) =>
+      _run(() => session.trashWithReceipt(path));
+
+  Future<void> restoreTrash(
+    String path,
+    String uuid,
+    bool folder,
+    String parent,
+  ) => _run(() => session.restoreTrash(path, uuid, folder, parent));
+
+  Future<void> purgeTrash(String uuid, bool folder) =>
+      _run(() => session.purgeTrash(uuid, folder));
+
   Future<void> movePath(String source, String targetFolder) =>
       _run(() => session.move(source, targetFolder));
 
+  InternxtMoveBatch captureMoveBatch() {
+    final batch = session.internxtMoveBatch;
+    return InternxtMoveBatch(
+      rootUuid: batch.rootUuid,
+      cache: batch.cache,
+      checkCurrent: batch.checkCurrent,
+      listFolder: (uuid) => _run(() => batch.listFolder(uuid)),
+      moveOnce: batch.moveOnce,
+    );
+  }
+
   Future<void> renamePath(String path, String newName) =>
       _run(() => session.rename(path, newName));
+
+  Future<void> uploadNativeSpool(
+    String localPath,
+    String fileName,
+    String targetPath,
+  ) => _run(() async {
+    await session.upload(localPath, targetPath, fileName);
+  });
 
   Future<void> uploadBytes(
     List<int> bytes,
@@ -149,12 +187,26 @@ class RustCloudDelegate {
     late final StreamController<List<int>> controller;
     RustCloudTempFile? temp;
     StreamSubscription<List<int>>? reading;
+    Future<void> cleanUp() async {
+      final staged = temp;
+      temp = null;
+      await staged?.delete();
+    }
+
+    Future<void> finish() async {
+      await cleanUp();
+      if (!controller.isClosed) unawaited(controller.close());
+    }
+
     Future<void> start() async {
       try {
         _checkCurrent();
         temp = await RustCloudTempFile.create(
-          remotePath.split('/').lastWhere((s) => s.isNotEmpty, orElse: () => 'download'),
+          remotePath
+              .split('/')
+              .lastWhere((s) => s.isNotEmpty, orElse: () => 'download'),
         );
+        if (cancellation.isCancelled) return;
         await session.download(
           remotePath,
           temp!.path,
@@ -165,17 +217,20 @@ class RustCloudDelegate {
         if (cancellation.isCancelled) return;
         reading = temp!.openRead().listen(
           controller.add,
-          onError: controller.addError,
-          onDone: () async {
-            await temp?.delete();
-            await controller.close();
+          onError: (Object error, StackTrace stack) {
+            if (!cancellation.isCancelled) controller.addError(error, stack);
+            unawaited(finish());
           },
+          onDone: finish,
           cancelOnError: true,
         );
+        if (controller.isPaused) reading?.pause();
       } catch (error, stack) {
-        await temp?.delete();
         if (!cancellation.isCancelled) controller.addError(error, stack);
-        await controller.close();
+      } finally {
+        // The native worker owns the stage until it acknowledges cancellation.
+        // Once the file reader takes ownership, it handles its own cleanup.
+        if (reading == null) await finish();
       }
     }
 
@@ -185,8 +240,14 @@ class RustCloudDelegate {
       onResume: () => reading?.resume(),
       onCancel: () async {
         cancellation.cancel();
-        await reading?.cancel();
-        await temp?.delete();
+        final activeReader = reading;
+        if (activeReader != null) {
+          try {
+            await activeReader.cancel();
+          } finally {
+            await cleanUp();
+          }
+        }
       },
     );
     return controller.stream;
@@ -214,19 +275,18 @@ class RustCloudDelegate {
   }
 
   /// Publish through the app's existing download publisher (private staging,
-  /// atomic replacement or verified copy for selected-file access).
+  /// atomic replacement or copy for selected-file access).
   Future<void> downloadToPath(
     String remotePath,
     String localPath, {
     void Function(int, int)? onProgress,
-  }) async {
-    await saveInternxtDownload(
-      downloadStream(remotePath, onProgress: onProgress),
-      localPath,
-      checkCurrent: _checkCurrent,
-    );
-  }
+  }) => publishNativeDownload(
+    localPath,
+    checkCurrent: _checkCurrent,
+    writeStage: (stagePath) => _run(() async {
+      await session.download(remotePath, stagePath, onProgress: onProgress);
+    }),
+  );
 
   void close() => session.close();
-
 }

@@ -69,6 +69,37 @@ void main() {
     );
     expect(document.sections, isNotEmpty);
     expect(document.paragraphs, isNotEmpty);
+
+    const controlsRoot = '$root/controls';
+    final controlsOut = '$controlsRoot/edited.docx';
+    await cli.execute([
+      'modify',
+      'test/fixtures/fidelity/content-controls.docx',
+      'test/fixtures/fidelity/scripts/word-operations-controls.json',
+      controlsOut,
+    ]);
+    await cli.execute(['roundtrip', controlsOut, controlsRoot, '1']);
+    expect(File(controlsOut).lengthSync(), greaterThan(1000));
+
+    final sheetOut = '$root/edited.xlsx';
+    await cli.execute([
+      'modify',
+      'test/fixtures/fidelity/native.xlsx',
+      'test/fixtures/fidelity/scripts/sheet-operations.json',
+      sheetOut,
+    ]);
+    await cli.execute(['roundtrip', sheetOut, root, '1']);
+    expect(File(sheetOut).lengthSync(), greaterThan(1000));
+
+    final slideOut = '$root/edited.pptx';
+    await cli.execute([
+      'modify',
+      'test/fixtures/fidelity/native.pptx',
+      'test/fixtures/fidelity/scripts/slide-operations.json',
+      slideOut,
+    ]);
+    await cli.execute(['roundtrip', slideOut, root, '1']);
+    expect(File(slideOut).lengthSync(), greaterThan(1000));
   });
 
   for (final step in <Map<String, Object?>>[

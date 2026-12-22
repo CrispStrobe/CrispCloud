@@ -4,6 +4,8 @@ import 'dart:typed_data' show Endian;
 
 import 'package:ffi/ffi.dart';
 
+import 'native_metadata_windows.dart' show windowsRegularFileLinkCount;
+
 // Direct libc / Win32 calls keep normal file operations free of `Process.run`.
 // The only remaining subprocesses in the app are features that *are* external
 // tools (PTY, FUSE helper, VeraCrypt CLI, user-defined commands); those are
@@ -11,6 +13,14 @@ import 'package:ffi/ffi.dart';
 
 typedef _PathCallNative = Int32 Function(Pointer<Utf8>, Pointer<Uint8>);
 typedef _PathCallDart = int Function(Pointer<Utf8>, Pointer<Uint8>);
+typedef _StatxNative = Int32 Function(
+  Int32,
+  Pointer<Utf8>,
+  Int32,
+  Uint32,
+  Pointer<Uint8>,
+);
+typedef _StatxDart = int Function(int, Pointer<Utf8>, int, int, Pointer<Uint8>);
 
 typedef _UidNative = Uint32 Function();
 typedef _UidDart = int Function();
@@ -62,6 +72,73 @@ int? fileOwnerUserId(String path) {
     // Darwin: dev(0) mode(4) nlink(6) ino(8) uid(16).
     // Linux x86_64: dev(0) ino(8) nlink(16) mode(24) uid(28).
     return data.getUint32(Platform.isMacOS ? 16 : 28, Endian.host);
+  } catch (_) {
+    return null;
+  } finally {
+    calloc.free(nativePath);
+    calloc.free(buffer);
+  }
+}
+
+/// Reads the regular file's link count without following the final component.
+int? regularFileLinkCount(String path) {
+  if (Platform.isWindows) return windowsRegularFileLinkCount(path);
+  final info = nativeListedMetadata(path);
+  return info?.type == FileSystemEntityType.file ? info?.links : null;
+}
+
+/// One no-follow lookup for the listing metadata and link count.
+({FileSystemEntityType type, int links, int size, DateTime modified})?
+nativeListedMetadata(String path) {
+  final linux = Platform.isLinux || Platform.isAndroid;
+  if (!linux && !Platform.isMacOS && !Platform.isIOS) return null;
+  final nativePath = path.toNativeUtf8();
+  final buffer = calloc<Uint8>(512);
+  try {
+    final data = buffer.asTypedList(512).buffer.asByteData();
+    final int mode, links, size, seconds, nanoseconds;
+    if (linux) {
+      // statx has the same layout on all Linux architectures.
+      const requested =
+          0x245; // STATX_TYPE | STATX_NLINK | STATX_MTIME | STATX_SIZE.
+      final statx = _libc.lookupFunction<_StatxNative, _StatxDart>('statx');
+      if (statx(-100, nativePath, 0x100, requested, buffer) != 0 ||
+          (data.getUint32(0, Endian.host) & requested) != requested) {
+        return null;
+      }
+      mode = data.getUint16(28, Endian.host);
+      links = data.getUint32(16, Endian.host);
+      size = data.getUint64(40, Endian.host);
+      seconds = data.getInt64(112, Endian.host);
+      nanoseconds = data.getUint32(120, Endian.host);
+    } else {
+      // Darwin's 64-bit inode layout includes three leading timespecs.
+      final symbol = Abi.current() == Abi.macosX64 ? r'lstat$INODE64' : 'lstat';
+      final lstat = _libc.lookupFunction<_PathCallNative, _PathCallDart>(
+        symbol,
+      );
+      if (lstat(nativePath, buffer) != 0) return null;
+      mode = data.getUint16(4, Endian.host);
+      links = data.getUint16(6, Endian.host);
+      seconds = data.getInt64(48, Endian.host);
+      nanoseconds = data.getInt64(56, Endian.host);
+      size = data.getInt64(96, Endian.host);
+    }
+    final type = switch (mode & 0xf000) {
+      0x8000 => FileSystemEntityType.file,
+      0x4000 => FileSystemEntityType.directory,
+      0xa000 => FileSystemEntityType.link,
+      _ => null,
+    };
+    if (type == null) return null;
+    return (
+      type: type,
+      links: links,
+      size: size,
+      modified: DateTime.fromMicrosecondsSinceEpoch(
+        seconds * Duration.microsecondsPerSecond + nanoseconds ~/ 1000,
+      ),
+    );
   } catch (_) {
     return null;
   } finally {

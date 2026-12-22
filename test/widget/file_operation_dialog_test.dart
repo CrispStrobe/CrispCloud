@@ -766,6 +766,14 @@ void main() {
         transfers.removeListener(check);
       }
     });
+    // The dialog then reloads both panels, whose listings also finish outside
+    // the widget clock.
+    for (var i = 0; i < 20; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await tester.pump();
+    }
     await tester.pumpAndSettle();
     expect(
       transfers!.hasActiveOperations,
@@ -1449,24 +1457,26 @@ void main() {
     },
   );
 
-  testWidgets('move deletes only files that pass the configured filter', (
-    tester,
-  ) async {
-    await open(tester, kind: FileOperationKind.move);
-    await useCloudDestination(tester);
-    await tester.enterText(field('File filter'), '*.txt');
-    await tester.tap(find.text('Preview'));
-    await tester.pumpAndSettle();
-    await runOperation(tester, FileOperationKind.move);
-    expect(cloud.files.containsKey('/one.txt'), isFalse);
-    expect(cloud.files['/target/one.txt'], utf8.encode('one\n'));
-    expect(cloud.files['/two.bin'], [0, 1, 2, 3]);
-    expect(cloud.deleted, ['/one.txt']);
-    expect(
-      find.text('1 completed · 1 skipped/filtered · 0 failed'),
-      findsOneWidget,
-    );
-  });
+  testWidgets(
+    'a relative move destination starts without preview and respects filters',
+    (tester) async {
+      await open(tester, kind: FileOperationKind.move);
+      await useCloudDestination(tester);
+      await tester.enterText(field('Destination directory'), 'target');
+      await tester.enterText(field('File filter'), '*.txt');
+      await tester.pumpAndSettle();
+      expect(find.text('1 files in preview · 2 total rows'), findsNothing);
+      await runOperation(tester, FileOperationKind.move);
+      expect(cloud.files.containsKey('/one.txt'), isFalse);
+      expect(cloud.files['/target/one.txt'], utf8.encode('one\n'));
+      expect(cloud.files['/two.bin'], [0, 1, 2, 3]);
+      expect(cloud.deleted, ['/one.txt']);
+      expect(
+        find.text('1 completed · 1 skipped/filtered · 0 failed'),
+        findsOneWidget,
+      );
+    },
+  );
 
   testWidgets(
     'move completion updates its saved list and preserves another storage same-path row',

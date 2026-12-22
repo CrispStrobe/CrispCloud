@@ -316,6 +316,10 @@ void main() {
     final location = panel.captureArchiveWorkspaceLocation();
     expect(location.file.path, zipPath);
     expect(location.nestedMembers, ['nested/inner.zip']);
+    // Copying a member out refreshes both panes; the unchanged archive must
+    // still belong to the account and location captured before the copy.
+    await panel.refresh();
+    expect(location.isCurrent(), isTrue);
     await panel.navigateUpArchive();
     expect(panel.archiveSource!.archiveName, 'sample.zip');
     expect(panel.archiveSource!.innerPath, 'nested/');

@@ -68,7 +68,7 @@ files and per-pane view profiles are independent.
 - `Ctrl+A` selects all visible rows; selection commands operate on the visible
   filtered scope.
 - Wildcard/regex selection, same-extension selection and path-list import are
-  available from the Edit menu and command palette.
+  available from the Mark menu and command palette.
 - Remembered selections are checked against their original accounts before
   restoration.
 

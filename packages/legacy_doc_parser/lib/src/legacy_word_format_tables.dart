@@ -359,13 +359,20 @@ extension _WordFormattingTables on _StructuredWordParser {
     if (style.builtinId >= 1 && style.builtinId <= 9) {
       paragraph['outline'] = style.builtinId - 1;
     }
-    _applyParagraph(style.paragraph, paragraph, budget, warnings);
+    _applyParagraph(
+      style.paragraph,
+      paragraph,
+      budget,
+      warnings,
+      recover: recover,
+    );
     _applyCharacter(
       style.character,
       character,
       parent.character,
       budget,
       warnings,
+      recover: recover,
     );
     _styleActive.remove(index);
     return _resolvedStyles[index] = _ResolvedStyle(paragraph, character);

@@ -66,6 +66,11 @@ class ConnectCommand extends Command<int> {
         help: 'Alias for this provider (used in subsequent commands).',
       )
       ..addOption(
+        'engine',
+        allowed: ['default', 'dart', 'rust'],
+        help: 'Internxt storage engine. The CLI default is Rust.',
+      )
+      ..addOption(
         'two-factor',
         help: 'Filen/Internxt: one-time 2FA code for the first sign-in.',
       )
@@ -87,6 +92,10 @@ class ConnectCommand extends Command<int> {
     }
 
     final type = rest[0].toLowerCase();
+    final engine = args['engine'] as String?;
+    if (engine != null && type != 'internxt') {
+      usageException('--engine applies only to Internxt.');
+    }
     final identity = rest[1];
     final secret = args['secret'] as String?;
     final makeDefault = args['default'] as bool;
@@ -116,6 +125,7 @@ class ConnectCommand extends Command<int> {
         input,
         args['name'] as String?,
         makeDefault,
+        engine,
       );
     }
 
@@ -125,6 +135,7 @@ class ConnectCommand extends Command<int> {
       secret,
       args['name'] as String?,
       makeDefault,
+      engine,
     );
   }
 
@@ -134,6 +145,7 @@ class ConnectCommand extends Command<int> {
     String secret,
     String? aliasArg,
     bool makeDefault,
+    String? engine,
   ) async {
     Map<String, dynamic> providerMap;
 
@@ -165,12 +177,12 @@ class ConnectCommand extends Command<int> {
         break;
       case 'filen':
       case 'internxt':
-        // identity = account e-mail; secret = password. The CLI signs in
-        // through the Rust engine on first use.
+        // The CLI signs in on first use.
         providerMap = {
           'type': type,
           'email': identity,
           'password': secret,
+          if (engine != null) 'engine': engine,
           if (argResults?['two-factor'] != null)
             'twoFactorCode': argResults!['two-factor'],
         };

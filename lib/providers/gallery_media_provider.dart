@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -11,6 +12,7 @@ import '../models/panel_side.dart';
 import '../models/storage_reference.dart';
 import '../services/cloud_storage_interface.dart';
 import '../services/gallery_media_service.dart';
+import '../services/internxt_client_adapter.dart';
 import '../services/local_file_service.dart';
 import '../services/panel_source_service.dart';
 import 'auth_provider.dart';
@@ -296,6 +298,13 @@ GalleryMediaRequest captureGalleryMediaRequest(
   }
   final client = source.client;
   final path = file.path ?? p.posix.join(source.path, file.name);
+  final uuid = file.uuid;
+  final internxt =
+      client is InternxtClientAdapter && client.supportsPreviewByUuid
+      ? client
+      : null;
+  final descriptor = file.metadata?['thumbnails'];
+  final thumbnail = descriptor is List ? descriptor.firstOrNull : null;
   return GalleryMediaRequest(
     file: file,
     namespaceId: namespace(source),
@@ -307,11 +316,34 @@ GalleryMediaRequest captureGalleryMediaRequest(
     revisionSalt: GalleryMediaRequest.hasRevisionMetadata(file)
         ? ''
         : _sessionToken(file),
-    readProviderThumbnail: client.supportsThumbnails
-        ? () => client.getThumbnail(path).timeout(const Duration(seconds: 30))
+    readProviderThumbnail: internxt != null && thumbnail is Map
+        ? (cancellation) => _collectGalleryStream(
+            internxt.downloadThumbnail(thumbnail, maxBytes: 1024 * 1024),
+            1024 * 1024,
+            isCurrent: current,
+            cancellation: cancellation,
+          )
+        : client.supportsThumbnails
+        ? (_) => client.getThumbnail(path).timeout(const Duration(seconds: 30))
         : null,
     readBytes: (limit) =>
         readGalleryRemoteBytes(client, path, file, limit, isCurrent: current),
+    readThumbnailBytes: (limit, cancellation) =>
+        internxt != null && uuid != null && uuid.isNotEmpty
+        ? _collectGalleryStream(
+            internxt.downloadPreviewByUuid(uuid, maxBytes: limit),
+            limit,
+            isCurrent: current,
+            cancellation: cancellation,
+          )
+        : readGalleryRemoteBytes(
+            client,
+            path,
+            file,
+            limit,
+            isCurrent: current,
+            cancellation: cancellation,
+          ),
   );
 }
 
@@ -336,11 +368,10 @@ bool Function() _captureSourceGuard(WidgetRef ref, PanelSource source) {
       return false;
     }
     if (!isPrimary) return true;
-    final latest = ref.read(authProvider);
     return epoch.value == generation &&
-        latest.isConnected &&
-        identical(latest.client, client) &&
-        latest.userEmail == email;
+        auth.isConnected &&
+        identical(auth.client, client) &&
+        auth.userEmail == email;
   };
 }
 
@@ -355,20 +386,10 @@ Future<Uint8List> readGalleryRemoteBytes(
   FileItem file,
   int maxBytes, {
   required bool Function() isCurrent,
+  MediaCancellation? cancellation,
 }) async {
-  void checkCurrent() {
-    if (!isCurrent()) {
-      throw const GalleryMediaException('The image source changed.');
-    }
-  }
-
-  void checkSize(int size) {
-    if (size > maxBytes) {
-      throw GalleryMediaException(
-        'This image exceeds the ${(maxBytes / (1024 * 1024)).ceil()} MiB preview limit.',
-      );
-    }
-  }
+  void checkCurrent() => _checkReadState(isCurrent, cancellation);
+  void checkSize(int size) => _checkGallerySize(size, maxBytes);
 
   checkCurrent();
   var size = file.size;
@@ -393,17 +414,12 @@ Future<Uint8List> readGalleryRemoteBytes(
   }
 
   if (client.supportsStreaming) {
-    final builder = BytesBuilder(copy: false);
-    await for (final chunk
-        in client
-            .downloadStream(path, onProgress: checkProgress)
-            .timeout(const Duration(seconds: 30))) {
-      checkCurrent();
-      checkSize(builder.length + chunk.length);
-      builder.add(chunk);
-    }
-    checkCurrent();
-    return builder.takeBytes();
+    return _collectGalleryStream(
+      client.downloadStream(path, onProgress: checkProgress),
+      maxBytes,
+      isCurrent: isCurrent,
+      cancellation: cancellation,
+    );
   }
   final bytes = await client
       .downloadFileBytes(path, onProgress: checkProgress)
@@ -411,4 +427,56 @@ Future<Uint8List> readGalleryRemoteBytes(
   checkCurrent();
   checkSize(bytes.length);
   return bytes;
+}
+
+Future<Uint8List> _collectGalleryStream(
+  Stream<List<int>> stream,
+  int maxBytes, {
+  required bool Function() isCurrent,
+  MediaCancellation? cancellation,
+}) async {
+  _checkReadState(isCurrent, cancellation);
+  final iterator = StreamIterator(stream.timeout(const Duration(seconds: 30)));
+  void cancelInput() => iterator.cancel().ignore();
+  cancellation?.addListener(cancelInput);
+  final bytes = BytesBuilder(copy: false);
+  var finished = false;
+  try {
+    while (true) {
+      if (!await iterator.moveNext()) {
+        finished = true;
+        break;
+      }
+      _checkReadState(isCurrent, cancellation);
+      final chunk = iterator.current;
+      _checkGallerySize(bytes.length + chunk.length, maxBytes);
+      bytes.add(chunk);
+    }
+    _checkReadState(isCurrent, cancellation);
+    return bytes.takeBytes();
+  } finally {
+    cancellation?.removeListener(cancelInput);
+    // A finished stream has nothing left to cancel.
+    if (!finished) await iterator.cancel();
+  }
+}
+
+void _checkReadState(
+  bool Function() isCurrent,
+  MediaCancellation? cancellation,
+) {
+  if (cancellation?.isCancelled ?? false) {
+    throw const GalleryMediaException('Image preview cancelled.');
+  }
+  if (!isCurrent()) {
+    throw const GalleryMediaException('The image source changed.');
+  }
+}
+
+void _checkGallerySize(int size, int maxBytes) {
+  if (size > maxBytes) {
+    throw GalleryMediaException(
+      'This image exceeds the ${(maxBytes / (1024 * 1024)).ceil()} MiB preview limit.',
+    );
+  }
 }

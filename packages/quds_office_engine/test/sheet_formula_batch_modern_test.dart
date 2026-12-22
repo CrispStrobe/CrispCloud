@@ -22,6 +22,45 @@ void main() {
   List<List<Object?>> rows(String formula) =>
       (eval(formula) as FormulaSpill).rows;
 
+  test('PERCENTOF uses SUM coercion and sparse ranges', () {
+    sheet.cellA1('A1').value = 2;
+    sheet.cellA1('A2').value = '9';
+    sheet.cellA1('A3').value = true;
+    sheet.cellA1('A4').value = 6;
+    sheet.cellA1('B1').formula = 'NA()';
+
+    expect(eval('PERCENTOF(A1:A3,A1:A4)'), 0.25);
+    expect(eval('PERCENTOF(A1,A:A)'), 0.25);
+    expect(eval('PERCENTOF({2,3},{5,15})'), 0.25);
+    expect(eval('PERCENTOF("2",TRUE)'), 2);
+    expect(eval('PERCENTOF(1,0)'), '#DIV/0!');
+    expect(eval('PERCENTOF(B1,10)'), '#NUM!');
+    expect(eval('PERCENTOF(1,B1:B2)'), '#NUM!');
+    expect(eval('PERCENTOF(1/0,2)'), '#NUM!');
+    expect(eval('PERCENTOF(1,{2,#REF!})'), '#NUM!');
+    expect(eval('PERCENTOF("text",2)'), '#VALUE!');
+    expect(eval('PERCENTOF(1)'), '#VALUE!');
+  });
+
+  test('PERCENTOF is discoverable and recalculates after XLSX export', () {
+    expect(
+      FormulaFunctionGuide.all.any((doc) => doc.name == 'PERCENTOF'),
+      true,
+    );
+    sheet.cellA1('A1').value = 3;
+    sheet.cellA1('A2').value = 9;
+    sheet.cellA1('B1').formula = 'PERCENTOF(A1,A:A)';
+    final bytes = SheetSerializer().writeBytes(book);
+    final xml = OpcPackage.openBytes(
+      bytes,
+    ).getPart('/xl/worksheets/sheet1.xml')!.readText();
+    expect(xml, contains('_xlfn.PERCENTOF(A1,A:A)'));
+    final restored = SheetDeserializer().readBytes(bytes);
+    restored.firstSheet.cellA1('A2').value = 3;
+    FormulaDepGraph(restored).recalculate();
+    expect(restored.firstSheet.cellA1('B1').value, 0.5);
+  });
+
   test('LAMBDA invokes direct, nested, LET-bound and named definitions', () {
     expect(eval('LAMBDA(value,value+1)(2)'), 3);
     expect(eval('LAMBDA(عدد,عدد+1)(2)'), 3);

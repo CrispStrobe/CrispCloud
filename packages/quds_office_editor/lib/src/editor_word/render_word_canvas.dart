@@ -2907,6 +2907,7 @@ class RenderWordCanvas extends RenderBox
     } else {
       caret.logicalIndex = 0;
     }
+    caret.preferVisualLine(line);
     if (drag && previous == (caret.paragraphIndex, caret.logicalIndex)) return;
     if (!extend) {
       caret.collapseSelection();

@@ -30,6 +30,7 @@ import '../model/word_toc.dart';
 import '../model/word_tree.dart';
 import '../model/word_zotero.dart';
 import '../properties/wml_properties.dart';
+import 'word_ai_origin_io.dart';
 import 'word_bibliography_io.dart';
 import 'word_bookmark_io.dart';
 import 'word_comment_io.dart';
@@ -192,10 +193,12 @@ class WordDeserializer {
         : package.packageRelationships.resolve(office);
     final PackagePart? part = package.getPart(docUri);
     if (part == null) {
-      return WmlDocument(
+      final document = WmlDocument(
         package: package,
         properties: OfficeDocumentProperties.fromPackage(package),
       );
+      WordAiOriginIo.read(document, package, docUri);
+      return document;
     }
     final XmlPullReader reader = WordMarkupCompatibilityReader(part.readText());
     final WmlDocument document = WmlDocument(
@@ -286,6 +289,7 @@ class WordDeserializer {
     _collapseTocFields(document);
     _readWatermark(document, package);
     WordBibliographyIo.read(document, package, docUri);
+    WordAiOriginIo.read(document, package, docUri);
     _readSettingsFlags(document, package, docUri);
     if (document.revisions.isNotEmpty) {
       final bodyIndices = <WmlParagraph, int>{
@@ -5275,6 +5279,34 @@ class WordDeserializer {
     final paragraph = WmlParagraph(properties: WmlParagraphProps(styleId: id));
     cascade.paragraph(paragraph, const []);
     return paragraph.properties;
+  }
+
+  /// Names and types of the native named styles in an imported Word file.
+  List<({String id, String name, String type, String? basedOn})> nativeStyles(
+    WmlDocument document,
+  ) {
+    final cascade = _StyleCascade(this, document);
+    if (!cascade._load(includeTheme: false)) return const [];
+    return [
+      for (final entry in cascade.styles.entries)
+        (
+          id: entry.key,
+          name:
+              entry.value
+                  .firstChild('name', namespaceUri: OfficeNamespaces.w)
+                  ?.getAttribute('val', namespaceUri: OfficeNamespaces.w) ??
+              entry.key,
+          type:
+              entry.value.getAttribute(
+                'type',
+                namespaceUri: OfficeNamespaces.w,
+              ) ??
+              'paragraph',
+          basedOn: entry.value
+              .firstChild('basedOn', namespaceUri: OfficeNamespaces.w)
+              ?.getAttribute('val', namespaceUri: OfficeNamespaces.w),
+        ),
+    ];
   }
 
   /// Recompute effective formatting after editing a source style definition.
