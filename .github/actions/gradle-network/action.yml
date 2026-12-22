@@ -1,0 +1,18 @@
+name: Gradle network
+description: >-
+  Google's Maven Central mirror first, longer retries with backoff, and
+  Gradle caching, against Maven Central's rate limit for shared runners.
+runs:
+  using: composite
+  steps:
+    - name: Maven Central mirror and retries
+      shell: bash
+      run: |
+        mkdir -p ~/.gradle/init.d
+        cp "$GITHUB_ACTION_PATH/maven-mirror.gradle" ~/.gradle/init.d/
+        cat >> ~/.gradle/gradle.properties <<'PROPS'
+        systemProp.org.gradle.internal.repository.max.retries=6
+        systemProp.org.gradle.internal.repository.initial.backoff=2000
+        PROPS
+    - name: Gradle caching
+      uses: gradle/actions/setup-gradle@v4

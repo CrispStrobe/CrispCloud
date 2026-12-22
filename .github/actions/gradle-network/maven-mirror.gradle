@@ -1,0 +1,34 @@
+// Google's mirror of Maven Central first, for every build in the tree,
+// Flutter's own Gradle plugin build included. GitHub runners share IP
+// addresses that Maven Central rate-limits (HTTP 429 Too Many Requests).
+def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+
+def prepend = { RepositoryHandler repos, String where ->
+    if (repos.findByName('MavenCentralMirror') != null) return
+    def repo = repos.maven {
+        name = 'MavenCentralMirror'
+        url = mirror
+    }
+    repos.remove(repo)
+    repos.addFirst(repo)
+    logger.lifecycle("Maven Central mirror first for $where")
+}
+
+beforeSettings { settings ->
+    def plugins = settings.pluginManagement.repositories
+    prepend(plugins, "plugins of ${settings.rootDir.name}")
+    // Gradle falls back to the plugin portal only while this list is empty;
+    // keep it for plugins that are published there alone.
+    plugins.gradlePluginPortal()
+}
+
+allprojects { project ->
+    prepend(project.buildscript.repositories, "the buildscript of ${project.path}")
+    // Only where a build asked for Maven Central itself, so that builds that
+    // keep their repositories in settings are left as they are.
+    project.afterEvaluate {
+        if (project.repositories.any { it instanceof MavenArtifactRepository && it.url.toString().contains('repo.maven.apache.org') }) {
+            prepend(project.repositories, "the dependencies of ${project.path}")
+        }
+    }
+}

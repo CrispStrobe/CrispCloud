@@ -637,6 +637,8 @@ jobs:
         with:
           distribution: zulu
           java-version: '17'
+      - name: Gradle network (Maven Central mirror, retries, cache)
+        uses: ./.github/actions/gradle-network
 
       - name: Cache Gradle (Android only)
         if: matrix.platform == 'android'
