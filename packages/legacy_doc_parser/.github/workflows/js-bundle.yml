@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: MPL-2.0
+#
+# Builds legacy-doc-parser.js (dart2js) for embedded JavaScript engines,
+# checks it under QuickJS against the Dart VM on synthetic fixtures, and
+# attaches it to a GitHub release for tags named js-v*.
+name: JavaScript bundle
+on:
+  push:
+    branches: [main]
+    tags: ['**']
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+env:
+  # Pinned so a released bundle can be rebuilt byte for byte.
+  DART_VERSION: '3.14.2'
+  QJS_VERSION: 'v0.18.0'
+  QJS_SHA256: '85ded23b9fabe8c1644fc40a8d2bbdd71157affcbd807359c618cc717ee24d7d'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  bundle:
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: ${{ env.DART_VERSION }}
+      - run: dart pub get
+      - run: dart format --output=none --set-exit-if-changed tool/js test/js_text_json_test.dart
+      - run: dart analyze --fatal-infos tool/js test/js_text_json_test.dart
+      - run: dart test test/js_text_json_test.dart
+      # -O2 keeps Dart's bounds and type checks; the parser reads untrusted
+      # bytes and relies on them failing loudly (-O3/-O4 drop them).
+      - name: Compile
+        run: |
+          mkdir -p dist
+          dart compile js -O2 --no-source-maps -o build/js/legacy-doc-parser.js tool/js/legacy_doc_parser_js.dart
+          cp build/js/legacy-doc-parser.js tool/js/prelude.js LICENSE dist/
+          mv dist/prelude.js dist/legacy-doc-parser.prelude.js
+          dart run tool/js/write_bundle_notice.dart build/js/legacy-doc-parser.js.deps dist/THIRD_PARTY_NOTICES.txt
+      - name: QuickJS
+        run: |
+          curl -fsSL -o qjs "https://github.com/quickjs-ng/quickjs/releases/download/${QJS_VERSION}/qjs-linux-x86_64"
+          echo "${QJS_SHA256}  qjs" | sha256sum -c -
+          chmod +x qjs
+          dart run tool/js/write_smoke_fixtures.dart build/js/fixtures
+          ./qjs tool/js/quickjs_smoke.js dist/legacy-doc-parser.prelude.js dist/legacy-doc-parser.js build/js/fixtures
+      - name: Bundle info and checksums
+        run: |
+          cd dist
+          sha256sum legacy-doc-parser.js > legacy-doc-parser.js.sha256
+          cat > BUNDLE-INFO.json <<EOF
+          {
+            "name": "legacy-doc-parser.js",
+            "apiVersion": 1,
+            "ref": "${GITHUB_REF}",
+            "commit": "${GITHUB_SHA}",
+            "dartVersion": "$(dart --version 2>&1 | sed -E 's/^Dart SDK version: ([^ ]+).*/\1/')",
+            "compiler": "dart compile js -O2 --no-source-maps",
+            "sha256": "$(cut -d' ' -f1 legacy-doc-parser.js.sha256)",
+            "bytes": $(stat -c %s legacy-doc-parser.js),
+            "license": "MPL-2.0"
+          }
+          EOF
+          cat BUNDLE-INFO.json
+          sha256sum * > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: legacy-doc-parser-js
+          path: dist/
+          if-no-files-found: error
+  release:
+    if: "${{ (startsWith(github.ref, 'refs/tags/js-v')) && github.event.pull_request.draft != true }}"
+    needs: bundle
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: legacy-doc-parser-js
+          path: dist
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS.txt --ignore-missing
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "legacy-doc-parser.js ${TAG#js-v}" \
+            --notes "JavaScript build of legacy_doc_parser for embedded engines (QuickJS and others). Evaluate legacy-doc-parser.prelude.js, then legacy-doc-parser.js; call globalThis.legacyDocExtractText(Uint8Array, optionsJson?) which returns a JSON string. MPL-2.0; see LICENSE and THIRD_PARTY_NOTICES.txt. Built from ${GITHUB_SHA}." \
+            *

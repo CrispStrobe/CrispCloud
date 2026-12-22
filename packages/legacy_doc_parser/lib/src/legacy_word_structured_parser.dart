@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'bounded_cfb_reader.dart';
 import 'compound/cfbf_writer.dart';
+import 'legacy_word_file_kind.dart';
 import 'legacy_word_metafile.dart';
 import 'legacy_word_number_formats.dart';
 import 'legacy_word_numbering.dart';
@@ -155,7 +156,19 @@ class _StructuredWordParser {
     _validateBookmarkStories();
     final blocks = _parseRange(0, source.bodyLength, 'main');
     _resolveReferencePresentations();
-    final media = _readMediaCatalog(mediaRuns);
+    LegacyWordMediaCatalog media;
+    try {
+      media = _readMediaCatalog(mediaRuns);
+    } on FormatException {
+      if (!recover) rethrow;
+      // Pictures, drawings and embedded objects are not text. Damage there
+      // that the per-record recovery above cannot isolate still costs only
+      // the media, never the already parsed stories.
+      media = const LegacyWordMediaCatalog();
+      warnings
+        ..add(LegacyWordWarning.imagesOmitted)
+        ..add(LegacyWordWarning.floatingObjectsOmitted);
+    }
     try {
       _linkTextboxDrawings(media);
     } on FormatException {
@@ -466,6 +479,7 @@ class _StructuredWordParser {
         warnings,
         resolveParagraphStyle: (index) =>
             _paragraphStyleForSelection(index, tableContext),
+        recover: recover,
       );
     }
     var styleIndex = properties['styleIndex'] as int? ?? prepared.styleIndex;

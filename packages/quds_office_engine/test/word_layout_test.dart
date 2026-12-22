@@ -2,6 +2,41 @@ import 'package:quds_office_engine/quds_office_engine.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('signed DOCX vertical margins keep text inside the body', () {
+    final source = WmlDocument(
+      sections: [
+        WmlSection(
+          pageSize: const WmlPageSize(width: 300, height: 200),
+          margins: const WmlPageMargins(top: -20, bottom: -30),
+          blocks: List.generate(
+            20,
+            (index) => WmlParagraph(
+              properties: WmlParagraphProps(
+                spacingBefore: 0,
+                spacingAfter: 0,
+                lineSpacingRule: WmlLineSpacingRule.exact,
+                lineSpacing: 20,
+              ),
+              inlines: [WmlRun(text: 'Line $index')],
+            ),
+          ),
+        ),
+      ],
+    );
+    final reopened = WordDeserializer().read(WordSerializer().write(source));
+    final section = reopened.sections.single;
+    expect(section.margins.top, -20);
+    expect(section.margins.bottom, -30);
+    expect(section.contentHeight, 150);
+    final layout = WordLayoutEngine(font: null).layout(reopened);
+    expect(layout.pages.map((page) => page.lines.length), [7, 7, 6]);
+    for (final page in layout.pages) {
+      expect(page.lines.first.y, 20);
+      final last = page.lines.last;
+      expect(last.y + last.height, lessThanOrEqualTo(170));
+    }
+  });
+
   test('table cells are laid out in columns, not stacked', () {
     final WmlDocument doc = WmlDocument(
       sections: <WmlSection>[

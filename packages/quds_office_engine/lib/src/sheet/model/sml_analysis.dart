@@ -584,11 +584,18 @@ class SmlSortKey {
 /// Sort / filter / validate / paint helpers.
 abstract final class SmlAnalysis {
   /// sort API.
-  static void sort(SmlWorksheet sheet, SmlRange range, List<SmlSortKey> keys) {
+  /// The first row of [range] is a header that stays in place unless
+  /// [hasHeader] is false.
+  static void sort(
+    SmlWorksheet sheet,
+    SmlRange range,
+    List<SmlSortKey> keys, {
+    bool hasHeader = true,
+  }) {
     if (keys.isEmpty) {
       return;
     }
-    final int header = range.minRow;
+    final int header = hasHeader ? range.minRow : range.minRow - 1;
     final List<int> body = <int>[
       for (int r = header + 1; r <= range.maxRow; r++) r,
     ];
@@ -633,13 +640,15 @@ abstract final class SmlAnalysis {
           ..fontRgb = src.fontRgb
           ..hasExplicitFontColorEdit = src.hasExplicitFontColorEdit
           ..fontBold = src.fontBold
+          ..fontItalic = src.fontItalic
           ..fontSize = src.fontSize
           ..fontFamily = src.fontFamily
           ..horizontalAlign = src.horizontalAlign
           ..wrapText = src.wrapText
           ..borderRgb = src.borderRgb
           ..borderWidth = src.borderWidth
-          ..locked = src.locked;
+          ..locked = src.locked
+          ..hyperlink = src.hyperlink;
       }
     }
   }
@@ -750,7 +759,10 @@ abstract final class SmlAnalysis {
       fontRgb: src.fontRgb,
       hasExplicitFontColorEdit: src.hasExplicitFontColorEdit,
       fontBold: src.fontBold,
+      fontItalic: src.fontItalic,
       fontSize: src.fontSize,
+      fontFamily: src.fontFamily,
+      wrapText: src.wrapText,
       borderRgb: src.borderRgb,
       borderWidth: src.borderWidth,
       locked: src.locked,

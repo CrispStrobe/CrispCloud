@@ -73,7 +73,7 @@ enum PictureHorizontalReference {
 }
 
 /// Origin for the vertical position of a floating picture.
-enum PictureVerticalReference { page, margin, line }
+enum PictureVerticalReference { page, margin, paragraph, line }
 
 /// Vertical alignment of a floating picture within its explicit base.
 enum PictureVerticalAlignment {
@@ -2202,16 +2202,24 @@ class OfficeVisual {
   /// Whether changing the wrap can keep this picture in its cell paragraph.
   bool canAnchorInTableCellWith(PictureWrap wrap) =>
       isPicture &&
-      picture.horizontalReference == null &&
-      picture.verticalReference == null &&
       picture.verticalAlignment == null &&
       picture.horizontalAlignment == null &&
       switch (wrap) {
+        PictureWrap.behind || PictureWrap.inFront =>
+          picture.horizontalReference == PictureHorizontalReference.column &&
+              picture.verticalReference == PictureVerticalReference.paragraph &&
+              offsetX.isFinite &&
+              offsetY.isFinite,
         PictureWrap.square ||
         PictureWrap.tight ||
         PictureWrap.through ||
         PictureWrap.topAndBottom =>
-          offsetX.isFinite && offsetX >= 0 && offsetY.isFinite && offsetY >= 0,
+          picture.horizontalReference == null &&
+              picture.verticalReference == null &&
+              offsetX.isFinite &&
+              offsetX >= 0 &&
+              offsetY.isFinite &&
+              offsetY >= 0,
         _ => false,
       };
 
@@ -2431,6 +2439,7 @@ class SmlDrawing {
     this.importedEndMarker,
     this.twoCellEditAs,
     this.importedOneCellPicture = false,
+    this.importedFixedPictureExtent,
     this.importedSvgPicture,
   }) : _importedGeometry = importedEndMarker == null
            ? null
@@ -2452,6 +2461,9 @@ class SmlDrawing {
 
   /// The picture was authored with a native one-cell marker and extent.
   final bool importedOneCellPicture;
+
+  /// Saved picture transform for a two-cell anchor that moves without resizing.
+  final ({double width, double height})? importedFixedPictureExtent;
 
   /// Alternate SVG artwork and the compatibility preview it belongs to.
   final ({Uint8List artwork, Uint8List preview})? importedSvgPicture;

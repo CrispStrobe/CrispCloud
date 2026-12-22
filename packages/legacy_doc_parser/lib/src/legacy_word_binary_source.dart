@@ -63,7 +63,14 @@ class _Piece {
 class _BinarySource {
   _BinarySource(Uint8List bytes) {
     compound = BoundedCfbReader(bytes);
-    final stream = compound.readPath('WordDocument');
+    // Word keeps the text, FKPs and (in older or fast-saved files) the
+    // picture data in this stream, so it can legitimately approach the size
+    // of the whole file. It is bounded by the admitted file size; text itself
+    // stays limited by the FIB character-count checks below.
+    final stream = compound.readPath(
+      'WordDocument',
+      maxBytes: BoundedCfbReader.maxFileBytesDefault,
+    );
     if (stream == null || stream.length < 32) {
       throw const FormatException('The WordDocument stream is missing.');
     }
@@ -79,9 +86,7 @@ class _BinarySource {
     }
     final flags = word.u16(10);
     if ((flags & 0x8100) != 0) {
-      throw const FormatException(
-        'This Word document is encrypted. Open it in Word and save an unlocked copy.',
-      );
+      throw const LegacyWordEncryptedException();
     }
     if (word.u16(32) != 14 || word.u16(62) != 22) {
       throw const FormatException('Invalid Word FIB array lengths.');

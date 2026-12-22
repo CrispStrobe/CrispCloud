@@ -723,6 +723,25 @@ abstract final class WordBookmarks {
     return name;
   }
 
+  /// Detect live references in any document story before deleting headings
+  /// with generated navigation bookmarks.
+  static bool mayReferenceAny(WmlDocument document, Set<String> names) {
+    if (names.isEmpty) return false;
+    final anchors = names.map((name) => name.toLowerCase()).toSet();
+    for (final paragraph in _stories(document).expand((story) => story)) {
+      if (paragraph.properties.fieldInstruction != null) return true;
+      for (final inline in paragraph.inlines) {
+        if (inline is WmlFieldBoundary) return true;
+        if (inline is WmlRun &&
+            (inline.fieldInstruction != null ||
+                anchors.contains(inline.hyperlink?.anchor?.toLowerCase()))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   /// Validate all ranges before package mutation and allocate deterministic
   /// free IDs for generated bookmarks. Imported IDs are never rewritten.
   static Map<String, String> generatedIds(WmlDocument document) {

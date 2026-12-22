@@ -169,6 +169,8 @@ $_cell.Paragraphs(1).Range.InsertBefore Text:="second: "
         'row',
         'column',
         'text',
+        'track',
+        'author',
       ]);
       final session = OfficeMacroSession(
         input,

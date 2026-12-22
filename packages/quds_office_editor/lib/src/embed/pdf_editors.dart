@@ -101,7 +101,11 @@ class _QudsPdfViewerState extends State<QudsPdfViewer> {
     if (widget.config != null) {
       widget.controller.config = widget.config!;
     }
-    widget.controller.applyOptions(widget.options, jumpToDefaultPage: true);
+    _appliedInitialFit = widget.controller.hasInitialView;
+    widget.controller.applyOptions(
+      widget.options,
+      jumpToDefaultPage: !widget.controller.hasInitialView,
+    );
     widget.controller.onError = widget.onError;
     _lastPage = widget.controller.pageIndex;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -123,7 +127,7 @@ class _QudsPdfViewerState extends State<QudsPdfViewer> {
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_tick);
       widget.controller.addListener(_tick);
-      _appliedInitialFit = false;
+      _appliedInitialFit = widget.controller.hasInitialView;
       _notifiedLoad = false;
       _lastPage = widget.controller.pageIndex;
     }
@@ -175,6 +179,7 @@ class _QudsPdfViewerState extends State<QudsPdfViewer> {
       return;
     }
     _appliedInitialFit = true;
+    widget.controller.hasInitialView = true;
     widget.controller.applyFitPolicy(widget.options.fitPolicy);
   }
 

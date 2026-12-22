@@ -24,6 +24,7 @@ import 'odt_reader_images.dart';
 import 'odt_reader_styles.dart';
 import 'odt_reader_text_style.dart';
 import 'odt_table_borders.dart';
+import 'word_ai_origin_io.dart';
 
 const _svg = 'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0';
 const _style = 'urn:oasis:names:tc:opendocument:xmlns:style:1.0';
@@ -130,6 +131,7 @@ abstract final class OdtDocumentReader {
     );
     final document = reader.read();
     reader.readMetadata(metadata);
+    WordAiOriginIo.readOdt(document, metadata);
     if (metadata != null) {
       // Preserve unrelated and future ODF metadata verbatim in the DOCX.
       // Active Zotero settings remain in their separately owned native Word
@@ -1035,7 +1037,9 @@ final class _OdtReader {
         !_is(children[1], odfTextNamespace, 'note-body')) {
       _unsupported(element);
     }
-    _attributes(children[0], {});
+    _attributes(children[0], {
+      odfTextNamespace: {'label'},
+    });
     _attributes(children[1], {});
     if (children[0].childElements.isNotEmpty) _unsupported(children[0]);
     final notes = kind == 'endnote' ? document.endnotes : document.footnotes;
@@ -1046,7 +1050,10 @@ final class _OdtReader {
         ? rawLabel
         : rawLabel.trim();
     final expectedLabel = configuration.labelFor(id);
+    final fixedLabel = _attr(children[0], 'label', odfTextNamespace);
     if (expectedLabel == null ||
+        (fixedLabel != null &&
+            (fixedLabel != expectedLabel || rawLabel != fixedLabel)) ||
         ((configuration.verifyCachedOrdinal || label.isNotEmpty) &&
             label != expectedLabel)) {
       throw UnsupportedError('Custom ODT note numbering is not supported.');

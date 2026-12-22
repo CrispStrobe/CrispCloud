@@ -1,9 +1,34 @@
 import 'package:quds_office_engine/quds_office_engine.dart';
 
 import 'table_selector.dart';
+import 'word_anchors.dart';
+import 'word_content_control_steps.dart';
+import 'word_document_steps.dart';
 import 'word_structure_steps.dart';
 
 Map<String, Object?> inspectWord(WmlDocument doc) {
+  final anchors = wordParagraphAnchors(doc);
+  final citationLocations = <WmlParagraph, Map<String, Object?>>{
+    for (final (index, paragraph) in doc.paragraphs.indexed)
+      paragraph: {'story': 'body', 'paragraph': index},
+    for (final note in [...doc.footnotes, ...doc.endnotes])
+      for (final (index, paragraph) in note.allParagraphs.indexed)
+        paragraph: {
+          'story': note.endnote ? 'endnote' : 'footnote',
+          'note': note.id,
+          'paragraph': index,
+        },
+  };
+  Map<String, Object?> fieldLocation(WmlZoteroField field) => {
+    ...?citationLocations[field.paragraph],
+    if (!citationLocations.containsKey(field.paragraph)) 'paragraph': -1,
+    'start': field.start,
+    'end': field.end,
+    if (citationLocations[field.paragraphs.last]?['paragraph']
+        case final int index)
+      'endParagraph': index,
+  };
+
   Map<String, Object?> p(WmlParagraph value) => <String, Object?>{
     'text': value.text,
     'style': value.properties.styleId,
@@ -56,7 +81,14 @@ Map<String, Object?> inspectWord(WmlDocument doc) {
   };
   return <String, Object?>{
     'format': 'docx',
-    'paragraphs': <Object?>[for (final value in doc.paragraphs) p(value)],
+    'aiOrigin': OfficeAiOriginData.verifyOptional(
+      doc.aiOrigin,
+      doc.aiOriginBodyText,
+    ).toJson(),
+    'paragraphs': <Object?>[
+      for (final (i, value) in doc.paragraphs.indexed)
+        {'anchor': anchors[i], ...p(value)},
+    ],
     'notes': <Object?>[
       for (final n in <WmlNote>[...doc.footnotes, ...doc.endnotes])
         <String, Object?>{
@@ -180,5 +212,90 @@ Map<String, Object?> inspectWord(WmlDocument doc) {
           ],
         },
     ],
+    'equations': <Object?>[
+      for (final e in wordEquations(doc))
+        <String, Object?>{
+          'linear': OmmlLinear.write(e.math.root),
+          'inline': e.math.display == OmmlDisplay.inline,
+        },
+    ],
+    'protection': doc.restrictEditing ? doc.restrictMode.name : 'none',
+    'contentControls': <Object?>[
+      for (final c in wordContentControls(doc))
+        <String, Object?>{
+          'tag': c.data.tag,
+          'alias': c.data.alias,
+          'kind': wordContentControlKind(c.data),
+          'block': c.block != null,
+          'placeholder': wordContentControlShowsPlaceholder(c.data),
+          'text': wordContentControlText(c),
+        },
+    ],
+    'properties': <String, Object?>{
+      'title': doc.properties.title,
+      'subject': doc.properties.subject,
+      'creator': doc.properties.creator,
+      'keywords': doc.properties.keywords,
+      'description': doc.properties.description,
+      'category': doc.properties.category,
+      'company': doc.properties.company,
+      'lastModifiedBy': doc.properties.lastModifiedBy,
+    },
+    'revisions': <Object?>[
+      for (final r in doc.revisions)
+        <String, Object?>{
+          'id': r.id,
+          'kind': r.kind.name,
+          'author': r.author,
+          'date': r.dateIso,
+          'text': r.text,
+          'paragraph': r.paragraphIndex,
+        },
+    ],
+    'citations': <Object?>[
+      for (final (index, f) in _zoteroFields(
+        doc,
+        ZoteroFieldKind.citation,
+      ).indexed)
+        <String, Object?>{
+          'text': f.cachedText,
+          'index': index,
+          ...fieldLocation(f),
+          'editable': f.canEdit,
+          'items': <Object?>[
+            for (final item
+                in (f.citation?.toJson()['citationItems'] as List?) ?? const [])
+              if (item is Map)
+                <String, Object?>{
+                  'id': item['id'],
+                  'uris': item['uris'],
+                  'title': (item['itemData'] as Map?)?['title'],
+                  'locator': item['locator'],
+                },
+          ],
+        },
+    ],
+    'bibliographies': <Object?>[
+      for (final (index, f) in _zoteroFields(
+        doc,
+        ZoteroFieldKind.bibliography,
+      ).indexed)
+        <String, Object?>{
+          'index': index,
+          ...fieldLocation(f),
+          'editable': f.canEdit,
+        },
+    ],
   };
+}
+
+List<WmlZoteroField> _zoteroFields(WmlDocument doc, ZoteroFieldKind kind) {
+  try {
+    return [
+      for (final field in WordZotero.fields(doc))
+        if (field.kind == kind) field,
+    ];
+  } on Object {
+    return const [];
+  }
 }

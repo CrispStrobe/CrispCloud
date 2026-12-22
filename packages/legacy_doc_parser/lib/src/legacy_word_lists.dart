@@ -271,13 +271,20 @@ extension _WordLists on _StructuredWordParser {
       paragraphProperties.addAll(style.paragraph);
       characterProperties.addAll(style.character);
     }
-    _applyParagraph(paragraph, paragraphProperties, budget, warnings);
+    _applyParagraph(
+      paragraph,
+      paragraphProperties,
+      budget,
+      warnings,
+      recover: recover,
+    );
     _applyCharacter(
       character,
       characterProperties,
       {...characterProperties},
       budget,
       warnings,
+      recover: recover,
     );
     return (
       _ListLevelData(
@@ -352,7 +359,13 @@ extension _WordLists on _StructuredWordParser {
       properties.addAll(style.paragraph);
       characterBase = {...characterBase, ...style.character};
     }
-    _applyParagraph(definition.paragraph, properties, budget, warnings);
+    _applyParagraph(
+      definition.paragraph,
+      properties,
+      budget,
+      warnings,
+      recover: recover,
+    );
     // A negative ilfo preserves the paragraph's own logical indentation.
     if (rawId < 0) {
       properties['leftIndent'] = left;

@@ -1783,8 +1783,9 @@ final class OdtReaderStyles {
     final position = take(_style, 'text-position');
     if (position != null) {
       result.vertAlign = switch (position.trim()) {
-        'super' || 'super 65%' => WmlVertAlign.superscript,
-        'sub' || 'sub 65%' => WmlVertAlign.subscript,
+        // The ordinary ODT writer emits 58%; the editable writer emits 65%.
+        'super' || 'super 58%' || 'super 65%' => WmlVertAlign.superscript,
+        'sub' || 'sub 58%' || 'sub 65%' => WmlVertAlign.subscript,
         '0%' || '0% 100%' => WmlVertAlign.baseline,
         _ => throw UnsupportedError(
           'Unsupported exact ODT text position: $position',
