@@ -193,7 +193,17 @@ Future<void> _buildBridge(
       environment['CARGO_ENCODED_RUSTFLAGS'] =
           '-Clink-arg=-Wl,-z,max-page-size=16384';
     }
-    final cargo = findCargo(Platform.environment);
+    final toolchain = cargoFor(
+      target.triple,
+      Platform.environment,
+      windows: Platform.isWindows,
+    );
+    final cargo = toolchain.cargo;
+    if (toolchain.bin case final bin?) {
+      final separator = Platform.isWindows ? ';' : ':';
+      environment['PATH'] =
+          '$bin$separator${Platform.environment['PATH'] ?? ''}';
+    }
     final result = await Process.run(cargo, [
       'build',
       '--release',
