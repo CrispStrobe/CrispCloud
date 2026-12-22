@@ -648,34 +648,50 @@ void main() {
     },
   );
 
-  test('large filters publish only the newest query and preserve row identity', () async {
-    final panel = container.read(panelProvider(PanelSide.remote));
-    await panel.refresh();
-    final alpha = FileItem(name: 'alpha.txt', path: '/alpha.txt', isFolder: false);
-    final beta = FileItem(name: 'beta.txt', path: '/beta.txt', isFolder: false);
-    panel.showSearchResults([
-      alpha,
-      beta,
-      for (var index = 0; index < 8200; index++)
-        FileItem(name: 'file-$index', path: '/file-$index', isFolder: false),
-    ]);
-    final listedBeta = panel.files!.firstWhere((file) => file.name == beta.name);
-    final matched = Completer<void>();
-    void observe() {
-      final matches = panel.filteredFiles;
-      if (!matched.isCompleted && matches?.length == 1 &&
-          identical(matches!.single, listedBeta)) matched.complete();
-    }
-    panel.addListener(observe);
-    try {
-      panel.setFilter('alpha');
-      panel.setFilter('beta');
-      await matched.future.timeout(const Duration(seconds: 10));
-      expect(panel.filteredFiles!.single, same(listedBeta));
-    } finally {
-      panel.removeListener(observe);
-    }
-  });
+  test(
+    'large filters publish only the newest query and preserve row identity',
+    () async {
+      final panel = container.read(panelProvider(PanelSide.remote));
+      await panel.refresh();
+      final alpha = FileItem(
+        name: 'alpha.txt',
+        path: '/alpha.txt',
+        isFolder: false,
+      );
+      final beta = FileItem(
+        name: 'beta.txt',
+        path: '/beta.txt',
+        isFolder: false,
+      );
+      panel.showSearchResults([
+        alpha,
+        beta,
+        for (var index = 0; index < 8200; index++)
+          FileItem(name: 'file-$index', path: '/file-$index', isFolder: false),
+      ]);
+      final listedBeta = panel.files!.firstWhere(
+        (file) => file.name == beta.name,
+      );
+      final matched = Completer<void>();
+      void observe() {
+        final matches = panel.filteredFiles;
+        if (!matched.isCompleted &&
+            matches?.length == 1 &&
+            identical(matches!.single, listedBeta))
+          matched.complete();
+      }
+
+      panel.addListener(observe);
+      try {
+        panel.setFilter('alpha');
+        panel.setFilter('beta');
+        await matched.future.timeout(const Duration(seconds: 10));
+        expect(panel.filteredFiles!.single, same(listedBeta));
+      } finally {
+        panel.removeListener(observe);
+      }
+    },
+  );
 
   test(
     'registered secondary account drives listings and exact saved references',
