@@ -57,7 +57,8 @@
       "The Rust bridge uses crisp-internxt 0.1.1 at c9feb6d22722bb0796987e07c705893ef0e514af. The crypto inventory records the pinned upstream source and Cargo license evidence.",
       "CrispOffice refreshed to ff62c20e2cf53757dbcbad616a7bb4e689d00444 for PDF, fonts, and worksheet fixes.",
       "App Store Connect showed France excluded and the existing reviewed groups each had one tester. The external group had its public link disabled.",
-      "CI workflows that build Android fetch Gradle dependencies through Google's Maven Central mirror, with longer retries and gradle/actions/setup-gradle caching (.github/actions/gradle-network). CI network settings only; no crypto provider or app code changes."
+      "CI workflows that build Android fetch Gradle dependencies through Google's Maven Central mirror, with longer retries and gradle/actions/setup-gradle caching (.github/actions/gradle-network). CI network settings only; no crypto provider or app code changes.",
+      "crisp_storage's build hook chooses rustup's toolchain when the Rust found first on PATH lacks the target (cargoFor in lib/src/rust_library.dart, hook/build.dart). Build tooling only; no crypto provider or runtime code changes."
     ]
   }
 }
