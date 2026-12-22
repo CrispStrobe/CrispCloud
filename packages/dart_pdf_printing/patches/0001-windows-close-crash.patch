@@ -1,0 +1,12 @@
+--- a/windows/dart_pdf_printing_plugin.cpp
++++ b/windows/dart_pdf_printing_plugin.cpp
+@@ -196,7 +196,8 @@
+     flutter::PluginRegistrarWindows* registrar)
+     : registrar_(registrar) {}
+ DartPdfPrintingPlugin::~DartPdfPrintingPlugin() {
+-  channel_->SetMethodCallHandler(nullptr);
++  // The engine detaches its messenger before it destroys plugins, so
++  // unregistering the handler here would crash on every window close.
+   native_printer_.Cancel();
+ }
+ 
