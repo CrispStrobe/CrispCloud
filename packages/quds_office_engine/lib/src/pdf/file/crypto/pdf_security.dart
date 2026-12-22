@@ -148,9 +148,9 @@ class PdfSecurity {
     required int revision,
     String? password,
   }) {
-    final u = _stringBytes(encrypt['U']);
+    final u = _passwordRecord(encrypt['U']);
     final ue = _stringBytes(encrypt['UE']);
-    final o = _stringBytes(encrypt['O']);
+    final o = _passwordRecord(encrypt['O']);
     final oe = _stringBytes(encrypt['OE']);
     final perms = _stringBytes(encrypt['Perms']);
     final declaredPermissions = _signedPermissions(encrypt);
@@ -208,6 +208,17 @@ class PdfSecurity {
       filter: 'Standard',
       cryptFilters: cryptFilters,
     );
+  }
+
+  /// Acrobat pads the 48-byte AES-256 records with zeros to 127 bytes. Other
+  /// trailing data stays in place, so the length check still rejects it.
+  static Uint8List _passwordRecord(PdfCos? value) {
+    final bytes = _stringBytes(value);
+    if (bytes.length <= 48) return bytes;
+    for (var i = 48; i < bytes.length; i++) {
+      if (bytes[i] != 0) return bytes;
+    }
+    return Uint8List.sublistView(bytes, 0, 48);
   }
 
   /// SASLprep is required by ISO 32000-2. Some writers, including qpdf,

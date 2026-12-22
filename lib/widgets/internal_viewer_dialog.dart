@@ -3664,10 +3664,7 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
             title: Text(_title, overflow: TextOverflow.ellipsis),
             titleTextStyle: theme.textTheme.titleMedium,
             actions: [
-              if (_canPrintDocument) ...const [
-                DocumentPrintMenu(),
-                DocumentPrintButton(),
-              ],
+              if (_canPrintDocument) ...const [DocumentPrintButton()],
               ConstrainedBox(
                 constraints: BoxConstraints(
                   maxWidth: math.max(

@@ -116,9 +116,7 @@ void main() {
             enabled: on,
             onPrint: () async => calls++,
             child: Scaffold(
-              appBar: AppBar(
-                actions: const [DocumentPrintMenu(), DocumentPrintButton()],
-              ),
+              appBar: AppBar(actions: const [DocumentPrintButton()]),
             ),
           ),
         ),

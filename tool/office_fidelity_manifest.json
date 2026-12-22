@@ -2447,7 +2447,7 @@
     "packages/quds_office_engine/lib/src/pdf/file/cos/pdf_xref.dart": "61be69771d160601695ddcfc2efc77b1e4eca43ab6f157f545b6a8440ac0d09a",
     "packages/quds_office_engine/lib/src/pdf/file/crypto/pdf_password_prep.dart": "c696c2fc2cc3e55e9970913cc5437abe5bc872ab6051879c903e98e66ed30be2",
     "packages/quds_office_engine/lib/src/pdf/file/crypto/pdf_password_prep_data.dart": "16677b76b0c5533426849eea242f037e8e6a78107d18a00e54b7bb549a4759f4",
-    "packages/quds_office_engine/lib/src/pdf/file/crypto/pdf_security.dart": "7d5805f6ea23186a1ca2f9bc1e39bc0ceafc438555e14f9594f0e8162c1e3d0f",
+    "packages/quds_office_engine/lib/src/pdf/file/crypto/pdf_security.dart": "c1acf048802ad508cc29721095488681dc024163df6de956e0bf7c97c24af630",
     "packages/quds_office_engine/lib/src/pdf/file/decode/pdf_ccitt.dart": "6c2db0d3594c29b74561087ebf033471d16848592c3b942f2d580de1d696b85f",
     "packages/quds_office_engine/lib/src/pdf/file/decode/pdf_cms.dart": "4174850e6522cd679adcdab2bc7a076e8333cc8a59f4b2c4dbc2f9c921f5585a",
     "packages/quds_office_engine/lib/src/pdf/file/decode/pdf_dct.dart": "1f4895d27b1ea5a5dfe85f446c302613e6f57d7cc399d27409ef1a08b09c307c",
@@ -3838,13 +3838,16 @@
     "tool/office-validation/test_writer_table_spacing_live.py": "4b4ab063bd33ad5475e564b41ddac730c6098765bccbfa48f707dd7d4e07a466",
     "tool/office-validation/test_writer_table_structure_live.py": "e1e78d5c65fad060859c7bfe0e78768df754e36b58ffc44a896dab884ed804be"
   },
+  "local_patch_bases": {
+    "packages/quds_office_engine/lib/src/pdf/file/crypto/pdf_security.dart": "7d5805f6ea23186a1ca2f9bc1e39bc0ceafc438555e14f9594f0e8162c1e3d0f"
+  },
   "source_branch": "main",
   "source_commit": "1dead8fb5616ae6755b5a23b5f7a72b00ee57ba0",
   "source_repository": "CrispStrobe/quds_office_suite",
   "standalone_sources": {
     "packages/legacy_doc_parser": {
-      "repository": "CrispStrobe/legacy-doc-parser",
-      "commit": "c4113363c0a37c168aabc23155eec0af8cf2e04e"
+      "commit": "c4113363c0a37c168aabc23155eec0af8cf2e04e",
+      "repository": "CrispStrobe/legacy-doc-parser"
     }
   }
 }

@@ -1247,9 +1247,6 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get officeMail => '邮件';
 
-  @override
-  String get officeEditorAbout =>
-      'CrispOffice 的编辑功能由独立开源的 CrispOffice 文档引擎（MIT 许可证）提供支持。它支持 OOXML 文档（.docx、.xlsx、.pptx），并将更改保存回原始文件。';
 
   @override
   String get officeTrademarkNotice =>

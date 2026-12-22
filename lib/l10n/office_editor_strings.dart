@@ -412,7 +412,7 @@ class OfficeEditorStrings {
     'This is a paragraph that can be formatted.':
         'Dies ist ein Absatz, der formatiert werden kann.',
     'Office editor': 'Office-Editor',
-    'About the editor…': 'Über den Editor …',
+    'About CrispOffice…': 'Über CrispOffice …',
     'Align bottom': 'Unten ausrichten',
     'Align middle': 'Mitte ausrichten',
     'Align top': 'Oben ausrichten',

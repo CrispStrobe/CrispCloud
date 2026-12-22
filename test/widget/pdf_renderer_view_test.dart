@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:crisp_cloud/widgets/document_page_controls.dart';
 import 'package:crisp_cloud/widgets/pdf_renderer_view.dart';
 import 'package:crisp_cloud/services/pdf_open_preferences.dart';
 import 'package:dart_pdf_editor/dart_pdf_editor.dart' as editor;
@@ -42,7 +43,7 @@ void main() {
           find.text('${(key.currentState!.zoom * 100).round()}%'),
           findsOneWidget,
         );
-        await tester.tap(find.text('Fit page'));
+        await tester.tap(find.byTooltip('Fit page'));
         await tester.pumpAndSettle();
         expect(
           find.text('${(key.currentState!.zoom * 100).round()}%'),
@@ -167,9 +168,12 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Fit width'));
+    await tester.tap(find.byTooltip('Fit width'));
     await tester.pumpAndSettle();
-    expect(key.currentState!.zoom, closeTo((800 - 32) / 400, .001));
+    expect(
+      key.currentState!.zoom,
+      closeTo((800 - DocumentPageControlsLayout.railWidth - 32) / 400, .001),
+    );
     await tester.pumpWidget(const SizedBox());
   });
   testWidgets(

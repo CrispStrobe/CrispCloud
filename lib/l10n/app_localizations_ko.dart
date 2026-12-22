@@ -1248,9 +1248,6 @@ class AppLocalizationsKo extends AppLocalizations {
   @override
   String get officeMail => '메일';
 
-  @override
-  String get officeEditorAbout =>
-      'CrispOffice의 편집 기능은 독립적인 오픈 소스 CrispOffice 문서 엔진(MIT)을 사용합니다. OOXML 문서(.docx, .xlsx, .pptx)를 지원하며 변경 내용을 원본 파일에 저장합니다.';
 
   @override
   String get officeTrademarkNotice =>

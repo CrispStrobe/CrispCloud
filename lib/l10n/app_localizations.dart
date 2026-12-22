@@ -2470,12 +2470,6 @@ abstract class AppLocalizations {
   /// **'Mail'**
   String get officeMail;
 
-  /// No description provided for @officeEditorAbout.
-  ///
-  /// In en, this message translates to:
-  /// **'CrispOffice editing is powered by the independent open-source CrispOffice document engine (MIT). It supports OOXML documents (.docx, .xlsx, .pptx) and saves back to the original file.'**
-  String get officeEditorAbout;
-
   /// No description provided for @officeTrademarkNotice.
   ///
   /// In en, this message translates to:

@@ -1262,9 +1262,6 @@ class AppLocalizationsFr extends AppLocalizations {
   @override
   String get officeMail => 'Courrier';
 
-  @override
-  String get officeEditorAbout =>
-      'L’édition dans CrispOffice repose sur le moteur de documents indépendant et open source CrispOffice (MIT). Il prend en charge les documents OOXML (.docx, .xlsx, .pptx) et enregistre les modifications dans le fichier d’origine.';
 
   @override
   String get officeTrademarkNotice =>

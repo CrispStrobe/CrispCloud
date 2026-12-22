@@ -7,6 +7,7 @@ import 'office_spacy_analysis_dialog.dart';
 // chrome: menu bar, tabbed ribbon, font and paragraph controls, insert/layout
 // commands, sheet formatting, slide transitions and animations.
 
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:convert';
 import 'dart:typed_data';
@@ -17,7 +18,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart';
 import 'package:quds_office_editor/quds_office_editor.dart';
 
-import '../l10n/app_localizations.dart';
+import 'office_about_dialog.dart';
 import '../l10n/office_editor_strings.dart';
 import '../l10n/office_ribbon_control_strings.dart';
 import '../services/office_editor_menu.dart';
@@ -625,7 +626,7 @@ class OfficeEditorRibbonState extends State<OfficeEditorRibbon> {
       }),
       icon: Icons.keyboard_outlined,
     ),
-    _menuItem('About the editor…', _aboutEditor, icon: Icons.info_outline),
+    _menuItem('About CrispOffice…', _aboutEditor, icon: Icons.info_outline),
   ];
 
   Widget _menuItem(String label, VoidCallback? onPressed, {IconData? icon}) {
@@ -2984,21 +2985,7 @@ class OfficeEditorRibbonState extends State<OfficeEditorRibbon> {
     widget.onConfigChanged(widget.config.copyWith(mode: mode));
   }
 
-  void _aboutEditor() {
-    showOfficeModal<void>(
-      context: context,
-      builder: (BuildContext ctx) => AlertDialog(
-        title: Text(AppLocalizations.of(context)!.officeBrand),
-        content: Text(AppLocalizations.of(context)!.officeEditorAbout),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(context.tr('Close')),
-          ),
-        ],
-      ),
-    );
-  }
+  void _aboutEditor() => unawaited(showOfficeAboutDialog(context));
 
   Future<void> _wordCount() async {
     final OfficeTextStats stats = _c.documentStats;

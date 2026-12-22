@@ -51,6 +51,7 @@ import 'office_html_widget_factory.dart';
 import 'internal_viewer_dialog.dart';
 import 'keepass_editor_dialog.dart';
 import '../l10n/keepass_strings.dart';
+import 'internal_viewer_views.dart' show PdfPagePanel, useWindowsPdfiumPages;
 
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -883,6 +884,12 @@ class _PreviewPaneState extends ConsumerState<PreviewPane> {
 
     // PDF preview with page controls
     if (_pdfController != null) {
+      if (useWindowsPdfiumPages) {
+        return PdfPagePanel(
+          controller: _pdfController!,
+          document: _pdfDocument,
+        );
+      }
       return Column(
         children: [
           Expanded(

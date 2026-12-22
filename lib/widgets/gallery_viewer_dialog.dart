@@ -951,7 +951,6 @@ class _GalleryViewerDialogState extends State<GalleryViewerDialog>
               ],
             ),
           ),
-          const DocumentPrintMenu(),
           const DocumentPrintButton(iconSize: 21),
           _button(
             Icons.info_outline,

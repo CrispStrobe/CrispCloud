@@ -220,9 +220,17 @@ class _ConfigurableBrowserMenuState extends State<ConfigurableBrowserMenu> {
       :onOpenDrawer,
     ) = widget;
     final strings = BrowserMenuStrings(context);
+    // A long menu's scrollbar covers the last 10 pixels of every row. Keep
+    // shortcut texts and submenu arrows clear of it.
+    const popupRowStyle = ButtonStyle(
+      padding: WidgetStatePropertyAll(
+        EdgeInsetsDirectional.only(start: 12, end: 20),
+      ),
+    );
     Widget command(BrowserMenuCommandBinding binding, String key) =>
         MenuItemButton(
           key: ValueKey(key),
+          style: popupRowStyle,
           onPressed: preview ? null : binding.onSelected,
           shortcut: preview ? null : binding.shortcut,
           child: ConstrainedBox(
@@ -279,7 +287,9 @@ class _ConfigurableBrowserMenuState extends State<ConfigurableBrowserMenu> {
                       EdgeInsets.symmetric(horizontal: 10),
                     ),
                   )
-                : null,
+                : topLevel
+                ? null
+                : popupRowStyle,
             menuChildren: children(entry.children),
             child: topLevel && inToolbar
                 ? MenuAcceleratorLabel(

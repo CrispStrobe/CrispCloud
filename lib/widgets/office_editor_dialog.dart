@@ -404,13 +404,10 @@ class _OfficeEditorDialogState extends ConsumerState<OfficeEditorDialog> {
           return true;
         };
       }
-      // Documents with footnotes or endnotes open with the notes pane, the
-      // place where their text is edited.
-      if (controller is WordEditorController &&
-          (controller.document.footnotes.isNotEmpty ||
-              controller.document.endnotes.isNotEmpty)) {
-        _config = _config.copyWith(showNotesPane: true);
-        controller.syncConfig(_config);
+      // Checking as you type and the notes pane both start switched off. The
+      // editor would otherwise enable checking when its view attaches.
+      if (controller is WordEditorController) {
+        controller.proofing.enabled = false;
       }
       setState(() {
         _controller = controller;
@@ -1304,7 +1301,8 @@ class _OfficeEditorDialogState extends ConsumerState<OfficeEditorDialog> {
         enableImageDrop: !_loading && !_saving && !_exporting,
         // Widget tests have no native drag context; use the same desktop drop
         // target the macOS build uses instead of initializing the plugin.
-        fileDropBuilder: !kIsWeb &&
+        fileDropBuilder:
+            !kIsWeb &&
                 (Platform.isMacOS ||
                     Platform.environment.containsKey('FLUTTER_TEST'))
             ? _wordDesktopDropTarget

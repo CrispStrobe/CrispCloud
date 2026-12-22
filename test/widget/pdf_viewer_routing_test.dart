@@ -82,12 +82,22 @@ class _FixtureRaster extends PdfPageImage {
         width: 1,
         height: 1,
         bytes: base64Decode(
-          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC'
-          'AAAAC0lEQVR42mP8/x8AAwMCAO+aN1sAAAAASUVORK5CYII=',
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAA'
+          'CklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==',
         ),
         format: PdfPageImageFormat.png,
         quality: 100,
       );
+}
+
+/// Lets the page image decode, which needs real time outside the fake clock.
+Future<void> _settleRaster(WidgetTester tester) async {
+  for (var i = 0; i < 6; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 5)),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+  }
 }
 
 void main() {
@@ -106,15 +116,15 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await _settleRaster(tester);
       expect(find.byType(PdfViewPinch), findsNothing);
       final initialWidth = document.requests.single.$2;
       await tester.tap(find.byTooltip('Zoom in'));
-      await tester.pumpAndSettle();
+      await _settleRaster(tester);
       expect(document.requests.last.$2, greaterThan(initialWidth));
       expect(find.text('120%'), findsOneWidget);
       await tester.tap(find.byTooltip('Zoom out'));
-      await tester.pumpAndSettle();
+      await _settleRaster(tester);
       expect(document.requests.last.$2, closeTo(initialWidth, 1));
       await tester.pumpWidget(const SizedBox());
       controller.dispose();

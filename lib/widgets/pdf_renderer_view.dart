@@ -14,6 +14,7 @@ import '../services/log_service.dart';
 import '../l10n/commander_strings.dart';
 import '../services/pdf_open_preferences.dart';
 import 'dialog_text_controller.dart';
+import 'document_page_controls.dart';
 import 'document_page_navigation.dart';
 import 'pdf_review_status.dart';
 
@@ -269,73 +270,69 @@ class PdfRendererViewState extends State<PdfRendererView> {
             onCompatibility: widget.onCompatibility,
           ),
         Expanded(
-          child: LayoutBuilder(
-            builder: (context, box) {
-              _size = Size(box.maxWidth, box.maxHeight);
-              return _office != null
-                  ? office.QudsPdfViewer(
-                      controller: _office!,
-                      options: const office.PdfViewerOptions(
-                        minZoom: .25,
+          child: DocumentPageControlsLayout(
+            controls: [
+              IconButton(
+                tooltip: context.commanderTr('Previous page'),
+                onPressed: _page > 0 ? () => _jump(-1) : null,
+                icon: const Icon(Icons.chevron_left),
+              ),
+              Text('${_page + 1} / $_count'),
+              IconButton(
+                tooltip: context.commanderTr('Next page'),
+                onPressed: _page + 1 < _count ? () => _jump(1) : null,
+                icon: const Icon(Icons.chevron_right),
+              ),
+              IconButton(
+                key: const ValueKey('pdf-renderer-zoom-out'),
+                tooltip: context.commanderTr('Zoom out'),
+                onPressed: () => zoomBy(1 / 1.2),
+                icon: const Icon(Icons.zoom_out),
+              ),
+              Text('${(zoom * 100).round()}%'),
+              IconButton(
+                key: const ValueKey('pdf-renderer-zoom-in'),
+                tooltip: context.commanderTr('Zoom in'),
+                onPressed: () => zoomBy(1.2),
+                icon: const Icon(Icons.zoom_in),
+              ),
+              ...documentFitButtons(
+                context,
+                onWidth: () => _fit(true),
+                onPage: () => _fit(false),
+              ),
+            ],
+            child: LayoutBuilder(
+              builder: (context, box) {
+                _size = Size(box.maxWidth, box.maxHeight);
+                return _office != null
+                    ? office.QudsPdfViewer(
+                        controller: _office!,
+                        options: const office.PdfViewerOptions(
+                          minZoom: .25,
+                          maxZoom: 16,
+                        ),
+                        config: const office.OfficeSurfaceConfig(
+                          mode: office.OfficeInteractionMode.viewing,
+                          showRulers: false,
+                        ),
+                      )
+                    : editor.PdfViewer(
+                        onLaunchUrl: (uri) =>
+                            openPdfLink(context, uri.toString()),
+                        document: _document,
+                        autoRenderWorker: widget.autoRenderWorker,
+                        controller: _viewer,
+                        interactiveForms: false,
+                        textSelectionEditing: false,
+                        textSelectionMarkup: false,
+                        textSelectionRedaction: false,
+                        initialFit: editor.PdfViewerFit.width,
                         maxZoom: 16,
-                      ),
-                      config: const office.OfficeSurfaceConfig(
-                        mode: office.OfficeInteractionMode.viewing,
-                        showRulers: false,
-                      ),
-                    )
-                  : editor.PdfViewer(
-                      onLaunchUrl: (uri) =>
-                          openPdfLink(context, uri.toString()),
-                      document: _document,
-                      autoRenderWorker: widget.autoRenderWorker,
-                      controller: _viewer,
-                      interactiveForms: false,
-                      textSelectionEditing: false,
-                      textSelectionMarkup: false,
-                      textSelectionRedaction: false,
-                      initialFit: editor.PdfViewerFit.width,
-                      maxZoom: 16,
-                    );
-            },
+                      );
+              },
+            ),
           ),
-        ),
-        Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            IconButton(
-              tooltip: context.commanderTr('Previous page'),
-              onPressed: _page > 0 ? () => _jump(-1) : null,
-              icon: const Icon(Icons.chevron_left),
-            ),
-            Text('${_page + 1} / $_count'),
-            IconButton(
-              tooltip: context.commanderTr('Next page'),
-              onPressed: _page + 1 < _count ? () => _jump(1) : null,
-              icon: const Icon(Icons.chevron_right),
-            ),
-            IconButton(
-              key: const ValueKey('pdf-renderer-zoom-out'),
-              tooltip: context.commanderTr('Zoom out'),
-              onPressed: () => zoomBy(1 / 1.2),
-              icon: const Icon(Icons.zoom_out),
-            ),
-            Text('${(zoom * 100).round()}%'),
-            IconButton(
-              key: const ValueKey('pdf-renderer-zoom-in'),
-              tooltip: context.commanderTr('Zoom in'),
-              onPressed: () => zoomBy(1.2),
-              icon: const Icon(Icons.zoom_in),
-            ),
-            TextButton(
-              onPressed: () => _fit(true),
-              child: Text(context.commanderTr('Fit width')),
-            ),
-            TextButton(
-              onPressed: () => _fit(false),
-              child: Text(context.commanderTr('Fit page')),
-            ),
-          ],
         ),
       ],
     );
