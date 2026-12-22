@@ -57,8 +57,10 @@ static void Watchdog(int signalNumber) {
   write(STDERR_FILENO, message, sizeof(message) - 1);
   _Exit(124);
 }
+// A shell startup can take well over 15 s on a busy CI simulator when the
+// whole suite runs (2026-12-22); each case alone stays far below that.
 static void Wait(dispatch_semaphore_t semaphore, NSString *operation) {
-  Require(dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) == 0,
+  Require(dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_SEC)) == 0,
       [@"Timed out: " stringByAppendingString:operation]);
 }
 static CISShellSession *CreateSession(void) {
@@ -575,7 +577,7 @@ int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   @autoreleasepool {
     signal(SIGALRM, Watchdog);
-    alarm(150);
+    alarm(300);
     CommandsURL = [NSBundle.mainBundle URLForResource:@"commands" withExtension:@"plist"];
     FrameworksURL = [NSURL fileURLWithPath:NSBundle.mainBundle.privateFrameworksPath isDirectory:YES];
     TestDirectory = [NSTemporaryDirectory() stringByAppendingPathComponent:[@"Crisp shell Ω " stringByAppendingString:NSUUID.UUID.UUIDString]];
