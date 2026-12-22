@@ -161,7 +161,7 @@ Commands respect the active input owner. Editors and terminals keep their keyboa
 | Alt+F5 / Alt+F9 / Alt+Shift+F9 | Pack / unpack / test archives |
 | Ctrl+R | Refresh |
 | Ctrl+M (macOS ⇧⌘M or ⌃M) | Multi-rename |
-| Ctrl+G / Ctrl+L | Go to folder |
+| Ctrl+G | Go to folder |
 | Ctrl+PgUp / Ctrl+PgDn | Parent folder / open folder or archive under the cursor |
 | Ctrl+H / Alt+↓ | Directory history |
 | Ctrl+\ / Ctrl+Shift+Home | Storage root / home folder |
@@ -172,7 +172,9 @@ Commands respect the active input owner. Editors and terminals keep their keyboa
 | Ctrl+= / Alt+Z | Show this folder in the other pane |
 | Ctrl+U | Swap panes |
 | Shift+F2 | Compare directories (mark differences) |
-| Alt+Shift+Enter | Calculate all folder sizes |
+| Ctrl+L / Alt+Shift+Enter | Occupied space of the selection / calculate all folder sizes |
+| F10 / Shift+F10 or menu key | Main menu / context menu |
+| Shift+Home / End / PgUp / PgDn | Mark up to that position |
 | Ctrl+A or Ctrl+Num+ / Ctrl+Num− | Select all / deselect all |
 | Alt+Num+ / Alt+Num− (Shift+Num±) | Select / deselect the same extension |
 | Alt+F7 / Ctrl+F or Ctrl+S | Search / filter |
@@ -224,7 +226,7 @@ On native desktop, **Archive jobs** in Tools or the command palette opens the sh
 
 **Use installed packer…** offers separate verified ZIP/7z outputs from a checked local 7-Zip tool and RAR5 outputs from a checked local RAR tool. CrispCloud does not bundle or download these tools. Store, Normal and Maximum must pass runtime checks. For 7z, choose a 1/4/16 MiB dictionary, 1/2/4 threads and solid blocks off/16/32 MiB; changing a profile requires rechecking it. These unencrypted external profiles retain 64 MiB per member/decoded folder and 256 MiB total/output. A larger single member can occupy its own solid block within the 64 MiB limit. The external action is unavailable while password protection is selected in the built-in creation dialog.
 
-**Test selected archives** in Tools, the context menu or the command palette checks a captured batch, retaining per-archive/member results and a copyable report. Failed, password-blocked, unsupported and unchecked work stays explicit. A cancelled or partial run is not a complete pass. Password retries use the captured input; changed split parts require a new operation.
+**Test selected archives** in Files, the context menu or the command palette checks a captured batch, retaining per-archive/member results and a copyable report. Failed, password-blocked, unsupported and unchecked work stays explicit. A cancelled or partial run is not a complete pass. Password retries use the captured input; changed split parts require a new operation.
 
 **Extract selected archives** on native platforms previews a captured batch before writing. Choose the local destination, member mask, matching by name/full path and case sensitivity, then one folder per archive, a shared folder or smart folders. Smart keeps one top-level item; otherwise it creates an archive folder. Flattening writes files without their member directories and omits empty directories. **Preview** lists exact destinations and refuses file collisions across the batch or with existing files; existing directories may merge. **Extract** rechecks the destination and writes verified files without overwriting. Cancellation or a later failure leaves already completed files listed in the report; source archives stay unchanged.
 

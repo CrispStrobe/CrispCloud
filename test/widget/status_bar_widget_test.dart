@@ -20,7 +20,9 @@ import 'package:crisp_cloud/models/storage_reference.dart';
 import 'package:crisp_cloud/services/panel_source_service.dart';
 import 'package:crisp_cloud/services/storage_identity.dart';
 import 'package:crisp_cloud/providers/auth_provider.dart';
+import 'package:crisp_cloud/models/transfer_queue_summary.dart';
 import 'package:crisp_cloud/providers/providers.dart';
+import 'package:crisp_cloud/providers/status_notice_provider.dart';
 import 'package:crisp_cloud/services/cloud_storage_interface.dart';
 import 'package:crisp_cloud/services/filen_config_service.dart';
 import 'package:crisp_cloud/services/secure_storage_service.dart';
@@ -195,6 +197,10 @@ class _TestTransferNotifier extends TransferNotifier {
 
   @override
   List<OperationProgress> get operations => _mockOps;
+
+  TransferQueueSummary? summary;
+  @override
+  TransferQueueSummary get queueSummary => summary ?? super.queueSummary;
 }
 
 // ---------------------------------------------------------------------------
@@ -469,6 +475,50 @@ void main() {
   // -------------------------------------------------------------------------
 
   group('StatusBar transfer progress', () {
+    testWidgets('a running queue and a long notice share the wide bar', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1100, 600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(_app(_baseOverrides(ops: [_activeOp('op1')])));
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(StatusBar)),
+      );
+      final transfers =
+          container.read(transferProvider) as _TestTransferNotifier;
+      transfers
+        ..summary = const TransferQueueSummary(
+          running: 1,
+          queued: 2,
+          totalBytes: 200,
+          transferredBytes: 100,
+          bytesPerSecond: 2048,
+        )
+        ..notifyListeners();
+      final text = 'Folder ${'very long name ' * 30} created';
+      container
+          .read(statusNoticeProvider.notifier)
+          .show(StatusNotice(message: text, onDismiss: () {}));
+      await tester.pump();
+      expect(
+        find.textContaining('1 running · 2 queued · 50 %'),
+        findsOneWidget,
+      );
+      expect(
+        tester.getSize(find.byKey(const ValueKey('status-notice'))).width,
+        lessThanOrEqualTo(1100 * .45),
+      );
+      expect(tester.getSize(find.byType(StatusBar)).height, lessThan(40));
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byKey(const ValueKey('status-queue-toggle')));
+      expect(container.read(operationsPanelOpenProvider), isTrue);
+      await tester.tap(find.textContaining('Folder very long'));
+      await tester.pump();
+      expect(find.byType(SelectableText), findsOneWidget);
+    });
+
     testWidgets('shows "1 transfer(s)" text for one active operation', (
       tester,
     ) async {

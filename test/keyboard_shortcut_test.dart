@@ -1277,7 +1277,14 @@ void main() {
               true,
               false,
               false,
-              ShortcutAction.goToFolder,
+              ShortcutAction.calculateOccupiedSpace,
+            ),
+            (
+              LogicalKeyboardKey.f6,
+              false,
+              false,
+              true,
+              ShortcutAction.unpackFiles,
             ),
             (LogicalKeyboardKey.keyZ, true, false, false, ShortcutAction.undo),
             (

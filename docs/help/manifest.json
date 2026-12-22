@@ -4,17 +4,17 @@
   "guides": {
     "en": {
       "asset": "docs/help/USER_GUIDE.en.md",
-      "sha256": "ae5ea8107f4492310d8f7d5654c1eac8410f29daf943e68deeb0e47600b7bf7d"
+      "sha256": "3f138d791c40a09f377d9ed3d7e89e493f5e16698461d902c44890df2dc71cc5"
     },
     "de": {
       "asset": "docs/help/USER_GUIDE.de.md",
-      "sha256": "df252210a97da8ee863dc58561d887dad3171abd28d0ed450187253edb91799d",
-      "sourceSha256": "ae5ea8107f4492310d8f7d5654c1eac8410f29daf943e68deeb0e47600b7bf7d"
+      "sha256": "a0c1b2d59b3fe5eecb168763338b0c509e279f170631705359522f17cf4678cd",
+      "sourceSha256": "3f138d791c40a09f377d9ed3d7e89e493f5e16698461d902c44890df2dc71cc5"
     },
     "fr": {
       "asset": "docs/help/USER_GUIDE.fr.md",
-      "sha256": "61d6a3febbbb2356e1ab84c4b7b7e976ffce7c2720aaf9ea9fb126d9e4358301",
-      "sourceSha256": "ae5ea8107f4492310d8f7d5654c1eac8410f29daf943e68deeb0e47600b7bf7d"
+      "sha256": "9a547cdb0e2d2ff8b4972e2556a78ba9b8b244f5772736958d97e7d1a19884db",
+      "sourceSha256": "3f138d791c40a09f377d9ed3d7e89e493f5e16698461d902c44890df2dc71cc5"
     }
   }
 }

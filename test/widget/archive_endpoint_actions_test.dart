@@ -222,6 +222,66 @@ void main() {
       .evaluate()
       .isNotEmpty;
 
+  testWidgets(
+    'F5 from an archive to a folder finishes without an account error',
+    (tester) async {
+      await tester.runAsync(prepareFixture);
+      await tester.runAsync(prepareArchiveSource);
+      await tester.runAsync(() async {
+        await right.navigateToPath(
+          output,
+          origin: right.captureLocalClipboardOrigin(output),
+        );
+      });
+      expect(right.isInArchive, isFalse);
+      left.toggleSelection(sourceFile());
+      var finished = false;
+      await mount(tester, () async {
+        await showCurrentArchiveWorkspaceDialog(
+          widgetRef.context,
+          widgetRef,
+          PanelSide.local,
+          action: ArchiveWorkspaceAction.copyOut,
+        );
+        finished = true;
+      });
+      await tester.tap(find.text('Transfer'));
+      await until(
+        tester,
+        () => find.byType(FileOperationDialog).evaluate().isNotEmpty,
+      );
+      final start = find.descendant(
+        of: find.byType(FileOperationDialog),
+        matching: find.byType(FilledButton),
+      );
+      await until(
+        tester,
+        () =>
+            start.evaluate().isNotEmpty &&
+            tester.widget<FilledButton>(start.last).onPressed != null,
+      );
+      await tester.ensureVisible(start.last);
+      await tester.runAsync(() => tester.tap(start.last));
+      await until(tester, () => finished || canClose());
+      expect(
+        await tester.runAsync(
+          () => File(p.join(output, 'new.txt')).readAsBytes(),
+        ),
+        [7, 8, 9],
+      );
+      expect(find.textContaining('account is unavailable'), findsNothing);
+      if (!finished) {
+        await tester.runAsync(() => tester.tap(find.text('Close').last));
+        await until(tester, () => finished);
+      }
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(left.isInArchive, isTrue);
+      expect(right.files!.any((file) => file.name == 'new.txt'), isTrue);
+      expect(tester.takeException(), isNull);
+    },
+    variant: desktop,
+  );
+
   for (final intent in ['copy', 'move', 'dirty']) {
     testWidgets(
       'workspace $intent uses copy review only for a clean copy and retains source ownership',

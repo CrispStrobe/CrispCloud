@@ -30,9 +30,12 @@ void main() {
     );
     expect(decoded.menus.map((node) => node.labelKey), [
       'file',
-      'edit',
+      'mark',
+      'commands',
+      'network',
+      'tabs',
+      'favorites',
       'view',
-      'go',
       'tools',
     ]);
     expect(
@@ -46,7 +49,45 @@ void main() {
     expect(commands, contains('workflow:archiveCreateZip'));
     expect(commands, contains('workflow:archiveCreate7z'));
     expect(commands, contains('workflow:compareSelectedBytes'));
+    expect(
+      decoded.find('group-mark')!.children.first.commandId,
+      'action:findPattern',
+    );
   });
+
+  test(
+    'saved File menus gain Mark and Commands once and keep their entries',
+    () {
+      final saved = BrowserMenuLayout.fromJson(
+        config([
+          {
+            'id': 'group-mark',
+            'kind': 'submenu',
+            'labelKey': 'file',
+            'children': [command('default-0')],
+          },
+          menu('mine', [command('b')]),
+        ]),
+      );
+      final upgraded = BrowserMenuLayout.decode(
+        saved.withCommanderMenus().encode(),
+      );
+      expect(upgraded.menus.map((e) => e.labelKey ?? e.id), [
+        'file',
+        'mark',
+        'commands',
+        'mine',
+      ]);
+      expect(upgraded.find('default-0')!.commandId, 'action:copy');
+      expect(identical(upgraded.withCommanderMenus(), upgraded), isTrue);
+      final custom = BrowserMenuLayout.fromJson(
+        config([
+          menu('mine', [command('b')]),
+        ]),
+      );
+      expect(identical(custom.withCommanderMenus(), custom), isTrue);
+    },
+  );
 
   test('unknown and unavailable user command IDs remain inert references', () {
     final parsed = BrowserMenuLayout.fromJson(

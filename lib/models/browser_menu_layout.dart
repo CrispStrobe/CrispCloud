@@ -67,6 +67,11 @@ class BrowserMenuLayout {
     'layout',
     'integrity',
     'lists',
+    'mark',
+    'commands',
+    'network',
+    'tabs',
+    'favorites',
   };
 
   /// Unknown command IDs remain data. Only the runtime command registry can
@@ -412,6 +417,41 @@ class BrowserMenuLayout {
     return identical(updated, menus) ? this : BrowserMenuLayout(updated);
   }
 
+  /// One-time upgrade giving a saved layout the Mark and Commands menus known
+  /// from Double Commander. Existing menus and their entries stay as they are.
+  BrowserMenuLayout withCommanderMenus() {
+    final file = menus.indexWhere((e) => e.labelKey == 'file');
+    if (file < 0) return this;
+    final used = nodes.map((e) => e.id).toSet();
+    BrowserMenuNode fresh(BrowserMenuNode node) {
+      var id = 'commander-${node.id}';
+      for (var n = 1; !used.add(id); n++) {
+        id = 'commander-${node.id}-$n';
+      }
+      return BrowserMenuNode(
+        id: id,
+        kind: node.kind,
+        label: node.label,
+        labelKey: node.labelKey,
+        commandId: node.commandId,
+        children: node.children.map(fresh).toList(),
+      );
+    }
+
+    final additions = [
+      for (final menu in BrowserMenuLayout.defaults().menus)
+        if (const {'mark', 'commands'}.contains(menu.labelKey) &&
+            !menus.any((e) => e.labelKey == menu.labelKey))
+          fresh(menu),
+    ];
+    if (additions.isEmpty || menus.length + additions.length > maxMenus) {
+      return this;
+    }
+    return BrowserMenuLayout(menus.toList()..insertAll(file + 1, additions));
+  }
+
+  /// Top-level menus and their order follow Double Commander: Files, Mark,
+  /// Commands, Network, Tabs, Favorites, View, Tools.
   factory BrowserMenuLayout.defaults() {
     var serial = 0;
     BrowserMenuNode command(String id) => BrowserMenuNode(
@@ -436,63 +476,104 @@ class BrowserMenuLayout {
         ids.map((id) => command('workflow:$id')).toList();
     return BrowserMenuLayout([
       group('file', [
-        ...workflows(['newDocument', 'recentDocuments', 'convertDocument']),
-        separator(),
-        ...actions(['newTab', 'closeTab', 'reopenClosedTab']),
-        separator(),
         ...actions(['preview', 'edit']),
-        ...workflows(['editWith']),
+        ...workflows(['editWith', 'externalEdit']),
         separator(),
         ...actions([
           'copyWithOptions',
           'moveWithOptions',
-          'delete',
+          'copySameFolder',
           'rename',
+          'multiRename',
           'newFolder',
+          'newTextFile',
+          'delete',
+          'deletePermanently',
         ]),
-        ...workflows(['properties']),
-        ...workflows(['share']),
         separator(),
-        ...workflows(['archiveCreateZip', 'archiveCreate7z']),
-        separator(),
-        ...workflows(['printFileList']),
-        separator(),
-        ...actions(['connect']),
-      ]),
-      group('edit', [
         ...actions(['undo', 'copy', 'cut', 'paste']),
+        separator(),
+        ...actions(['packFiles']),
+        ...workflows([
+          'archiveCreateZip',
+          'archiveCreate7z',
+          'archiveExtract',
+          'archiveTest',
+        ]),
+        separator(),
+        ...workflows(['compareSelectedBytes', 'externalCompare']),
+        separator(),
+        ...workflows(['attributes', 'properties']),
+        ...actions(['calculateOccupiedSpace', 'linkToOtherPanel']),
+        group('integrity', workflows(['checksums', 'split', 'combine'])),
+        separator(),
+        ...workflows(['share', 'printFileList']),
+        separator(),
+        ...workflows(['newDocument', 'recentDocuments', 'convertDocument']),
+      ]),
+      group('mark', [
+        ...actions(['findPattern']),
+        ...workflows(['deselectPattern']),
+        ...actions(['selectAll']),
+        ...workflows(['clearSelection', 'invertSelection']),
+        separator(),
+        ...actions(['selectSameExtension', 'deselectSameExtension']),
+        ...workflows(['sameName', 'sameParent']),
+        separator(),
+        ...workflows(['rememberSelection']),
+        ...actions(['restoreSelection']),
+        ...workflows(['loadSelection']),
         separator(),
         ...workflows(['copyNames', 'copyFullPaths']),
         separator(),
-        BrowserMenuNode(
-          id: 'selection-submenu',
-          kind: BrowserMenuNodeKind.submenu,
-          labelKey: 'selection',
-          children: [
-            ...actions(['selectAll']),
-            ...workflows(['clearSelection']),
-            ...actions(['findPattern']),
-            ...workflows([
-              'deselectPattern',
-              'sameExtension',
-              'sameName',
-              'sameParent',
-              'loadSelection',
-              'rememberSelection',
-            ]),
-            ...actions(['restoreSelection']),
-            ...workflows(['invertSelection']),
-          ],
-        ),
+        ...workflows(['compareDirectories']),
+      ]),
+      group('commands', [
+        ...actions(['search']),
+        ...workflows(['findPattern']),
+        ...actions(['filter']),
+        ...workflows(['duplicates']),
         separator(),
-        ...workflows(['compareDirectories', 'compareFolders']),
+        ...workflows(['sync', 'compareFolders', 'synchronizedBrowsing']),
         separator(),
-        ...actions(['multiRename']),
-        ...workflows(['attributes']),
+        ...workflows(['swapPanels']),
+        ...actions(['mirrorToOtherPanel', 'switchPanel', 'directoryHistory']),
+        group('go', [
+          ...actions(['back', 'forward', 'up']),
+          ...workflows(['home', 'root']),
+          ...actions(['goToFolder']),
+        ]),
+        separator(),
+        ...actions(['calculateFolderSizes']),
+        ...workflows(['storageAnalyzer', 'batchAnalyzer']),
+        separator(),
+        ...workflows(['gatherSelection', 'gatheringStack']),
+        group('lists', workflows(['importList', 'exportList', 'collections'])),
+        separator(),
+        ...actions(['commandPalette', 'commandEntry']),
+        ...workflows(['terminal']),
+      ]),
+      group('network', [
+        ...actions(['connect']),
+        ...workflows(['multiCloud', 'mount']),
+        separator(),
+        ...actions(['leftSourcePicker', 'rightSourcePicker']),
+      ]),
+      group('tabs', [
+        ...actions(['newTab', 'openInNewTab', 'openInOtherNewTab']),
+        separator(),
+        ...actions(['closeTab', 'closeAllTabs', 'reopenClosedTab']),
+        separator(),
+        ...actions(['nextTab', 'prevTab', 'tabList']),
+        separator(),
+        ...workflows(['workspaces']),
+      ]),
+      group('favorites', [
+        ...actions(['pathFavorites', 'bookmark']),
       ]),
       group('view', [
         ...actions(['togglePreview', 'toggleTreeView']),
-        ...workflows(['dualPanel', 'terminal', 'topToolbar']),
+        ...workflows(['dualPanel', 'topToolbar']),
         group(
           'layout',
           workflows([
@@ -516,57 +597,24 @@ class BrowserMenuLayout {
           ...workflows(['reverseSort']),
         ]),
         ...actions(['toggleHidden']),
-        ...workflows(['flat']),
+        ...workflows(['flat', 'columns']),
         separator(),
         ...actions(['refresh']),
         ...workflows(['refreshAll']),
       ]),
-      group('go', [
-        ...actions(['back', 'forward', 'up']),
-        ...workflows(['home', 'root']),
-        ...actions(['goToFolder', 'bookmark']),
-        separator(),
-        ...actions(['nextTab', 'prevTab', 'switchPanel']),
-      ]),
       group('tools', [
-        ...actions(['commandPalette', 'commandEntry', 'search', 'filter']),
-        ...workflows(['findPattern']),
+        ...workflows(['customCommands', 'extensions', 'catalogues']),
+        separator(),
+        ...workflows(['externalComparisonTools', 'externalEditingSessions']),
         separator(),
         ...workflows([
-          'workspaces',
-          'columns',
-          'customCommands',
-          'compareSelectedBytes',
-          'externalCompare',
-          'externalComparisonTools',
-          'externalEdit',
-          'externalEditingSessions',
-          'archiveRecovery',
           'archiveJobs',
-          'archiveTest',
+          'archiveRecovery',
           'archiveZipRecovery',
           'archivePngCarving',
-          'archiveExtract',
-          'gatherSelection',
-          'gatheringStack',
-          'extensions',
-          'synchronizedBrowsing',
         ]),
         separator(),
-        ...workflows([
-          'compareFolders',
-          'sync',
-          'duplicates',
-          'storageAnalyzer',
-          'catalogues',
-          'batchAnalyzer',
-          'multiCloud',
-          'mount',
-        ]),
-        group('integrity', workflows(['checksums', 'split', 'combine'])),
-        group('lists', workflows(['importList', 'exportList', 'collections'])),
-        separator(),
-        ...workflows(['shortcuts', 'audit', 'syslog', 'keys']),
+        ...workflows(['shortcuts', 'keys', 'audit', 'syslog']),
       ]),
     ]);
   }

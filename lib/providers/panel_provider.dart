@@ -3598,8 +3598,22 @@ class PanelNotifier extends ChangeNotifier {
   }
 
   ArchiveWorkspaceLocation captureArchiveWorkspaceLocation() {
-    captureArchiveOrigin();
-    final frame = _archiveFrames.last;
+    final origin = captureArchiveOrigin();
+    final route = [
+      for (final frame in _archiveFrames)
+        (frame.session.file.path, frame.session.fingerprint),
+    ];
+    // Refreshing the pane reopens its archive sessions. The captured location
+    // stays valid as long as the same account still shows the same bytes.
+    bool sameRoute() {
+      if (_archiveFrames.length != route.length) return false;
+      for (var i = 0; i < route.length; i++) {
+        final session = _archiveFrames[i].session;
+        if ((session.file.path, session.fingerprint) != route[i]) return false;
+      }
+      return true;
+    }
+
     return ArchiveWorkspaceLocation(
       file: _archiveFrames.first.session.file,
       fingerprint: _archiveFrames.first.session.fingerprint,
@@ -3613,9 +3627,9 @@ class PanelNotifier extends ChangeNotifier {
       ),
       isCurrent: () =>
           !_isDisposed &&
-          _archiveFrames.isNotEmpty &&
-          identical(_archiveFrames.last, frame) &&
-          frame.session.isCurrent,
+          identical(_archiveOrigin, origin) &&
+          sameRoute() &&
+          _archiveFrames.last.session.isCurrent,
     );
   }
 
@@ -5368,6 +5382,14 @@ class PanelNotifier extends ChangeNotifier {
 
   /// Commander Shift+Arrow toggles the rows being left and moves the cursor.
   /// Existing marks can therefore be removed using the same gesture.
+  /// Shift+Home / Shift+End: extend the selection through the first or last
+  /// row, including that row.
+  void shiftMoveToEdge(int direction) {
+    final before = cursorItem;
+    shiftMoveCursor(direction * (1 << 30));
+    if (!identical(before, cursorItem)) shiftMoveCursor(direction);
+  }
+
   void shiftMoveCursor(int delta, {List<FileItem>? visibleFiles}) {
     if (delta == 0) return;
     final displayed =

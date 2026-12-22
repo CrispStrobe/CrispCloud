@@ -161,7 +161,7 @@ Les commandes respectent le composant qui détient la saisie. Les éditeurs et l
 | Alt+F5 / Alt+F9 / Alt+Maj+F9 | Compresser / extraire / tester des archives |
 | Ctrl+R | Actualiser |
 | Ctrl+M (macOS ⇧⌘M ou ⌃M) | Renommage multiple |
-| Ctrl+G / Ctrl+L | Aller au dossier |
+| Ctrl+G | Aller au dossier |
 | Ctrl+Page↑ / Ctrl+Page↓ | Dossier parent / ouvrir le dossier ou l’archive sous le curseur |
 | Ctrl+H / Alt+↓ | Historique des dossiers |
 | Ctrl+\ / Ctrl+Maj+Origine | Racine du stockage / dossier personnel |
@@ -172,7 +172,9 @@ Les commandes respectent le composant qui détient la saisie. Les éditeurs et l
 | Ctrl+= / Alt+Z | Afficher ce dossier dans l’autre panneau |
 | Ctrl+U | Échanger les panneaux |
 | Maj+F2 | Comparer les dossiers (marquer les différences) |
-| Alt+Maj+Entrée | Calculer la taille de tous les dossiers |
+| Ctrl+L / Alt+Maj+Entrée | Espace occupé par la sélection / calculer la taille de tous les dossiers |
+| F10 / Maj+F10 ou touche Menu | Menu principal / menu contextuel |
+| Maj+Début / Fin / Pg préc / Pg suiv | Sélectionner jusqu’à cette position |
 | Ctrl+A ou Ctrl+Num+ / Ctrl+Num− | Tout sélectionner / tout désélectionner |
 | Alt+Num+ / Alt+Num− (Maj+Num±) | Sélectionner / désélectionner la même extension |
 | Alt+F7 / Ctrl+F ou Ctrl+S | Rechercher / filtrer |
@@ -224,7 +226,7 @@ Sur ordinateur natif, **Tâches d’archivage**, dans Outils ou la palette de co
 
 **Utiliser un outil installé…** produit des sorties ZIP/7z distinctes et vérifiées avec un outil 7-Zip local contrôlé, ou des sorties RAR5 avec un outil RAR local contrôlé. CrispCloud ne fournit ni ne télécharge ces outils. Sans compression, Normal et Maximum doivent réussir les contrôles à l’exécution. Pour 7z, choisissez un dictionnaire de 1/4/16 Mio, 1/2/4 threads et des blocs solides désactivés/16/32 Mio ; toute modification du profil impose un nouveau contrôle. Ces profils externes non chiffrés conservent 64 Mio par élément/bloc décodé et 256 Mio au total/en sortie. Un fichier individuel plus grand peut occuper son propre bloc solide dans la limite de 64 Mio. L’action externe est indisponible lorsque la protection par mot de passe est sélectionnée dans le dialogue de création intégré.
 
-**Tester les archives sélectionnées**, dans Outils, le menu contextuel ou la palette de commandes, vérifie une sélection capturée et conserve les résultats par archive et élément dans un rapport copiable. Les échecs, contenus bloqués par mot de passe, non pris en charge ou non vérifiés restent explicites. Une exécution annulée ou partielle n’est pas une réussite complète. Les nouvelles tentatives de mot de passe utilisent l’entrée capturée ; des volumes modifiés nécessitent une nouvelle opération.
+**Tester les archives sélectionnées**, dans Fichiers, le menu contextuel ou la palette de commandes, vérifie une sélection capturée et conserve les résultats par archive et élément dans un rapport copiable. Les échecs, contenus bloqués par mot de passe, non pris en charge ou non vérifiés restent explicites. Une exécution annulée ou partielle n’est pas une réussite complète. Les nouvelles tentatives de mot de passe utilisent l’entrée capturée ; des volumes modifiés nécessitent une nouvelle opération.
 
 **Extraire les archives sélectionnées** propose sur les plateformes natives un aperçu du lot avant toute écriture. Choisissez la destination locale, le masque des éléments, la correspondance par nom/chemin complet et la sensibilité à la casse, puis un dossier par archive, un dossier partagé ou des dossiers intelligents. Le mode intelligent conserve un élément unique au premier niveau et crée sinon un dossier d’archive. L’aplatissement écrit les fichiers sans leurs répertoires internes et omet les dossiers vides. **Aperçu** affiche les destinations exactes et refuse les collisions de fichiers entre archives ou avec des fichiers existants ; les répertoires existants peuvent fusionner. **Extraire** revérifie la destination et écrit des fichiers vérifiés sans écrasement. Une annulation ou un échec ultérieur laisse les fichiers déjà terminés indiqués dans le rapport ; les archives sources restent intactes.
 

@@ -957,7 +957,11 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
       if (!background && widget.onForegroundPlan != null) {
         await reportForeground();
       }
-      await _panel.refresh();
+      // A member snapshot leaves its archive unchanged, so the archive pane
+      // needs no reload (which would also reset its cursor and selection).
+      if (widget.sourceBackend == null || !_panel.isInArchive) {
+        await _panel.refresh();
+      }
       if (!identical(_panel, targetPanel)) await targetPanel.refresh();
       final arrived = firstArrived;
       final destinationOrigin = _origins[_destinationSide];
@@ -1095,6 +1099,12 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
       },
       child: PopScope(
         canPop: !_busy,
+        // Escape does what the visible Cancel button does while running.
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && _busy && !_control.isCancelled) {
+            setState(_control.cancel);
+          }
+        },
         child: AlertDialog(
           title: Text(
             context.commanderTr("{0} {1} selected item(s)", [

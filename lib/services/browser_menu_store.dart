@@ -64,6 +64,7 @@ class BrowserMenuStore extends ChangeNotifier {
           'browser_menu_share_migrated_v1': (l) => l.withShareCommand(),
           'browser_menu_selection_pack_v1': (l) =>
               l.withSelectionAndPackCommands(),
+          'browser_menu_commander_menus_v1': (l) => l.withCommanderMenus(),
         };
         if (!recovered) {
           final markers = <String>[];

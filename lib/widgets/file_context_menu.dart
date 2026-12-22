@@ -39,6 +39,11 @@ import '../l10n/file_operations_strings.dart';
 import '../l10n/storage_analyzer_strings.dart';
 import '../models/file_item.dart';
 import '../models/panel_side.dart';
+import '../l10n/workspace_ux_strings.dart';
+import '../providers/focus_area_provider.dart';
+import '../screens/keyboard_shortcuts.dart' show executeBrowserShortcut;
+import '../screens/screen_dialogs.dart' show viewSelectedFile;
+import '../services/keyboard_shortcut_service.dart';
 import '../providers/providers.dart';
 import '../services/archive_service.dart';
 import '../services/checksum_service.dart'
@@ -508,6 +513,246 @@ Future<void> _showArchiveMemberTransferMenu(
   }
 }
 
+/// Blocks of the file menu in display order. Entries are collected wherever
+/// their conditions are evaluated and grouped only when the menu opens.
+enum _MenuSection {
+  open,
+  edit,
+  transfer,
+  clipboard,
+  manage,
+  archive,
+  compare,
+  tools,
+  share,
+  properties,
+  danger,
+  extensions,
+}
+
+class _ContextMenuItems {
+  final _sections = <_MenuSection, List<PopupMenuEntry<dynamic>>>{};
+  _MenuSection section = _MenuSection.open;
+
+  void add(PopupMenuEntry<dynamic> entry) =>
+      _sections.putIfAbsent(section, () => []).add(entry);
+  void addAll(Iterable<PopupMenuEntry<dynamic>> entries) =>
+      entries.forEach(add);
+
+  List<PopupMenuEntry<dynamic>> build() {
+    final result = <PopupMenuEntry<dynamic>>[];
+    for (final section in _MenuSection.values) {
+      final entries = _sections[section];
+      if (entries == null) continue;
+      if (result.isNotEmpty && entries.first is! PopupMenuDivider) {
+        result.add(const PopupMenuDivider());
+      }
+      result.addAll(entries);
+    }
+    return result;
+  }
+}
+
+Widget _contextMenuRow(
+  BuildContext context,
+  IconData icon,
+  String label, {
+  String? hint,
+  bool danger = false,
+}) {
+  final theme = Theme.of(context);
+  final color = danger ? theme.colorScheme.error : null;
+  return Row(
+    children: [
+      Icon(icon, size: 20, color: color),
+      const SizedBox(width: 8),
+      Expanded(
+        child: Text(label, style: danger ? TextStyle(color: color) : null),
+      ),
+      if (hint != null && hint.isNotEmpty) ...[
+        const SizedBox(width: 24),
+        Text(
+          hint,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ],
+    ],
+  );
+}
+
+void _activatePane(WidgetRef ref, PanelSide side) {
+  ref.read(activePanelProvider.notifier).state = side;
+  ref.read(focusAreaProvider.notifier).state = side == PanelSide.local
+      ? FocusArea.local
+      : FocusArea.remote;
+}
+
+/// Commands shared with the keyboard act on the active pane's cursor.
+void _activateRow(WidgetRef ref, PanelSide side, FileItem file) {
+  _activatePane(ref, side);
+  ref.read(panelProvider(side)).setCursorOnly(file);
+}
+
+/// The menu of the folder itself: free space below the files, an empty folder
+/// or the ".." row.
+void showPanelFolderContextMenu(
+  BuildContext context,
+  WidgetRef ref,
+  PanelSide side,
+  Offset position,
+) {
+  final panel = ref.read(panelProvider(side));
+  final shortcuts = ref.read(keyboardShortcutServiceProvider);
+  final labels = WorkspaceUxStrings(context);
+  final writable = !panel.isInArchive && !panel.showingSearchResults;
+  PopupMenuItem<void> command(IconData icon, ShortcutAction action) =>
+      PopupMenuItem<void>(
+        child: _contextMenuRow(
+          context,
+          icon,
+          action == ShortcutAction.findPattern
+              ? context.commanderTr('Select group…')
+              : labels.action(action),
+          hint: shortcuts.browserDisplay(action),
+        ),
+        onTap: () => Future<void>.delayed(Duration.zero, () {
+          if (!context.mounted) return;
+          _activatePane(ref, side);
+          executeBrowserShortcut(context, ref, action);
+        }),
+      );
+  unawaited(
+    showMenu<void>(
+      popUpAnimationStyle: AnimationStyle.noAnimation,
+      context: context,
+      position: RelativeRect.fromLTRB(
+        position.dx,
+        position.dy,
+        position.dx + 1,
+        position.dy + 1,
+      ),
+      items: [
+        command(Icons.arrow_upward, ShortcutAction.up),
+        command(Icons.refresh, ShortcutAction.refresh),
+        const PopupMenuDivider(),
+        if (writable) ...[
+          command(Icons.content_paste, ShortcutAction.paste),
+          command(Icons.create_new_folder_outlined, ShortcutAction.newFolder),
+          command(Icons.note_add_outlined, ShortcutAction.newTextFile),
+          const PopupMenuDivider(),
+        ],
+        command(Icons.select_all, ShortcutAction.selectAll),
+        command(Icons.rule, ShortcutAction.findPattern),
+        const PopupMenuDivider(),
+        command(Icons.search, ShortcutAction.search),
+        command(Icons.data_usage, ShortcutAction.calculateFolderSizes),
+        command(Icons.star_border, ShortcutAction.pathFavorites),
+      ],
+    ),
+  );
+}
+
+/// Members of an archive with a normal folder in the other pane.
+void _showArchiveMemberMenu(
+  BuildContext context,
+  WidgetRef ref,
+  PanelSide side,
+  List<FileItem> files,
+  Offset position,
+) {
+  final panel = ref.read(panelProvider(side));
+  final shortcuts = ref.read(keyboardShortcutServiceProvider);
+  final single = files.length == 1 ? files.single : null;
+  PopupMenuItem<void> command(
+    IconData icon,
+    String label,
+    VoidCallback perform, {
+    ShortcutAction? action,
+    String? hint,
+  }) => PopupMenuItem<void>(
+    child: _contextMenuRow(
+      context,
+      icon,
+      label,
+      hint: action == null ? hint : shortcuts.browserDisplay(action),
+    ),
+    onTap: () => Future<void>.delayed(Duration.zero, () {
+      if (context.mounted && panel.isInArchive) perform();
+    }),
+  );
+  void workspace([ArchiveWorkspaceAction? action]) => unawaited(
+    action == null
+        ? showCurrentArchiveWorkspaceDialog(
+            context,
+            ref,
+            side,
+            focusedMember: single,
+          )
+        : showCurrentArchiveWorkspaceDialog(context, ref, side, action: action),
+  );
+  final l = AppLocalizations.of(context)!;
+  unawaited(
+    showMenu<void>(
+      popUpAnimationStyle: AnimationStyle.noAnimation,
+      context: context,
+      position: RelativeRect.fromLTRB(
+        position.dx,
+        position.dy,
+        position.dx + 1,
+        position.dy + 1,
+      ),
+      items: [
+        if (single != null && single.isFolder)
+          command(
+            Icons.folder_open,
+            l.open,
+            () => unawaited(panel.navigateInto(single)),
+            hint: 'Enter',
+          ),
+        if (single != null && !single.isFolder)
+          command(Icons.visibility_outlined, l.preview, () {
+            _activateRow(ref, side, single);
+            viewSelectedFile(context, ref);
+          }, action: ShortcutAction.preview),
+        if (single != null) const PopupMenuDivider(),
+        command(
+          Icons.content_copy,
+          context.commanderTr("Copy to...{0}", [
+            files.length > 1 ? ' (${files.length})' : '',
+          ]),
+          () => workspace(ArchiveWorkspaceAction.copyOut),
+          action: ShortcutAction.copyWithOptions,
+        ),
+        command(
+          Icons.drive_file_move,
+          context.commanderTr("Move to...{0}", [
+            files.length > 1 ? ' (${files.length})' : '',
+          ]),
+          () => workspace(ArchiveWorkspaceAction.moveOut),
+          action: ShortcutAction.moveWithOptions,
+        ),
+        const PopupMenuDivider(),
+        command(
+          Icons.badge_outlined,
+          context.commanderTr("Copy name(s)"),
+          () => Clipboard.setData(
+            ClipboardData(text: files.map((file) => file.name).join('\n')),
+          ),
+          hint: 'Ctrl+Shift+X',
+        ),
+        const PopupMenuDivider(),
+        command(
+          Icons.archive_outlined,
+          context.commanderTr("Manage archive…"),
+          workspace,
+        ),
+      ],
+    ),
+  );
+}
+
 void showFileContextMenu(
   BuildContext context,
   WidgetRef ref,
@@ -516,6 +761,10 @@ void showFileContextMenu(
   Offset position,
 ) {
   _log.debug('file=${file.name} side=${side.name} web=$kIsWeb');
+  if (file.name == '..') {
+    showPanelFolderContextMenu(context, ref, side, position);
+    return;
+  }
   final panel = ref.read(panelProvider(side));
   final selection = panel.selection;
 
@@ -543,12 +792,7 @@ void showFileContextMenu(
       );
       return;
     }
-    showCurrentArchiveWorkspaceDialog(
-      context,
-      ref,
-      side,
-      focusedMember: files.length == 1 ? files.single : null,
-    );
+    _showArchiveMemberMenu(context, ref, side, files, position);
     return;
   }
   final PanelFileOrigin origin;
@@ -672,20 +916,49 @@ void showFileContextMenu(
   );
 
   // Build items list dynamically
-  final items = <PopupMenuEntry<dynamic>>[];
+  final items = _ContextMenuItems();
+  final shortcuts = ref.read(keyboardShortcutServiceProvider);
+  Widget row(
+    IconData icon,
+    String label, {
+    ShortcutAction? action,
+    String? hint,
+    bool danger = false,
+  }) => _contextMenuRow(
+    context,
+    icon,
+    label,
+    hint: action == null ? hint : shortcuts.browserDisplay(action),
+    danger: danger,
+  );
+
+  if (!isMultiSelect && !file.isFolder) {
+    items.section = _MenuSection.open;
+    items.add(
+      PopupMenuItem(
+        child: row(
+          Icons.visibility_outlined,
+          AppLocalizations.of(context)!.preview,
+          action: ShortcutAction.preview,
+        ),
+        onTap: () => Future.delayed(Duration.zero, () {
+          if (!context.mounted) return;
+          _activateRow(ref, side, file);
+          viewSelectedFile(context, ref);
+        }),
+      ),
+    );
+  }
+  items.section = _MenuSection.compare;
   if (externalComparison != null) items.add(externalComparison.buildItem());
+  items.section = _MenuSection.edit;
   if (externalEditing != null) items.add(externalEditing.buildItem());
+  items.section = _MenuSection.tools;
 
   for (final action in pdfOperationsForSelection(files)) {
     items.add(
       PopupMenuItem(
-        child: Row(
-          children: [
-            Icon(action.icon),
-            const SizedBox(width: 8),
-            Expanded(child: Text(context.pdfOpTr(action.label))),
-          ],
-        ),
+        child: row(action.icon, context.pdfOpTr(action.label)),
         onTap: () => Future.delayed(Duration.zero, () {
           if (context.mounted) {
             showPdfOperationsDialog(context, ref, files, side, action);
@@ -695,23 +968,17 @@ void showFileContextMenu(
     );
   }
 
+  items.section = _MenuSection.open;
   // macOS application bundles launch by default; their contents stay browsable.
   if (isSingleFolder) {
     final application = panel.canLaunchApplication(file);
     items.add(
       PopupMenuItem(
-        child: Row(
-          children: [
-            Icon(application ? Icons.play_arrow : Icons.folder_open),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                application
-                    ? context.commanderTr('Launch application')
-                    : AppLocalizations.of(context)!.open,
-              ),
-            ),
-          ],
+        child: row(
+          application ? Icons.play_arrow : Icons.folder_open,
+          application
+              ? context.commanderTr('Launch application')
+              : AppLocalizations.of(context)!.open,
         ),
         onTap: () => Future.delayed(
           Duration.zero,
@@ -724,14 +991,9 @@ void showFileContextMenu(
     if (application) {
       items.add(
         PopupMenuItem(
-          child: Row(
-            children: [
-              const Icon(Icons.folder_open),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(context.commanderTr('Browse package contents')),
-              ),
-            ],
+          child: row(
+            Icons.folder_open,
+            context.commanderTr('Browse package contents'),
           ),
           onTap: () => Future.delayed(
             Duration.zero,
@@ -742,17 +1004,16 @@ void showFileContextMenu(
     }
   }
 
+  items.section = _MenuSection.edit;
   // Specialized editors and text/code editing for a single file.
   if (!isMultiSelect && !isSingleFolder) {
     // Every file can be opened as text or hex; the chooser lists both.
     items.add(
       PopupMenuItem(
-        child: const Row(
-          children: [
-            Icon(Icons.tune),
-            SizedBox(width: 8),
-            Expanded(child: Text('Edit with…')),
-          ],
+        child: row(
+          Icons.tune,
+          context.commanderTr('Edit with…'),
+          action: ShortcutAction.chooseEditor,
         ),
         onTap: () => Future.delayed(Duration.zero, () {
           if (context.mounted) showEditorChooser(context, ref, file, side);
@@ -761,13 +1022,7 @@ void showFileContextMenu(
     );
     items.add(
       PopupMenuItem(
-        child: const Row(
-          children: [
-            Icon(Icons.hexagon_outlined),
-            SizedBox(width: 8),
-            Expanded(child: Text('Edit as Hex')),
-          ],
-        ),
+        child: row(Icons.hexagon_outlined, context.commanderTr('Edit as Hex')),
         onTap: () => Future.delayed(Duration.zero, () {
           if (context.mounted && current()) {
             showHexEditorDialog(context, ref, file, side);
@@ -781,13 +1036,7 @@ void showFileContextMenu(
     if (!isTextEditableName(file.name)) {
       items.add(
         PopupMenuItem(
-          child: const Row(
-            children: [
-              Icon(Icons.code),
-              SizedBox(width: 8),
-              Expanded(child: Text('Edit as Text')),
-            ],
-          ),
+          child: row(Icons.code, context.commanderTr('Edit as Text')),
           onTap: () => Future.delayed(Duration.zero, () {
             if (context.mounted && current()) {
               showFileEditorDialog(context, ref, file, side, forceText: true);
@@ -801,14 +1050,9 @@ void showFileContextMenu(
       if (native && file.path != null) {
         items.add(
           PopupMenuItem(
-            child: Row(
-              children: [
-                const Icon(Icons.open_in_new, size: 20),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(context.commanderTr('Open in CrispOffice')),
-                ),
-              ],
+            child: row(
+              Icons.open_in_new,
+              context.commanderTr('Open in CrispOffice'),
             ),
             onTap: () => Future.delayed(Duration.zero, () async {
               if (!context.mounted || !current()) return;
@@ -830,12 +1074,9 @@ void showFileContextMenu(
       }
       items.add(
         PopupMenuItem(
-          child: Row(
-            children: [
-              const Icon(Icons.auto_fix_high, size: 20),
-              const SizedBox(width: 8),
-              Expanded(child: Text(context.commanderTr('Convert to DOCX…'))),
-            ],
+          child: row(
+            Icons.auto_fix_high,
+            context.commanderTr('Convert to DOCX…'),
           ),
           onTap: () => Future.delayed(Duration.zero, () {
             if (context.mounted) {
@@ -848,13 +1089,7 @@ void showFileContextMenu(
     if (isImageEditorFileName(file.name)) {
       items.add(
         PopupMenuItem(
-          child: Row(
-            children: [
-              const Icon(Icons.edit_outlined),
-              const SizedBox(width: 8),
-              Expanded(child: Text(context.imageTr('Edit Image'))),
-            ],
-          ),
+          child: row(Icons.edit_outlined, context.imageTr('Edit Image')),
           onTap: () => Future.delayed(Duration.zero, () {
             if (context.mounted) {
               showFileEditorDialog(context, ref, file, side);
@@ -866,13 +1101,7 @@ void showFileContextMenu(
     if (isPdfFileName(file.name)) {
       items.add(
         PopupMenuItem(
-          child: Row(
-            children: [
-              const Icon(Icons.edit_document),
-              const SizedBox(width: 8),
-              Expanded(child: Text(context.pdfTr('Edit PDF'))),
-            ],
-          ),
+          child: row(Icons.edit_document, context.pdfTr('Edit PDF')),
           onTap: () => Future.delayed(Duration.zero, () {
             if (context.mounted) {
               showFileEditorDialog(context, ref, file, side);
@@ -885,18 +1114,11 @@ void showFileContextMenu(
       // Primary "Edit" action respects the user's editor preference
       items.add(
         PopupMenuItem(
-          child: Row(
-            children: [
-              const Icon(Icons.edit),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  preferExternal
-                      ? context.commanderTr("Edit (System Editor)")
-                      : context.commanderTr("Edit (Built-in)"),
-                ),
-              ),
-            ],
+          child: row(
+            Icons.edit,
+            preferExternal
+                ? context.commanderTr("Edit (System Editor)")
+                : context.commanderTr("Edit (Built-in)"),
           ),
           onTap: () => Future.delayed(Duration.zero, () {
             if (!context.mounted) {
@@ -918,21 +1140,11 @@ void showFileContextMenu(
       if (native) {
         items.add(
           PopupMenuItem(
-            child: Row(
-              children: [
-                Icon(
-                  preferExternal ? Icons.edit_note : Icons.open_in_new,
-                  size: 20,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    preferExternal
-                        ? context.commanderTr("Edit (Built-in)")
-                        : context.commanderTr("Open with System Editor"),
-                  ),
-                ),
-              ],
+            child: row(
+              preferExternal ? Icons.edit_note : Icons.open_in_new,
+              preferExternal
+                  ? context.commanderTr("Edit (Built-in)")
+                  : context.commanderTr("Open with System Editor"),
             ),
             onTap: () => Future.delayed(Duration.zero, () {
               if (!context.mounted) {
@@ -960,6 +1172,7 @@ void showFileContextMenu(
     }
   }
 
+  items.section = _MenuSection.open;
   // Open with system default (all local non-folder files — DC-13 file associations)
   if (!isMultiSelect &&
       !isSingleFolder &&
@@ -968,12 +1181,9 @@ void showFileContextMenu(
       !isTextEditableName(file.name)) {
     items.add(
       PopupMenuItem(
-        child: Row(
-          children: [
-            const Icon(Icons.open_in_new, size: 20),
-            const SizedBox(width: 8),
-            Expanded(child: Text(context.commanderTr("Open with System App"))),
-          ],
+        child: row(
+          Icons.open_in_new,
+          context.commanderTr("Open with System App"),
         ),
         onTap: () => Future.delayed(Duration.zero, () {
           if (!context.mounted) {
@@ -989,6 +1199,7 @@ void showFileContextMenu(
     );
   }
 
+  items.section = _MenuSection.compare;
   // Verify copy: compare local file MD5 against same-named file in opposite panel (DC-15)
   if (!isMultiSelect &&
       !isSingleFolder &&
@@ -1003,14 +1214,9 @@ void showFileContextMenu(
     if (oppMatch.isNotEmpty) {
       items.add(
         PopupMenuItem(
-          child: Row(
-            children: [
-              const Icon(Icons.verified, size: 20),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(context.commanderTr("Verify against other panel")),
-              ),
-            ],
+          child: row(
+            Icons.verified,
+            context.commanderTr("Verify against other panel"),
           ),
           onTap: () => Future.delayed(Duration.zero, () {
             if (!context.mounted) {
@@ -1036,13 +1242,7 @@ void showFileContextMenu(
     if (matchingFile.isNotEmpty) {
       items.add(
         PopupMenuItem(
-          child: Row(
-            children: [
-              const Icon(Icons.compare_arrows),
-              const SizedBox(width: 8),
-              Expanded(child: Text(context.commanderTr("Compare"))),
-            ],
-          ),
+          child: row(Icons.compare_arrows, context.commanderTr("Compare")),
           onTap: () => Future.delayed(Duration.zero, () {
             if (!context.mounted) {
               return;
@@ -1078,14 +1278,9 @@ void showFileContextMenu(
       files.every((candidate) => !candidate.isFolder)) {
     items.add(
       PopupMenuItem(
-        child: Row(
-          children: [
-            const Icon(Icons.compare_arrows),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(context.commanderTr("Compare selected files")),
-            ),
-          ],
+        child: row(
+          Icons.compare_arrows,
+          context.commanderTr("Compare selected files"),
         ),
         onTap: () => Future<void>.delayed(Duration.zero, () {
           if (!context.mounted) return;
@@ -1103,23 +1298,17 @@ void showFileContextMenu(
     );
   }
 
+  items.section = _MenuSection.transfer;
   // Upload to Remote
   if (origin.source is LocalPanelSource &&
       destination?.source is RemotePanelSource) {
     items.add(
       PopupMenuItem(
-        child: Row(
-          children: [
-            const Icon(Icons.upload),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                context.commanderTr("Upload{0}", [
-                  isMultiSelect ? ' (${files.length})' : '',
-                ]),
-              ),
-            ),
-          ],
+        child: row(
+          Icons.upload,
+          context.commanderTr("Upload{0}", [
+            isMultiSelect ? ' (${files.length})' : '',
+          ]),
         ),
         onTap: () => Future.delayed(
           Duration.zero,
@@ -1133,18 +1322,11 @@ void showFileContextMenu(
   if (remote != null && destination?.source is LocalPanelSource) {
     items.add(
       PopupMenuItem(
-        child: Row(
-          children: [
-            const Icon(Icons.download),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                context.commanderTr("Download{0}", [
-                  isMultiSelect ? ' (${files.length})' : '',
-                ]),
-              ),
-            ),
-          ],
+        child: row(
+          Icons.download,
+          context.commanderTr("Download{0}", [
+            isMultiSelect ? ' (${files.length})' : '',
+          ]),
         ),
         onTap: () => Future.delayed(
           Duration.zero,
@@ -1154,22 +1336,16 @@ void showFileContextMenu(
     );
   }
 
+  items.section = _MenuSection.share;
   // Share through the system share sheet (local files)
   if (ShareService.isFileSharingSupported && native) {
     items.add(
       PopupMenuItem(
-        child: Row(
-          children: [
-            const Icon(Icons.share),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                context.commanderTr("Share{0}", [
-                  isMultiSelect ? ' (${files.length})' : '',
-                ]),
-              ),
-            ),
-          ],
+        child: row(
+          Icons.share,
+          context.commanderTr("Share{0}", [
+            isMultiSelect ? ' (${files.length})' : '',
+          ]),
         ),
         onTap: () => Future.delayed(Duration.zero, () {
           final paths = files
@@ -1197,13 +1373,7 @@ void showFileContextMenu(
         (Platform.isAndroid || Platform.isIOS)) {
       items.add(
         PopupMenuItem(
-          child: Row(
-            children: [
-              const Icon(Icons.link),
-              const SizedBox(width: 8),
-              Expanded(child: Text(AppLocalizations.of(context)!.shareLink)),
-            ],
-          ),
+          child: row(Icons.link, AppLocalizations.of(context)!.shareLink),
           onTap: () => Future.delayed(Duration.zero, () async {
             if (!context.mounted) {
               return;
@@ -1230,13 +1400,7 @@ void showFileContextMenu(
     // "Share" — download to temp then share the file itself
     items.add(
       PopupMenuItem(
-        child: Row(
-          children: [
-            const Icon(Icons.share),
-            const SizedBox(width: 8),
-            Expanded(child: Text(context.commanderTr("Share{0}", ['']))),
-          ],
-        ),
+        child: row(Icons.share, context.commanderTr("Share{0}", [''])),
         onTap: () => Future.delayed(Duration.zero, () async {
           if (!context.mounted) {
             return;
@@ -1299,17 +1463,14 @@ void showFileContextMenu(
     );
   }
 
-  // Divider
-  if (destination != null) {
-    items.add(const PopupMenuDivider());
-  }
-
+  items.section = _MenuSection.clipboard;
   // Menus and keyboard shortcuts share the captured clipboard flow.
   items.addAll([
     PopupMenuItem(
-      child: ListTile(
-        leading: const Icon(Icons.content_copy),
-        title: Text(context.commanderTr("Copy files to clipboard")),
+      child: row(
+        Icons.content_copy,
+        context.commanderTr("Copy files to clipboard"),
+        action: ShortcutAction.copy,
       ),
       onTap: () => Future<void>.delayed(Duration.zero, () async {
         if (context.mounted) {
@@ -1318,9 +1479,10 @@ void showFileContextMenu(
       }),
     ),
     PopupMenuItem(
-      child: ListTile(
-        leading: const Icon(Icons.content_cut),
-        title: Text(context.commanderTr("Cut files to clipboard")),
+      child: row(
+        Icons.content_cut,
+        context.commanderTr("Cut files to clipboard"),
+        action: ShortcutAction.cut,
       ),
       onTap: () => Future<void>.delayed(Duration.zero, () async {
         if (context.mounted) {
@@ -1335,9 +1497,10 @@ void showFileContextMenu(
       }),
     ),
     PopupMenuItem(
-      child: ListTile(
-        leading: const Icon(Icons.content_paste),
-        title: Text(context.commanderTr("Paste files with options…")),
+      child: row(
+        Icons.content_paste,
+        context.commanderTr("Paste files with options…"),
+        action: ShortcutAction.paste,
       ),
       onTap: () => Future<void>.delayed(Duration.zero, () async {
         if (context.mounted) {
@@ -1347,22 +1510,16 @@ void showFileContextMenu(
     ),
   ]);
 
+  items.section = _MenuSection.transfer;
   // Copy to... / Download (web local)
   if (kIsWeb && origin.source is LocalPanelSource) {
     items.add(
       PopupMenuItem(
-        child: Row(
-          children: [
-            const Icon(Icons.download),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                context.commanderTr("Download{0}", [
-                  isMultiSelect ? ' (${files.length})' : '',
-                ]),
-              ),
-            ),
-          ],
+        child: row(
+          Icons.download,
+          context.commanderTr("Download{0}", [
+            isMultiSelect ? ' (${files.length})' : '',
+          ]),
         ),
         onTap: () => Future.delayed(Duration.zero, () {
           if (context.mounted) {
@@ -1374,18 +1531,12 @@ void showFileContextMenu(
   } else {
     items.add(
       PopupMenuItem(
-        child: Row(
-          children: [
-            const Icon(Icons.content_copy),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                context.commanderTr("Copy to...{0}", [
-                  isMultiSelect ? ' (${files.length})' : '',
-                ]),
-              ),
-            ),
-          ],
+        child: row(
+          Icons.content_copy,
+          context.commanderTr("Copy to...{0}", [
+            isMultiSelect ? ' (${files.length})' : '',
+          ]),
+          action: ShortcutAction.copyWithOptions,
         ),
         onTap: () => Future.delayed(Duration.zero, () {
           if (!context.mounted) {
@@ -1400,18 +1551,12 @@ void showFileContextMenu(
   // Move to...
   items.add(
     PopupMenuItem(
-      child: Row(
-        children: [
-          const Icon(Icons.drive_file_move),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              context.commanderTr("Move to...{0}", [
-                isMultiSelect ? ' (${files.length})' : '',
-              ]),
-            ),
-          ),
-        ],
+      child: row(
+        Icons.drive_file_move,
+        context.commanderTr("Move to...{0}", [
+          isMultiSelect ? ' (${files.length})' : '',
+        ]),
+        action: ShortcutAction.moveWithOptions,
       ),
       onTap: () => Future.delayed(Duration.zero, () {
         if (!context.mounted) {
@@ -1422,18 +1567,15 @@ void showFileContextMenu(
     ),
   );
 
+  items.section = _MenuSection.manage;
   // Rename (single item only)
   if (!isMultiSelect) {
     items.add(
       PopupMenuItem(
-        child: Row(
-          children: [
-            const Icon(Icons.edit),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text('${AppLocalizations.of(context)!.rename} (F2)'),
-            ),
-          ],
+        child: row(
+          Icons.edit,
+          AppLocalizations.of(context)!.rename,
+          action: ShortcutAction.rename,
         ),
         onTap: () => Future.delayed(Duration.zero, () {
           if (!context.mounted) {
@@ -1449,16 +1591,10 @@ void showFileContextMenu(
   if (isMultiSelect) {
     items.add(
       PopupMenuItem(
-        child: Row(
-          children: [
-            const Icon(Icons.drive_file_rename_outline),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                context.commanderTr("Batch Rename ({0})", [files.length]),
-              ),
-            ),
-          ],
+        child: row(
+          Icons.drive_file_rename_outline,
+          context.commanderTr("Batch Rename ({0})", [files.length]),
+          action: ShortcutAction.multiRename,
         ),
         onTap: () => Future.delayed(Duration.zero, () {
           if (!context.mounted) {
@@ -1470,6 +1606,7 @@ void showFileContextMenu(
     );
   }
 
+  items.section = _MenuSection.share;
   // Share link (remote, single file, provider supports sharing — non-mobile or no supportsNativeShare)
   if (remote != null && !isMultiSelect && remote.client.capabilities.sharing) {
     // On mobile with supportsNativeShare, Share Link is already shown above; avoid duplicate
@@ -1480,13 +1617,7 @@ void showFileContextMenu(
     if (!isMobileNative) {
       items.add(
         PopupMenuItem(
-          child: Row(
-            children: [
-              const Icon(Icons.link),
-              const SizedBox(width: 8),
-              Expanded(child: Text(AppLocalizations.of(context)!.shareLink)),
-            ],
-          ),
+          child: row(Icons.link, AppLocalizations.of(context)!.shareLink),
           onTap: () => Future.delayed(Duration.zero, () {
             if (!context.mounted) {
               return;
@@ -1503,16 +1634,9 @@ void showFileContextMenu(
       !isMultiSelect &&
       !isSingleFolder &&
       remote.client.capabilities.versioning) {
-    items.add(const PopupMenuDivider());
     items.add(
       PopupMenuItem(
-        child: Row(
-          children: [
-            const Icon(Icons.history),
-            const SizedBox(width: 8),
-            Expanded(child: Text(context.commanderTr("Version History"))),
-          ],
-        ),
+        child: row(Icons.history, context.commanderTr("Version History")),
         onTap: () => Future.delayed(Duration.zero, () {
           if (!context.mounted) {
             return;
@@ -1523,15 +1647,10 @@ void showFileContextMenu(
     );
   }
 
+  items.section = _MenuSection.properties;
   items.add(
     PopupMenuItem(
-      child: Row(
-        children: [
-          const Icon(Icons.tune),
-          const SizedBox(width: 8),
-          Expanded(child: Text(context.commanderTr("Change attributes…"))),
-        ],
-      ),
+      child: row(Icons.tune, context.commanderTr("Change attributes…")),
       onTap: () => Future.delayed(Duration.zero, () {
         if (context.mounted) {
           showFileAttributesDialog(
@@ -1551,13 +1670,7 @@ void showFileContextMenu(
     if (remote.client is SFTPClientAdapter) {
       items.add(
         PopupMenuItem(
-          child: Row(
-            children: [
-              const Icon(Icons.security),
-              const SizedBox(width: 8),
-              Expanded(child: Text(context.commanderTr("Permissions"))),
-            ],
-          ),
+          child: row(Icons.security, context.commanderTr("Permissions")),
           onTap: () => Future.delayed(Duration.zero, () {
             if (!context.mounted) {
               return;
@@ -1569,15 +1682,14 @@ void showFileContextMenu(
     }
   }
 
+  items.section = _MenuSection.archive;
   if (origin.source is LocalPanelSource &&
       isArchiveZipRecoverySelection(files)) {
     items.add(
       PopupMenuItem(
-        child: ListTile(
-          leading: const Icon(Icons.healing_outlined),
-          title: Text(
-            archiveZipRecoveryText(context, 'Recover ZIP to new file…'),
-          ),
+        child: row(
+          Icons.healing_outlined,
+          archiveZipRecoveryText(context, 'Recover ZIP to new file…'),
         ),
         onTap: () => Future<void>.delayed(Duration.zero, () async {
           if (context.mounted) {
@@ -1598,11 +1710,9 @@ void showFileContextMenu(
       isArchivePngCarvingSelection(files)) {
     items.add(
       PopupMenuItem(
-        child: ListTile(
-          leading: const Icon(Icons.image_search_outlined),
-          title: Text(
-            archivePngCarvingText(context, 'Recover PNG images to ZIP…'),
-          ),
+        child: row(
+          Icons.image_search_outlined,
+          archivePngCarvingText(context, 'Recover PNG images to ZIP…'),
         ),
         onTap: () => Future<void>.delayed(Duration.zero, () async {
           if (context.mounted) {
@@ -1628,11 +1738,10 @@ void showFileContextMenu(
       )) {
     items.add(
       PopupMenuItem(
-        child: ListTile(
-          leading: const Icon(Icons.fact_check_outlined),
-          title: Text(
-            archiveBatchIntegrityText(context, 'Test selected archives'),
-          ),
+        child: row(
+          Icons.fact_check_outlined,
+          archiveBatchIntegrityText(context, 'Test selected archives'),
+          action: ShortcutAction.testArchives,
         ),
         onTap: () => Future<void>.delayed(Duration.zero, () async {
           if (context.mounted) {
@@ -1650,11 +1759,10 @@ void showFileContextMenu(
     if (!kIsWeb) {
       items.add(
         PopupMenuItem(
-          child: ListTile(
-            leading: const Icon(Icons.drive_folder_upload_outlined),
-            title: Text(
-              archiveBatchExtractionText(context, 'Extract selected archives'),
-            ),
+          child: row(
+            Icons.drive_folder_upload_outlined,
+            archiveBatchExtractionText(context, 'Extract selected archives'),
+            action: ShortcutAction.unpackFiles,
           ),
           onTap: () => Future<void>.delayed(Duration.zero, () async {
             if (context.mounted) {
@@ -1675,9 +1783,9 @@ void showFileContextMenu(
   if (!isMultiSelect && !file.isFolder && ArchiveService.isArchive(file.name)) {
     items.add(
       PopupMenuItem(
-        child: ListTile(
-          leading: const Icon(Icons.archive_outlined),
-          title: Text(context.commanderTr("Manage archive…")),
+        child: row(
+          Icons.archive_outlined,
+          context.commanderTr("Manage archive…"),
         ),
         onTap: () => Future<void>.delayed(Duration.zero, () async {
           if (context.mounted) {
@@ -1696,11 +1804,9 @@ void showFileContextMenu(
           origin.source is RemotePanelSource)) {
     items.add(
       PopupMenuItem(
-        child: ListTile(
-          leading: const Icon(Icons.transform),
-          title: Text(
-            FileConversionStrings(context).text('Encode / decode file…'),
-          ),
+        child: row(
+          Icons.transform,
+          FileConversionStrings(context).text('Encode / decode file…'),
         ),
         onTap: () => Future<void>.delayed(Duration.zero, () async {
           if (context.mounted) {
@@ -1717,6 +1823,7 @@ void showFileContextMenu(
     );
   }
 
+  items.section = _MenuSection.archive;
   // Archive operations (local files only, not on web)
   if (native) {
     // Browse archive: show for single archive file
@@ -1725,14 +1832,9 @@ void showFileContextMenu(
         file.path != null) {
       items.add(
         PopupMenuItem(
-          child: Row(
-            children: [
-              const Icon(Icons.folder_zip),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(AppLocalizations.of(context)!.browseArchive),
-              ),
-            ],
+          child: row(
+            Icons.folder_zip,
+            AppLocalizations.of(context)!.browseArchive,
           ),
           onTap: () => Future.delayed(Duration.zero, () {
             if (current()) {
@@ -1748,12 +1850,9 @@ void showFileContextMenu(
         file.path != null) {
       items.add(
         PopupMenuItem(
-          child: Row(
-            children: [
-              const Icon(Icons.unarchive),
-              const SizedBox(width: 8),
-              Expanded(child: Text(AppLocalizations.of(context)!.extractHere)),
-            ],
+          child: row(
+            Icons.unarchive,
+            AppLocalizations.of(context)!.extractHere,
           ),
           onTap: () => Future.delayed(Duration.zero, () async {
             try {
@@ -1795,13 +1894,7 @@ void showFileContextMenu(
       ]) {
         items.add(
           PopupMenuItem(
-            child: Row(
-              children: [
-                const Icon(Icons.folder_zip),
-                const SizedBox(width: 8),
-                Expanded(child: Text(archiveCreationText(context, label))),
-              ],
-            ),
+            child: row(Icons.folder_zip, archiveCreationText(context, label)),
             onTap: () => Future<void>.delayed(Duration.zero, () async {
               if (context.mounted) {
                 await showArchiveCreationDialog(
@@ -1820,14 +1913,10 @@ void showFileContextMenu(
       }
       items.add(
         PopupMenuItem(
-          child: Row(
-            children: [
-              const Icon(Icons.archive),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(archiveCreationText(context, 'Create archive…')),
-              ),
-            ],
+          child: row(
+            Icons.archive,
+            archiveCreationText(context, 'Create archive…'),
+            action: ShortcutAction.packFiles,
           ),
           onTap: () => Future<void>.delayed(Duration.zero, () async {
             if (context.mounted) {
@@ -1845,6 +1934,7 @@ void showFileContextMenu(
     }
   }
 
+  items.section = _MenuSection.properties;
   // Reveal in Finder / Explorer (local files only)
   if (native && file.path != null) {
     final revealLabel = Platform.isMacOS
@@ -1854,13 +1944,7 @@ void showFileContextMenu(
         : context.commanderTr("Open containing folder");
     items.add(
       PopupMenuItem(
-        child: Row(
-          children: [
-            const Icon(Icons.folder_open, size: 20),
-            const SizedBox(width: 8),
-            Expanded(child: Text(revealLabel)),
-          ],
-        ),
+        child: row(Icons.folder_open, revealLabel),
         onTap: () async {
           try {
             requireCurrentOrigin(origin);
@@ -1877,18 +1961,14 @@ void showFileContextMenu(
     );
   }
 
-  items.add(const PopupMenuDivider());
-
   // Properties / Info
   if (!isMultiSelect) {
     items.add(
       PopupMenuItem(
-        child: Row(
-          children: [
-            const Icon(Icons.info_outline),
-            const SizedBox(width: 8),
-            Expanded(child: Text(AppLocalizations.of(context)!.properties)),
-          ],
+        child: row(
+          Icons.info_outline,
+          AppLocalizations.of(context)!.properties,
+          hint: 'Alt+Enter',
         ),
         onTap: () => Future.delayed(Duration.zero, () {
           if (!context.mounted) {
@@ -1909,14 +1989,9 @@ void showFileContextMenu(
     if (panel.folderSizeFor(file)?.isActive == true) {
       items.add(
         PopupMenuItem(
-          child: Row(
-            children: [
-              const Icon(Icons.stop_circle_outlined),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(StorageAnalyzerStrings(context).text('cancel')),
-              ),
-            ],
+          child: row(
+            Icons.stop_circle_outlined,
+            StorageAnalyzerStrings(context).text('cancel'),
           ),
           onTap: () => panel.cancelFolderSize(file),
         ),
@@ -1924,12 +1999,10 @@ void showFileContextMenu(
     }
     items.add(
       PopupMenuItem(
-        child: Row(
-          children: [
-            const Icon(Icons.data_usage),
-            const SizedBox(width: 8),
-            Expanded(child: Text(context.commanderTr("Calculate Size"))),
-          ],
+        child: row(
+          Icons.data_usage,
+          context.commanderTr("Calculate Size"),
+          action: ShortcutAction.calculateOccupiedSpace,
         ),
         onTap: () => Future.delayed(Duration.zero, () {
           if (!context.mounted) {
@@ -1943,15 +2016,14 @@ void showFileContextMenu(
     );
   }
 
+  items.section = _MenuSection.clipboard;
   // Copy names / paths to clipboard
   items.add(
     PopupMenuItem(
-      child: Row(
-        children: [
-          const Icon(Icons.content_copy, size: 20),
-          const SizedBox(width: 8),
-          Expanded(child: Text(context.commanderTr("Copy name(s)"))),
-        ],
+      child: row(
+        Icons.content_copy,
+        context.commanderTr("Copy name(s)"),
+        hint: 'Ctrl+Shift+X',
       ),
       onTap: () {
         final items2 = files.where((entry) => entry.name != '..');
@@ -1963,12 +2035,10 @@ void showFileContextMenu(
   );
   items.add(
     PopupMenuItem(
-      child: Row(
-        children: [
-          const Icon(Icons.link, size: 20),
-          const SizedBox(width: 8),
-          Expanded(child: Text(context.commanderTr("Copy path(s)"))),
-        ],
+      child: row(
+        Icons.link,
+        context.commanderTr("Copy path(s)"),
+        hint: 'Ctrl+Shift+C',
       ),
       onTap: () {
         final items2 = files.where((entry) => entry.name != '..');
@@ -1979,6 +2049,7 @@ void showFileContextMenu(
     ),
   );
 
+  items.section = _MenuSection.tools;
   // Integrity tools route through the storage account that produced each row.
   if (!panel.isInArchive &&
       files.every((entry) => !entry.isFolder && entry.path != null)) {
@@ -2049,19 +2120,14 @@ void showFileContextMenu(
     }
   }
 
+  items.section = _MenuSection.manage;
   // Native symbolic and hard links require a captured local file.
   if (native && !isMultiSelect) {
     if (!kIsWeb &&
         (Platform.isMacOS || Platform.isLinux || Platform.isWindows)) {
       items.add(
         PopupMenuItem(
-          child: Row(
-            children: [
-              const Icon(Icons.link, size: 20),
-              const SizedBox(width: 8),
-              Expanded(child: Text(context.commanderTr("Create Link..."))),
-            ],
-          ),
+          child: row(Icons.link, context.commanderTr("Create Link...")),
           onTap: () => Future.delayed(Duration.zero, () {
             if (!context.mounted) {
               return;
@@ -2073,27 +2139,17 @@ void showFileContextMenu(
     }
   }
 
+  items.section = _MenuSection.danger;
   // Secure wipe (local files, desktop only)
   if (native && (Platform.isMacOS || Platform.isLinux || Platform.isWindows)) {
     items.add(
       PopupMenuItem(
-        child: Row(
-          children: [
-            Icon(
-              Icons.delete_forever,
-              size: 20,
-              color: Theme.of(context).colorScheme.error,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                context.commanderTr("Secure Wipe{0}", [
-                  isMultiSelect ? ' (${files.length})' : '',
-                ]),
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-            ),
-          ],
+        child: row(
+          Icons.delete_forever,
+          context.commanderTr("Secure Wipe{0}", [
+            isMultiSelect ? ' (${files.length})' : '',
+          ]),
+          danger: true,
         ),
         onTap: () => Future.delayed(Duration.zero, () {
           if (!context.mounted) {
@@ -2105,24 +2161,17 @@ void showFileContextMenu(
     );
   }
 
-  items.add(const PopupMenuDivider());
-
   // Delete
+  items.section = _MenuSection.manage;
   items.add(
     PopupMenuItem(
-      child: Row(
-        children: [
-          Icon(Icons.delete, color: Theme.of(context).colorScheme.error),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              context.commanderTr("Delete{0}", [
-                isMultiSelect ? ' (${files.length})' : '',
-              ]),
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
-          ),
-        ],
+      child: row(
+        Icons.delete,
+        context.commanderTr("Delete{0}", [
+          isMultiSelect ? ' (${files.length})' : '',
+        ]),
+        danger: true,
+        action: ShortcutAction.delete,
       ),
       onTap: () => Future.delayed(Duration.zero, () {
         if (!context.mounted) {
@@ -2133,6 +2182,7 @@ void showFileContextMenu(
     ),
   );
 
+  items.section = _MenuSection.extensions;
   items.addAll(buildCommandExtensionMenuItems(context, ref, side, files));
 
   showMenu(
@@ -2144,7 +2194,7 @@ void showFileContextMenu(
       position.dx + 1,
       position.dy + 1,
     ),
-    items: items,
+    items: items.build(),
   ).whenComplete(() {
     externalComparison?.menuClosed();
     externalEditing?.menuClosed();

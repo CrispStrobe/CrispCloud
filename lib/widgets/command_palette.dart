@@ -257,6 +257,7 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
         ShortcutAction.deselectSameExtension,
         ShortcutAction.compareDirectories,
         ShortcutAction.calculateFolderSizes,
+        ShortcutAction.calculateOccupiedSpace,
         ShortcutAction.bookmark,
         ShortcutAction.viewBrief,
         ShortcutAction.viewFull,
@@ -304,7 +305,8 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
             ShortcutAction.tabList ||
             ShortcutAction.closeAllTabs => Icons.tab_outlined,
             ShortcutAction.compareDirectories => Icons.compare_arrows,
-            ShortcutAction.calculateFolderSizes => Icons.data_usage,
+            ShortcutAction.calculateFolderSizes ||
+            ShortcutAction.calculateOccupiedSpace => Icons.data_usage,
             ShortcutAction.bookmark => Icons.star_border,
             _ => Icons.view_list_outlined,
           },

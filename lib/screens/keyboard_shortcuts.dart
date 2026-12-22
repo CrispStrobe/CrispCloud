@@ -55,7 +55,15 @@ import '../widgets/file_context_menu.dart'
         openLocalFileOnEnter,
         showPropertiesDialog,
         showFileContextMenu,
+        showPanelFolderContextMenu,
         showCreateLinkDialog;
+import '../providers/status_notice_provider.dart';
+import '../utils/formatters.dart' show formatBytes;
+import '../widgets/configurable_browser_menu.dart';
+import '../widgets/file_list_view.dart' show CompactFileTile, FileListTile;
+import '../widgets/storage_analyzer_dialog.dart' show showFolderSizeDialog;
+import '../widgets/storage_scan_batch_dialog.dart'
+    show showStorageScanBatchDialog;
 import '../widgets/file_toolbar.dart' show showPanelFilterDialog;
 import '../widgets/search_dialogs.dart' show showSearchDialog;
 import 'screen_dialogs.dart';
@@ -186,11 +194,13 @@ KeyEventResult handleKeyEvent(
     }
   }
   if (primary && shift && !alt) {
-    if (key == LogicalKeyboardKey.keyC || key == LogicalKeyboardKey.keyN) {
+    if (key == LogicalKeyboardKey.keyC ||
+        key == LogicalKeyboardKey.keyN ||
+        key == LogicalKeyboardKey.keyX) {
       _copySelectionToClipboard(
         ref,
         panel,
-        namesOnly: key == LogicalKeyboardKey.keyN,
+        namesOnly: key != LogicalKeyboardKey.keyC,
       );
       return KeyEventResult.handled;
     }
@@ -223,18 +233,31 @@ KeyEventResult handleKeyEvent(
       }
       return KeyEventResult.handled;
     }
-    if (shift && key == LogicalKeyboardKey.f10) {
+    if (shift && key == LogicalKeyboardKey.f10 ||
+        !shift && key == LogicalKeyboardKey.contextMenu) {
       final item = panel.cursorItem;
-      if (item != null && item.name != '..') {
-        final size = MediaQuery.sizeOf(context);
-        showFileContextMenu(
-          context,
-          ref,
-          activePanel,
-          item,
-          Offset(size.width / 2, size.height / 2),
-        );
+      final position = _cursorMenuPosition(context, panel, item);
+      if (item != null) {
+        showFileContextMenu(context, ref, activePanel, item, position);
+      } else {
+        showPanelFolderContextMenu(context, ref, activePanel, position);
       }
+      return KeyEventResult.handled;
+    }
+    if (!shift && key == LogicalKeyboardKey.f10) {
+      return ConfigurableBrowserMenu.openMainMenu()
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
+    }
+    if (shift &&
+        (key == LogicalKeyboardKey.home || key == LogicalKeyboardKey.end)) {
+      panel.shiftMoveToEdge(key == LogicalKeyboardKey.end ? 1 : -1);
+      return KeyEventResult.handled;
+    }
+    if (shift &&
+        (key == LogicalKeyboardKey.pageDown ||
+            key == LogicalKeyboardKey.pageUp)) {
+      panel.shiftMoveCursor(key == LogicalKeyboardKey.pageDown ? 15 : -15);
       return KeyEventResult.handled;
     }
     if (shift &&
@@ -314,6 +337,8 @@ KeyEventResult handleKeyEvent(
         panel.clearTypeahead();
       } else if (panel.renamingItem != null) {
         panel.cancelRename();
+      } else if (ref.read(operationsPanelOpenProvider)) {
+        ref.read(operationsPanelOpenProvider.notifier).state = false;
       } else if (panel.isInArchive) {
         panel.exitArchive();
       } else {
@@ -337,6 +362,77 @@ KeyEventResult handleKeyEvent(
     }
   }
   return KeyEventResult.ignored;
+}
+
+/// The row under the cursor, so a keyboard context menu opens next to the file
+/// it acts on. Falls back to the pane, then to the middle of the window.
+Offset _cursorMenuPosition(
+  BuildContext context,
+  PanelNotifier panel,
+  FileItem? item,
+) {
+  final list = panel.listFocusNode.context;
+  RenderBox? row;
+  void visit(Element element) {
+    if (row != null) return;
+    final file = switch (element.widget) {
+      CompactFileTile(:final file) => file,
+      FileListTile(:final file) => file,
+      _ => null,
+    };
+    if (file != null) {
+      if (identical(file, item)) row = element.renderObject as RenderBox?;
+      return;
+    }
+    element.visitChildren(visit);
+  }
+
+  if (list is Element && item != null) list.visitChildren(visit);
+  if (row case final box? when box.hasSize) {
+    return box.localToGlobal(Offset(48, box.size.height));
+  }
+  if (list?.findRenderObject() case final RenderBox box when box.hasSize) {
+    return box.localToGlobal(const Offset(48, 24));
+  }
+  return MediaQuery.sizeOf(context).center(Offset.zero);
+}
+
+/// Ctrl+L: how much space the marked entries (or the one under the cursor)
+/// occupy. Without a target the folders of this listing are measured.
+Future<void> _calculateOccupiedSpace(
+  BuildContext context,
+  WidgetRef ref,
+  PanelNotifier panel,
+) async {
+  final files = _selectionOrCursor(panel);
+  if (files.isEmpty) {
+    panel.calculateAllFolderSizes();
+    return;
+  }
+  final folders = files.where((file) => file.isFolder).toList();
+  if (folders.isEmpty) {
+    final bytes = files.fold<int>(0, (sum, file) => sum + (file.size ?? 0));
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        content: Text(
+          context.commanderTr('Occupied space: {0}', [formatBytes(bytes)]),
+        ),
+      ),
+    );
+    return;
+  }
+  if (files.length > 1) {
+    await showStorageScanBatchDialog(context, ref);
+    return;
+  }
+  if (panel.isInArchive) {
+    _notAvailable(context);
+    return;
+  }
+  await _guarded(context, ref, () async {
+    final origin = panel.captureOperationOrigin(files);
+    await showFolderSizeDialog(context, ref, folders.single, origin);
+  });
 }
 
 Future<void> _mirrorLocation(
@@ -616,6 +712,8 @@ KeyEventResult executeBrowserShortcut(
       unawaited(_linkToOtherPanel(context, ref, panel, side));
     case ShortcutAction.calculateFolderSizes:
       panel.calculateAllFolderSizes();
+    case ShortcutAction.calculateOccupiedSpace:
+      unawaited(_calculateOccupiedSpace(context, ref, panel));
     case ShortcutAction.openSettings:
       unawaited(showSettingsDialog(context));
   }

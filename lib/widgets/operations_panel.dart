@@ -137,8 +137,12 @@ String _phaseText(BuildContext context, String phase) {
 }
 
 class OperationsPanel extends ConsumerStatefulWidget {
-  const OperationsPanel({super.key, this.autoDismiss = false});
+  const OperationsPanel({super.key, this.autoDismiss = false, this.onClose});
   final bool autoDismiss;
+
+  /// Set when the panel was opened from the status bar. It then closes on
+  /// request, on Escape, and after the work it showed has finished.
+  final VoidCallback? onClose;
 
   @override
   ConsumerState<OperationsPanel> createState() => _OperationsPanelState();
@@ -152,6 +156,7 @@ class _OperationsPanelState extends ConsumerState<OperationsPanel> {
   _QueueFilter _filter = _QueueFilter.all;
   String _search = '';
   Set<String>? _dismissedIds;
+  bool _sawUnfinished = false;
 
   @override
   void dispose() {
@@ -355,6 +360,20 @@ class _OperationsPanelState extends ConsumerState<OperationsPanel> {
       // must not keep the queue open after a new action completes.
       return const SizedBox.shrink();
     }
+    final allFinished = states.values.every(
+      (state) => state == _JobState.completed || state == _JobState.cancelled,
+    );
+    if (!allFinished) {
+      _sawUnfinished = true;
+    } else if (widget.onClose != null &&
+        _sawUnfinished &&
+        settings.hideFinishedQueue &&
+        transfers.recoveryError == null) {
+      _sawUnfinished = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.onClose?.call();
+      });
+    }
     final selected = operations
         .where((operation) => _selectedIds.contains(operation.id))
         .toList();
@@ -401,7 +420,9 @@ class _OperationsPanelState extends ConsumerState<OperationsPanel> {
               key: const ValueKey('queue-dismiss'),
               tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
               onPressed: () {
-                if (widget.autoDismiss) {
+                if (widget.onClose case final close?) {
+                  close();
+                } else if (widget.autoDismiss) {
                   setState(() => _dismissedIds = ids);
                 } else {
                   Navigator.of(context).maybePop();
