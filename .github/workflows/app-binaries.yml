@@ -120,6 +120,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Gradle network (Maven Central mirror, retries, cache)
+        uses: ./.github/actions/gradle-network
       - uses: ./.github/actions/setup-ebook-rust
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
