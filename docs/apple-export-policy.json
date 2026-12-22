@@ -15,7 +15,7 @@
   },
   "inventory_sha256": "25aea175d7706f5fd1a747318d044168cb6c1a470661795ac317def88f1dbc4f",
   "pubspec_lock_sha256": "c91ed562dcae6dceeb5ab9b5c746649cd9d839b66a983ad4b8f0d643b1d6d768",
-  "reviewed_source_sha256": "c8d3594830d550549a40797ae2165e8625d0be2beaceec2ff6cb310c75e84e71",
+  "reviewed_source_sha256": "9c3660d57c305ca69bfb5395101104b959a646d7cbd908cf0892622d6cda327d",
   "testflight": {
     "distribution_review": "no_france",
     "reference": "Reviewed external group b044f8c9-394b-47dd-a470-796fd052580a is invitation-only (publicLinkEnabled=false) and contains exactly the project owner (cstr+beta@mailbox.org), who is outside France. The previous public-link group 2649c41c-6c58-4dfd-b07a-03b2f537e73f had its public link disabled on 2026-11-08 and is not used for this release. On 2026-11-15 the existing internal group 66ef90c0-2fa6-4621-a976-c61f6573e1ca also contained exactly the same reviewed project owner. The internal tester resource ID is pinned below and membership is rechecked before assignment; this adds no recipients or public links.",
@@ -33,7 +33,7 @@
     }
   },
   "source_review": {
-    "date": "2026-12-11",
+    "date": "2026-12-22",
     "reference": "docs/crypto-source-review-2026-12-06.md",
     "inventory_unchanged": true,
     "changes": [
@@ -49,7 +49,8 @@
       "Reviewed crypto source changed: the native-move fast path no longer hashes the source before an atomic rename; remote moves and all copy verification keep the SHA-256 evidence.",
       "The file list date column follows a configurable absolute pattern; dialog Escape handling, queue dismissal and cursor landing follow the acted row.",
       "Side previews render OOXML Word bodies (docx/docm/dotx/dotm) instead of extracted text.",
-      "No crypto provider or inventory change."
+      "No crypto provider or inventory change.",
+      "crisp_storage's build hook chooses rustup's toolchain when the Rust found first on PATH lacks the target (cargoFor in lib/src/rust_library.dart, hook/build.dart). Build tooling only; no crypto provider or runtime code changes."
     ]
   }
 }
