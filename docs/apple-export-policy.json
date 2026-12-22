@@ -50,6 +50,8 @@
       "The file list date column follows a configurable absolute pattern; dialog Escape handling, queue dismissal and cursor landing follow the acted row.",
       "Side previews render OOXML Word bodies (docx/docm/dotx/dotm) instead of extracted text.",
       "No crypto provider or inventory change.",
+      "#289 (27c0ba9d): pull-request workflows skip drafts, build each commit once and cancel superseded runs; workflow triggers, conditions and concurrency only. No crypto provider or app code changes.",
+      "#290 (08c71a87): nightly and release workflows publish only changed builds with checked artifacts and a broader Gradle cache key; the unsigned iOS bundle is zipped from its own directory. CI orchestration only; no crypto provider or app code changes.",
       "CI workflows that build Android fetch Gradle dependencies through Google's Maven Central mirror, with longer retries and gradle/actions/setup-gradle caching (.github/actions/gradle-network). CI network settings only; no crypto provider or app code changes."
     ]
   }
