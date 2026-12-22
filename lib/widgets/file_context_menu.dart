@@ -610,6 +610,7 @@ void showPanelFolderContextMenu(
   final shortcuts = ref.read(keyboardShortcutServiceProvider);
   final labels = WorkspaceUxStrings(context);
   final writable = !panel.isInArchive && !panel.showingSearchResults;
+  final folderPath = panel.currentPath;
   PopupMenuItem<void> command(IconData icon, ShortcutAction action) =>
       PopupMenuItem<void>(
         child: _contextMenuRow(
@@ -649,6 +650,14 @@ void showPanelFolderContextMenu(
         command(Icons.select_all, ShortcutAction.selectAll),
         command(Icons.rule, ShortcutAction.findPattern),
         const PopupMenuDivider(),
+        PopupMenuItem<void>(
+          onTap: () => Clipboard.setData(ClipboardData(text: folderPath)),
+          child: _contextMenuRow(
+            context,
+            Icons.content_copy,
+            context.commanderTr('Copy path(s)'),
+          ),
+        ),
         command(Icons.search, ShortcutAction.search),
         command(Icons.data_usage, ShortcutAction.calculateFolderSizes),
         command(Icons.star_border, ShortcutAction.pathFavorites),
@@ -770,27 +779,6 @@ void showFileContextMenu(
   }
   final panel = ref.read(panelProvider(side));
   final currentPath = panel.currentPath;
-  if (file.name == '..') {
-    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
-    showMenu<void>(
-      context: context,
-      position: RelativeRect.fromRect(
-        position & Size.zero,
-        Offset.zero & overlay.size,
-      ),
-      items: [
-        PopupMenuItem<void>(
-          onTap: () => copyFileNamesOrPaths(
-            [file],
-            currentPath: currentPath,
-            namesOnly: false,
-          ),
-          child: Text(context.commanderTr('Copy path(s)')),
-        ),
-      ],
-    );
-    return;
-  }
   final selection = panel.selection;
 
   final files = selection.contains(file) && selection.isNotEmpty

@@ -1260,7 +1260,6 @@ class AppLocalizationsDe extends AppLocalizations {
   @override
   String get officeMail => 'E-Mail';
 
-
   @override
   String get officeTrademarkNotice =>
       'Produktnamen beschreiben ausschließlich Dateiformate und Kompatibilität. CrispOffice ist unabhängige Software und steht in keiner Verbindung zu Microsoft oder anderen Office-Anbietern.';

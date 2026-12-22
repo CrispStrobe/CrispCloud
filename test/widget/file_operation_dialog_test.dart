@@ -766,6 +766,14 @@ void main() {
         transfers.removeListener(check);
       }
     });
+    // The dialog then reloads both panels, whose listings also finish outside
+    // the widget clock.
+    for (var i = 0; i < 20; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await tester.pump();
+    }
     await tester.pumpAndSettle();
     expect(
       transfers!.hasActiveOperations,

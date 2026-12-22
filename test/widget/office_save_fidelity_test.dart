@@ -847,6 +847,11 @@ void main() {
         await tester.runAsync(() async {
           final cloud = _DelayedCloud();
           final controller = await _open(tester, cloud);
+          expect(_ribbon(tester).config.showNotesPane, isFalse);
+          _ribbon(tester).onConfigChanged(
+            _ribbon(tester).config.copyWith(showNotesPane: true),
+          );
+          await tester.pump();
           controller.insertText('First saved edit ');
           await tester.pump();
           if (saveAndClose) {

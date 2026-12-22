@@ -1247,7 +1247,6 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get officeMail => '邮件';
 
-
   @override
   String get officeTrademarkNotice =>
       '产品名称仅用于描述文件格式和兼容性。CrispOffice 是独立软件，与 Microsoft 或任何其他办公套件供应商无关联，也未获得其赞助或认可。';

@@ -1254,7 +1254,6 @@ class AppLocalizationsAr extends AppLocalizations {
   @override
   String get officeMail => 'البريد';
 
-
   @override
   String get officeTrademarkNotice =>
       'تُستخدم أسماء المنتجات فقط لوصف صيغ الملفات والتوافق. CrispOffice برنامج مستقل وغير تابع أو معتمد من Microsoft أو أي جهة أخرى.';

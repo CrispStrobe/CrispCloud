@@ -172,7 +172,12 @@ void main() {
           .first,
     );
     expect(find.text('2 Dateien'), findsOneWidget);
-    expect(find.text('1 von 2 Dateien fehlgeschlagen'), findsOneWidget);
+    expect(
+      find.text(
+        '1 von 2 Dateien fehlgeschlagen. Diese Datei hat keinen lokalen Pfad.',
+      ),
+      findsOneWidget,
+    );
     await tester.tap(find.byKey(const ValueKey('queue-menu-failed')));
     await tester.pumpAndSettle();
     await tester.tap(

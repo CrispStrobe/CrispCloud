@@ -1248,7 +1248,6 @@ class AppLocalizationsJa extends AppLocalizations {
   @override
   String get officeMail => 'メール';
 
-
   @override
   String get officeTrademarkNotice =>
       '製品名は、ファイル形式と互換性の説明にのみ使用しています。CrispOffice は独立したソフトウェアであり、Microsoft やその他のオフィススイートの提供元との提携関係はなく、後援や承認も受けていません。';
