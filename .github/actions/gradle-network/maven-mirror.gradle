@@ -22,6 +22,16 @@ beforeSettings { settings ->
     plugins.gradlePluginPortal()
 }
 
+// Builds that keep their dependency repositories in settings (Flutter's own
+// plugin build does, with FAIL_ON_PROJECT_REPOS): mirror first there too.
+// Left alone when empty, so that project repositories keep applying.
+settingsEvaluated { settings ->
+    def repos = settings.dependencyResolutionManagement.repositories
+    if (!repos.isEmpty()) {
+        prepend(repos, "the dependencies of ${settings.rootDir.name}")
+    }
+}
+
 allprojects { project ->
     prepend(project.buildscript.repositories, "the buildscript of ${project.path}")
     // Only where a build asked for Maven Central itself, so that builds that
