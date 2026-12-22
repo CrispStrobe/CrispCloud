@@ -8,6 +8,8 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crisp_storage/internxt.dart' show InternxtMoveBatch;
+
 import 'package:crisp_storage/rust_cloud.dart';
 
 import '../config/cli_config.dart';
@@ -46,10 +48,15 @@ class RustCloudCliAdapter implements CliStorageClient, CliStreamingUpload {
       throw CliConfigException('twoFactorCode must be a string.');
     }
     final engine = config['engine'];
-    if (engine != null && engine != 'rust') {
+    final isDefault =
+        provider == RustCloudProvider.internxt && engine == 'default';
+    if (engine != null && engine != 'rust' && !isDefault) {
+      final valid = provider == RustCloudProvider.internxt
+          ? '"rust", "default", or omitted'
+          : '"rust" or omitted';
       throw CliConfigException(
         '${_label(provider)} in the CLI uses the Rust engine; '
-        'engine must be "rust" or omitted (got "$engine").',
+        'engine must be $valid (got "$engine").',
       );
     }
     return RustCloudCliAdapter._(
@@ -94,6 +101,9 @@ class RustCloudCliAdapter implements CliStorageClient, CliStreamingUpload {
       twoFactorCode: _twoFactorCode,
     );
   }
+
+  Future<InternxtMoveBatch> captureMoveBatch() async =>
+      (await _open()).internxtMoveBatch;
 
   static String _normalize(String path) {
     final parts = path.split('/').where((p) => p.isNotEmpty && p != '.');
@@ -158,13 +168,28 @@ class RustCloudCliAdapter implements CliStorageClient, CliStreamingUpload {
     final source = _normalize(sourcePath);
     final (sourceParent, sourceName) = _split(source);
     final (targetParent, targetName) = _split(targetPath);
+    if (sourceName.isEmpty ||
+        targetName.isEmpty ||
+        targetName == '.' ||
+        targetName == '..' ||
+        targetName.contains(r'\') ||
+        targetName.contains('\u0000')) {
+      throw ArgumentError('Choose a valid source and destination name.');
+    }
     var current = source;
     if (targetParent != sourceParent) {
       await session.move(current, targetParent);
       current = _join(targetParent, sourceName);
     }
     if (targetName != sourceName) {
-      await session.rename(current, targetName);
+      try {
+        await session.rename(current, targetName);
+      } catch (error) {
+        if (current == source) rethrow;
+        throw StateError(
+          'Moved to $current, but rename to $targetName failed: $error',
+        );
+      }
     }
   }
 

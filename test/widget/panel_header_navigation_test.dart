@@ -8,6 +8,8 @@ import 'package:crisp_cloud/services/local_file_service.dart';
 import 'package:crisp_cloud/services/panel_source_service.dart';
 import 'package:crisp_cloud/services/storage_identity.dart';
 import 'package:crisp_cloud/widgets/drive_bar.dart';
+import 'package:crisp_cloud/widgets/directory_selection_actions.dart';
+import 'package:crisp_cloud/widgets/file_context_menu.dart';
 import 'package:crisp_cloud/widgets/panel_header.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -160,6 +162,7 @@ void main() {
     WidgetTester tester, {
     PanelSide side = PanelSide.remote,
     bool showSource = false,
+    Widget? child,
   }) async {
     await tester.pumpWidget(
       UncontrolledProviderScope(
@@ -168,11 +171,9 @@ void main() {
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
-            body: PanelHeader(
-              side: side,
-              isActive: true,
-              showSource: showSource,
-            ),
+            body:
+                child ??
+                PanelHeader(side: side, isActive: true, showSource: showSource),
           ),
         ),
       ),
@@ -260,6 +261,55 @@ void main() {
       }
     },
   );
+
+  testWidgets('copying the parent row uses the current folder path', (
+    tester,
+  ) async {
+    String? copied;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData')
+        copied = (call.arguments as Map)['text'] as String;
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    container.read(activePanelProvider.notifier).state = PanelSide.remote;
+    final parent = panel.files!.singleWhere((file) => file.name == '..');
+    panel.restoreCursorAndFocus(parent);
+    await mount(
+      tester,
+      child: Consumer(
+        builder: (context, ref, _) => Column(
+          children: [
+            TextButton(
+              onPressed: () => copySelectionNamesOrPaths(ref, namesOnly: false),
+              child: const Text('Copy selected path'),
+            ),
+            TextButton(
+              onPressed: () => showFileContextMenu(
+                context,
+                ref,
+                PanelSide.remote,
+                parent,
+                const Offset(40, 100),
+              ),
+              child: const Text('Open parent menu'),
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.tap(find.text('Copy selected path'));
+    expect(copied, '/account/projects/deep');
+    copied = null;
+    await tester.tap(find.text('Open parent menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Copy path(s)'));
+    await tester.pumpAndSettle();
+    expect(copied, '/account/projects/deep');
+  });
 
   testWidgets(
     'path context favorites retain their cloud account and can be removed',

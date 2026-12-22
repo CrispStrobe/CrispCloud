@@ -37,6 +37,8 @@ import '../services/archive_png_carving_workflow.dart';
 import '../services/archive_job_recovery_service.dart';
 import '../services/archive_workspace.dart';
 import '../services/file_operation_service.dart';
+import '../services/panel_source_service.dart';
+import '../services/remote_directory_listings.dart';
 import '../services/s3_client_adapter.dart';
 import '../services/transfer_queue.dart';
 import '../services/transfer_journal.dart';
@@ -165,7 +167,8 @@ class TransferNotifier extends ChangeNotifier {
     var scheduled = 0;
     var paused = 0;
     var waiting = 0;
-    var needsReview = 0;
+    var failed = 0;
+    var interrupted = 0;
     var completed = 0;
     var cancelling = 0;
     var cancelled = 0;
@@ -173,6 +176,8 @@ class TransferNotifier extends ChangeNotifier {
     var transferredBytes = 0;
     var bytesPerSecond = 0.0;
     var hasUnknownSize = false;
+    var metadataMoveItems = 0;
+    var movedMetadataItems = 0;
     for (final operation in _operations) {
       final saved = _journal.job(operation.id);
       final live = isJobLive(operation.id);
@@ -194,7 +199,11 @@ class TransferNotifier extends ChangeNotifier {
         continue;
       }
       if (operation.status == OperationStatus.failed) {
-        needsReview++;
+        if (saved?.status == TransferJobStatus.interrupted) {
+          interrupted++;
+        } else {
+          failed++;
+        }
         continue;
       }
       if (operation.isPaused) {
@@ -213,6 +222,8 @@ class TransferNotifier extends ChangeNotifier {
         }
       }
       final total = operation.totalBytes < 0 ? 0 : operation.totalBytes;
+      metadataMoveItems += operation.metadataMoveItems;
+      movedMetadataItems += operation.movedMetadataItems;
       final current = operation.currentBytes < 0 ? 0 : operation.currentBytes;
       totalBytes += total;
       transferredBytes += total > 0 && current > total ? total : current;
@@ -237,7 +248,8 @@ class TransferNotifier extends ChangeNotifier {
       scheduled: scheduled,
       paused: paused,
       waiting: waiting,
-      needsReview: needsReview,
+      failed: failed,
+      interrupted: interrupted,
       completed: completed,
       cancelling: cancelling,
       cancelled: cancelled,
@@ -245,6 +257,8 @@ class TransferNotifier extends ChangeNotifier {
       transferredBytes: transferredBytes,
       bytesPerSecond: bytesPerSecond,
       hasUnknownSize: hasUnknownSize,
+      metadataMoveItems: metadataMoveItems,
+      movedMetadataItems: movedMetadataItems,
     );
   }
 
@@ -358,7 +372,7 @@ class TransferNotifier extends ChangeNotifier {
         status: complete ? OperationStatus.completed : OperationStatus.failed,
         errorMessage: complete
             ? null
-            : job.message ?? transferStatusLabel(job.status),
+            : job.displayMessage ?? transferStatusLabel(job.status),
       );
     }
     final files = job.entries
@@ -407,7 +421,7 @@ class TransferNotifier extends ChangeNotifier {
           : OperationStatus.failed,
       errorMessage: complete || waiting
           ? null
-          : job.message ?? transferStatusLabel(job.status),
+          : job.displayMessage ?? transferStatusLabel(job.status),
     );
   }
 
@@ -442,7 +456,7 @@ class TransferNotifier extends ChangeNotifier {
       status: completed ? OperationStatus.completed : OperationStatus.failed,
       errorMessage: completed
           ? null
-          : job.message ?? transferStatusLabel(job.status),
+          : job.displayMessage ?? transferStatusLabel(job.status),
     );
   }
 
@@ -1837,12 +1851,21 @@ class TransferNotifier extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    final metadataOnly = plan.entries
+        .where(
+          (entry) =>
+              entry.existing == null && plan.canMoveEntryIntoDirectory(entry),
+        )
+        .toSet();
     final rows = {
       for (final entry in plan.entries)
         entry: FileProgress(
           name: entry.source.name,
           path: entry.source.path!,
-          size: entry.source.isFolder ? 0 : entry.source.size ?? 0,
+          size: entry.source.isFolder || metadataOnly.contains(entry)
+              ? 0
+              : entry.source.size ?? 0,
+          isMetadataMove: metadataOnly.contains(entry),
           isComplete: entry.completed,
           statusLabel: entry.outcome == FileOperationOutcome.pending
               ? null
@@ -1863,13 +1886,12 @@ class TransferNotifier extends ChangeNotifier {
           : OperationType.copy,
       sourcePath: plan.source.label,
       targetPath: plan.targetDirectory,
-      fileName: '${plan.fileCount} files',
-      totalBytes: plan.entries
-          .where(
-            (entry) =>
-                !entry.source.isFolder && !excludedFromTotal.contains(entry),
-          )
-          .fold(0, (sum, entry) => sum + (entry.source.size ?? 0)),
+      fileName: metadataOnly.any((entry) => entry.source.isFolder)
+          ? '${plan.entries.length} items'
+          : '${plan.fileCount} files',
+      totalBytes: rows.entries
+          .where((row) => !excludedFromTotal.contains(row.key))
+          .fold(0, (sum, row) => sum + row.value.size),
       files: rows.values.toList(),
     );
     final done = Completer<void>();
@@ -1881,6 +1903,7 @@ class TransferNotifier extends ChangeNotifier {
           (entry) =>
               !entry.source.isFolder &&
               entry.source.size == null &&
+              !metadataOnly.contains(entry) &&
               !excludedFromTotal.contains(entry),
         )
         .toSet();
@@ -1921,6 +1944,7 @@ class TransferNotifier extends ChangeNotifier {
                 control: control,
                 resolveConflict: resolveConflict,
                 resolveDetailedConflict: resolveDetailedConflict,
+                tryBorrowCopySlot: () => _queue.tryBorrowSlot(id),
                 onPhase: (entry, phase) {
                   operation.currentFilePath = entry.source.path;
                   operation.phaseLabel = _transferPhaseLabel(phase);
@@ -1935,7 +1959,10 @@ class TransferNotifier extends ChangeNotifier {
                     operation.totalBytes += total - transferSizes[entry]!;
                     transferSizes[entry] = total;
                   }
-                  operation.updateProgress(completedBytes + bytes);
+                  operation.updateProgress(
+                    completedBytes +
+                        progressBytes.values.fold(0, (a, b) => a + b),
+                  );
                   onProgress?.call(entry, bytes, total);
                   notifyListeners();
                 },
@@ -1953,7 +1980,7 @@ class TransferNotifier extends ChangeNotifier {
                     operation.totalBytes -= transferSizes[entry]!;
                     _unknownFileSizes[id]?.remove(entry);
                   }
-                  final actual = progressBytes[entry];
+                  final actual = progressBytes.remove(entry);
                   if (entry.completed &&
                       actual != null &&
                       _unknownFileSizes[id]?.remove(entry) == true) {
@@ -1963,11 +1990,14 @@ class TransferNotifier extends ChangeNotifier {
                   if (entry.completed && counted.add(entry)) {
                     completedBytes += transferSizes[entry]!;
                   }
-                  operation.currentBytes = completedBytes;
+                  operation.currentBytes =
+                      completedBytes +
+                      progressBytes.values.fold(0, (a, b) => a + b);
                   onEntryComplete?.call(entry);
                   notifyListeners();
                 },
               );
+              final saved = _journal.job(id);
               final waiting = plan.entries.any(
                 (entry) => entry.outcome == FileOperationOutcome.needsDecision,
               );
@@ -1984,10 +2014,8 @@ class TransferNotifier extends ChangeNotifier {
                       'Not started (awaiting conflict decision)';
                 }
                 operation.waitForDecision();
-              } else if (plan.entries.any((entry) => entry.failed)) {
-                operation.fail(
-                  '${plan.entries.where((entry) => entry.failed).length} item(s) need review.',
-                );
+              } else if (saved?.status == TransferJobStatus.failed) {
+                operation.fail(saved!.displayMessage ?? 'The transfer failed.');
               } else {
                 operation.status = OperationStatus.completed;
                 operation.totalBytes = completedBytes;
@@ -2089,6 +2117,7 @@ class TransferNotifier extends ChangeNotifier {
   String _transferPhaseLabel(String phase) => switch (phase) {
     'creatingParent' || 'writing' => 'Preparing transfer',
     'staging' || 'uploading' => 'Copying',
+    'movingIntoDirectory' => 'Moving',
     'allocating' => 'Reserving disk space',
     'backingUp' ||
     'backedUp' ||
@@ -2102,7 +2131,8 @@ class TransferNotifier extends ChangeNotifier {
     'deletingSource' || 'deletingSourceDirectory' => 'Removing source',
     'needsDecision' => 'Waiting for a conflict decision',
     'cancelled' => 'Cancelling',
-    'failed' || 'metadataFailed' => 'Needs review',
+    'failed' => 'Failed',
+    'metadataFailed' => 'Could not preserve metadata',
     _ => 'Running',
   };
 
@@ -2503,11 +2533,33 @@ class TransferNotifier extends ChangeNotifier {
 
   Future<void> _refreshAfterTransfer({bool onlyExisting = false}) async {
     try {
+      final remotePanels = <PanelNotifier>[];
+      final localPanels = <PanelNotifier>[];
+      final listings = <RemoteDirectoryListings>{};
       for (final side in PanelSide.values) {
         if (!onlyExisting || _ref.exists(panelProvider(side))) {
-          await _ref.read(panelProvider(side)).refresh();
+          final panel = _ref.read(panelProvider(side));
+          if (panel.directorySource case RemotePanelSource(:final client)) {
+            remotePanels.add(panel);
+            listings.add(RemoteDirectoryListings.forClient(client));
+          } else {
+            localPanels.add(panel);
+          }
         }
       }
+      for (final listing in listings) {
+        listing.invalidate();
+      }
+      await Future.wait([
+        for (final panel in remotePanels) panel.refresh(),
+        // Local panes still share one mutable LocalFileService path.
+        () async {
+          for (final panel in localPanels) {
+            if (_disposed) return;
+            await panel.refresh();
+          }
+        }(),
+      ]);
     } catch (error) {
       _log.warn('Refreshing panels after transfer failed', error);
     }

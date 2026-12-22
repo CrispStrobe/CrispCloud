@@ -25,6 +25,7 @@ import '../utils/formatters.dart';
 import 'batch_rename_dialog.dart';
 import 'file_context_menu.dart';
 import 'file_list_view.dart' show getFileIcon;
+import 'file_link_badge.dart';
 import 'folder_drop_target.dart';
 import 'folder_size_presentation.dart';
 import 'gallery_annotations_dialog.dart';
@@ -1217,7 +1218,7 @@ class _FileGridViewState extends ConsumerState<FileGridView> {
     final record = _record(file);
     final scheme = Theme.of(context).colorScheme;
     final labelColor = galleryLabelColor(record.color);
-    final image = file.isFolder
+    final thumbnail = file.isFolder
         ? Center(
             child: Icon(
               file.name == '..' ? Icons.drive_folder_upload : Icons.folder,
@@ -1244,6 +1245,7 @@ class _FileGridViewState extends ConsumerState<FileGridView> {
               color: scheme.onSurfaceVariant,
             ),
           );
+    final image = FileLinkBadge(file: file, child: thumbnail);
     final description = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,

@@ -46,6 +46,31 @@ abstract interface class FreshCloudDirectoryReader {
   Future<Map<String, dynamic>> readDirectoryForEdit(String path);
 }
 
+/// Interactive-only directory pages, starting with the first provider response.
+/// A stream error means the listing is incomplete, even after it has sent rows.
+abstract interface class ProgressiveCloudDirectoryReader {
+  Stream<Map<String, dynamic>> listPathPages(String path);
+}
+
+/// Fresh exact metadata for a previously listed source file. Each parent must
+/// be a real directory, and the final lookup must not follow symbolic links.
+/// Only a confirmed missing object may return null. Destination checks retain
+/// directory enumeration for case collisions and the provider's canonical name.
+abstract interface class CloudExactSourceReader {
+  Future<Map<String, dynamic>?> statExactSource(String path);
+}
+
+/// A provider that can upload directly from an app-owned private transfer file.
+abstract interface class CloudNativeSpoolUploader {
+  bool get supportsNativeSpoolUpload;
+  Future<void> uploadNativeSpool(
+    String localPath,
+    int length,
+    String fileName,
+    String targetPath,
+  );
+}
+
 extension CloudEditorDirectoryOperations on CloudStorageClient {
   Future<Map<String, dynamic>> listPathForEdit(String path) {
     final client = this;

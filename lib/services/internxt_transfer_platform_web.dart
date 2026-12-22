@@ -31,3 +31,9 @@ Future<void> saveDownload(
   String path, {
   required void Function() checkCurrent,
 }) async => throw UnsupportedError('Use browser downloads on the web.');
+
+Future<void> publishNativeDownload(
+  String path, {
+  required Future<void> Function(String) writeStage,
+  required void Function() checkCurrent,
+}) async => throw UnsupportedError('Use browser downloads on the web.');

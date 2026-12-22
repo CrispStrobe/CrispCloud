@@ -32,6 +32,26 @@ String _filenEnvelope({String account = 'f@example.com'}) => jsonEncode({
   },
 });
 
+String _internxtEnvelope({String drive = 'http://127.0.0.1:9/drive'}) =>
+    jsonEncode({
+      'format': 'crisp-cloud-rust-session',
+      'version': 1,
+      'provider': 'internxt',
+      'account': 'i@example.com',
+      'session': {
+        'drive_api_url': drive,
+        'network_url': 'http://127.0.0.1:9/network',
+        'email': 'i@example.com',
+        'token': 'old',
+        'new_token': 'new',
+        'mnemonic': 'abandon abandon',
+        'user_id': 'user',
+        'root_folder_id': 'root-i',
+        'bridge_user': 'bridge',
+        'bucket_id': '00112233445566778899aabb',
+      },
+    });
+
 void main() {
   final library = Platform.environment['CRISP_CLOUD_LIBRARY'];
   final skip = library == null || library.isEmpty
@@ -46,6 +66,94 @@ void main() {
       await api.initialize();
       await api.initialize();
     });
+
+    test('opens the Internxt blocking client from the async bridge', () async {
+      final session = await RustCloudSession.restore(
+        api,
+        RustCloudProvider.internxt,
+        _internxtEnvelope(),
+      );
+      try {
+        expect(session.rootId, 'root-i');
+      } finally {
+        session.close();
+      }
+    });
+
+    test(
+      'indexed search hydrates matching paths with one shared ancestor read',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        final requests = <String>[];
+        server.listen((request) async {
+          final path = request.uri.path;
+          requests.add('${request.method} $path');
+          await request.drain<void>();
+          final Object? body = switch (path) {
+            '/drive/fuzzy/report' => {
+              'data': [
+                {
+                  'id': 'i1',
+                  'itemId': 'f1',
+                  'itemType': 'file',
+                  'name': 'report',
+                },
+                {
+                  'id': 'i2',
+                  'itemId': 'f2',
+                  'itemType': 'folder',
+                  'name': 'report drafts',
+                },
+              ],
+            },
+            '/drive/files/f1/meta' => {
+              'plainName': 'report',
+              'type': 'pdf',
+              'folderUuid': 'parent',
+            },
+            '/drive/folders/f2/meta' => {
+              'plainName': 'report drafts',
+              'parentUuid': 'parent',
+            },
+            '/drive/folders/parent/ancestors' => [
+              {'uuid': 'parent', 'plainName': 'inner'},
+              {'uuid': 'outer', 'plainName': 'outer'},
+              {'uuid': 'root-i', 'plainName': 'root'},
+            ],
+            _ => null,
+          };
+          request.response.statusCode = body == null ? 404 : 200;
+          request.response.write(jsonEncode(body));
+          await request.response.close();
+        });
+        final session = await RustCloudSession.restore(
+          api,
+          RustCloudProvider.internxt,
+          _internxtEnvelope(drive: 'http://127.0.0.1:${server.port}/drive'),
+        );
+        addTearDown(session.close);
+        final compact = await session.internxtSearch('report');
+        expect(compact['files']!.single['uuid'], 'f1');
+        expect(requests, ['POST /drive/fuzzy/report']);
+
+        final detailed = await session.internxtSearch('report', detailed: true);
+        expect(
+          detailed['files']!.single['fullPath'],
+          '/outer/inner/report.pdf',
+        );
+        expect(
+          detailed['folders']!.single['fullPath'],
+          '/outer/inner/report drafts',
+        );
+        expect(requests.skip(1), [
+          'POST /drive/fuzzy/report',
+          'GET /drive/files/f1/meta',
+          'GET /drive/folders/parent/ancestors',
+          'GET /drive/folders/f2/meta',
+        ]);
+      },
+    );
 
     test('opens a stored envelope without network and reports info', () async {
       final session = await RustCloudSession.restore(
@@ -67,10 +175,7 @@ void main() {
         ),
       );
       session.close();
-      await expectLater(
-        session.list('/'),
-        throwsA(isA<RustCloudException>()),
-      );
+      await expectLater(session.list('/'), throwsA(isA<RustCloudException>()));
     });
 
     test('native validation rejects identity mismatch', () async {

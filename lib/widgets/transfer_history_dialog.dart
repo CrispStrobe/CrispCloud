@@ -319,6 +319,7 @@ class _TransferHistoryState extends ConsumerState<TransferHistoryDialog> {
     final integrity =
         job != null && IntegrityRecoveryService.isIntegrityJob(job);
     final archive = job != null && isArchiveTransferJob(job);
+    final message = job?.displayMessage;
     final preview = _preview;
     final remainingIssues =
         preview?.issues.keys
@@ -442,9 +443,9 @@ class _TransferHistoryState extends ConsumerState<TransferHistoryDialog> {
                                       )
                                     : 'This transfer is active in the queue. Pause or cancel it in the operations panel before reviewing recovery.',
                               ),
-                            if (job.message != null)
+                            if (message != null)
                               Text(
-                                job.message!,
+                                message,
                                 style: Theme.of(context).textTheme.bodySmall,
                               ),
                             if (integrity &&

@@ -27,7 +27,7 @@ export 'web_ssh_socket.dart' show WebSSHSocket;
 
 class SFTPClientAdapter extends CloudStorageClient
     with CloudTransferOperations
-    implements StorageNamespaceIdentity {
+    implements StorageNamespaceIdentity, CloudExactSourceReader {
   @override
   String get storageNamespace => '${_host ?? ''}:$_port';
 
@@ -449,8 +449,9 @@ class SFTPClientAdapter extends CloudStorageClient
       // FIX: Handle int timestamp safely
       String? updatedAt;
       if (stat.modifyTime != null) {
-        updatedAt = DateTime.fromMillisecondsSinceEpoch(stat.modifyTime! * 1000)
-            .toIso8601String();
+        updatedAt = DateTime.fromMillisecondsSinceEpoch(
+          stat.modifyTime! * 1000,
+        ).toIso8601String();
       }
 
       return {
@@ -467,6 +468,54 @@ class SFTPClientAdapter extends CloudStorageClient
   }
 
   @override
+  Future<Map<String, dynamic>?> statExactSource(String path) async {
+    await _ensureConnection();
+    final sftp = _sftp!;
+    if (path == '/' ||
+        !p.posix.isAbsolute(path) ||
+        p.posix.normalize(path) != path) {
+      throw ArgumentError(
+        'The SFTP source path must be absolute and normalized.',
+      );
+    }
+    final parts = p.posix.split(path).skip(1).toList();
+    var current = '/';
+    try {
+      for (final part in parts.take(parts.length - 1)) {
+        current = p.posix.join(current, part);
+        final parent = await sftp.stat(current, followLink: false);
+        if (!parent.isDirectory) {
+          throw StateError('SFTP parent is not a regular directory: $current');
+        }
+      }
+      final item = await sftp.stat(path, followLink: false);
+      if (!item.isFile) {
+        throw StateError('SFTP source is not a regular file: $path');
+      }
+      return _directoryEntry(path, parts.last, item);
+    } on SftpStatusError catch (error) {
+      if (error.code == SftpStatusCode.noSuchFile) return null;
+      rethrow;
+    }
+  }
+
+  Map<String, dynamic> _directoryEntry(
+    String path,
+    String name,
+    SftpFileAttrs item,
+  ) => {
+    'uuid': path,
+    'name': name,
+    'size': item.size,
+    'modificationTime': DateTime.fromMillisecondsSinceEpoch(
+      (item.modifyTime ?? 0) * 1000,
+    ).toIso8601String(),
+    'type': item.isDirectory ? 'folder' : 'file',
+    'path': path,
+    if (item.isSymbolicLink) 'isSymlink': true,
+  };
+
+  @override
   Future<Map<String, dynamic>> listPath(String path) async {
     await _ensureConnection();
 
@@ -481,23 +530,7 @@ class SFTPClientAdapter extends CloudStorageClient
 
         final fullPath = p.posix.join(path, item.filename);
         final isDir = item.attr.isDirectory;
-        final isLink = item.attr.isSymbolicLink;
-
-        // FIX: Handle int timestamp safely
-        final modTimeInt = item.attr.modifyTime ?? 0;
-        final modTimeStr = DateTime.fromMillisecondsSinceEpoch(
-          modTimeInt * 1000,
-        ).toIso8601String();
-
-        final map = {
-          'uuid': fullPath,
-          'name': item.filename,
-          'size': item.attr.size,
-          'modificationTime': modTimeStr,
-          'type': isDir ? 'folder' : 'file',
-          'path': fullPath,
-          if (isLink) 'isSymlink': true,
-        };
+        final map = _directoryEntry(fullPath, item.filename, item.attr);
 
         if (isDir) {
           folders.add(map);
@@ -563,30 +596,15 @@ class SFTPClientAdapter extends CloudStorageClient
     String localPath, {
     Function(int, int)? onProgress,
   }) async {
-    await _ensureConnection();
-
-    final file = await _sftp!.open(remotePath, mode: SftpFileOpenMode.read);
-    final fileSize = (await file.stat()).size ?? 0;
-
-    final localFile = File(localPath);
-    final sink = localFile.openWrite();
-
+    final (file, fileSize) = await _openDownload(remotePath);
     try {
-      int downloaded = 0;
-      int offset = 0;
-
-      while (true) {
-        final chunk = await file.readBytes(length: 32 * 1024, offset: offset);
-        if (chunk.isEmpty) break;
-
-        sink.add(chunk);
-        offset += chunk.length;
-        downloaded += chunk.length;
-
-        if (onProgress != null) onProgress(downloaded, fileSize);
+      final sink = File(localPath).openWrite();
+      try {
+        await sink.addStream(_readDownload(file, fileSize, onProgress));
+      } finally {
+        await sink.close();
       }
     } finally {
-      await sink.close();
       await file.close();
     }
   }
@@ -596,33 +614,14 @@ class SFTPClientAdapter extends CloudStorageClient
     String remotePath, {
     Function(int, int)? onProgress,
   }) async {
-    await _ensureConnection();
-
-    final file = await _sftp!.open(remotePath, mode: SftpFileOpenMode.read);
-    final fileSize = (await file.stat()).size ?? 0;
-
-    // Use a BytesBuilder to collect chunks efficiently
     final builder = BytesBuilder(copy: false);
-
-    try {
-      int downloaded = 0;
-      int offset = 0;
-
-      while (true) {
-        final chunk = await file.readBytes(length: 32 * 1024, offset: offset);
-        if (chunk.isEmpty) break;
-
-        builder.add(chunk);
-        offset += chunk.length;
-        downloaded += chunk.length;
-
-        if (onProgress != null) onProgress(downloaded, fileSize);
-      }
-
-      return builder.takeBytes();
-    } finally {
-      await file.close();
+    await for (final chunk in downloadStream(
+      remotePath,
+      onProgress: onProgress,
+    )) {
+      builder.add(chunk);
     }
+    return builder.takeBytes();
   }
 
   @override
@@ -780,26 +779,50 @@ class SFTPClientAdapter extends CloudStorageClient
     String remotePath, {
     Function(int, int)? onProgress,
   }) async* {
-    await _ensureConnection();
-
-    final file = await _sftp!.open(remotePath, mode: SftpFileOpenMode.read);
-    final fileSize = (await file.stat()).size ?? 0;
-
+    final (file, fileSize) = await _openDownload(remotePath);
     try {
-      int downloaded = 0;
-      int offset = 0;
+      yield* _readDownload(file, fileSize, onProgress);
+    } finally {
+      await file.close();
+    }
+  }
 
-      while (true) {
-        final chunk = await file.readBytes(length: 32 * 1024, offset: offset);
-        if (chunk.isEmpty) break;
+  Future<(SftpFile, int)> _openDownload(String path) async {
+    await _ensureConnection();
+    final file = await _sftp!.open(path, mode: SftpFileOpenMode.read);
+    try {
+      return (file, (await file.stat()).size ?? 0);
+    } catch (_) {
+      await file.close();
+      rethrow;
+    }
+  }
 
+  Stream<List<int>> _readDownload(
+    SftpFile file,
+    int fileSize,
+    Function(int, int)? onProgress,
+  ) async* {
+    const chunkSize = 32 * 1024;
+    var downloaded = 0;
+    if (fileSize > 0) {
+      await for (final chunk in file.read(
+        length: fileSize,
+        chunkSize: chunkSize,
+        maxPendingRequests: 8,
+      )) {
         yield chunk;
-        offset += chunk.length;
         downloaded += chunk.length;
         onProgress?.call(downloaded, fileSize);
       }
-    } finally {
-      await file.close();
+    }
+    // Keep reading until EOF when the server omits the size or the file grows.
+    while (true) {
+      final chunk = await file.readBytes(length: chunkSize, offset: downloaded);
+      if (chunk.isEmpty) break;
+      yield chunk;
+      downloaded += chunk.length;
+      onProgress?.call(downloaded, fileSize);
     }
   }
 }

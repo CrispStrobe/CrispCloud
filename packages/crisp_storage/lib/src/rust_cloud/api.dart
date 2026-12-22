@@ -86,6 +86,63 @@ Future<void> cloudMove({
 Future<void> cloudTrash({required int id, required String path}) =>
     CloudRustLib.instance.api.crateApiCloudTrash(id: id, path: path);
 
+Future<String> cloudInternxtListUuid({
+  required int id,
+  required String folderUuid,
+}) => CloudRustLib.instance.api.crateApiCloudInternxtListUuid(
+  id: id,
+  folderUuid: folderUuid,
+);
+
+Future<String> cloudInternxtSearch({
+  required int id,
+  required String query,
+  required bool detailed,
+}) => CloudRustLib.instance.api.crateApiCloudInternxtSearch(
+  id: id,
+  query: query,
+  detailed: detailed,
+);
+
+Future<void> cloudInternxtMoveUuidOnce({
+  required int id,
+  required String uuid,
+  required bool isDir,
+  required String targetUuid,
+}) => CloudRustLib.instance.api.crateApiCloudInternxtMoveUuidOnce(
+  id: id,
+  uuid: uuid,
+  isDir: isDir,
+  targetUuid: targetUuid,
+);
+
+Future<String> cloudTrashWithReceipt({required int id, required String path}) =>
+    CloudRustLib.instance.api.crateApiCloudTrashWithReceipt(id: id, path: path);
+
+Future<void> cloudRestoreTrash({
+  required int id,
+  required String originalPath,
+  required String uuid,
+  required bool isDir,
+  required String originalParent,
+}) => CloudRustLib.instance.api.crateApiCloudRestoreTrash(
+  id: id,
+  originalPath: originalPath,
+  uuid: uuid,
+  isDir: isDir,
+  originalParent: originalParent,
+);
+
+Future<void> cloudPurgeTrash({
+  required int id,
+  required String uuid,
+  required bool isDir,
+}) => CloudRustLib.instance.api.crateApiCloudPurgeTrash(
+  id: id,
+  uuid: uuid,
+  isDir: isDir,
+);
+
 Future<int> cloudUpload({
   required int id,
   required int transfer,

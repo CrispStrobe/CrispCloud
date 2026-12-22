@@ -340,6 +340,7 @@ Future<void> _startCrispCloud() async {
   var backgroundServicesReady = false;
   late Future<void> Function() initialize;
   initialize = () async {
+    final startupClock = Stopwatch()..start();
     final startupZone = Zone.current;
     _restartCredentialSession = () => startupZone.run(() async {
       runApp(
@@ -485,14 +486,23 @@ Future<void> _startCrispCloud() async {
     crashReporting!.reportBreadcrumb('Network policy ready', 'startup');
 
     // Initialize file cache, thumbnail service, and audit service
+    final serviceClock = Stopwatch()..start();
     final fileCache = FileCacheService();
     await fileCache.init();
+    final fileCacheMs = serviceClock.elapsedMilliseconds;
 
     final thumbnailService = ThumbnailService();
     await thumbnailService.init();
+    final thumbnailMs = serviceClock.elapsedMilliseconds - fileCacheMs;
 
     final auditService = AuditService();
     await auditService.init();
+    final auditMs =
+        serviceClock.elapsedMilliseconds - fileCacheMs - thumbnailMs;
+    _log.info(
+      'Startup services: file cache ${fileCacheMs}ms, '
+      'thumbnails ${thumbnailMs}ms, audit ${auditMs}ms',
+    );
     crashReporting!.reportBreadcrumb('Caches and audit log ready', 'startup');
 
     CloudProvider defaultProvider = await _getDefaultProvider();
@@ -551,7 +561,10 @@ Future<void> _startCrispCloud() async {
       applicationMounted = true;
       crashReporting!.reportBreadcrumb('Application UI mounted', 'startup');
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        _log.info('Application shell rendered');
+        _log.info(
+          'Application shell rendered after '
+          '${startupClock.elapsedMilliseconds}ms',
+        );
       });
     } catch (e, stack) {
       _log.error('Critical error creating config service', e, stack);

@@ -30,6 +30,27 @@ Future<void> saveDownload(
   Stream<List<int>> source,
   String path, {
   required void Function() checkCurrent,
+}) => publishNativeDownload(
+  path,
+  checkCurrent: checkCurrent,
+  writeStage: (stagePath) async {
+    final writer = await File(stagePath).open(mode: FileMode.write);
+    try {
+      await for (final chunk in source) {
+        checkCurrent();
+        await writer.writeFrom(chunk);
+      }
+      await writer.flush();
+    } finally {
+      await writer.close();
+    }
+  },
+);
+
+Future<void> publishNativeDownload(
+  String path, {
+  required Future<void> Function(String) writeStage,
+  required void Function() checkCurrent,
 }) async {
   checkCurrent();
   final destination = File(path);
@@ -52,16 +73,8 @@ Future<void> saveDownload(
   }
   try {
     final staged = File(p.join(workspace.path, 'payload'));
-    final writer = await staged.open(mode: FileMode.write);
-    try {
-      await for (final chunk in source) {
-        checkCurrent();
-        await writer.writeFrom(chunk);
-      }
-      await writer.flush();
-    } finally {
-      await writer.close();
-    }
+    checkCurrent();
+    await writeStage(staged.path);
     checkCurrent();
     if (atomic) {
       await staged.rename(destination.path);

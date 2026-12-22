@@ -34,6 +34,7 @@ class _Cloud extends Fake implements CloudStorageClient {
   void Function()? onStreamStart;
   int yieldedChunks = 0;
   bool streamCanceled = false;
+  Stream<List<int>>? streamOverride;
   @override
   Future<Map<String, dynamic>?> resolvePath(String path) async =>
       reportedSize == null ? null : {'size': reportedSize};
@@ -46,6 +47,10 @@ class _Cloud extends Fake implements CloudStorageClient {
   Stream<List<int>> downloadStream(String path, {Function(int, int)? onProgress}) async* {
     reads++;
     try {
+      if (streamOverride case final stream?) {
+        yield* stream;
+        return;
+      }
       onStreamStart?.call();
       onProgress?.call(0, streamProgressSize ?? 0);
       yieldedChunks++;
@@ -69,7 +74,8 @@ void main() {
         file: FileItem(name: name, path: '/$name', isFolder: false,
             size: size, updatedAt: modified),
         namespaceId: namespace, path: '/$name', readBytes: read ?? (_) async => png(),
-        readProviderThumbnail: provider, isCurrent: current,
+        readProviderThumbnail: provider == null ? null : (_) => provider(),
+        isCurrent: current,
       );
 
   test('catalog identities are stable while revision and account caches are isolated', () {
@@ -152,6 +158,75 @@ void main() {
         read: (_) async { reads++; return png(); });
     expect(await service.loadThumbnail(image), isNotNull);
     expect(reads, 1);
+  });
+
+  test('an abandoned queued thumbnail never reads from storage', () async {
+    final service = GalleryMediaService(
+      thumbnails: ThumbnailService(),
+      maxConcurrentLoads: 1,
+    );
+    final running = Completer<Uint8List>();
+    final original = service.loadOriginal(request(read: (_) => running.future));
+    final cancellation = MediaCancellation();
+    var reads = 0;
+    final image = request(read: (_) async {
+      reads++;
+      return png();
+    });
+    final queued = service.loadThumbnail(image, cancellation: cancellation);
+    await Future<void>.delayed(Duration.zero);
+    cancellation.cancel();
+    expect(await queued, isNull);
+    running.complete(png());
+    await original;
+    expect(await service.loadThumbnail(image), isNotNull);
+    expect(reads, 1);
+  });
+
+  test('a recycled tile leaves the shared thumbnail running for others', () async {
+    final service = GalleryMediaService(thumbnails: ThumbnailService());
+    final pending = Completer<Uint8List>();
+    final started = Completer<void>();
+    final image = request(read: (_) {
+      started.complete();
+      return pending.future;
+    });
+    final cancellation = MediaCancellation();
+    final recycled = service.loadThumbnail(image, cancellation: cancellation);
+    await started.future;
+    final visible = service.loadThumbnail(image);
+    await Future<void>.delayed(Duration.zero);
+    cancellation.cancel();
+    expect(await recycled, isNull);
+    pending.complete(png());
+    expect(await visible, isNotNull);
+  });
+
+  test('thumbnail cancellation ends an idle remote object stream', () async {
+    final client = _Cloud(streaming: true);
+    final started = Completer<void>();
+    final stopped = Completer<void>();
+    final controller = StreamController<List<int>>(
+      onListen: () => started.complete(),
+      onCancel: () => stopped.complete(),
+    );
+    addTearDown(controller.close);
+    client.streamOverride = controller.stream;
+    final cancellation = MediaCancellation();
+    final file = FileItem(name: 'photo.png', isFolder: false, size: 2);
+    final read = readGalleryRemoteBytes(
+      client,
+      '/photo.png',
+      file,
+      4,
+      isCurrent: () => true,
+      cancellation: cancellation,
+    );
+    final rejected = expectLater(read, throwsA(isA<GalleryMediaException>()));
+    await started.future;
+    cancellation.cancel();
+    await stopped.future;
+    await rejected;
   });
 
   test('original, SVG and fallback TIFF data preserve explicit format semantics', () async {

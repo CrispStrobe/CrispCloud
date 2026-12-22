@@ -334,6 +334,23 @@ class TransferJournal {
     );
   }
 
+  Future<void> checkpointMoveBatch(
+    String id,
+    List<(int, FileOperationEntry, String)> changes,
+  ) => _mutate(() async {
+    for (var start = 0; start < changes.length; start += 128) {
+      final end = (start + 128).clamp(0, changes.length);
+      await _append({
+        'kind': 'entries',
+        'id': id,
+        'entries': [
+          for (final (index, entry, phase) in changes.getRange(start, end))
+            snapshot(entry, index, phase: phase).toJson(),
+        ],
+      });
+    }
+  });
+
   Future<void> updateQueue(
     String id, {
     int? priority,
@@ -446,7 +463,9 @@ class TransferJournal {
           'status': (ready ? stoppedStatus : TransferJobStatus.failed).name,
           'updated': source.updated.toUtc().toIso8601String(),
           'ready': ready,
-          'message': ready ? source.message : 'The background plan was not completely saved. Review retained evidence.',
+          'message': ready
+              ? source.message
+              : 'The background plan was not completely saved. Review retained evidence.',
         });
       }
       await _append({'kind': 'imported', 'id': importedId});

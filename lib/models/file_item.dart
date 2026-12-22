@@ -18,8 +18,16 @@ class FileItem {
   /// Extra provider-specific metadata not covered by the standard fields.
   final Map<String, dynamic>? metadata;
 
+  /// Identity of the immutable encrypted object referenced by an Internxt row.
+  String? get internxtFileId => metadata?['internxtFileId'] is String
+      ? metadata!['internxtFileId'] as String
+      : null;
+
   /// Whether this item is a symbolic link (detected on local filesystem).
   final bool? isSymlink;
+
+  /// A regular file whose filesystem object has multiple directory entries.
+  final bool isHardLink;
 
   /// The target path of a symbolic link.
   final String? symlinkTarget;
@@ -38,6 +46,7 @@ class FileItem {
     this.xFile,
     this.metadata,
     this.isSymlink,
+    this.isHardLink = false,
     this.symlinkTarget,
     this.calculatedSize,
   });
@@ -73,8 +82,10 @@ class FileItem {
     XFile? xFile,
     Map<String, dynamic>? metadata,
     bool? isSymlink,
+    bool? isHardLink,
     String? symlinkTarget,
     int? calculatedSize,
+    bool clearCalculatedSize = false,
   }) {
     return FileItem(
       name: name ?? this.name,
@@ -87,8 +98,11 @@ class FileItem {
       xFile: xFile ?? this.xFile,
       metadata: metadata ?? this.metadata,
       isSymlink: isSymlink ?? this.isSymlink,
+      isHardLink: isHardLink ?? this.isHardLink,
       symlinkTarget: symlinkTarget ?? this.symlinkTarget,
-      calculatedSize: calculatedSize ?? this.calculatedSize,
+      calculatedSize: clearCalculatedSize
+          ? null
+          : calculatedSize ?? this.calculatedSize,
     );
   }
 

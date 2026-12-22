@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show Uint32List;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show FocusNode;
@@ -39,6 +40,7 @@ import '../services/file_operation_service.dart';
 import '../services/captured_file_target.dart';
 import '../services/storage_identity.dart';
 import '../services/storage_scan_backend.dart';
+import '../services/storage_scan_native.dart';
 import '../services/storage_scan_service.dart';
 import '../services/storage_trash.dart';
 import '../services/trash_history_store.dart';
@@ -54,8 +56,10 @@ import '../services/archive_format_registry.dart';
 import '../services/archive_browser_session.dart';
 import '../services/archive_viewer_service.dart';
 import '../services/audit_service.dart';
-import '../services/cloud_storage_interface.dart' show CloudStorageClient;
+import '../services/cloud_storage_interface.dart'
+    show CloudStorageClient, ProgressiveCloudDirectoryReader;
 import '../services/directory_cache_service.dart';
+import '../services/remote_directory_listings.dart';
 import '../services/file_operation_backend.dart';
 import '../services/file_selection_pattern.dart';
 import '../services/file_search_path_filter.dart';
@@ -135,6 +139,8 @@ class CollectionReplacementReview {
 
 class PanelNotifier extends ChangeNotifier {
   static const _log = Log('PanelNotifier');
+  static const _backgroundSortThreshold = 8192;
+  static final _listingWorkerLock = AsyncLock();
 
   final Ref _ref;
   final PanelSide side;
@@ -144,7 +150,34 @@ class PanelNotifier extends ChangeNotifier {
   bool get _windowsDesktop =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
 
-  List<FileItem>? _files;
+  List<FileItem>? _listingFiles;
+  List<FileItem>? _listingView;
+  _PanelFileProjection? _fileProjection;
+  ({Object token, int revision, (String, bool, bool) key})? _pendingFilter;
+  final _lowercaseNames = Expando<String>('panel filename comparison key');
+  int _listingOrderRevision = 0;
+
+  List<FileItem>? get _files => _listingFiles;
+  set _files(List<FileItem>? value) {
+    _listingFiles = value;
+    _listingView = value == null
+        ? null
+        : _PanelFilesView(value, () {
+            if (identical(_listingFiles, value)) _listingOrderChanged();
+          });
+    _listingOrderChanged();
+  }
+
+  void _listingOrderChanged() {
+    _fileProjection = null;
+    _pendingFilter = null;
+    _listingOrderRevision++;
+  }
+
+  void _updateProjectionSnapshot(FileItem previous, FileItem replacement) {
+    _lowercaseNames[replacement] = _lowercaseNames[previous];
+    _fileProjection?.replaceSnapshot(previous, replacement);
+  }
 
   /// A row a completed operation wrote into this pane. The next listing
   /// publish reveals it once, even when a directory watcher reloads first.
@@ -153,7 +186,27 @@ class PanelNotifier extends ChangeNotifier {
   StorageReference? _pendingRevealStorage;
   String? _pendingRevealFolder;
   final _fileOrigins = Expando<PanelFileOrigin>('listed file origin');
-  int _listingGeneration = 0;
+  int _directoryGeneration = 0;
+  int get _listingGeneration => _directoryGeneration;
+  set _listingGeneration(int value) {
+    _directoryGeneration = value;
+    _partialRemoteListing = null;
+    _cancelRemoteRead();
+  }
+
+  StreamIterator<Map<String, dynamic>>? _remoteRead;
+  bool Function()? _partialRemoteListing;
+  int _partialListingCursorRevision = 0;
+  void _rememberPartialListingCursor() {
+    if (hasPartialDirectoryListing) _partialListingCursorRevision++;
+  }
+
+  void _cancelRemoteRead() {
+    final previous = _remoteRead;
+    _remoteRead = null;
+    if (previous != null) unawaited(previous.cancel());
+  }
+
   int _verifiedListingGeneration = -1;
   int _accountGeneration = 0;
   int _connectionGeneration = 0;
@@ -166,7 +219,7 @@ class PanelNotifier extends ChangeNotifier {
   ({int generation, String tabId, PanelFileOrigin origin})?
   _directoryPresentationRequest;
   AppError? _directoryListingFailure;
-  late final Set<FileItem> _selection = PanelSelection(
+  late final PanelSelection _selection = PanelSelection(
     paged: () => _collectionPage != null,
     canMutate: () =>
         _suppressCollectionMarks || !isPagedCollection || !_collectionBusy,
@@ -240,6 +293,10 @@ class PanelNotifier extends ChangeNotifier {
   );
   final _folderSizeQueue = ListQueue<_FolderSizeRequest>();
   final _activeFolderSizeRequests = <_FolderSizeRequest>{};
+  final _pendingFolderSizes = <_FolderSizeRequest, int>{};
+  Timer? _folderSizePublishTimer;
+  int? _metadataPriorityGeneration;
+  String? _metadataPriorityPath;
   static const maxConcurrentFolderSizeScans = 2;
   static const maxInlineFolderSizeEntries = 20000;
 
@@ -414,6 +471,10 @@ class PanelNotifier extends ChangeNotifier {
       if (current != account) {
         final previousClient = account.$1;
         final previousSource = _currentDirectoryOrigin?.source;
+        RemoteDirectoryListings.forClient(previousClient).invalidate();
+        _ref
+            .read(_folderSizeScansProvider)
+            .invalidateEndpoint(_folderSizeEndpoint[previousClient]);
         _accountGeneration++;
         account = current;
         if (!identical(previousClient, next.client) &&
@@ -469,8 +530,12 @@ class PanelNotifier extends ChangeNotifier {
               .where((entry) => identical(entry.$2, client))
               .toList();
           if (!listEquals(before, after)) {
+            RemoteDirectoryListings.forClient(client).invalidate();
             _connectionRevisions[client] =
                 (_connectionRevisions[client] ?? 0) + 1;
+            _ref
+                .read(_folderSizeScansProvider)
+                .invalidateEndpoint(_folderSizeEndpoint[client]);
           }
         }
         connections = current;
@@ -581,7 +646,7 @@ class PanelNotifier extends ChangeNotifier {
   }
 
   // --- Getters ---
-  List<FileItem>? get files => _files;
+  List<FileItem>? get files => _listingView;
 
   bool get _hasCurrentDirectoryRequest {
     final request = _directoryPresentationRequest;
@@ -642,6 +707,14 @@ class PanelNotifier extends ChangeNotifier {
       _verifiedListingGeneration == _listingGeneration &&
       _currentDirectoryOrigin?.isCurrent == true;
 
+  bool get hasPartialDirectoryListing => _partialRemoteListing?.call() == true;
+
+  /// Browse already received rows without making an incomplete directory
+  /// available to operations that require its full listing.
+  PanelFileOrigin captureDirectoryBrowsingOrigin() => hasPartialDirectoryListing
+      ? _currentDirectoryOrigin!
+      : captureCurrentOrigin();
+
   /// Failures belong to the directory request that produced them. Reading a
   /// different tab, collection, archive, or generation cannot revive one.
   AppError? get directoryListingError =>
@@ -697,45 +770,56 @@ class PanelNotifier extends ChangeNotifier {
       tab.updateLabel();
       _saveTabs();
     }
-    final listed = files.toList(growable: false);
     // The preview uses selection.first; keeping the old object here would
     // leave it permanently outside the exact-identity origin gate after a
-    // refresh or the native metadata pass. Resolve references while their
-    // old origin is still available, before stamping the new publication.
-    FileItem? replacement(FileItem? previous) {
-      if (previous == null) return null;
+    // refresh. Capture eligible references before stamping the new rows.
+    final keys = Map<FileItem, _PanelRowKey>.identity();
+    final replacements = <_PanelRowKey, FileItem?>{};
+    for (final previous in [..._selection, ?_lastSelected, ?_itemToScrollTo]) {
       final before = _fileOrigins[previous];
       if (before == null ||
           !before.isCurrent ||
           !origin.isCurrent ||
           !_sameFileSource(before.source, origin.source)) {
-        return null;
+        continue;
       }
-      FileItem? match;
-      for (final candidate in listed) {
-        if (candidate.isFolder != previous.isFolder) continue;
-        final matches = previous.uuid != null
-            ? candidate.uuid == previous.uuid
+      final key = (
+        previous.isFolder,
+        previous.uuid != null
+            ? _PanelRowKeyKind.uuid
             : previous.path != null
-            ? candidate.path == previous.path
-            : candidate.name == previous.name;
-        if (!matches) continue;
-        // Duplicate identifiers are ambiguous; require a new user selection.
-        if (match != null) return null;
-        match = candidate;
-      }
-      return match;
+            ? _PanelRowKeyKind.path
+            : _PanelRowKeyKind.name,
+        previous.uuid ?? previous.path ?? previous.name,
+      );
+      keys[previous] = key;
+      replacements[key] = null;
     }
 
-    final selected = _selection.map(replacement).whereType<FileItem>().toList();
-    final lastSelected = replacement(_lastSelected);
-    final scrollTarget = replacement(_itemToScrollTo);
+    final seen = <_PanelRowKey>{};
+    void match(FileItem file, _PanelRowKeyKind kind, String? value) {
+      if (value == null) return;
+      final key = (file.isFolder, kind, value);
+      if (!replacements.containsKey(key)) return;
+      // Duplicate identifiers are ambiguous; require a new user selection.
+      replacements[key] = seen.add(key) ? file : null;
+    }
+
     _verifiedListingGeneration = _listingGeneration;
-    for (final file in listed) {
+    for (final file in files) {
+      if (keys.isNotEmpty) {
+        match(file, _PanelRowKeyKind.uuid, file.uuid);
+        match(file, _PanelRowKeyKind.path, file.path);
+        match(file, _PanelRowKeyKind.name, file.name);
+      }
       // The browser namespace root can contain several distinct grants. Bind
       // each exact row to its own grant instead of the unscoped root listing.
       _fileOrigins[file] = _guardLocalGrant(origin, file.path);
     }
+    FileItem? replacement(FileItem? previous) => replacements[keys[previous]];
+    final selected = _selection.map(replacement).whereType<FileItem>().toList();
+    final lastSelected = replacement(_lastSelected);
+    final scrollTarget = replacement(_itemToScrollTo);
     _selection
       ..clear()
       ..addAll(selected);
@@ -907,6 +991,13 @@ class PanelNotifier extends ChangeNotifier {
 
   int get cursorIndex => _cursorIndex;
 
+  /// A viewport hint affects only the next unstarted native metadata batch.
+  void prioritizeVisibleMetadata(FileItem row) {
+    if (_metadataPriorityGeneration == _listingGeneration && row.name != '..') {
+      _metadataPriorityPath = row.path;
+    }
+  }
+
   /// Identity-based indexOf: FileItem equality is path/uuid based, which can
   /// collapse distinct in-memory entries (e.g. items without a path).
   static int _indexOfIdentical(List<FileItem> items, FileItem item) {
@@ -964,16 +1055,21 @@ class PanelNotifier extends ChangeNotifier {
 
   /// Returns files filtered by the current filter query (client-side, no re-fetch).
   List<FileItem>? get filteredFiles {
-    if (_files == null) return null;
-    if (!_isFiltering) return _files;
+    final files = _files;
+    if (files == null || !_isFiltering) return _listingView;
+    if (_pendingFilter?.key == _quickSearchKey() && !_isTypeahead) {
+      return files.firstOrNull?.name == '..' ? [files.first] : const [];
+    }
+    return _quickSearchProjection(files).displayed;
+  }
+
+  (String, bool, bool) _quickSearchKey() {
     final settings = _ref.read(quickSearchSettingsProvider);
-    final q = settings.caseSensitive
-        ? _filterQuery
-        : _filterQuery.toLowerCase();
-    return [
-      if (_files!.isNotEmpty && _files!.first.name == '..') _files!.first,
-      ..._files!.where((f) => _matchesQuickSearch(f, q, settings)),
-    ];
+    return (
+      settings.caseSensitive ? _filterQuery : _filterQuery.toLowerCase(),
+      settings.caseSensitive,
+      settings.matchFromStart,
+    );
   }
 
   bool _matchesQuickSearch(
@@ -982,7 +1078,9 @@ class PanelNotifier extends ChangeNotifier {
     QuickSearchSettings settings,
   ) {
     if (file.name == '..') return false;
-    final name = settings.caseSensitive ? file.name : file.name.toLowerCase();
+    final name = settings.caseSensitive
+        ? file.name
+        : (_lowercaseNames[file] ??= file.name.toLowerCase());
     return settings.matchFromStart
         ? name.startsWith(query)
         : name.contains(query);
@@ -992,39 +1090,126 @@ class PanelNotifier extends ChangeNotifier {
   List<FileItem> _typeaheadMatches() {
     final files = _files;
     if (files == null || _filterQuery.isEmpty) return const <FileItem>[];
+    return _quickSearchProjection(files).matches;
+  }
+
+  _PanelFileProjection _quickSearchProjection(List<FileItem> files) {
     final settings = _ref.read(quickSearchSettingsProvider);
-    final q = settings.caseSensitive
-        ? _filterQuery
-        : _filterQuery.toLowerCase();
-    return files.where((f) => _matchesQuickSearch(f, q, settings)).toList();
+    final key = _quickSearchKey();
+    final cached = _fileProjection;
+    if (cached != null && cached.key == key && cached.length == files.length) {
+      return cached;
+    }
+    return _fileProjection = _PanelFileProjection(
+      key,
+      files.length,
+      files.firstOrNull?.name == '..' ? files.first : null,
+      files
+          .where((file) => _matchesQuickSearch(file, key.$1, settings))
+          .toList(),
+    );
   }
 
   /// Set a client-side filter query. Filters without re-fetching from server.
   void setFilter(String query) {
     _filterQuery = query;
     _isTypeahead = false;
+    _pendingFilter = null;
     _rememberTabView();
     if (isPagedCollection) _scheduleCollectionQuery();
-    if (_isFiltering) {
-      final current = cursorItem;
-      final displayed = filteredFiles;
-      if (displayed != null &&
-          displayed.isNotEmpty &&
-          (current == null || !_containsIdentical(displayed, current))) {
-        final first = displayed.firstWhere(
-          (f) => f.name != '..',
-          orElse: () => displayed.first,
-        );
-        _setCursorToItem(first);
-      }
+    final files = _files;
+    if (!kIsWeb &&
+        _isFiltering &&
+        files != null &&
+        files.length >= _backgroundSortThreshold) {
+      _scheduleLargeFilter(files);
+    } else if (_isFiltering) {
+      _revealFilteredCursor();
     }
     notifyListeners();
+  }
+
+  void _scheduleLargeFilter(List<FileItem> files) {
+    final key = _quickSearchKey();
+    if (_fileProjection?.key == key) {
+      _revealFilteredCursor();
+      return;
+    }
+    final request = (
+      token: Object(),
+      revision: _listingOrderRevision,
+      key: key,
+    );
+    _pendingFilter = request;
+    bool isCurrent() =>
+        !_isDisposed &&
+        identical(_pendingFilter?.token, request.token) &&
+        request.revision == _listingOrderRevision &&
+        !_isTypeahead &&
+        key == _quickSearchKey();
+    unawaited(
+      _listingWorkerLock.synchronized(() async {
+        try {
+          if (!isCurrent()) return;
+          final positions = await compute(_matchingNames, (
+            files.map((file) => file.name).toList(growable: false),
+            key,
+          ), debugLabel: 'directory-name-filter');
+          if (!isCurrent()) return;
+          _fileProjection = _PanelFileProjection(
+            key,
+            files.length,
+            files.firstOrNull?.name == '..' ? files.first : null,
+            [for (final index in positions) files[index]],
+          );
+        } catch (error) {
+          if (!isCurrent()) return;
+          _log.warn('Background directory filter failed', error);
+        } finally {
+          if (identical(_pendingFilter?.token, request.token)) {
+            _pendingFilter = null;
+          }
+        }
+        _revealFilteredCursor();
+        notifyListeners();
+      }),
+    );
+  }
+
+  static Uint32List _matchingNames((List<String>, (String, bool, bool)) input) {
+    final (names, (query, caseSensitive, startsWith)) = input;
+    final matches = Uint32List(names.length);
+    var count = 0;
+    for (var index = 0; index < names.length; index++) {
+      final name = caseSensitive ? names[index] : names[index].toLowerCase();
+      if (name != '..' &&
+          (startsWith ? name.startsWith(query) : name.contains(query))) {
+        matches[count++] = index;
+      }
+    }
+    return Uint32List.sublistView(matches, 0, count);
+  }
+
+  void _revealFilteredCursor() {
+    final current = cursorItem;
+    final displayed = filteredFiles;
+    if (displayed != null &&
+        displayed.isNotEmpty &&
+        (current == null || !_containsIdentical(displayed, current))) {
+      _setCursorToItem(
+        displayed.firstWhere(
+          (file) => file.name != '..',
+          orElse: () => displayed.first,
+        ),
+      );
+    }
   }
 
   /// Clear the client-side filter.
   void clearFilter() {
     _typeaheadResetTimer?.cancel();
     _filterQuery = '';
+    _pendingFilter = null;
     _isTypeahead = false;
     _rememberTabView();
     if (isPagedCollection) _scheduleCollectionQuery();
@@ -1039,6 +1224,7 @@ class PanelNotifier extends ChangeNotifier {
   void typeaheadAppend(String char) {
     final settings = _ref.read(quickSearchSettingsProvider);
     if (settings.mode == QuickSearchMode.off) return;
+    _pendingFilter = null;
 
     final wasActive = _isTypeahead;
     _isTypeahead = true;
@@ -1171,6 +1357,7 @@ class PanelNotifier extends ChangeNotifier {
     if (files == null) return;
     final index = _indexOfIdentical(files, item);
     if (index < 0) return;
+    _rememberPartialListingCursor();
     _cursorIndex = index;
     _itemToScrollTo = item;
   }
@@ -1369,7 +1556,7 @@ class PanelNotifier extends ChangeNotifier {
   /// Archive members and unresolved or replacement collection rows stay blocked.
   PanelFileOrigin? originForOperation(FileItem file) {
     if (_isDisposed ||
-        _isLoading ||
+        (_isLoading && !hasPartialDirectoryListing) ||
         isInArchive ||
         _verifiedListingGeneration != _listingGeneration ||
         file.name == '..' ||
@@ -3074,6 +3261,7 @@ class PanelNotifier extends ChangeNotifier {
     final removed = Set<FileItem>.identity()..addAll(items);
     final cursor = cursorItem;
     _files?.removeWhere(removed.contains);
+    _listingOrderChanged();
     _selection.removeWhere(removed.contains);
     if (removed.contains(_lastSelected)) _lastSelected = null;
     if (removed.contains(_itemToScrollTo)) _itemToScrollTo = null;
@@ -3110,6 +3298,28 @@ class PanelNotifier extends ChangeNotifier {
         replacements.isEmpty ||
         (origin != null && !origin.isCurrent)) {
       return Future<void>.value();
+    }
+    final changedSource = origin ?? _currentDirectoryOrigin;
+    if (changedSource != null) {
+      if (changedSource.source case final RemotePanelSource source) {
+        RemoteDirectoryListings.forClient(source.client).invalidate();
+      }
+      final scans = _ref.read(_folderSizeScansProvider);
+      if (replacements.length + removedDirectories.length > 32) {
+        // Avoid comparing every successful transfer with every cached subtree.
+        scans.invalidate(changedSource.storageId);
+      } else {
+        for (final entry in replacements.entries) {
+          scans.invalidate(changedSource.storageId, entry.key);
+          final destination = entry.value?.path;
+          if (destination != null && destination != entry.key) {
+            scans.invalidate(changedSource.storageId, destination);
+          }
+        }
+        for (final directory in removedDirectories) {
+          scans.invalidate(changedSource.storageId, directory);
+        }
+      }
     }
     bool matchesOrigin(PanelFileOrigin? candidate) =>
         origin == null ||
@@ -3968,7 +4178,7 @@ class PanelNotifier extends ChangeNotifier {
     _secondarySortBy = sortBy;
     _secondarySortColumnId = null;
     _rememberTabView();
-    _sortFiles();
+    _sortUserFiles();
     notifyListeners();
   }
 
@@ -3977,7 +4187,7 @@ class PanelNotifier extends ChangeNotifier {
         ? SortOrder.descending
         : SortOrder.ascending;
     _rememberTabView();
-    _sortFiles();
+    _sortUserFiles();
     notifyListeners();
   }
 
@@ -4176,7 +4386,7 @@ class PanelNotifier extends ChangeNotifier {
     _sortBy = sortBy;
     _sortColumnId = null;
     _rememberTabView();
-    _sortFiles();
+    _sortUserFiles();
     notifyListeners();
   }
 
@@ -4185,7 +4395,7 @@ class PanelNotifier extends ChangeNotifier {
         ? SortOrder.descending
         : SortOrder.ascending;
     _rememberTabView();
-    _sortFiles();
+    _sortUserFiles();
     notifyListeners();
   }
 
@@ -4195,7 +4405,13 @@ class PanelNotifier extends ChangeNotifier {
       case SortBy.name:
         return a.name.toLowerCase().compareTo(b.name.toLowerCase());
       case SortBy.size:
-        return (a.size ?? 0).compareTo(b.size ?? 0);
+        final sizeA = a.displaySize;
+        final sizeB = b.displaySize;
+        if (a.isFolder && b.isFolder) {
+          if (sizeA == null) return sizeB == null ? 0 : -1;
+          if (sizeB == null) return 1;
+        }
+        return (sizeA ?? 0).compareTo(sizeB ?? 0);
       case SortBy.date:
         return (a.updatedAt ?? DateTime(1970)).compareTo(
           b.updatedAt ?? DateTime(1970),
@@ -4224,9 +4440,10 @@ class PanelNotifier extends ChangeNotifier {
       return;
     }
     _files!.sort(_fileSortComparator());
+    _listingOrderChanged();
   }
 
-  Comparator<FileItem> _fileSortComparator() {
+  _PanelSortSpec _fileSortSpec() {
     final columns = _ref.read(fileColumnsProvider(side));
     FileColumnDefinition? column(String? id) {
       for (final value in columns) {
@@ -4235,45 +4452,175 @@ class PanelNotifier extends ChangeNotifier {
       return null;
     }
 
-    final primaryColumn = column(_sortColumnId);
-    final secondaryColumn = column(_secondarySortColumnId);
-    final sortBy = _sortBy;
-    final sortOrder = _sortOrder;
-    final secondarySortBy = _secondarySortBy;
-    final secondarySortOrder = _secondarySortOrder;
-    final sortFoldersLikeFiles = _ref.read(sortFoldersLikeFilesProvider);
+    return (
+      primaryColumn: column(_sortColumnId),
+      secondaryColumn: column(_secondarySortColumnId),
+      sortBy: _sortBy,
+      sortOrder: _sortOrder,
+      secondarySortBy: _secondarySortBy,
+      secondarySortOrder: _secondarySortOrder,
+      sortFoldersLikeFiles: _ref.read(sortFoldersLikeFilesProvider),
+      usePathTieBreaker: _showingSearchResults || _isFlatView,
+    );
+  }
+
+  Comparator<FileItem> _fileSortComparator() => _compareFiles(_fileSortSpec());
+
+  static Comparator<FileItem> _compareFiles(
+    _PanelSortSpec spec, {
+    Map<FileItem, String>? names,
+    Map<FileItem, String>? extensions,
+  }) {
+    int compareKey(FileItem a, FileItem b, SortBy sortBy) {
+      if (sortBy == SortBy.name && names != null) {
+        return names[a]!.compareTo(names[b]!);
+      }
+      if (sortBy == SortBy.extension && extensions != null) {
+        if (a.isFolder || b.isFolder) return 0;
+        return extensions[a]!.compareTo(extensions[b]!);
+      }
+      return compareSortKey(a, b, sortBy);
+    }
+
+    final primarySort = spec.primaryColumn == null
+        ? spec.sortBy
+        : spec.primaryColumn!.builtInSort;
+
     return (a, b) {
       // ".." always stays at the top
-      if (a.name == '..') return -1;
+      if (a.name == '..') return b.name == '..' ? 0 : -1;
       if (b.name == '..') return 1;
 
       if (a.isFolder && !b.isFolder) return -1;
       if (!a.isFolder && b.isFolder) return 1;
-      if (a.isFolder && !sortFoldersLikeFiles) {
-        return compareSortKey(a, b, SortBy.name);
+      if (a.isFolder &&
+          !spec.sortFoldersLikeFiles &&
+          primarySort != SortBy.size) {
+        return compareKey(a, b, SortBy.name);
       }
 
       int comparison =
-          primaryColumn?.compare(a, b) ?? compareSortKey(a, b, sortBy);
-      comparison = sortOrder == SortOrder.ascending ? comparison : -comparison;
+          spec.primaryColumn?.compare(a, b) ?? compareKey(a, b, spec.sortBy);
+      if (spec.sortOrder == SortOrder.descending) comparison = -comparison;
 
       // Secondary sort key when primary ties
       if (comparison == 0 &&
-          (secondarySortBy != null || secondaryColumn != null)) {
+          (spec.secondarySortBy != null || spec.secondaryColumn != null)) {
         final int secondary =
-            secondaryColumn?.compare(a, b) ??
-            compareSortKey(a, b, secondarySortBy!);
-        comparison = secondarySortOrder == SortOrder.ascending
+            spec.secondaryColumn?.compare(a, b) ??
+            compareKey(a, b, spec.secondarySortBy!);
+        comparison = spec.secondarySortOrder == SortOrder.ascending
             ? secondary
             : -secondary;
       }
 
-      if (comparison == 0 && (_showingSearchResults || _isFlatView)) {
+      if (comparison == 0 && spec.usePathTieBreaker) {
         comparison = (a.path ?? '').compareTo(b.path ?? '');
-        if (sortOrder == SortOrder.descending) comparison = -comparison;
+        if (spec.sortOrder == SortOrder.descending) comparison = -comparison;
       }
       return comparison;
     };
+  }
+
+  static Uint32List _orderedLocalFiles(
+    ({List<FileItem> files, _PanelSortSpec spec}) request,
+  ) {
+    final files = request.files;
+    final spec = request.spec;
+    final names = Map<FileItem, String>.identity();
+    final extensions =
+        spec.sortBy == SortBy.extension ||
+            spec.secondarySortBy == SortBy.extension
+        ? Map<FileItem, String>.identity()
+        : null;
+    for (final file in files) {
+      names[file] = file.name.toLowerCase();
+      extensions?[file] = file.extension;
+    }
+    final order = Uint32List(files.length);
+    for (var index = 0; index < order.length; index++) {
+      order[index] = index;
+    }
+    final compare = _compareFiles(spec, names: names, extensions: extensions);
+    order.sort((a, b) => compare(files[a], files[b]));
+    return order;
+  }
+
+  Future<void> _sortLoadedLocalFiles(
+    List<FileItem> files,
+    bool Function() isCurrent, {
+    bool preserveCursor = false,
+  }) async {
+    void sortSynchronously() {
+      final cursor = preserveCursor ? cursorItem : null;
+      _sortFiles();
+      if (preserveCursor) _resetCursor(preserveItem: cursor);
+    }
+
+    if (files.length < _backgroundSortThreshold) {
+      sortSynchronously();
+      return;
+    }
+    final revision = _listingOrderRevision;
+    final spec = _fileSortSpec();
+    bool canApply() =>
+        isCurrent() &&
+        identical(_files, files) &&
+        revision == _listingOrderRevision &&
+        spec == _fileSortSpec();
+    await _listingWorkerLock.synchronized(() async {
+      if (!canApply()) return;
+      try {
+        final order = await compute(_orderedLocalFiles, (
+          files: files,
+          spec: spec,
+        ), debugLabel: 'local-directory-sort');
+        if (!canApply()) return;
+        // The worker returns positions so each row keeps its original object
+        // identity and captured storage origin on the main isolate.
+        final cursor = preserveCursor ? cursorItem : null;
+        files.setAll(0, [for (final index in order) files[index]]);
+        _listingOrderChanged();
+        if (preserveCursor) _resetCursor(preserveItem: cursor);
+      } catch (error) {
+        if (!canApply()) return;
+        _log.warn('Background directory sort failed', error);
+        sortSynchronously();
+      }
+    });
+  }
+
+  void _sortUserFiles({bool preserveCursor = false}) {
+    final files = _files;
+    final origin = _currentDirectoryOrigin;
+    if (kIsWeb ||
+        files == null ||
+        files.length < _backgroundSortThreshold ||
+        _isLoading ||
+        !hasVerifiedDirectoryListing ||
+        origin?.source.isLocal != true) {
+      final cursor = preserveCursor ? cursorItem : null;
+      _sortFiles();
+      if (preserveCursor) _resetCursor(preserveItem: cursor);
+      return;
+    }
+    final generation = _listingGeneration;
+    final directoryOrigin = origin!;
+    bool isCurrent() =>
+        !_isDisposed &&
+        generation == _listingGeneration &&
+        directoryOrigin.isCurrent &&
+        identical(_files, files);
+    _listingOrderChanged();
+    unawaited(
+      _sortLoadedLocalFiles(
+        files,
+        isCurrent,
+        preserveCursor: preserveCursor,
+      ).then((_) {
+        if (isCurrent()) notifyListeners();
+      }),
+    );
   }
 
   // --- Selection ---
@@ -4290,6 +4637,7 @@ class PanelNotifier extends ChangeNotifier {
     );
     final files = _files;
     if (files == null || !_containsIdentical(files, item)) return;
+    _rememberPartialListingCursor();
     final visible = displayedFiles ?? const <FileItem>[];
     final rangeAnchor =
         _lastSelected != null && _containsIdentical(visible, _lastSelected!)
@@ -5088,6 +5436,7 @@ class PanelNotifier extends ChangeNotifier {
     if (_files == null) return;
     final index = _indexOfIdentical(_files!, item);
     if (index < 0) return;
+    _rememberPartialListingCursor();
     if (_ref.read(activePanelProvider) != side) {
       _ref.read(activePanelProvider.notifier).state = side;
     }
@@ -5102,6 +5451,7 @@ class PanelNotifier extends ChangeNotifier {
     if (_files == null) return;
     final idx = _indexOfIdentical(_files!, item);
     if (idx != -1) {
+      _rememberPartialListingCursor();
       _cursorIndex = idx;
       _itemToScrollTo = item;
       notifyListeners();
@@ -5190,6 +5540,45 @@ class PanelNotifier extends ChangeNotifier {
     return measurement;
   }
 
+  _FolderSizeKey _folderSizeKey(PanelFileOrigin origin, FileItem folder) {
+    final source = origin.source;
+    final local = _localFileService;
+    final grant = local is LocalFileSourceIdentity && source.isLocal
+        ? (local as LocalFileSourceIdentity).sourceIdentityForPath(folder.path!)
+        : null;
+    return (
+      storage: origin.storageId,
+      local: source.isLocal,
+      endpoint:
+          _folderSizeEndpoint[source is RemotePanelSource
+                  ? source.client
+                  : local] ??=
+              Object(),
+      grant: grant == null ? null : _FolderSizeGrant(grant),
+      path: (source.isLocal ? p.context : p.posix).normalize(folder.path!),
+      uuid: folder.uuid,
+      modified: folder.updatedAt,
+    );
+  }
+
+  FileItem _restoreFolderSize(
+    _FolderSizeScans scans,
+    PanelFileOrigin origin,
+    FileItem item,
+  ) {
+    if (!item.isFolder ||
+        item.name == '..' ||
+        item.path == null ||
+        item.isSymlink == true ||
+        !scans.hasCachedMeasurements)
+      return item;
+    final measurement = scans.lookup(_folderSizeKey(origin, item));
+    if (measurement == null) return item;
+    final restored = item.copyWith(calculatedSize: measurement.bytes);
+    _folderSizes[restored] = measurement;
+    return restored;
+  }
+
   /// Returns null when the exact row can no longer authorize a scan. Repeated
   /// requests share their in-flight work; only complete observations set size.
   Future<FolderSizeMeasurement?> calculateFolderSize(FileItem folder) {
@@ -5206,13 +5595,20 @@ class PanelNotifier extends ChangeNotifier {
     if (existing != null && !existing.completed.isCompleted) {
       return existing.completed.future;
     }
-    final previous = _folderSizes[folder];
-    if (previous?.phase == FolderSizePhase.complete)
-      return Future.value(previous);
+    final scans = _ref.read(_folderSizeScansProvider);
+    final key = _folderSizeKey(origin!, folder);
+    final cached = scans.lookup(key);
+    if (cached != null) {
+      _folderSizes[folder] = cached;
+      if (folder.calculatedSize != cached.bytes) {
+        updateItemCalculatedSize(folder, cached.bytes);
+      }
+      return Future.value(cached);
+    }
     final generation = _listingGeneration;
     final tab = _activeTabId;
     var rowIndex = -1;
-    final request = _FolderSizeRequest(folder, origin!, () {
+    final request = _FolderSizeRequest(folder, origin, key, () {
       if (_isDisposed ||
           generation != _listingGeneration ||
           tab != _activeTabId ||
@@ -5286,71 +5682,64 @@ class PanelNotifier extends ChangeNotifier {
 
   Future<void> _runFolderSizeScan(_FolderSizeRequest request) async {
     FolderSizeMeasurement? measurement;
+    Future<void>? publication;
     StorageScanProgress? lastProgress;
     try {
       final origin = request.origin;
       final localSource = origin.source is LocalPanelSource;
-      final backend = storageScanBackend(
-        source: localSource
-            ? LocalPanelSource(request.folder.path!)
-            : origin.source,
-        local: _localFileService,
-        isCurrent: request.isCurrent,
-      );
-      final result = await const StorageScanService().scanSummary(
-        backend,
-        request.folder.path!,
-        // Native metadata reads run off the UI isolate. Keep the entry limit
-        // for scans that rely on cloud listings or browser folder snapshots.
-        maxEntries: localSource && !kIsWeb ? null : maxInlineFolderSizeEntries,
-        maxDepth: 128,
-        maxIssues: 20,
-        isCancelled: () => request.cancelled || !request.isCurrent(),
-        onProgress: (progress) {
-          if (!request.isCurrent() || request.cancelled) return;
-          final previous = lastProgress;
-          if (previous != null &&
-              previous.bytes == progress.bytes &&
-              previous.files == progress.files &&
-              previous.folders == progress.folders) {
-            return;
-          }
-          // Keep the initial scanning transition and every changed total. The
-          // inline row does not display the scanner's changing directory path.
-          lastProgress = progress;
-          _folderSizes[request.folder] = FolderSizeMeasurement(
-            phase: FolderSizePhase.scanning,
-            bytes: progress.bytes,
-            files: progress.files,
-            folders: progress.folders,
+      final local = _localFileService;
+      final result = await _ref
+          .read(_folderSizeScansProvider)
+          .run(
+            request,
+            (isCurrent, onProgress) => const StorageScanService().scanSummary(
+              storageScanBackend(
+                source: localSource
+                    ? LocalPanelSource(request.key.path)
+                    : origin.source,
+                local: local,
+                isCurrent: isCurrent,
+              ),
+              request.key.path,
+              maxEntries: localSource && !kIsWeb
+                  ? null
+                  : maxInlineFolderSizeEntries,
+              maxDepth: 128,
+              maxIssues: 20,
+              isCancelled: () => !isCurrent(),
+              onProgress: onProgress,
+            ),
+            onProgress: (progress) {
+              if (!request.isCurrent() || request.cancelled) return;
+              final previous = lastProgress;
+              if (previous != null &&
+                  previous.bytes == progress.bytes &&
+                  previous.files == progress.files &&
+                  previous.folders == progress.folders) {
+                return;
+              }
+              // Keep the initial scanning transition and every changed total. The
+              // inline row does not display the scanner's changing directory path.
+              lastProgress = progress;
+              _folderSizes[request.folder] = FolderSizeMeasurement(
+                phase: FolderSizePhase.scanning,
+                bytes: progress.bytes,
+                files: progress.files,
+                folders: progress.folders,
+              );
+              notifyListeners();
+            },
           );
-          notifyListeners();
-        },
-      );
       if (request.isCurrent()) {
-        final phase = result.cancelled
-            ? FolderSizePhase.cancelled
-            : result.isComplete
-            ? FolderSizePhase.complete
-            : result.issues.any(
-                (issue) => issue.code == StorageScanIssueCode.rootUnavailable,
+        measurement = request.cancelled
+            ? (_folderSizes[request.folder] ?? result).withPhase(
+                FolderSizePhase.cancelled,
               )
-            ? FolderSizePhase.failed
-            : FolderSizePhase.partial;
-        measurement = FolderSizeMeasurement(
-          phase: phase,
-          bytes: result.bytes,
-          files: result.fileCount,
-          folders: result.folderCount,
-          unknownSizes: result.unknownSizeCount,
-          skippedLinks: result.skippedLinkCount,
-          issueCount: result.issues.length + result.suppressedIssueCount,
-          limited: result.limited,
-          sourceChanged: result.sourceChanged,
-        );
+            : result;
         _folderSizes[request.folder] = measurement;
-        if (phase == FolderSizePhase.complete) {
-          updateItemCalculatedSize(request.folder, result.bytes);
+        if (measurement.phase == FolderSizePhase.complete) {
+          _pendingFolderSizes[request] = measurement.bytes;
+          publication = _scheduleFolderSizePublish();
         } else {
           notifyListeners();
         }
@@ -5366,6 +5755,19 @@ class PanelNotifier extends ChangeNotifier {
       }
     } finally {
       _activeFolderSizeRequests.remove(request);
+      _pumpFolderSizeQueue();
+      if (publication != null) {
+        try {
+          await publication;
+        } catch (error) {
+          _log.warn('Folder size publication failed', error);
+        }
+        if (!request.published) {
+          measurement = request.cancelled
+              ? measurement?.withPhase(FolderSizePhase.cancelled)
+              : null;
+        }
+      }
       if (measurement == null) {
         _folderSizes[request.folder] =
             (_folderSizes[request.folder] ??
@@ -5376,7 +5778,6 @@ class PanelNotifier extends ChangeNotifier {
       }
       if (!request.completed.isCompleted)
         request.completed.complete(measurement);
-      _pumpFolderSizeQueue();
     }
   }
 
@@ -6003,6 +6404,12 @@ class PanelNotifier extends ChangeNotifier {
         // cloud account or local files. Reconnect refreshes a fresh listing
         // from the active account; old origins never authorize its writes.
         final sourceBeforeRefresh = _ref.read(panelSourceProvider(side));
+        final previous = _currentDirectoryOrigin;
+        if (previous != null) {
+          _ref
+              .read(_folderSizeScansProvider)
+              .invalidate(previous.storageId, previous.source.currentPath);
+        }
         if (_currentListingIsRemote()) {
           await _loadRemoteFiles();
         } else {
@@ -6030,10 +6437,15 @@ class PanelNotifier extends ChangeNotifier {
   }
 
   /// Debounced refresh — coalesces rapid refresh calls within [delay].
-  void refreshDebounced({Duration delay = const Duration(milliseconds: 500)}) {
+  void refreshDebounced({
+    Duration delay = const Duration(milliseconds: 500),
+    bool Function()? isCurrent,
+  }) {
     if (_isDisposed) return;
     _refreshDebounce?.cancel();
-    _refreshDebounce = Timer(delay, () => refresh());
+    _refreshDebounce = Timer(delay, () {
+      if (isCurrent?.call() ?? true) unawaited(refresh());
+    });
   }
 
   /// Refresh only when the physical local listing actually differs.
@@ -6225,7 +6637,13 @@ class PanelNotifier extends ChangeNotifier {
       _localWatchSub = Directory(path)
           .watch(recursive: false)
           .listen(
-            (_) {
+            (event) {
+              _ref
+                  .read(_folderSizeScansProvider)
+                  .invalidate(
+                    storageReferenceForSource(LocalPanelSource(path)).id,
+                    event.path,
+                  );
               _localWatchDebounce?.cancel();
               _localWatchDebounce = Timer(
                 const Duration(milliseconds: 350),
@@ -6299,7 +6717,7 @@ class PanelNotifier extends ChangeNotifier {
     }
     final PanelFileOrigin origin;
     try {
-      origin = captureCurrentOrigin();
+      origin = captureDirectoryBrowsingOrigin();
     } on StateError {
       _ref
           .read(errorProvider)
@@ -6469,6 +6887,7 @@ class PanelNotifier extends ChangeNotifier {
         ? null
         : currentPath;
     final leftStorage = directoryStorage;
+    final cursorRevision = _partialListingCursorRevision;
     _rememberNavigationCursor();
     final navigation = ++_navigationRevision;
     final sourceOrigin =
@@ -6641,7 +7060,8 @@ class PanelNotifier extends ChangeNotifier {
     }
     if (!stillNavigating()) return;
 
-    if (selectItem != null && _files != null) {
+    final preserveNewCursor = cursorRevision != _partialListingCursorRevision;
+    if (!preserveNewCursor && selectItem != null && _files != null) {
       try {
         final found = _files!.firstWhere(
           (f) =>
@@ -6656,7 +7076,8 @@ class PanelNotifier extends ChangeNotifier {
       } catch (e) {
         _log.warn('operation failed', e);
       }
-    } else if (leftDirectory != null &&
+    } else if (!preserveNewCursor &&
+        leftDirectory != null &&
         leftStorage != null &&
         leftStorage == directoryStorage) {
       final paths = leftStorage.isLocal && !kIsWeb ? p.context : p.posix;
@@ -6726,6 +7147,10 @@ class PanelNotifier extends ChangeNotifier {
     );
     final operationOrigin = _showingSearchResults
         ? originForOperation(item)
+        : hasPartialDirectoryListing
+        ? (item.name == '..'
+              ? _currentDirectoryOrigin
+              : originForOperation(item))
         : null;
     if (_showingSearchResults && operationOrigin == null) {
       _ref
@@ -6735,6 +7160,7 @@ class PanelNotifier extends ChangeNotifier {
           );
       return;
     }
+    if (hasPartialDirectoryListing && operationOrigin == null) return;
     if (!browseApplicationBundle && canLaunchApplication(item)) {
       await launchApplication(item);
       return;
@@ -6830,23 +7256,83 @@ class PanelNotifier extends ChangeNotifier {
 
   /// Update a file item's calculated size (for inline directory size display).
   void updateItemCalculatedSize(FileItem item, int size) {
-    if (_files == null) return;
-    final idx = _indexOfIdentical(_files!, item);
-    if (idx == -1) return;
+    _publishFolderSizes(Map<FileItem, int>.identity()..[item] = size);
+  }
+
+  Completer<void>? _folderSizePublication;
+
+  Future<void> _scheduleFolderSizePublish() {
+    if (_folderSizePublication case final pending?) return pending.future;
+    final publication = Completer<void>();
+    _folderSizePublication = publication;
+    final delay = _activeFolderSizeRequests.length > 1
+        ? const Duration(milliseconds: 12)
+        : Duration.zero;
+    _folderSizePublishTimer = Timer(delay, () {
+      _folderSizePublication = null;
+      _folderSizePublishTimer = null;
+      final sizes = Map<FileItem, int>.identity();
+      for (final entry in _pendingFolderSizes.entries) {
+        final request = entry.key;
+        if (!request.cancelled && request.isCurrent()) {
+          sizes[request.folder] = entry.value;
+          request.published = true;
+        }
+      }
+      _pendingFolderSizes.clear();
+      try {
+        _publishFolderSizes(sizes);
+        publication.complete();
+      } catch (error, stack) {
+        publication.completeError(error, stack);
+      }
+    });
+    return publication.future;
+  }
+
+  void _publishFolderSizes(Map<FileItem, int> sizes) {
+    final files = _files;
+    if (_isDisposed || files == null || sizes.isEmpty) return;
+    if (sizes.length == 1) {
+      final entry = sizes.entries.single;
+      final index = _indexOfIdentical(files, entry.key);
+      if (index < 0) return;
+      _replaceFolderSize(files, index, entry.value);
+    } else {
+      var changed = false;
+      for (var index = 0; index < files.length; index++) {
+        final size = sizes[files[index]];
+        if (size == null) continue;
+        _replaceFolderSize(files, index, size);
+        changed = true;
+      }
+      if (!changed) return;
+    }
+    final spec = _fileSortSpec();
+    final primary = spec.primaryColumn == null
+        ? spec.sortBy
+        : spec.primaryColumn!.builtInSort;
+    final secondary = spec.secondaryColumn == null
+        ? spec.secondarySortBy
+        : spec.secondaryColumn!.builtInSort;
+    if (primary == SortBy.size ||
+        (spec.sortFoldersLikeFiles && secondary == SortBy.size)) {
+      _sortUserFiles(preserveCursor: true);
+    }
+    notifyListeners();
+  }
+
+  void _replaceFolderSize(List<FileItem> files, int index, int size) {
+    final item = files[index];
     final replacement = item.copyWith(calculatedSize: size);
     _folderSizes[replacement] = _folderSizes[item];
     _fileOrigins[replacement] = _fileOrigins[item];
     _collectionEntries[replacement] = _collectionEntries[item];
-    _files![idx] = replacement;
-    final selected = _selection
-        .map((entry) => identical(entry, item) ? replacement : entry)
-        .toList();
-    _selection
-      ..clear()
-      ..addAll(selected);
+    files[index] = replacement;
+    _updateProjectionSnapshot(item, replacement);
+    _selection.replaceSnapshot(item, replacement);
     if (identical(_lastSelected, item)) _lastSelected = replacement;
     if (identical(_itemToScrollTo, item)) _itemToScrollTo = replacement;
-    notifyListeners();
   }
 
   // --- File operations (local panel helpers) ---
@@ -7876,7 +8362,7 @@ class PanelNotifier extends ChangeNotifier {
       _sortColumnId = id;
       _sortOrder = SortOrder.ascending;
     }
-    _sortFiles();
+    _sortUserFiles();
     _rememberTabView();
     notifyListeners();
   }
@@ -8996,6 +9482,7 @@ class PanelNotifier extends ChangeNotifier {
     List<FileSystemEntity>? directorySnapshot,
   }) async {
     if (_showingSearchResults || !(sourceIsCurrent?.call() ?? true)) return;
+    final listingTime = Stopwatch()..start();
     final generation = ++_listingGeneration;
     // This loader must never receive an archive's virtual path. If an archive
     // failed to open or a stale tab restored one, leave archive mode first.
@@ -9106,6 +9593,8 @@ class PanelNotifier extends ChangeNotifier {
         'listDirectory("$listingPath") returned ${entities.length} entities',
       );
 
+      final enumerationMs = listingTime.elapsedMilliseconds;
+
       // Reuse metadata from the cached listing while the fresh stat pass runs.
       final cachedByPath = <String, FileItem>{};
       final cached = dirCache.get(cacheKey);
@@ -9177,7 +9666,12 @@ class PanelNotifier extends ChangeNotifier {
             // Guess folder vs file from entity type (no stat needed).
             final isFolder = entity is Directory;
             items.add(
-              FileItem(name: name, path: entity.path, isFolder: isFolder),
+              FileItem(
+                name: name,
+                path: entity.path,
+                isFolder: isFolder,
+                isSymlink: entity is Link ? true : null,
+              ),
             );
           }
         } catch (e) {
@@ -9191,78 +9685,155 @@ class PanelNotifier extends ChangeNotifier {
       final previousCursor = cursorItem;
       _files = items;
       _recordOrigins(items, origin);
-      _sortFiles();
+      await _sortLoadedLocalFiles(items, stillCurrent);
+      if (!stillCurrent() || !identical(_files, items)) return;
       _applyPendingRevealOrReset(origin, preserveItem: previousCursor);
       _isLoading = true; // still loading metadata
+      _metadataPriorityGeneration = generation;
+      _metadataPriorityPath = null;
       _ref.read(errorProvider).clearErrors();
       notifyListeners();
 
-      // Second pass: stat in batches to fill in size, date, symlink info.
-      // Only name/extension order is stable while metadata is filled in. For
-      // size/date sorts, defer the (expensive) re-sort to the very end.
-      final bool metadataSort =
-          _sortBy == SortBy.size || _sortBy == SortBy.date;
+      final firstRowsMs = listingTime.elapsedMilliseconds;
+
+      // Keep stat targets stable even if the user reorders the visible list
+      // while a batch is running. Look up positions only after such a reorder.
+      final targets = List<FileItem>.of(items, growable: false);
+      final originalOrder = _listingOrderRevision;
+      var indexedOrder = originalOrder;
+      Map<String?, int>? positions;
+      var changedFolderType = false;
+      final folderSizeScans = _ref.read(_folderSizeScansProvider);
       const batchSize = 256;
-      for (
-        var batchStart = 0;
-        batchStart < items.length;
-        batchStart += batchSize
-      ) {
-        final end = (batchStart + batchSize).clamp(0, items.length);
-        final indices = List.generate(end - batchStart, (j) => batchStart + j);
-        final metadata = await Future.wait<FileItem?>(
-          indices.map((idx) async {
-            final item = items[idx];
-            if (item.name == '..') return null;
-            try {
-              final stat = await FileStat.stat(item.path!);
-              final linkType = await FileSystemEntity.type(
-                item.path!,
-                followLinks: false,
-              );
-              final isLink = linkType == FileSystemEntityType.link;
-              String? linkTarget;
-              if (isLink) {
-                try {
-                  linkTarget = await Link(item.path!).target();
-                } catch (_) {}
-              }
-              final isFolder = stat.type == FileSystemEntityType.directory;
-              return FileItem(
-                name: item.name,
-                path: item.path,
-                isFolder: isFolder,
-                size: isFolder ? null : stat.size,
-                updatedAt: stat.modified,
-                isSymlink: isLink ? true : null,
-                symlinkTarget: linkTarget,
-              );
-            } catch (e) {
-              _log.warn('operation failed', e);
-              return null;
+      final cursorBatch =
+          (_cursorIndex < 0 ? 0 : _cursorIndex) ~/ batchSize * batchSize;
+      final pendingBatches = LinkedHashSet<int>.of([
+        if (cursorBatch < targets.length) cursorBatch,
+        for (var start = 0; start < targets.length; start += batchSize) start,
+      ]);
+      Map<String?, int>? targetIndices;
+      String? lastPriority;
+      NativeStorageScanWorker? worker;
+      var batches = 0, nativeRows = 0, fallbackRows = 0, targetReads = 0;
+      try {
+        while (pendingBatches.isNotEmpty) {
+          var batchStart = pendingBatches.first;
+          final priority = _metadataPriorityPath;
+          if (priority != null && priority != lastPriority) {
+            lastPriority = priority;
+            final index = targets[batchStart].path == priority
+                ? batchStart
+                : (targetIndices ??= {
+                    for (var i = 0; i < targets.length; i++) targets[i].path: i,
+                  })[priority];
+            if (index != null) {
+              final wanted = index ~/ batchSize * batchSize;
+              if (pendingBatches.contains(wanted)) batchStart = wanted;
             }
-          }),
-        );
-        if (!stillCurrent()) return;
-        // Do not mutate the visible list from delayed stat futures. A newer
-        // navigation may own it before a batch finishes.
-        for (var offset = 0; offset < indices.length; offset++) {
-          final updated = metadata[offset];
-          if (updated != null) items[indices[offset]] = updated;
+          }
+          pendingBatches.remove(batchStart);
+          final end = (batchStart + batchSize).clamp(0, targets.length);
+          final batch = [
+            for (final item in targets.getRange(batchStart, end))
+              (item.name, item.path),
+          ];
+          if (batch.every((entry) => entry.$1 == '..' || entry.$2 == null)) {
+            continue;
+          }
+          worker ??= await NativeStorageScanWorker.start();
+          if (!stillCurrent() || !identical(_files, items)) return;
+          final metadata = await worker.readPanelMetadata(batch);
+          if (!stillCurrent() || !identical(_files, items)) return;
+          batches++;
+          nativeRows += metadata.nativeRows;
+          fallbackRows += metadata.fallbackRows;
+          targetReads += metadata.targetReads;
+          // Do not mutate the visible list from delayed stat futures. A newer
+          // navigation may own it before a batch finishes.
+          if (indexedOrder != _listingOrderRevision) {
+            positions = {
+              for (var index = 0; index < items.length; index++)
+                items[index].path: index,
+            };
+            indexedOrder = _listingOrderRevision;
+          }
+          for (var offset = 0; offset < metadata.rows.length; offset++) {
+            final updated = metadata.rows[offset];
+            if (updated == null) continue;
+            final index = positions == null
+                ? batchStart + offset
+                : positions[updated.path];
+            if (index == null ||
+                index >= items.length ||
+                items[index].path != updated.path) {
+              continue;
+            }
+            final previous = items[index];
+            final calculatedSize = previous.calculatedSize;
+            final replacement = calculatedSize != null && updated.isFolder
+                ? updated.copyWith(calculatedSize: calculatedSize)
+                : _restoreFolderSize(folderSizeScans, origin, updated);
+            items[index] = replacement;
+            _fileOrigins[replacement] = _guardLocalGrant(
+              origin,
+              replacement.path,
+            );
+            _updateProjectionSnapshot(previous, replacement);
+            final sameType = previous.isFolder == replacement.isFolder;
+            if (sameType) {
+              _folderSizes[replacement] ??= _folderSizes[previous];
+              _selection.replaceSnapshot(previous, replacement);
+            } else {
+              changedFolderType = true;
+              if (identical(_selection.lookup(previous), previous)) {
+                _selection.remove(previous);
+              }
+            }
+            if (identical(_lastSelected, previous)) {
+              _lastSelected = sameType ? replacement : null;
+            }
+            if (identical(_itemToScrollTo, previous)) {
+              _itemToScrollTo = sameType ? replacement : null;
+            }
+          }
+          notifyListeners();
         }
-        // Re-stamp origins because metadata replaced the FileItem instances.
-        _recordOrigins(items, origin);
-        notifyListeners();
+      } finally {
+        if (_metadataPriorityGeneration == generation) {
+          _metadataPriorityGeneration = null;
+          _metadataPriorityPath = null;
+        }
+        await worker?.close();
+      }
+      if (!stillCurrent() || !identical(_files, items)) return;
+
+      bool sortsOnMetadata(SortBy? key, String? columnId) {
+        final columns = _ref.read(fileColumnsProvider(side));
+        for (final column in columns) {
+          if (column.id == columnId) {
+            return column.kind == FileColumnKind.size ||
+                column.kind == FileColumnKind.modified;
+          }
+        }
+        return key == SortBy.size || key == SortBy.date;
       }
 
-      if (metadataSort) {
-        final prev = cursorItem;
-        _sortFiles();
-        _resetCursor(preserveItem: prev);
+      if (changedFolderType ||
+          sortsOnMetadata(_sortBy, _sortColumnId) ||
+          sortsOnMetadata(_secondarySortBy, _secondarySortColumnId)) {
+        await _sortLoadedLocalFiles(items, stillCurrent, preserveCursor: true);
+        if (!stillCurrent() || !identical(_files, items)) return;
       }
       _isLoading = false;
       if (!stillCurrent()) return;
-      dirCache.put(cacheKey, _files!);
+      dirCache.put(cacheKey, _withoutFolderSizes(_files!));
+      _log.debug(
+        'Local listing metadata: ${entities.length} entries, '
+        'enumeration ${enumerationMs}ms, first rows ${firstRowsMs}ms, '
+        'complete ${listingTime.elapsedMilliseconds}ms, ${batches} batches, '
+        '${nativeRows} single-lookups, ${fallbackRows} fallback rows, '
+        '${targetReads} link-target reads',
+      );
       // Fire-and-forget free space fetch (result stored in _freeBytes, shown in status bar)
       _updateFreeSpace(listingPath);
       _startLocalWatcher(listingPath);
@@ -9521,6 +10092,110 @@ class PanelNotifier extends ChangeNotifier {
     notifyListeners();
   }
 
+  (List<FileItem>, List<FileItem>) _remoteDirectoryRows(
+    Map<String, dynamic> result,
+    String listingPath,
+  ) {
+    final folders =
+        (result['folders'] as List<dynamic>?)?.map((item) {
+          final map = item as Map<String, dynamic>;
+          DateTime? folderDate;
+          final rawDate =
+              map['modificationTime'] ??
+              map['lastModified'] ??
+              map['timestamp'];
+          if (rawDate != null) {
+            try {
+              if (rawDate is int) {
+                folderDate = DateTime.fromMillisecondsSinceEpoch(rawDate);
+              } else {
+                folderDate = DateTime.parse(rawDate.toString());
+              }
+            } catch (e) {
+              _log.warn('operation failed', e);
+            }
+          }
+          final meta = Map<String, dynamic>.from(map)
+            ..removeWhere(
+              (k, _) => const {
+                'name',
+                'uuid',
+                'modificationTime',
+                'lastModified',
+                'timestamp',
+              }.contains(k),
+            );
+          return FileItem(
+            name: map['name'] ?? 'Unknown',
+            path: p.posix.join(listingPath, map['name'] ?? 'Unknown'),
+            isFolder: true,
+            uuid: map['uuid'],
+            updatedAt: folderDate,
+            isSymlink: map['isSymlink'] == true ? true : null,
+            symlinkTarget: map['symlinkTarget']?.toString(),
+            metadata: meta.isNotEmpty ? meta : null,
+          );
+        }).toList() ??
+        [];
+
+    final files =
+        (result['files'] as List<dynamic>?)?.map((item) {
+          final map = item as Map<String, dynamic>;
+          final fileName = map['name'] ?? 'Unknown';
+          final rawType = map['fileType'] ?? map['type'] ?? '';
+          final fileType = rawType.toString().toLowerCase();
+          String fullName = fileName;
+          if (fileType.isNotEmpty &&
+              fileType != 'file' &&
+              !fileName.toLowerCase().endsWith('.$fileType')) {
+            fullName = '$fileName.$rawType';
+          }
+          DateTime? fileDate;
+          final rawDate = map['modificationTime'] ?? map['lastModified'];
+          if (rawDate != null) {
+            try {
+              if (rawDate is int) {
+                fileDate = DateTime.fromMillisecondsSinceEpoch(rawDate);
+              } else {
+                fileDate = DateTime.parse(rawDate.toString());
+              }
+            } catch (e) {
+              _log.warn('operation failed', e);
+            }
+          }
+          final meta = Map<String, dynamic>.from(map)
+            ..removeWhere(
+              (k, _) => const {
+                'name',
+                'uuid',
+                'size',
+                'modificationTime',
+                'lastModified',
+                'fileType',
+                'type',
+                'timestamp',
+              }.contains(k),
+            );
+          return FileItem(
+            name: fullName,
+            path: p.posix.join(listingPath, fullName),
+            isFolder: false,
+            size: map['size'] is int
+                ? map['size'] as int
+                : int.tryParse(map['size']?.toString() ?? ''),
+            uuid: map['uuid'],
+            updatedAt: fileDate,
+            isSymlink: map['isSymlink'] == true ? true : null,
+            isHardLink: map['isHardLink'] == true && map['isSymlink'] != true,
+            symlinkTarget: map['symlinkTarget']?.toString(),
+            metadata: meta.isNotEmpty ? meta : null,
+          );
+        }).toList() ??
+        [];
+
+    return (folders, files);
+  }
+
   Future<void> _loadRemoteFiles({bool Function()? sourceIsCurrent}) async {
     // When the panel is showing search results, skip the normal directory
     // listing unless clearSearchResults() has already reset the flag.
@@ -9530,6 +10205,9 @@ class PanelNotifier extends ChangeNotifier {
     }
 
     _stopLocalWatcher();
+    final previousOrigin = _verifiedListingGeneration == _listingGeneration
+        ? _currentDirectoryOrigin
+        : null;
     final generation = ++_listingGeneration;
     final auth = _ref.read(authProvider);
     // A disconnected, explicitly selected cloud still owns the panel's
@@ -9550,12 +10228,26 @@ class PanelNotifier extends ChangeNotifier {
       return false;
     }
 
+    final pool = RemoteDirectoryListings.forClient(client);
+    final revision = pool.revision;
+    final cacheKey = pool.cacheKey(listingPath);
+    final progressive = client is ProgressiveCloudDirectoryReader;
+    final retainListing =
+        previousOrigin != null &&
+        _sameFileSource(previousOrigin.source, origin.source) &&
+        _files != null;
     _requestedListingSource = origin.source;
     _beginDirectoryPresentation(generation, origin);
-
     _isLoading = true;
     notifyListeners();
-    if (sourceIsCurrent != null && !stillCurrent()) return;
+    if (_isDisposed ||
+        generation != _listingGeneration ||
+        (sourceIsCurrent != null && !stillCurrent())) {
+      return;
+    }
+
+    StreamIterator<Map<String, dynamic>>? read;
+    var published = false;
     try {
       if (!_isConnectedClient(client)) {
         _files = [];
@@ -9564,167 +10256,140 @@ class PanelNotifier extends ChangeNotifier {
         return;
       }
 
-      // Show cached listing immediately for smooth UX.
       final dirCache = _ref.read(directoryCacheProvider);
-      final cacheKey = DirectoryCacheService.key(origin.storageId, listingPath);
       final cached = dirCache.get(cacheKey);
-      if (cached != null && _files == null) {
-        _files = List.of(cached);
-        // Cached objects retain an origin only if this panel previously saw
-        // that exact object under the same live account. Cache entries are
-        // not account-scoped, so unknown entries stay uneditable until fresh.
-        for (final file in _files!) {
-          final previous = _fileOrigins[file];
-          final source = previous?.source;
-          if (previous == null ||
-              !previous.isCurrent ||
-              source is! RemotePanelSource ||
-              !identical(source.client, client) ||
-              source.path != listingPath) {
-            _fileOrigins[file] = null;
-          }
-        }
+      if ((_files == null && cached != null) ||
+          (progressive && !retainListing)) {
+        final previous = cursorItem;
+        _files = cached == null
+            ? []
+            : [
+                for (final item in cached)
+                  if (_showHiddenFiles ||
+                      !item.name.startsWith('.') ||
+                      item.name == '..')
+                    item,
+              ];
+        // Cached rows can be shown at once. They have no authority in this
+        // generation, and only the fresh rows below receive an origin.
         _sortFiles();
-        notifyListeners();
+        _resetCursor(preserveItem: previous);
+        if (cached != null) notifyListeners();
       }
 
-      // Fetch fresh listing from remote.
-      final result = await client.listPath(listingPath);
-      if (!stillCurrent()) return;
-
-      final folders =
-          (result['folders'] as List<dynamic>?)?.map((item) {
-            final map = item as Map<String, dynamic>;
-            DateTime? folderDate;
-            final rawDate =
-                map['modificationTime'] ??
-                map['lastModified'] ??
-                map['timestamp'];
-            if (rawDate != null) {
-              try {
-                if (rawDate is int) {
-                  folderDate = DateTime.fromMillisecondsSinceEpoch(rawDate);
-                } else {
-                  folderDate = DateTime.parse(rawDate.toString());
-                }
-              } catch (e) {
-                _log.warn('operation failed', e);
-              }
-            }
-            final meta = Map<String, dynamic>.from(map)
-              ..removeWhere(
-                (k, _) => const {
-                  'name',
-                  'uuid',
-                  'modificationTime',
-                  'lastModified',
-                  'timestamp',
-                }.contains(k),
-              );
-            return FileItem(
-              name: map['name'] ?? 'Unknown',
-              path: p.posix.join(listingPath, map['name'] ?? 'Unknown'),
-              isFolder: true,
-              uuid: map['uuid'],
-              updatedAt: folderDate,
-              metadata: meta.isNotEmpty ? meta : null,
-            );
-          }).toList() ??
-          [];
-
-      final files =
-          (result['files'] as List<dynamic>?)?.map((item) {
-            final map = item as Map<String, dynamic>;
-            final fileName = map['name'] ?? 'Unknown';
-            final rawType = map['fileType'] ?? map['type'] ?? '';
-            final fileType = rawType.toString().toLowerCase();
-            String fullName = fileName;
-            if (fileType.isNotEmpty &&
-                fileType != 'file' &&
-                !fileName.toLowerCase().endsWith('.$fileType')) {
-              fullName = '$fileName.$rawType';
-            }
-            DateTime? fileDate;
-            final rawDate = map['modificationTime'] ?? map['lastModified'];
-            if (rawDate != null) {
-              try {
-                if (rawDate is int) {
-                  fileDate = DateTime.fromMillisecondsSinceEpoch(rawDate);
-                } else {
-                  fileDate = DateTime.parse(rawDate.toString());
-                }
-              } catch (e) {
-                _log.warn('operation failed', e);
-              }
-            }
-            final meta = Map<String, dynamic>.from(map)
-              ..removeWhere(
-                (k, _) => const {
-                  'name',
-                  'uuid',
-                  'size',
-                  'modificationTime',
-                  'lastModified',
-                  'fileType',
-                  'type',
-                  'timestamp',
-                }.contains(k),
-              );
-            return FileItem(
-              name: fullName,
-              path: p.posix.join(listingPath, fullName),
-              isFolder: false,
-              size: map['size'] is int
-                  ? map['size'] as int
-                  : int.tryParse(map['size']?.toString() ?? ''),
-              uuid: map['uuid'],
-              updatedAt: fileDate,
-              metadata: meta.isNotEmpty ? meta : null,
-            );
-          }).toList() ??
-          [];
-
-      // Prepend ".." for cloud paths that aren't root
-      final allItems = [...folders, ...files]
-          .where((file) => _showHiddenFiles || !file.name.startsWith('.'))
-          .toList();
+      final listingTime = Stopwatch()..start();
+      Duration? firstRows;
+      final rawFolders = <dynamic>[], rawFiles = <dynamic>[];
+      final items = <FileItem>[];
+      final seen = <String>{};
       if (listingPath != '/' && listingPath.isNotEmpty) {
-        final parentRemote = p.posix.dirname(listingPath);
-        allItems.insert(
-          0,
+        final parent = p.posix.dirname(listingPath);
+        items.add(
           FileItem(
             name: '..',
-            path: parentRemote.isEmpty ? '/' : parentRemote,
+            path: parent.isEmpty ? '/' : parent,
             isFolder: true,
           ),
         );
       }
-      final prev = cursorItem;
-      _files = allItems;
-      _recordOrigins(allItems, origin);
-      _sortFiles();
-      _applyPendingRevealOrReset(origin, preserveItem: prev);
+      final firstRealRow = items.length;
+      var publishedRows = firstRealRow;
+      final scans = _ref.read(_folderSizeScansProvider);
+      if (!stillCurrent()) return;
+      read = StreamIterator(pool.read(listingPath));
+      _remoteRead = read;
+      while (await read.moveNext()) {
+        if (!stillCurrent()) return;
+        if (pool.revision != revision) {
+          throw const RemoteListingInvalidated();
+        }
+        final page = read.current;
+        rawFolders.addAll(page['folders'] as List? ?? const []);
+        rawFiles.addAll(page['files'] as List? ?? const []);
+        final (folders, files) = _remoteDirectoryRows(page, listingPath);
+        for (final item in [
+          for (final folder in folders)
+            _restoreFolderSize(scans, origin, folder),
+          ...files,
+        ]) {
+          if (!_showHiddenFiles && item.name.startsWith('.')) continue;
+          if (progressive && !seen.add(item.path!)) continue;
+          items.add(item);
+          if (published) _fileOrigins[item] = origin;
+        }
+        final rows = items.length;
+        // Publish the first useful page immediately. Bound repeated sorting
+        // of very large folders by growing the batch between later publishes.
+        if (progressive &&
+            !retainListing &&
+            rows > publishedRows &&
+            (!published ||
+                rows <= 4096 ||
+                rows - publishedRows >= publishedRows ~/ 8)) {
+          final cursor = cursorItem;
+          _files = List.of(items);
+          if (!published) {
+            _recordOrigins(_files!, origin);
+            _partialRemoteListing = () =>
+                generation == _listingGeneration &&
+                pool.revision == revision &&
+                origin.isCurrent;
+            published = true;
+          }
+          _sortFiles();
+          _resetCursor(preserveItem: cursor);
+          publishedRows = rows;
+          firstRows ??= listingTime.elapsed;
+          notifyListeners();
+        }
+      }
+      if (!stillCurrent()) return;
+      if (pool.revision != revision) {
+        throw const RemoteListingInvalidated();
+      }
+      final cursor = cursorItem;
+      if (!published || items.length != publishedRows) {
+        _files = items;
+        if (!published) _recordOrigins(items, origin);
+        _sortFiles();
+      }
+      _partialRemoteListing = null;
+      _applyPendingRevealOrReset(origin, preserveItem: cursor);
       _ref.read(errorProvider).clearErrors();
 
-      // Update directory cache with fresh listing.
-      dirCache.put(cacheKey, _files!);
-      _remoteFingerprint = _remoteResultFingerprint(result);
+      dirCache.put(cacheKey, _withoutFolderSizes(_files!));
+      _remoteFingerprint = _remoteResultFingerprint({
+        'folders': rawFolders,
+        'files': rawFiles,
+      });
       _remoteFingerprintPath = listingPath;
       _remoteFingerprintStorage = origin.storageId;
+      _log.debug(
+        'Remote listing metadata: $providerName, '
+        '${rawFolders.length + rawFiles.length} entries, '
+        'first usable ${(firstRows ?? listingTime.elapsed).inMilliseconds}ms, '
+        'complete ${listingTime.elapsedMilliseconds}ms',
+      );
 
       _isLoading = false;
       notifyListeners();
-    } catch (e) {
+    } catch (error) {
       if (!stillCurrent()) return;
-      _log.error('Refresh error', e);
+      _partialRemoteListing = null;
+      if (published) _verifiedListingGeneration = -1;
       _isLoading = false;
-      // On error, keep cached files if available instead of clearing.
-      if (_files == null || _files!.isEmpty) {
-        _files = [];
+      if (error is RemoteListingInvalidated) {
+        refreshDebounced(isCurrent: stillCurrent);
+      } else {
+        _log.error('Refresh error', error);
+        _files ??= [];
+        _directoryListingFailure = AppError(error.toString(), cause: error);
+        _ref.read(errorProvider).addError(error.toString(), cause: error);
       }
-      _directoryListingFailure = AppError(e.toString(), cause: e);
-      _ref.read(errorProvider).addError(e.toString(), cause: e);
       notifyListeners();
+    } finally {
+      if (identical(_remoteRead, read)) _remoteRead = null;
+      if (read != null) unawaited(read.cancel());
     }
   }
 
@@ -9734,6 +10399,11 @@ class PanelNotifier extends ChangeNotifier {
     _collectionMarksTimer?.cancel();
     _collectionQueryTimer?.cancel();
     _isDisposed = true;
+    _partialRemoteListing = null;
+    _cancelRemoteRead();
+    _folderSizePublishTimer?.cancel();
+    _pendingFolderSizes.clear();
+    _folderSizePublication?.complete();
     for (final request in _activeFolderSizeRequests) {
       request.cancelled = true;
     }
@@ -9752,13 +10422,271 @@ class PanelNotifier extends ChangeNotifier {
   }
 }
 
+enum _PanelRowKeyKind { uuid, path, name }
+
+typedef _PanelRowKey = (bool, _PanelRowKeyKind, String);
+
+typedef _PanelSortSpec = ({
+  FileColumnDefinition? primaryColumn,
+  FileColumnDefinition? secondaryColumn,
+  SortBy sortBy,
+  SortOrder sortOrder,
+  SortBy? secondarySortBy,
+  SortOrder secondarySortOrder,
+  bool sortFoldersLikeFiles,
+  bool usePathTieBreaker,
+});
+
+// Preserve the mutable listing view while tracking external row changes.
+// Internal metadata updates retain the raw list and adjust its projection.
+class _PanelFilesView extends ListBase<FileItem> {
+  _PanelFilesView(this._items, this._changed);
+
+  final List<FileItem> _items;
+  final void Function() _changed;
+
+  @override
+  int get length => _items.length;
+
+  @override
+  set length(int value) {
+    _changed();
+    _items.length = value;
+  }
+
+  @override
+  FileItem operator [](int index) => _items[index];
+
+  @override
+  void operator []=(int index, FileItem value) {
+    _changed();
+    _items[index] = value;
+  }
+
+  @override
+  void add(FileItem value) {
+    _changed();
+    _items.add(value);
+  }
+
+  @override
+  void replaceRange(int start, int end, Iterable<FileItem> replacements) {
+    _changed();
+    _items.replaceRange(start, end, replacements);
+  }
+}
+
+class _PanelFileProjection {
+  _PanelFileProjection(this.key, this.length, FileItem? parent, this.matches)
+    : _withParent = parent == null ? null : [parent, ...matches];
+
+  final (String, bool, bool) key;
+  final int length;
+  final List<FileItem> matches;
+  final List<FileItem>? _withParent;
+  late final List<FileItem> displayed = UnmodifiableListView(
+    _withParent ?? matches,
+  );
+  late final _positions = Map<FileItem, int>.identity()
+    ..addEntries(
+      matches.asMap().entries.map((entry) => MapEntry(entry.value, entry.key)),
+    );
+
+  // Metadata refreshes preserve the filename, so the existing filter still
+  // matches at the same position. Keep the latest exact row for operations.
+  void replaceSnapshot(FileItem previous, FileItem replacement) {
+    final index = _positions.remove(previous);
+    if (index == null) return;
+    matches[index] = replacement;
+    _withParent?[index + 1] = replacement;
+    _positions[replacement] = index;
+  }
+}
+
+List<FileItem> _withoutFolderSizes(List<FileItem> files) =>
+    files.any((file) => file.calculatedSize != null)
+    ? [
+        for (final file in files)
+          if (file.calculatedSize != null)
+            file.copyWith(clearCalculatedSize: true)
+          else
+            file,
+      ]
+    : files;
+
+typedef _FolderSizeKey = ({
+  String storage,
+  bool local,
+  Object endpoint,
+  _FolderSizeGrant? grant,
+  String path,
+  String? uuid,
+  DateTime? modified,
+});
+
+class _FolderSizeGrant {
+  const _FolderSizeGrant(this.token);
+  final Object token;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _FolderSizeGrant && identical(token, other.token);
+
+  @override
+  int get hashCode => identityHashCode(token);
+}
+
+final _folderSizeEndpoint = Expando<Object>();
+final _folderSizeScansProvider = Provider<_FolderSizeScans>(
+  (_) => _FolderSizeScans(),
+);
+
+class _FolderSizeScans {
+  final _running = <_FolderSizeKey, _SharedFolderSizeScan>{};
+  final _completed = <_FolderSizeKey, (FolderSizeMeasurement, Duration)>{};
+  final _age = Stopwatch()..start();
+  static const _cacheLifetime = Duration(seconds: 15);
+  static const _cacheCapacity = 256;
+
+  bool get hasCachedMeasurements => _completed.isNotEmpty;
+
+  FolderSizeMeasurement? lookup(_FolderSizeKey key) {
+    final entry = _completed.remove(key);
+    if (entry == null || _age.elapsed >= entry.$2) return null;
+    _completed[key] = entry;
+    return entry.$1;
+  }
+
+  void invalidate(String storage, [String? path]) {
+    if (_completed.isEmpty && _running.isEmpty) return;
+    bool matches(_FolderSizeKey key) {
+      if (key.storage != storage) return false;
+      if (path == null) return true;
+      final context = key.local ? p.context : p.posix;
+      final changed = context.normalize(path);
+      return context.equals(key.path, changed) ||
+          context.isWithin(key.path, changed) ||
+          context.isWithin(changed, key.path);
+    }
+
+    _invalidate(matches);
+  }
+
+  void invalidateEndpoint(Object? endpoint) {
+    if (endpoint != null) {
+      _invalidate((key) => identical(key.endpoint, endpoint));
+    }
+  }
+
+  void _invalidate(bool Function(_FolderSizeKey) matches) {
+    _completed.removeWhere((key, _) => matches(key));
+    for (final key in _running.keys.where(matches).toList()) {
+      final scan = _running.remove(key)!;
+      scan.invalidated = true;
+    }
+  }
+
+  Future<FolderSizeMeasurement> run(
+    _FolderSizeRequest request,
+    Future<StorageScanSummary> Function(
+      bool Function(),
+      void Function(StorageScanProgress),
+    )
+    scan, {
+    required void Function(StorageScanProgress) onProgress,
+  }) async {
+    final key = request.key;
+    final cached = lookup(key);
+    if (cached != null) return cached;
+    var shared = _running[key];
+    if (shared == null || !shared.isCurrent()) {
+      final next = _SharedFolderSizeScan()..listeners[request] = onProgress;
+      _running[key] = next;
+      next.result.complete(_scan(key, next, scan));
+      shared = next;
+    } else {
+      shared.listeners[request] = onProgress;
+      if (shared.progress case final progress?) onProgress(progress);
+    }
+    try {
+      return await shared.result.future;
+    } finally {
+      shared.listeners.remove(request);
+    }
+  }
+
+  Future<FolderSizeMeasurement> _scan(
+    _FolderSizeKey key,
+    _SharedFolderSizeScan shared,
+    Future<StorageScanSummary> Function(
+      bool Function(),
+      void Function(StorageScanProgress),
+    )
+    scan,
+  ) async {
+    try {
+      final result = await scan(shared.isCurrent, shared.publish);
+      final phase = result.cancelled || !shared.isCurrent()
+          ? FolderSizePhase.cancelled
+          : result.isComplete
+          ? FolderSizePhase.complete
+          : result.issues.any(
+              (issue) => issue.code == StorageScanIssueCode.rootUnavailable,
+            )
+          ? FolderSizePhase.failed
+          : FolderSizePhase.partial;
+      final measurement = FolderSizeMeasurement(
+        phase: phase,
+        bytes: result.bytes,
+        files: result.fileCount,
+        folders: result.folderCount,
+        unknownSizes: result.unknownSizeCount,
+        skippedLinks: result.skippedLinkCount,
+        issueCount: result.issues.length + result.suppressedIssueCount,
+        limited: result.limited,
+        sourceChanged: result.sourceChanged,
+      );
+      if (phase == FolderSizePhase.complete) {
+        _completed[key] = (measurement, _age.elapsed + _cacheLifetime);
+        if (_completed.length > _cacheCapacity)
+          _completed.remove(_completed.keys.first);
+      }
+      return measurement;
+    } finally {
+      if (identical(_running[key], shared)) _running.remove(key);
+    }
+  }
+}
+
+class _SharedFolderSizeScan {
+  final listeners = <_FolderSizeRequest, void Function(StorageScanProgress)>{};
+  StorageScanProgress? progress;
+  final result = Completer<FolderSizeMeasurement>();
+  bool invalidated = false;
+
+  bool isCurrent() =>
+      !invalidated &&
+      listeners.keys.any(
+        (request) => !request.cancelled && request.isCurrent(),
+      );
+
+  void publish(StorageScanProgress update) {
+    progress = update;
+    for (final listener in listeners.values.toList()) {
+      listener(update);
+    }
+  }
+}
+
 class _FolderSizeRequest {
-  _FolderSizeRequest(this.folder, this.origin, this.isCurrent);
+  _FolderSizeRequest(this.folder, this.origin, this.key, this.isCurrent);
   final FileItem folder;
   final PanelFileOrigin origin;
+  final _FolderSizeKey key;
   final bool Function() isCurrent;
   final completed = Completer<FolderSizeMeasurement?>();
   bool cancelled = false;
+  bool published = false;
 }
 
 class FileListImportResult {

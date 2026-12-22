@@ -23,8 +23,21 @@ String transferStatusLabel(TransferJobStatus status) => switch (status) {
   TransferJobStatus.interrupted => 'Interrupted · review to resume',
   TransferJobStatus.completed => 'Completed',
   TransferJobStatus.cancelled => 'Cancelled · unfinished items retained',
-  TransferJobStatus.failed => 'Needs review',
+  TransferJobStatus.failed => 'Failed',
 };
+
+/// Retain a concrete reason in the job header and every reason in its entries.
+String transferFailureSummary(Iterable<String?> failures) {
+  var failed = 0;
+  String? reason;
+  for (final message in failures) {
+    failed++;
+    if (message != null && message.isNotEmpty) reason ??= message;
+  }
+  if (failed <= 1) return reason ?? 'The transfer failed.';
+  final count = '$failed items failed.';
+  return reason == null ? count : '$count $reason';
+}
 
 /// One reviewed operation. Authentication objects never enter this model.
 class TransferJobRecord {
@@ -73,6 +86,25 @@ class TransferJobRecord {
   DateTime? scheduledAt;
   bool ready;
   String? message;
+
+  String? get displayMessage {
+    final savedMessage = message;
+    if (status != TransferJobStatus.failed ||
+        (savedMessage != null &&
+            savedMessage !=
+                'Some items need review. Completed items are retained.')) {
+      return savedMessage;
+    }
+    // Older versions saved a generic header even when entries held a reason.
+    final failures = entries.where(
+      (entry) =>
+          entry.outcome == FileOperationOutcome.failed ||
+          entry.outcome == FileOperationOutcome.metadataFailed,
+    );
+    return failures.isEmpty
+        ? null
+        : transferFailureSummary(failures.map((entry) => entry.message));
+  }
 
   bool get isFinished => status == TransferJobStatus.completed;
   bool get needsReview =>
@@ -223,6 +255,7 @@ Map<String, dynamic> transferFileJson(FileItem file) => {
       'etag',
       'rev',
       'cTag',
+      'internxtFileId',
     ])
       if (file.metadata?[key] != null) key: file.metadata![key].toString(),
     if (file.metadata?['rangeReadSnapshot'] case final String snapshot)

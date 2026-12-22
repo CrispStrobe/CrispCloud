@@ -17,6 +17,8 @@ import '../l10n/misc_ui_strings.dart';
 import '../l10n/quick_search_status_strings.dart';
 import '../l10n/status_bar_strings.dart';
 import '../services/panel_source_service.dart';
+import '../services/filen_client_adapter.dart';
+import '../services/internxt_client_adapter.dart';
 import '../utils/formatters.dart';
 
 class StatusBar extends ConsumerStatefulWidget {
@@ -138,7 +140,7 @@ class _StatusBarState extends ConsumerState<StatusBar> {
     final open = ref.watch(operationsPanelOpenProvider);
     final summary = transfers.queueSummary;
     final attention =
-        summary.waiting + summary.needsReview > 0 ||
+        summary.waiting + summary.failed + summary.interrupted > 0 ||
         transfers.recoveryError != null;
     if (summary.liveJobs == 0 && !attention && !open) return null;
     final theme = Theme.of(context);
@@ -154,8 +156,10 @@ class _StatusBarState extends ConsumerState<StatusBar> {
         context.commanderTr('{0} paused', [summary.paused]),
       if (summary.waiting > 0)
         context.commanderTr('{0} waiting for a decision', [summary.waiting]),
-      if (summary.needsReview > 0)
-        context.commanderTr('{0} need review', [summary.needsReview]),
+      if (summary.failed > 0)
+        context.commanderTr('{0} failed', [summary.failed]),
+      if (summary.interrupted > 0)
+        context.commanderTr('{0} interrupted', [summary.interrupted]),
       if (working && progress != null) '${(progress * 100).round()} %',
       if (summary.bytesPerSecond > 0) formatSpeed(summary.bytesPerSecond),
     ];
@@ -351,6 +355,11 @@ class _StatusBarState extends ConsumerState<StatusBar> {
     final isLocal = storage?.isLocal == true;
     final available = storage != null && panel.directorySourceAvailable;
     final remote = source is RemotePanelSource ? source : null;
+    final engine = switch (remote?.client) {
+      InternxtClientAdapter client => client.effectiveEngine,
+      FilenClientAdapter client => client.effectiveEngine,
+      _ => null,
+    };
     final strings = StatusBarStrings(context);
     String? sessionLabel;
     if (storage != null && remote != null) {
@@ -466,6 +475,14 @@ class _StatusBarState extends ConsumerState<StatusBar> {
                       style: style.copyWith(fontWeight: FontWeight.w500),
                     ),
                   ),
+                  if (available && engine != null) ...[
+                    const SizedBox(width: 6),
+                    Text(
+                      engine.name == 'rust' ? 'Rust' : 'Dart',
+                      key: const ValueKey('status-storage-engine'),
+                      style: style,
+                    ),
+                  ],
                   if (storage != null && !available) ...[
                     const SizedBox(width: 6),
                     Text(strings.text('unavailable'), style: style),

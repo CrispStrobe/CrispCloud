@@ -403,6 +403,7 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
   bool _caseSensitive = false;
   bool _matchPath = false;
   bool _preparing = false;
+  bool _preparingToStart = false;
   bool _running = false;
   bool _finished = false;
   bool _foregroundReportFailed = false;
@@ -558,7 +559,7 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
     });
   }
 
-  Future<void> _preview() async {
+  Future<void> _preview({bool starting = false}) async {
     final origin = _sourceOrigin;
     final destinationOrigin = _origins[_destinationSide];
     if (origin == null || destinationOrigin == null) return;
@@ -577,6 +578,7 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
     setState(() {
       _control = FileOperationControl();
       _preparing = true;
+      _preparingToStart = starting;
       _error = null;
       _plan = null;
       _finished = false;
@@ -584,14 +586,20 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
       _planningScanned = 0;
       _planningPath = null;
     });
+    final destinationBackend = _backend(destinationOrigin);
     final progressClock = Stopwatch()..start();
     var lastProgressMillis = 0;
     try {
       final plan = await const FileOperationService().prepare(
         files: widget.files,
         source: _capturedSourceBackend!,
-        destination: _backend(destinationOrigin),
-        targetDirectory: _destination.text,
+        destination: destinationBackend,
+        targetDirectory:
+            widget.kind == FileOperationKind.move &&
+                _destination.text.trim().isNotEmpty
+            ? destinationBackend.paths
+                  .join(destinationOrigin.source.currentPath, _destination.text)
+            : _destination.text,
         control: _control,
         maxEntries: 200000,
         maxDepth: 256,
@@ -886,7 +894,9 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
       return;
     }
     // Planning remains mandatory internally; showing its preview is optional.
-    if (_plan == null) await _preview();
+    if (_plan == null) {
+      await _preview(starting: widget.kind == FileOperationKind.move);
+    }
     if (!mounted) return;
     final plan = _plan;
     final sourceOrigin = _sourceOrigin;
@@ -1833,10 +1843,14 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
                     Semantics(
                       container: true,
                       child: Text(
-                        context.commanderTr(
-                          "Preparing preview · {0} items checked",
-                          [_planningScanned],
-                        ),
+                        _preparingToStart
+                            ? context.commanderTr(
+                                "Checking original paths and destinations…",
+                              )
+                            : context.commanderTr(
+                                "Preparing preview · {0} items checked",
+                                [_planningScanned],
+                              ),
                       ),
                     ),
                     if (_planningPath != null)
@@ -1847,7 +1861,10 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
                         textDirection: TextDirection.ltr,
                       ),
                   ],
-                  if (plan != null) ...[
+                  if (plan != null &&
+                      (!_preparingToStart ||
+                          !plan.canExecute ||
+                          _finished)) ...[
                     const Divider(height: 24),
                     Text(
                       _finished

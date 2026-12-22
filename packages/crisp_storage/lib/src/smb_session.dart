@@ -5,8 +5,10 @@ import 'remote_client.dart';
 import 'rust_smb_session.dart';
 import 'smb_backend.dart';
 import 'smb_paths.dart';
+import 'smb_listing_timing.dart';
 import 'smb_transport.dart';
 export 'smb_backend.dart' show SmbBackend, parseSmbBackend;
+export 'smb_listing_timing.dart';
 
 /// Shared Rust SMB transport; legacy profiles migrate without an LGPL fallback.
 class SmbSession implements SmbTransport {
@@ -61,6 +63,21 @@ class SmbSession implements SmbTransport {
   @override
   Future<List<RemoteEntry>> browse(String path) async =>
       (await _open()).browse(path);
+  @override
+  Stream<List<RemoteEntry>> browsePages(
+    String path, {
+    void Function(SmbListingTiming)? onTiming,
+  }) async* {
+    final clock = Stopwatch()..start();
+    final transport = await _open();
+    onTiming?.call((
+      phase: SmbListingPhase.transport,
+      elapsed: clock.elapsed,
+      rows: null,
+    ));
+    yield* transport.browsePages(path, onTiming: onTiming);
+  }
+
   @override
   Future<RemoteEntry?> stat(String path) async => (await _open()).stat(path);
   @override

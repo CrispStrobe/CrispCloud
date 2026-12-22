@@ -7,11 +7,16 @@ import 'package:path/path.dart' as p;
 
 import 'cloud_storage_interface.dart';
 import 'bounded_transfer_stream.dart';
+import 'log_service.dart';
+import 'remote_directory_listings.dart';
 import 'smb_config_service.dart';
 import 'smb_operation_failure.dart';
 
 /// File-manager operations over the same SMB transport as CrisperPlayer.
-class SmbClientAdapter extends CloudStorageClient with CloudTransferOperations {
+class SmbClientAdapter extends CloudStorageClient
+    with CloudTransferOperations
+    implements CloudExactSourceReader, ProgressiveCloudDirectoryReader {
+  static final _log = Log('SMB');
   @override
   StorageTransferCapabilities get transferCapabilities =>
       const StorageTransferCapabilities(
@@ -20,6 +25,7 @@ class SmbClientAdapter extends CloudStorageClient with CloudTransferOperations {
       );
   final SmbConfigService config;
   SmbSession? _session;
+  SmbSession? _bulkSession;
   String? _username, _server;
   bool requireEncryption = true;
   SmbBackend smbBackend = SmbBackend.rust;
@@ -61,7 +67,7 @@ class SmbClientAdapter extends CloudStorageClient with CloudTransferOperations {
     );
     final session = SmbSession(connection);
     try {
-      await session.browse('');
+      await session.browsePages('').take(1).drain<void>();
     } catch (_) {
       session.close();
       rethrow;
@@ -84,6 +90,31 @@ class SmbClientAdapter extends CloudStorageClient with CloudTransferOperations {
     }
     return _session = await _connect(credentials);
   }
+
+  SmbSession _bulkFor(SmbSession browsingSession) {
+    _checkCurrent(browsingSession);
+    return _bulkSession ??= SmbSession(
+      browsingSession.connection,
+      backend: browsingSession.backend,
+    );
+  }
+
+  void _checkCurrent(SmbSession browsingSession) {
+    if (!identical(browsingSession, _session)) {
+      throw StateError('The original SMB connection is no longer available.');
+    }
+  }
+
+  void _closeSessions() {
+    _invalidateListings();
+    _bulkSession?.close();
+    _bulkSession = null;
+    _session?.close();
+    _session = null;
+  }
+
+  void _invalidateListings() =>
+      RemoteDirectoryListings.forClient(this).invalidate();
 
   @override
   Future<void> login(
@@ -112,14 +143,13 @@ class SmbClientAdapter extends CloudStorageClient with CloudTransferOperations {
       session.close();
       rethrow;
     }
-    _session?.close();
+    _closeSessions();
     _session = session;
   }
 
   @override
   Future<void> logout() async {
-    _session?.close();
-    _session = null;
+    _closeSessions();
     _username = _server = null;
     await config.clearCredentials();
   }
@@ -137,6 +167,8 @@ class SmbClientAdapter extends CloudStorageClient with CloudTransferOperations {
     'name': e.name,
     'type': e.type,
     'size': e.size,
+    if (e.modifiedAt case final modified?)
+      'modificationTime': modified.millisecondsSinceEpoch,
   };
   @override
   Future<Map<String, dynamic>?> resolvePath(String path) async {
@@ -146,19 +178,95 @@ class SmbClientAdapter extends CloudStorageClient with CloudTransferOperations {
   }
 
   @override
+  Future<Map<String, dynamic>?> statExactSource(String path) async {
+    final session = await _ensure();
+    if (path == '/' ||
+        !p.posix.isAbsolute(path) ||
+        p.posix.normalize(path) != path) {
+      throw ArgumentError(
+        'The SMB source path must be absolute and normalized.',
+      );
+    }
+    final parts = p.posix.split(path).skip(1).toList();
+    var current = '/';
+    for (final part in parts.take(parts.length - 1)) {
+      current = p.posix.join(current, part);
+      final parent = await session.stat(_url(session, current));
+      if (parent == null) return null;
+      if (parent.type != 'folder') {
+        throw StateError('SMB parent is not a regular directory: $current');
+      }
+    }
+    final entry = await session.stat(_url(session, path));
+    if (!identical(session, _session)) {
+      throw StateError('The original SMB connection is no longer available.');
+    }
+    if (entry == null) return null;
+    if (entry.type != 'file') {
+      throw StateError('SMB source is not a regular file: $path');
+    }
+    return _map(entry, path);
+  }
+
+  @override
   Future<Map<String, dynamic>> listPath(String path) async {
     final session = await _ensure();
     final entries = await session.browse(_url(session, path));
-    return {
-      'folders': [
-        for (final e in entries)
-          if (e.type == 'folder') _map(e, p.posix.join(path, e.name)),
-      ],
-      'files': [
-        for (final e in entries)
-          if (e.type == 'file') _map(e, p.posix.join(path, e.name)),
-      ],
-    };
+    _checkCurrent(session);
+    return _directoryPage(path, entries);
+  }
+
+  Map<String, dynamic> _directoryPage(String path, List<RemoteEntry> entries) =>
+      {
+        'folders': [
+          for (final e in entries)
+            if (e.type == 'folder') _map(e, p.posix.join(path, e.name)),
+        ],
+        'files': [
+          for (final e in entries)
+            if (e.type == 'file') _map(e, p.posix.join(path, e.name)),
+        ],
+      };
+
+  @override
+  Stream<Map<String, dynamic>> listPathPages(String path) async* {
+    final clock = Stopwatch()..start();
+    final session = await _ensure();
+    final timing = <SmbListingPhase, Duration>{};
+    var pages = 0, rows = 0;
+    Duration? first;
+    Duration? firstPageResponse;
+    await for (final page in session.browsePages(
+      _url(session, path),
+      onTiming: (event) {
+        if (event.phase == SmbListingPhase.page && (event.rows ?? 0) > 0) {
+          firstPageResponse ??= event.elapsed;
+        }
+        timing.update(
+          event.phase,
+          (previous) => previous + event.elapsed,
+          ifAbsent: () => event.elapsed,
+        );
+      },
+    )) {
+      _checkCurrent(session);
+      pages++;
+      rows += page.length;
+      first ??= clock.elapsed;
+      yield _directoryPage(path, page);
+    }
+    _checkCurrent(session);
+    final phases = timing.entries
+        .where((entry) => entry.key != SmbListingPhase.complete)
+        .map((entry) => '${entry.key.name} ${entry.value.inMilliseconds}ms')
+        .join(', ');
+    _log.debug(
+      'Directory listing: $rows rows in $pages pages, '
+      'first response ${firstPageResponse?.inMilliseconds ?? 0}ms, '
+      'first delivery ${first?.inMilliseconds ?? 0}ms, '
+      'total ${clock.elapsedMilliseconds}ms '
+      '($phases)',
+    );
   }
 
   String _child(String parent, String name) {
@@ -181,14 +289,13 @@ class SmbClientAdapter extends CloudStorageClient with CloudTransferOperations {
     String remotePath, {
     Function(int, int)? onProgress,
   }) async* {
-    final session = await _ensure();
+    final browsingSession = await _ensure();
+    final session = _bulkFor(browsingSession);
     await for (final chunk in session.stream(
       _url(session, remotePath),
       onProgress: onProgress,
     )) {
-      if (!identical(session, _session)) {
-        throw StateError('The original SMB connection is no longer available.');
-      }
+      _checkCurrent(browsingSession);
       yield chunk;
     }
   }
@@ -214,15 +321,20 @@ class SmbClientAdapter extends CloudStorageClient with CloudTransferOperations {
     String localPath, {
     Function(int, int)? onProgress,
   }) async {
-    final session = await _ensure();
+    final browsingSession = await _ensure();
+    final session = _bulkFor(browsingSession);
     final source = _url(session, remotePath);
     final total = (await session.stat(source))?.size ?? 0;
     await session.download(
       source,
       File(localPath),
       limit: 64 * 1024 * 1024 * 1024,
-      onBytes: (received) => onProgress?.call(received, total),
+      onBytes: (received) {
+        _checkCurrent(browsingSession);
+        onProgress?.call(received, total);
+      },
     );
+    _checkCurrent(browsingSession);
     // Resume hints belong to incomplete transfers, not the user's downloads.
     for (final suffix in ['.resume', '.resume.tmp']) {
       final sidecar = File('$localPath$suffix');
@@ -237,11 +349,17 @@ class SmbClientAdapter extends CloudStorageClient with CloudTransferOperations {
     String targetPath, {
     Function(int, int)? onProgress,
   }) async {
-    final session = await _ensure();
-    await session.write(
-      _url(session, _child(targetPath, fileName)),
-      Uint8List.fromList(fileData),
-    );
+    final browsingSession = await _ensure();
+    final session = _bulkFor(browsingSession);
+    try {
+      await session.write(
+        _url(session, _child(targetPath, fileName)),
+        Uint8List.fromList(fileData),
+      );
+    } finally {
+      _invalidateListings();
+    }
+    _checkCurrent(browsingSession);
     onProgress?.call(fileData.length, fileData.length);
   }
 
@@ -253,22 +371,23 @@ class SmbClientAdapter extends CloudStorageClient with CloudTransferOperations {
     String targetPath, {
     Function(int, int)? onProgress,
   }) async {
-    final session = await _ensure();
+    final browsingSession = await _ensure();
+    final session = _bulkFor(browsingSession);
     var received = 0;
     final data = validatedTransferParts(dataStream, length, 64 * 1024).map((
       chunk,
     ) {
-      if (!identical(session, _session)) {
-        throw StateError('The original SMB connection is no longer available.');
-      }
+      _checkCurrent(browsingSession);
       received += chunk.length;
       onProgress?.call(received, length);
       return chunk;
     });
-    await session.upload(_url(session, _child(targetPath, fileName)), data);
-    if (!identical(session, _session)) {
-      throw StateError('The original SMB connection is no longer available.');
+    try {
+      await session.upload(_url(session, _child(targetPath, fileName)), data);
+    } finally {
+      _invalidateListings();
     }
+    _checkCurrent(browsingSession);
   }
 
   @override
@@ -282,7 +401,11 @@ class SmbClientAdapter extends CloudStorageClient with CloudTransferOperations {
       final url = _url(session, current);
       final entry = await session.stat(url);
       if (entry == null) {
-        await session.mkdir(url);
+        try {
+          await session.mkdir(url);
+        } finally {
+          _invalidateListings();
+        }
       } else if (entry.type != 'folder') {
         throw SmbStateFailure(
           SmbOperationCode.folderOccupied,
@@ -318,7 +441,11 @@ class SmbClientAdapter extends CloudStorageClient with CloudTransferOperations {
         await deletePath(child['path'] as String);
       }
     }
-    await session.delete(url, directory: entry.type == 'folder');
+    try {
+      await session.delete(url, directory: entry.type == 'folder');
+    } finally {
+      _invalidateListings();
+    }
   }
 
   @override
@@ -331,7 +458,14 @@ class SmbClientAdapter extends CloudStorageClient with CloudTransferOperations {
         'Cannot move the share root.',
       );
     }
-    await session.rename(_url(session, sourcePath), _url(session, targetPath));
+    try {
+      await session.rename(
+        _url(session, sourcePath),
+        _url(session, targetPath),
+      );
+    } finally {
+      _invalidateListings();
+    }
   }
 
   @override

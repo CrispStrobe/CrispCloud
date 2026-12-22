@@ -18,6 +18,8 @@ import '../providers/providers.dart';
 import 'broken_link.dart';
 import 'file_operation_backend.dart';
 import 'file_operation_service.dart';
+import 'internxt_client_adapter.dart';
+import 'media_editor_backend.dart' show MediaCancellation;
 import 'panel_source_service.dart';
 import './log_service.dart';
 
@@ -53,6 +55,77 @@ class FileBytesTooLargeException extends FileBytesLoadException {
 
 const _log = Log('FileBytesLoader');
 
+/// A small encrypted derivative for the preview pane. Full-size viewers read
+/// the original object.
+Future<Uint8List?> loadInternxtThumbnail(
+  FileItem file,
+  PanelFileOrigin origin, {
+  required bool Function() isCancelled,
+  MediaCancellation? cancellation,
+}) async {
+  final source = origin.source;
+  final thumbnails = file.metadata?['thumbnails'];
+  if (source is! RemotePanelSource ||
+      source.client is! InternxtClientAdapter ||
+      thumbnails is! List ||
+      thumbnails.firstOrNull is! Map) {
+    return null;
+  }
+  final client = source.client as InternxtClientAdapter;
+  if (!client.supportsPreviewByUuid) return null;
+  const maxBytes = 1024 * 1024;
+  try {
+    return await _readBounded(
+      () =>
+          client.downloadThumbnail(thumbnails.first as Map, maxBytes: maxBytes),
+      size: null,
+      maxBytes: maxBytes,
+      isCurrent: () => origin.isCurrent,
+      isCancelled: isCancelled,
+      cancellation: cancellation,
+    );
+  } on Exception {
+    return null;
+  } on StateError {
+    return null;
+  }
+}
+
+/// The listed UUID identifies the opened photo without re-walking its folders.
+Future<Uint8List>? openInternxtJpegPreview(
+  FileItem file,
+  PanelFileOrigin origin, {
+  required int maxBytes,
+  bool Function()? isCancelled,
+  MediaCancellation? cancellation,
+  void Function(int, int)? onProgress,
+}) {
+  final source = origin.source;
+  final uuid = file.uuid;
+  if (file.isFolder ||
+      (file.extension != 'jpg' && file.extension != 'jpeg') ||
+      source is! RemotePanelSource ||
+      source.client is! InternxtClientAdapter ||
+      uuid == null ||
+      uuid.isEmpty) {
+    return null;
+  }
+  final client = source.client as InternxtClientAdapter;
+  if (!client.supportsPreviewByUuid) return null;
+  return _readBounded(
+    () => client.downloadPreviewByUuid(
+      uuid,
+      maxBytes: maxBytes,
+      onProgress: onProgress,
+    ),
+    size: file.size,
+    maxBytes: maxBytes,
+    isCurrent: () => origin.isCurrent,
+    isCancelled: isCancelled,
+    cancellation: cancellation,
+  );
+}
+
 /// Load the complete bytes of [file] for previewing.
 ///
 /// Throws [FileBytesTooLargeException] when [capBytes] is set and exceeded,
@@ -63,6 +136,8 @@ Future<Uint8List> loadFileBytes(
   PanelSide side, {
   int? capBytes,
   PanelFileOrigin? origin,
+  bool Function()? isCancelled,
+  MediaCancellation? cancellation,
 }) async {
   final captured =
       origin ?? ref.read(panelProvider(side)).originForOperation(file);
@@ -71,20 +146,33 @@ Future<Uint8List> loadFileBytes(
       'The original file source is unavailable. Refresh or reopen the file.',
     );
   }
+  final limit = capBytes ?? 64 * 1024 * 1024;
+  final preview = openInternxtJpegPreview(
+    file,
+    captured,
+    maxBytes: limit,
+    isCancelled: isCancelled,
+    cancellation: cancellation,
+  );
+  if (preview != null) return preview;
   final source = captured.source;
   final local = ref.read(localFileServiceProvider);
+  final cache = source is RemotePanelSource
+      ? ref.read(fileCacheProvider)
+      : null;
   final backend = fileOperationBackend(
     source: source,
     local: local,
     isCurrent: () => captured.isCurrent,
   );
   final path = file.path ?? backend.paths.join(source.currentPath, file.name);
-  final limit = capBytes ?? 64 * 1024 * 1024;
   if (limit <= 0) throw ArgumentError.value(limit, 'capBytes');
   if (file.size != null) _assertCap(file.size!, limit);
 
   Future<Uint8List> read() async {
+    _checkCancellation(isCancelled, cancellation);
     final current = await backend.stat(path);
+    _checkCancellation(isCancelled, cancellation);
     if (current == null || current.isFolder) {
       throw FileBytesLoadException('File not found: $path');
     }
@@ -102,9 +190,9 @@ Future<Uint8List> loadFileBytes(
         current.metadata?['revision'];
     final cacheScope =
         '${captured.storageId}:view:${current.uuid ?? path}:$version';
-    final cache = ref.read(fileCacheProvider);
-    if (source is RemotePanelSource && version != null) {
+    if (cache != null && version != null) {
       final cached = await cache.get(path, cacheScope);
+      _checkCancellation(isCancelled, cancellation);
       if (!captured.isCurrent) {
         throw const FileBytesLoadException(
           'The account disconnected while reading.',
@@ -115,8 +203,14 @@ Future<Uint8List> loadFileBytes(
         return Uint8List.fromList(cached);
       }
     }
-    final bytes = await readFileBytesBounded(backend, current, maxBytes: limit);
-    if (source is RemotePanelSource && version != null) {
+    final bytes = await readFileBytesBounded(
+      backend,
+      current,
+      maxBytes: limit,
+      isCancelled: isCancelled,
+      cancellation: cancellation,
+    );
+    if (cache != null && version != null) {
       unawaited(() async {
         try {
           await cache.put(path, cacheScope, bytes);
@@ -153,29 +247,62 @@ Future<Uint8List> readFileBytesBounded(
   FileItem file, {
   required int maxBytes,
   bool Function()? isCancelled,
+  MediaCancellation? cancellation,
+}) => _readBounded(
+  () => backend.readFile(file),
+  size: file.size,
+  maxBytes: maxBytes,
+  isCurrent: () => backend.isCurrent,
+  isCancelled: isCancelled,
+  cancellation: cancellation,
+);
+
+Future<Uint8List> _readBounded(
+  Stream<List<int>> Function() open, {
+  required int? size,
+  required int maxBytes,
+  required bool Function() isCurrent,
+  bool Function()? isCancelled,
+  MediaCancellation? cancellation,
 }) async {
   if (maxBytes <= 0) throw ArgumentError.value(maxBytes, 'maxBytes');
-  if (file.size != null) _assertCap(file.size!, maxBytes);
+  if (size != null) _assertCap(size, maxBytes);
   final bytes = BytesBuilder(copy: false);
   void check() {
-    if (!backend.isCurrent) {
+    if (!isCurrent()) {
       throw const FileBytesLoadException(
         'The account disconnected while reading.',
       );
     }
-    if (isCancelled?.call() ?? false) {
-      throw const FileBytesLoadException('File read cancelled.');
-    }
+    _checkCancellation(isCancelled, cancellation);
   }
 
   check();
-  await for (final chunk in backend.readFile(file)) {
+  final iterator = StreamIterator(open());
+  void cancelInput() => iterator.cancel().ignore();
+  cancellation?.addListener(cancelInput);
+  try {
+    while (await iterator.moveNext()) {
+      check();
+      final chunk = iterator.current;
+      _assertCap(bytes.length + chunk.length, maxBytes);
+      bytes.add(chunk);
+    }
     check();
-    _assertCap(bytes.length + chunk.length, maxBytes);
-    bytes.add(chunk);
+    return bytes.takeBytes();
+  } finally {
+    cancellation?.removeListener(cancelInput);
+    await iterator.cancel();
   }
-  check();
-  return bytes.takeBytes();
+}
+
+void _checkCancellation(
+  bool Function()? isCancelled,
+  MediaCancellation? cancellation,
+) {
+  if ((cancellation?.isCancelled ?? false) || (isCancelled?.call() ?? false)) {
+    throw const FileBytesLoadException('File read cancelled.');
+  }
 }
 
 bool _isPermissionDenied(FileSystemException error) {

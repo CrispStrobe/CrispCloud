@@ -77,7 +77,7 @@ async fn login_impl(
 
 /// Validate a stored envelope and register a session. No network access.
 pub async fn cloud_open_session(provider: String, session_json: String) -> anyhow::Result<u64> {
-    out(open_impl(&provider, &session_json))
+    out(worker::run(move || open_impl(&provider, &session_json)).await)
 }
 
 pub(crate) fn open_impl(provider: &str, session_json: &str) -> CloudResult<u64> {
@@ -160,6 +160,61 @@ pub async fn cloud_move(id: u64, path: String, target_folder: String) -> anyhow:
 
 pub async fn cloud_trash(id: u64, path: String) -> anyhow::Result<()> {
     out(on_worker(id, move |engine| engine.trash(&path)).await)
+}
+
+pub async fn cloud_internxt_list_uuid(id: u64, folder_uuid: String) -> anyhow::Result<String> {
+    out(on_worker(id, move |engine| {
+        let items = engine.list_internxt_uuid(&folder_uuid)?;
+        Ok(serde_json::Value::Array(items.iter().map(|item| item.to_json()).collect()).to_string())
+    })
+    .await)
+}
+
+pub async fn cloud_internxt_search(
+    id: u64,
+    query: String,
+    detailed: bool,
+) -> anyhow::Result<String> {
+    out(on_worker(id, move |engine| {
+        Ok(engine.search_internxt(&query, detailed)?.to_string())
+    })
+    .await)
+}
+
+pub async fn cloud_internxt_move_uuid_once(
+    id: u64,
+    uuid: String,
+    is_dir: bool,
+    target_uuid: String,
+) -> anyhow::Result<()> {
+    out(on_worker(id, move |engine| {
+        engine.move_internxt_uuid_once(&uuid, is_dir, &target_uuid)
+    })
+    .await)
+}
+
+pub async fn cloud_trash_with_receipt(id: u64, path: String) -> anyhow::Result<String> {
+    out(on_worker(id, move |engine| {
+        Ok(engine.trash_with_receipt(&path)?.to_string())
+    })
+    .await)
+}
+
+pub async fn cloud_restore_trash(
+    id: u64,
+    original_path: String,
+    uuid: String,
+    is_dir: bool,
+    original_parent: String,
+) -> anyhow::Result<()> {
+    out(on_worker(id, move |engine| {
+        engine.restore_trash(&original_path, &uuid, is_dir, &original_parent)
+    })
+    .await)
+}
+
+pub async fn cloud_purge_trash(id: u64, uuid: String, is_dir: bool) -> anyhow::Result<()> {
+    out(on_worker(id, move |engine| engine.purge_trash(&uuid, is_dir)).await)
 }
 
 pub async fn cloud_upload(

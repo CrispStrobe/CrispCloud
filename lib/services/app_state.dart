@@ -781,16 +781,13 @@ class AppState extends ChangeNotifier {
       try {
         if (_cloudClient is InternxtClientAdapter) {
           final adapter = _cloudClient as InternxtClientAdapter;
-          final rawCreds = await (_cloudClient as InternxtClientAdapter)
-              .config
-              .readCredentials();
-          final Map<String, String>? creds = rawCreds?.cast<String, String>();
+          final creds = await adapter.config.readCredentials();
 
           if (creds == null || !await adapter.restoreSavedSession(creds)) {
             debugPrint('⚠️ Internxt: No credentials found');
             return;
           }
-          _userEmail = creds['email'];
+          _userEmail = creds['email']?.toString();
           _isConnected = true;
           await refreshPanel(PanelSide.remote);
           notifyListeners();
@@ -912,21 +909,7 @@ class AppState extends ChangeNotifier {
 
     if (_cloudClient is InternxtClientAdapter) {
       final adapter = _cloudClient as InternxtClientAdapter;
-      final response = adapter.lastLoginResponse;
-
-      if (response != null) {
-        await adapter.config.saveCredentials({
-          'email': email,
-          'token': response['token'] ?? '',
-          'mnemonic': response['mnemonic'] ?? '',
-          'userId': response['userId'] ?? '',
-          'bridgeUser': response['bridgeUser'] ?? '',
-          'userIdForAuth': response['userIdForAuth'] ?? '',
-          'bucketId': response['bucketId'] ?? '',
-          'rootFolderId': response['rootFolderId'] ?? '',
-          'newToken': response['newToken'] ?? '',
-        });
-      }
+      await adapter.saveLoginCredentials(email);
     } else if (_cloudClient is FilenClientAdapter) {
       final adapter = _cloudClient as FilenClientAdapter;
       final savedCreds = await adapter.filenConfig.readCredentials();

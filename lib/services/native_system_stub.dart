@@ -4,6 +4,8 @@ int? currentUserId() => null;
 
 int? fileOwnerUserId(String path) => null;
 
+int? regularFileLinkCount(String path) => null;
+
 int? freeDiskBytes(String path) => null;
 
 bool setFileMode(String path, int mode) => false;

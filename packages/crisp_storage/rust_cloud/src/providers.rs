@@ -4,7 +4,11 @@ use crate::error::{CloudError, CloudResult, ErrorCode};
 use crate::paths;
 use crate::session::{Provider, SessionEnvelope};
 use crisp_filen::{FilenNativeClient, FilenSession};
-use crisp_internxt::{InternxtNativeClient, InternxtSession};
+use crisp_internxt::{
+    FuzzySearchFilters, InternxtNativeClient, InternxtSession, FUZZY_SEARCH_MAX_LENGTH,
+    FUZZY_SEARCH_MIN_LENGTH,
+};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
@@ -267,6 +271,92 @@ impl Backend for InternxtBackend {
     fn root(&self) -> Entry {
         Entry::folder(&self.snapshot().1.root_folder_id, "")
     }
+    fn search_internxt(&self, query: &str, detailed: bool) -> anyhow::Result<serde_json::Value> {
+        let query = query.trim();
+        if !(FUZZY_SEARCH_MIN_LENGTH..=FUZZY_SEARCH_MAX_LENGTH).contains(&query.chars().count()) {
+            return Err(CloudError::new(ErrorCode::InvalidArgument).into());
+        }
+        self.run(true, |client, session| {
+            let hits = client.fuzzy_search(query, 0, &FuzzySearchFilters::default())?;
+            let root = &session.root_folder_id;
+            let mut parent_paths = HashMap::from([(root.clone(), String::new())]);
+            let mut files = Vec::new();
+            let mut folders = Vec::new();
+            for hit in hits {
+                let is_dir = match hit.item_type.as_str() {
+                    "folder" => true,
+                    "file" => false,
+                    _ => continue,
+                };
+                paths::validate_name(&hit.item_id)?;
+                let mut row = serde_json::json!({
+                    "uuid": hit.item_id,
+                    "name": hit.name,
+                    "plainName": hit.name,
+                    "itemType": hit.item_type,
+                });
+                if detailed {
+                    let metadata = if is_dir {
+                        client.folder_metadata(&hit.item_id)
+                    } else {
+                        client.file_metadata(&hit.item_id)
+                    };
+                    let metadata = match metadata {
+                        Ok(metadata) => metadata,
+                        // The search index can still contain a removed item.
+                        Err(error) if crate::error::classify(&error).status == Some(404) => {
+                            continue
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    let parent_key = if is_dir { "parentUuid" } else { "folderUuid" };
+                    let Some(parent) = metadata[parent_key].as_str() else {
+                        continue;
+                    };
+                    if !parent_paths.contains_key(parent) {
+                        paths::validate_name(parent)?;
+                        let ancestors = match client.folder_ancestors(parent) {
+                            Ok(ancestors) => ancestors,
+                            Err(error) if crate::error::classify(&error).status == Some(404) => {
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        };
+                        if !ancestors.first().is_some_and(|(id, _)| id == parent)
+                            || !ancestors.last().is_some_and(|(id, _)| id == root)
+                        {
+                            continue;
+                        }
+                        let mut path = String::new();
+                        // The response starts at the parent and ends at the account root.
+                        for (id, name) in ancestors.into_iter().rev().skip(1) {
+                            paths::validate_name(&name)?;
+                            path.push('/');
+                            path.push_str(&name);
+                            parent_paths.insert(id, path.clone());
+                        }
+                    }
+                    let plain = metadata["plainName"].as_str().unwrap_or(&hit.name);
+                    let mut name = plain.to_owned();
+                    if let Some(ext) = metadata["type"]
+                        .as_str()
+                        .filter(|ext| !is_dir && !ext.is_empty())
+                    {
+                        name.push('.');
+                        name.push_str(ext);
+                        row["type"] = ext.into();
+                    }
+                    paths::validate_name(&name)?;
+                    row["name"] = plain.into();
+                    row["plainName"] = plain.into();
+                    row["fullPath"] = format!("{}/{name}", parent_paths[parent]).into();
+                    row["metadata"] = metadata;
+                }
+                (if is_dir { &mut folders } else { &mut files }).push(row);
+            }
+            Ok(serde_json::json!({ "files": files, "folders": folders }))
+        })
+    }
     fn list(&self, folder: &Entry, fresh: bool) -> anyhow::Result<Vec<Entry>> {
         let items = self.run(true, |client, _| {
             if fresh {
@@ -306,6 +396,39 @@ impl Backend for InternxtBackend {
             client.trash(&item.uuid, if item.is_dir { "folder" } else { "file" })
         })
     }
+    fn trash_with_receipt(&self, item: &Entry) -> anyhow::Result<()> {
+        self.run(false, |client, _| {
+            client.trash_once(&item.uuid, if item.is_dir { "folder" } else { "file" })
+        })
+    }
+
+    fn move_internxt_uuid_once(
+        &self,
+        uuid: &str,
+        is_dir: bool,
+        target: &str,
+    ) -> anyhow::Result<()> {
+        self.run(false, |client, _| {
+            client.move_into_folder_once(uuid, if is_dir { "folders" } else { "files" }, target)
+        })
+    }
+
+    fn restore_trash(&self, uuid: &str, is_dir: bool, parent: &Entry) -> anyhow::Result<()> {
+        self.run(false, |client, _| {
+            client.restore_from_trash_once(
+                uuid,
+                if is_dir { "folders" } else { "files" },
+                &parent.uuid,
+            )
+        })
+    }
+
+    fn purge_trash(&self, uuid: &str, is_dir: bool) -> anyhow::Result<()> {
+        self.run(false, |client, _| {
+            client.permanently_delete_once(uuid, if is_dir { "folder" } else { "file" })
+        })
+    }
+
     fn upload(
         &self,
         parent: &Entry,

@@ -1,7 +1,7 @@
 name: crisp_cloud
 description: Flutter/Dart Cloud storage client
 publish_to: 'none'
-version: 1.3.10+58
+version: 1.3.11+60
 
 environment:
   # Keep the application and CI toolchain compatible with dart_pdf_editor.
@@ -174,7 +174,10 @@ dependencies:
   # gitignored pubspec_overrides.yaml for faster iteration.
   # 0.2.3 stops masking real API errors (e.g. 420 "Max space used") as a
   # bogus 401 — see ApiException.
-  internxt_client: ^0.2.3
+  internxt_client:
+    git:
+      url: https://github.com/CrispStrobe/internxt-dart.git
+      ref: 5b4d47e258f8847458926416869ab63bd7b39a8c
 
   # Filen protocol — the published pub.dev library (MPL-2.0), replacing
   # the previous embedded copy in lib/services/filen.dart. Published as
@@ -371,3 +374,4 @@ hooks:
   user_defines:
     crisp_storage:
       rust_smb: true
+      rust_cloud: true

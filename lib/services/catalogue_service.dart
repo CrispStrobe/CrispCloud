@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:crisp_catalog/crisp_catalog.dart';
 import 'package:uuid/uuid.dart';
 
+import 'catalogue_files.dart';
 import 'local_file_service.dart';
 
 /// Holds access scopes until native work has actually settled, even if a
@@ -66,5 +67,104 @@ class CatalogueJob {
     stopRequested = true;
     progress.value = {...progress.value, 'stopRequested': true};
     await backend.execute({'op': 'cancel', 'jobId': id});
+  }
+}
+
+/// Keeps the selected folder's access scope open for the watcher lifetime.
+/// An uncertain event invalidates the batch and requires a new baseline.
+class CatalogueWatch {
+  CatalogueWatch._(this.root, this.onChange);
+
+  final String root;
+  final void Function(CatalogueWatch) onChange;
+  final _ready = Completer<void>();
+  final _closed = Completer<void>();
+  final _settled = Completer<void>();
+  final _pending = <String>{};
+  bool _lostEvents = false;
+  bool get lostEvents => _lostEvents;
+  bool get hasChanges => _pending.isNotEmpty;
+
+  static Future<CatalogueWatch> start({
+    required LocalFileService local,
+    required String root,
+    required String output,
+    required void Function(CatalogueWatch) onChange,
+    Future<Stream<List<String>>> Function(String, String) open =
+        openCatalogueWatch,
+  }) async {
+    final watch = CatalogueWatch._(root, onChange);
+    unawaited(watch._listen(local, output, open));
+    await watch._ready.future;
+    return watch;
+  }
+
+  Future<void> _listen(
+    LocalFileService local,
+    String output,
+    Future<Stream<List<String>>> Function(String, String) open,
+  ) async {
+    try {
+      await local.withFileOperationAccess(root, () async {
+        final stream = await open(root, output);
+        final subscription = stream.listen(
+          _add,
+          onError: (Object _) => _invalidate(),
+          onDone: _invalidate,
+        );
+        _ready.complete();
+        try {
+          await _closed.future;
+        } finally {
+          await subscription.cancel();
+        }
+      });
+    } catch (error, stack) {
+      if (_ready.isCompleted) {
+        _invalidate();
+      } else {
+        _ready.completeError(error, stack);
+      }
+    } finally {
+      _settled.complete();
+    }
+  }
+
+  void _add(List<String> paths) {
+    if (_closed.isCompleted) return;
+    for (final path in paths) {
+      if (_pending.any(
+        (parent) => path == parent || path.startsWith('$parent/'),
+      )) {
+        continue;
+      }
+      _pending.removeWhere((child) => child.startsWith('$path/'));
+      _pending.add(path);
+      if (_pending.length > 32) {
+        _invalidate();
+        return;
+      }
+    }
+    onChange(this);
+  }
+
+  void _invalidate() {
+    if (_closed.isCompleted) return;
+    _lostEvents = true;
+    _pending.clear();
+    _closed.complete();
+    onChange(this);
+  }
+
+  List<String> takeChanges() {
+    final paths = _pending.toList(growable: false);
+    _pending.clear();
+    return paths;
+  }
+
+  Future<void> stop() async {
+    if (!_closed.isCompleted) _closed.complete();
+    _pending.clear();
+    await _settled.future;
   }
 }

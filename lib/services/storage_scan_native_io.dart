@@ -9,6 +9,14 @@ import 'package:win32/win32.dart' as win32;
 
 import '../models/file_item.dart';
 import '../models/storage_analysis.dart';
+import 'native_system_io.dart';
+
+typedef PanelMetadataBatch = ({
+  List<FileItem?> rows,
+  int nativeRows,
+  int fallbackRows,
+  int targetReads,
+});
 
 /// A directory-sized unit of work keeps synchronous metadata calls away from
 /// the UI isolate. The caller holds its security scope until this completes.
@@ -29,7 +37,7 @@ class NativeStorageScanWorker {
   final ReceivePort _events = ReceivePort();
   final Completer<SendPort?> _ready = Completer<SendPort?>();
   final Completer<void> _exited = Completer<void>();
-  final Map<int, Completer<StorageScanDirectory>> _pending = {};
+  final Map<int, Completer<Object>> _pending = {};
   Isolate? _isolate;
   SendPort? _commands;
   Object? _failure;
@@ -65,15 +73,20 @@ class NativeStorageScanWorker {
     }
   }
 
-  Future<StorageScanDirectory> readDirectory(String path) {
+  Future<StorageScanDirectory> readDirectory(String path) => _read(path);
+
+  Future<PanelMetadataBatch> readPanelMetadata(List<(String, String?)> rows) =>
+      _read(rows);
+
+  Future<T> _read<T>(Object input) async {
     if (_closing || _exited.isCompleted || _failure != null) {
       return Future.error(StateError('The metadata worker is closed.'));
     }
     final id = _nextRequest++;
-    final result = Completer<StorageScanDirectory>();
+    final result = Completer<Object>();
     _pending[id] = result;
-    _commands!.send((id, path));
-    return result.future;
+    _commands!.send((id, input));
+    return await result.future as T;
   }
 
   Future<void> close() => _closeFuture ??= _shutdown();
@@ -100,7 +113,7 @@ class NativeStorageScanWorker {
       if (!_ready.isCompleted) _ready.complete(message);
     } else if (message case (
       final int id,
-      final StorageScanDirectory? result,
+      final Object? result,
       final String? error,
       final String? stack,
     )) {
@@ -147,14 +160,87 @@ void _runStorageScanWorker(SendPort events) {
       commands.close();
       return;
     }
-    final (int id, String path) = command as (int, String);
+    final (int id, Object input) = command as (int, Object);
     try {
-      events.send((id, _readDirectory(path), null, null));
+      final result = input is String
+          ? _readDirectory(input)
+          : _readPanelMetadata(input as List<(String, String?)>);
+      events.send((id, result, null, null));
     } catch (error, stack) {
       // A failed directory must not discard healthy siblings or end the scan.
       events.send((id, null, error.toString(), stack.toString()));
     }
   });
+}
+
+PanelMetadataBatch _readPanelMetadata(List<(String, String?)> entries) {
+  var nativeRows = 0, fallbackRows = 0, targetReads = 0;
+  final rows = <FileItem?>[];
+  for (final (name, path) in entries) {
+    if (name == '..' || path == null) {
+      rows.add(null);
+      continue;
+    }
+    try {
+      final native = nativeListedMetadata(path);
+      if (native != null && native.type != FileSystemEntityType.link) {
+        nativeRows++;
+        final directory = native.type == FileSystemEntityType.directory;
+        rows.add(
+          FileItem(
+            name: name,
+            path: path,
+            isFolder: directory,
+            size: directory ? null : native.size,
+            updatedAt: native.modified,
+            isHardLink: !directory && native.links > 1,
+          ),
+        );
+        continue;
+      }
+      fallbackRows++;
+      final stat = FileStat.statSync(path);
+      final linkCount =
+          Platform.isWindows && stat.type == FileSystemEntityType.file
+          ? regularFileLinkCount(path)
+          : null;
+      final isLink =
+          native?.type == FileSystemEntityType.link ||
+          (linkCount == null &&
+              FileSystemEntity.typeSync(path, followLinks: false) ==
+                  FileSystemEntityType.link);
+      String? target;
+      if (isLink) {
+        targetReads++;
+        try {
+          target = Link(path).targetSync();
+        } on FileSystemException {
+          // A disappearing or inaccessible link can still carry its badge.
+        }
+      }
+      final directory = stat.type == FileSystemEntityType.directory;
+      rows.add(
+        FileItem(
+          name: name,
+          path: path,
+          isFolder: directory,
+          size: directory ? null : stat.size,
+          updatedAt: stat.modified,
+          isSymlink: isLink ? true : null,
+          isHardLink: !isLink && (linkCount ?? 0) > 1,
+          symlinkTarget: target,
+        ),
+      );
+    } on FileSystemException {
+      rows.add(null);
+    }
+  }
+  return (
+    rows: rows,
+    nativeRows: nativeRows,
+    fallbackRows: fallbackRows,
+    targetReads: targetReads,
+  );
 }
 
 StorageScanDirectory _readDirectory(String path) {
@@ -299,12 +385,13 @@ StorageScanDirectory _readPortableDirectory(String path) {
         ? FileSystemEntityType.directory
         : FileSystemEntityType.file;
     try {
-      final info = FileStat.statSync(entryPath);
-      // Directory enumeration already supplied the initial no-follow type.
-      // Check again after stat so a new link cannot contribute target bytes.
-      if (info.type != listedType ||
-          FileSystemEntity.typeSync(entryPath, followLinks: false) !=
-              listedType) {
+      final native = nativeListedMetadata(entryPath);
+      final portable = native == null ? FileStat.statSync(entryPath) : null;
+      // The portable stat follows links and needs one extra type check.
+      if ((native?.type ?? portable!.type) != listedType ||
+          (native == null &&
+              FileSystemEntity.typeSync(entryPath, followLinks: false) !=
+                  listedType)) {
         throw FileSystemException(
           'The entry changed while its metadata was read.',
           entryPath,
@@ -316,8 +403,10 @@ StorageScanDirectory _readPortableDirectory(String path) {
           path: entryPath,
           isFolder: listedType == FileSystemEntityType.directory,
           isSymlink: false,
-          size: listedType == FileSystemEntityType.file ? info.size : null,
-          updatedAt: info.modified,
+          size: listedType == FileSystemEntityType.file
+              ? native?.size ?? portable!.size
+              : null,
+          updatedAt: native?.modified ?? portable!.modified,
         ),
       );
     } catch (error) {

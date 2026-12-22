@@ -58,8 +58,30 @@ void main() {
         );
         await scoped.write(path, data);
         expect(scoped.effectiveBackend, SmbBackend.rust);
+        final listed = (await scoped.browse('')).single;
+        expect(listed.path, path);
+        expect(listed.size, data.length);
+        expect(listed.modifiedAt, isNotNull);
+        final timings = <SmbListingTiming>[];
+        final page = await scoped.browsePages('', onTiming: timings.add).first;
+        expect(page.single.path, path);
+        expect(
+          timings.map((event) => event.phase),
+          contains(SmbListingPhase.open),
+        );
+        expect(
+          timings
+              .where((event) => event.phase == SmbListingPhase.page)
+              .first
+              .rows,
+          1,
+        );
+        // Cancelling after the first page releases its handle and leaves the
+        // same session available to browse again.
         expect((await scoped.browse('')).single.path, path);
-        expect((await scoped.stat(path))!.size, data.length);
+        final stat = (await scoped.stat(path))!;
+        expect(stat.size, data.length);
+        expect(listed.modifiedAt, stat.modifiedAt);
         expect(await scoped.stat(scoped.urlForPath('missing')), isNull);
         final result = BytesBuilder(copy: false);
         await for (final bytes in scoped.stream(path)) {
@@ -121,6 +143,17 @@ void main() {
         await resumed.rename(path, renamed);
         await resumed.delete(renamed, directory: false);
         expect(await resumed.browse(''), isEmpty);
+        final pagedPath = Directory('${root.path}/paged');
+        await pagedPath.create();
+        final names = <String>[
+          for (var index = 0; index < 10017; index++)
+            'entry_${index.toString().padLeft(5, '0')}.bin',
+        ];
+        for (final name in names) {
+          await File('${pagedPath.path}/$name').create();
+        }
+        final listed = await s.browse(s.urlForPath('paged'));
+        expect(listed.map((entry) => entry.name), orderedEquals(names));
         final encryption = session(encrypted: true);
         await expectLater(
           encryption.browse(''),

@@ -30,6 +30,7 @@ import '../l10n/pdf_editor_strings.dart';
 import '../l10n/provider_operation_strings.dart';
 import '../services/file_bytes_loader.dart';
 import '../services/internal_viewer_service.dart';
+import '../services/media_editor_backend.dart' show MediaCancellation;
 import '../services/email_message_service.dart';
 import '../services/office_document_service.dart';
 import '../utils/editor_content_probe.dart';
@@ -250,6 +251,7 @@ class _PreviewPaneState extends ConsumerState<PreviewPane> {
   ViewerSpool? _spool;
   LocalFileService? _mediaLocal;
   int _loadToken = 0;
+  MediaCancellation? _byteReadCancellation;
   VideoPlayerController? _videoController;
   String? _mediaBlobUrl; // Web: blob URL for HTML5 audio/video
   bool _loading = false;
@@ -274,6 +276,7 @@ class _PreviewPaneState extends ConsumerState<PreviewPane> {
   @override
   void dispose() {
     ++_loadToken;
+    _byteReadCancellation?.cancel();
     _releaseResources();
     super.dispose();
   }
@@ -315,6 +318,8 @@ class _PreviewPaneState extends ConsumerState<PreviewPane> {
   void _loadPreview() {
     final file = widget.file;
     final token = ++_loadToken;
+    _byteReadCancellation?.cancel();
+    _byteReadCancellation = null;
     _releaseResources();
     _previewBytes = null;
     _textContent = null;
@@ -368,10 +373,11 @@ class _PreviewPaneState extends ConsumerState<PreviewPane> {
       return;
     }
     setState(() => _loading = true);
+    final cancellation = _byteReadCancellation = MediaCancellation();
     if (media) {
-      unawaited(_fetchMediaPreview(file, origin, token));
+      unawaited(_fetchMediaPreview(file, origin, token, cancellation));
     } else {
-      unawaited(_fetchPreview(file, type, origin, token));
+      unawaited(_fetchPreview(file, type, origin, token, cancellation));
     }
   }
 
@@ -380,18 +386,32 @@ class _PreviewPaneState extends ConsumerState<PreviewPane> {
     PreviewType type,
     PanelFileOrigin origin,
     int token,
+    MediaCancellation cancellation,
   ) async {
     try {
       final limit = type == PreviewType.text || type == PreviewType.markdown
           ? 5 * 1024 * 1024
           : 20 * 1024 * 1024;
-      final bytes = await loadFileBytes(
-        ref,
-        file,
-        widget.side,
-        capBytes: limit,
-        origin: origin,
-      );
+      final thumbnail = type == PreviewType.image
+          ? await loadInternxtThumbnail(
+              file,
+              origin,
+              isCancelled: () => !_sameRequest(file, token),
+              cancellation: cancellation,
+            )
+          : null;
+      if (!_sameRequest(file, token)) return;
+      final bytes =
+          thumbnail ??
+          await loadFileBytes(
+            ref,
+            file,
+            widget.side,
+            capBytes: limit,
+            origin: origin,
+            isCancelled: () => !_sameRequest(file, token),
+            cancellation: cancellation,
+          );
       if (!_sameRequest(file, token)) return;
       if (!origin.isCurrent) {
         throw const FileBytesLoadException(
@@ -508,6 +528,7 @@ class _PreviewPaneState extends ConsumerState<PreviewPane> {
     FileItem file,
     PanelFileOrigin origin,
     int token,
+    MediaCancellation cancellation,
   ) async {
     ViewerSpool? spool;
     LocalFileService? local;
@@ -521,6 +542,7 @@ class _PreviewPaneState extends ConsumerState<PreviewPane> {
           widget.side,
           capBytes: 100 * 1024 * 1024,
           origin: origin,
+          cancellation: cancellation,
         );
         if (!_sameRequest(file, token)) return;
         if (!origin.isCurrent) {
@@ -845,8 +867,13 @@ class _PreviewPaneState extends ConsumerState<PreviewPane> {
         minScale: 0.5,
         maxScale: 5.0,
         child: Center(
-          child: Image.memory(
-            _previewBytes!,
+          child: Image(
+            image: ResizeImage(
+              MemoryImage(_previewBytes!),
+              width: 2048,
+              height: 2048,
+              policy: ResizeImagePolicy.fit,
+            ),
             fit: BoxFit.contain,
             errorBuilder: (_, e, __) => _buildMetadataView(context, file),
           ),

@@ -27,6 +27,7 @@ import 'pattern_selection_dialog.dart';
 import 'folder_drop_target.dart';
 import 'folder_size_presentation.dart';
 import 'file_column_metrics.dart';
+import 'file_link_badge.dart';
 
 export '../models/panel_drag_data.dart';
 
@@ -544,23 +545,13 @@ class FileListTile extends ConsumerWidget {
       );
     }
 
-    // Symlink indicator
-    final isLink = file.isSymlink == true;
-    final iconWidget = Stack(
-      clipBehavior: Clip.none,
-      children: [
-        Icon(
-          file.isFolder ? Icons.folder : getFileIcon(file.name),
-          color: file.isFolder ? Colors.amber : fileColor,
-          size: 32,
-        ),
-        if (isLink)
-          const Positioned(
-            bottom: -2,
-            right: -2,
-            child: Icon(Icons.link, size: 14, color: Colors.grey),
-          ),
-      ],
+    final iconWidget = FileLinkBadge(
+      file: file,
+      child: Icon(
+        file.isFolder ? Icons.folder : getFileIcon(file.name),
+        color: file.isFolder ? Colors.amber : fileColor,
+        size: 32,
+      ),
     );
 
     final strings = FileListStrings(context);
@@ -876,10 +867,14 @@ class CompactFileTile extends ConsumerWidget {
               alignment: Alignment.centerLeft,
               child: Row(
                 children: [
-                  Icon(
-                    file.isFolder ? Icons.folder : getFileIcon(file.name),
-                    color: file.isFolder ? Colors.amber : fileColor,
-                    size: 14,
+                  FileLinkBadge(
+                    file: file,
+                    size: 9,
+                    child: Icon(
+                      file.isFolder ? Icons.folder : getFileIcon(file.name),
+                      color: file.isFolder ? Colors.amber : fileColor,
+                      size: 14,
+                    ),
                   ),
                   const SizedBox(width: 4),
                   Expanded(

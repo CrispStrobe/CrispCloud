@@ -13,12 +13,13 @@ import '../l10n/file_conversion_strings.dart';
 import 'file_conversion_dialog.dart';
 import 'file_delete_dialog.dart';
 import 'dialog_text_controller.dart';
+import 'directory_selection_actions.dart';
 // widgets/file_context_menu.dart
 
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+import 'package:flutter/services.dart';
 
 import 'dart:typed_data';
 
@@ -577,6 +578,8 @@ Widget _contextMenuRow(
             color: theme.colorScheme.onSurfaceVariant,
           ),
         ),
+        // Keeps the hint clear of a long menu's scrollbar.
+        const SizedBox(width: 8),
       ],
     ],
   );
@@ -766,6 +769,28 @@ void showFileContextMenu(
     return;
   }
   final panel = ref.read(panelProvider(side));
+  final currentPath = panel.currentPath;
+  if (file.name == '..') {
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    showMenu<void>(
+      context: context,
+      position: RelativeRect.fromRect(
+        position & Size.zero,
+        Offset.zero & overlay.size,
+      ),
+      items: [
+        PopupMenuItem<void>(
+          onTap: () => copyFileNamesOrPaths(
+            [file],
+            currentPath: currentPath,
+            namesOnly: false,
+          ),
+          child: Text(context.commanderTr('Copy path(s)')),
+        ),
+      ],
+    );
+    return;
+  }
   final selection = panel.selection;
 
   final files = selection.contains(file) && selection.isNotEmpty
@@ -2026,10 +2051,7 @@ void showFileContextMenu(
         hint: 'Ctrl+Shift+X',
       ),
       onTap: () {
-        final items2 = files.where((entry) => entry.name != '..');
-        Clipboard.setData(
-          ClipboardData(text: items2.map((f) => f.name).join('\n')),
-        );
+        copyFileNamesOrPaths(files, currentPath: currentPath, namesOnly: true);
       },
     ),
   );
@@ -2041,10 +2063,7 @@ void showFileContextMenu(
         hint: 'Ctrl+Shift+C',
       ),
       onTap: () {
-        final items2 = files.where((entry) => entry.name != '..');
-        Clipboard.setData(
-          ClipboardData(text: items2.map((f) => f.path ?? f.name).join('\n')),
-        );
+        copyFileNamesOrPaths(files, currentPath: currentPath, namesOnly: false);
       },
     ),
   );

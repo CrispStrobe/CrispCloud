@@ -12,6 +12,16 @@ import 'rust/frb_generated.dart';
 import 'smb_backend.dart';
 import 'smb_paths.dart';
 import 'smb_transport.dart';
+import 'smb_listing_timing.dart';
+
+DateTime? _smbModifiedAt(Object? ticks) {
+  if (ticks is! int || ticks <= 0) return null;
+  const windowsEpochMicroseconds = 11644473600000000;
+  return DateTime.fromMicrosecondsSinceEpoch(
+    ticks ~/ 10 - windowsEpochMicroseconds,
+    isUtc: true,
+  );
+}
 
 /// Experimental adapter. Native downloads bypass Dart byte copies entirely.
 class RustSmbSession implements SmbTransport {
@@ -183,35 +193,9 @@ class RustSmbSession implements SmbTransport {
   String urlForPath(String path) => _paths.urlForPath(path);
   @override
   Future<List<RemoteEntry>> browse(String path) async {
-    final rows = await _request('list', path: path) as List;
-    final parent = connection.url.resolve(
-      path.isEmpty ? connection.url.toString() : path,
-    );
     final result = <RemoteEntry>[];
-    for (final row in rows) {
-      final name = row['name'] as String;
-      if (name.isEmpty ||
-          name == '.' ||
-          name == '..' ||
-          name.contains('/') ||
-          name.contains(r'\') ||
-          name.contains('\u0000')) {
-        continue;
-      }
-      final directory = row['directory'] == true;
-      final uri = parent.replace(
-        path:
-            '${Uri.decodeComponent(parent.path).replaceFirst(RegExp(r'/*$'), '')}/$name${directory ? '/' : ''}',
-      );
-      _paths.relative(uri.toString());
-      result.add(
-        RemoteEntry(
-          uri.toString(),
-          name,
-          directory ? 'folder' : 'file',
-          size: row['size'] as int,
-        ),
-      );
+    await for (final page in browsePages(path)) {
+      result.addAll(page);
     }
     result.sort(
       (a, b) => a.type == b.type
@@ -224,6 +208,131 @@ class RustSmbSession implements SmbTransport {
   }
 
   @override
+  Stream<List<RemoteEntry>> browsePages(
+    String path, {
+    void Function(SmbListingTiming)? onTiming,
+  }) async* {
+    final parent = connection.url.resolve(
+      path.isEmpty ? connection.url.toString() : path,
+    );
+    final clock = Stopwatch()..start();
+    await for (final batch in _browseBatches(path, onTiming)) {
+      final page = <RemoteEntry>[];
+      for (final row in batch) {
+        final name = row['name'] as String;
+        if (name.isEmpty ||
+            name == '.' ||
+            name == '..' ||
+            name.contains('/') ||
+            name.contains(r'\') ||
+            name.contains('\u0000')) {
+          continue;
+        }
+        final directory = row['directory'] == true;
+        final uri = parent.replace(
+          path:
+              '${Uri.decodeComponent(parent.path).replaceFirst(RegExp(r'/*$'), '')}/$name${directory ? '/' : ''}',
+        );
+        _paths.relative(uri.toString());
+        page.add(
+          RemoteEntry(
+            uri.toString(),
+            name,
+            directory ? 'folder' : 'file',
+            size: row['size'] as int,
+            modifiedAt: _smbModifiedAt(row['modified']),
+          ),
+        );
+      }
+      if (page.isNotEmpty) yield page;
+    }
+    onTiming?.call((
+      phase: SmbListingPhase.complete,
+      elapsed: clock.elapsed,
+      rows: null,
+    ));
+  }
+
+  bool _timedOpenSupported = true;
+
+  Stream<List<dynamic>> _browseBatches(
+    String path,
+    void Function(SmbListingTiming)? onTiming,
+  ) async* {
+    await _acquireHandle();
+    int? handle;
+    try {
+      final clock = Stopwatch()..start();
+      try {
+        if (onTiming != null && _timedOpenSupported) {
+          try {
+            final timing = await _request('openListTimed', path: path) as Map;
+            handle = timing['handle'] as int;
+            onTiming((
+              phase: SmbListingPhase.connection,
+              elapsed: Duration(microseconds: timing['connectionUs'] as int),
+              rows: null,
+            ));
+            onTiming((
+              phase: SmbListingPhase.open,
+              elapsed: Duration(microseconds: timing['openUs'] as int),
+              rows: null,
+            ));
+          } on RemoteException catch (error) {
+            if (error.arguments['type'] != 'InvalidOperation') rethrow;
+            _timedOpenSupported = false;
+          }
+        }
+        if (handle == null) {
+          handle = await _request('openList', path: path) as int;
+          onTiming?.call((
+            phase: SmbListingPhase.open,
+            elapsed: clock.elapsed,
+            rows: null,
+          ));
+        }
+      } on RemoteException catch (error) {
+        // Explicitly selected older bridges only expose an aggregate listing.
+        if (error.arguments['type'] != 'InvalidOperation') rethrow;
+        clock.reset();
+        final rows = await _request('list', path: path) as List;
+        onTiming?.call((
+          phase: SmbListingPhase.page,
+          elapsed: clock.elapsed,
+          rows: rows.length,
+        ));
+        yield rows;
+        return;
+      }
+      while (true) {
+        clock.reset();
+        final batch = await _request('listNext', handle: handle) as List?;
+        onTiming?.call((
+          phase: SmbListingPhase.page,
+          elapsed: clock.elapsed,
+          rows: batch?.length,
+        ));
+        if (batch == null) break;
+        yield batch;
+      }
+    } finally {
+      try {
+        if (handle != null && !_closed) {
+          final clock = Stopwatch()..start();
+          await _request('closeList', handle: handle);
+          onTiming?.call((
+            phase: SmbListingPhase.close,
+            elapsed: clock.elapsed,
+            rows: null,
+          ));
+        }
+      } finally {
+        _releaseHandle();
+      }
+    }
+  }
+
+  @override
   Future<RemoteEntry?> stat(String path) async {
     final row = await _request('stat', path: path);
     return row == null
@@ -233,6 +342,7 @@ class RustSmbSession implements SmbTransport {
             _paths.relative(path).split('/').last,
             row['directory'] == true ? 'folder' : 'file',
             size: row['size'] as int,
+            modifiedAt: _smbModifiedAt(row['modified']),
           );
   }
 
@@ -252,24 +362,39 @@ class RustSmbSession implements SmbTransport {
     final handle = opened['handle'] as int, size = opened['size'] as int;
     try {
       var offset = 0;
+      const chunkSize = 256 * 1024;
+      Future<Uint8List> readAt(int start) => _guard(
+        () => native.readChunk(
+          id: _id,
+          handle: handle,
+          offset: start,
+          length: (size - start).clamp(0, chunkSize),
+        ),
+      );
       while (offset < size) {
-        final bytes = await _guard(
-          () => native.readChunk(
-            id: _id,
-            handle: handle,
-            offset: offset,
-            length: (size - offset).clamp(0, 256 * 1024),
-          ),
-        );
-        if (bytes.isEmpty) {
-          throw const RemoteException(
-            'SMB download was incomplete.',
-            code: RemoteErrorCode.incomplete,
-          );
+        // Yield the first bytes promptly, then overlap at most four chunks.
+        // Await all reads in each window before closing their shared handle.
+        final window = offset == 0 ? 1 : 4;
+        final chunks = await Future.wait([
+          for (
+            var index = 0;
+            index < window && offset + index * chunkSize < size;
+            index++
+          )
+            readAt(offset + index * chunkSize),
+        ]);
+        for (final bytes in chunks) {
+          final expected = (size - offset).clamp(0, chunkSize);
+          if (bytes.length != expected) {
+            throw const RemoteException(
+              'SMB download was incomplete.',
+              code: RemoteErrorCode.incomplete,
+            );
+          }
+          offset += bytes.length;
+          onProgress?.call(offset, size);
+          yield bytes;
         }
-        offset += bytes.length;
-        onProgress?.call(offset, size);
-        yield bytes;
       }
       final after = await _request('stat', path: path);
       if (after == null ||

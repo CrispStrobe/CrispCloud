@@ -30,7 +30,10 @@ import 'file_editor_dialog.dart';
 import 'gallery_annotations_dialog.dart';
 
 typedef GalleryImageLoader = Future<GalleryImageData> Function(FileItem file);
-typedef GalleryThumbnailLoader = Future<Uint8List?> Function(FileItem file);
+typedef GalleryThumbnailLoader = Future<Uint8List?> Function(
+  FileItem file,
+  MediaCancellation cancellation,
+);
 typedef GalleryOriginalExporter = Future<GalleryExportResult?> Function(
   FileItem file,
 );
@@ -109,8 +112,11 @@ Future<void> showGalleryViewer(
                 (request) => request.isCurrent,
               ),
               imageLoader: (file) => service.loadImage(requestFor(file)),
-              thumbnailLoader: (file) =>
-                  service.loadThumbnail(requestFor(file), size: 128),
+              thumbnailLoader: (file, cancellation) => service.loadThumbnail(
+                requestFor(file),
+                size: 128,
+                cancellation: cancellation,
+              ),
               canEdit: (file) {
                 final request = requests[file];
                 return request != null &&
@@ -1791,23 +1797,34 @@ class _FilmstripTile extends StatefulWidget {
 
 class _FilmstripTileState extends State<_FilmstripTile> {
   late Future<Uint8List?> _thumbnail;
+  MediaCancellation? _cancellation;
 
   @override
   void initState() {
     super.initState();
-    _thumbnail = Future<Uint8List?>.sync(
-      () => widget.thumbnailLoader(widget.file),
-    );
+    _loadThumbnail();
   }
 
   @override
   void didUpdateWidget(_FilmstripTile oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.file, widget.file)) {
-      _thumbnail = Future<Uint8List?>.sync(
-        () => widget.thumbnailLoader(widget.file),
-      );
+      _loadThumbnail();
     }
+  }
+
+  void _loadThumbnail() {
+    _cancellation?.cancel();
+    final cancellation = _cancellation = MediaCancellation();
+    _thumbnail = Future<Uint8List?>.sync(
+      () => widget.thumbnailLoader(widget.file, cancellation),
+    );
+  }
+
+  @override
+  void dispose() {
+    _cancellation?.cancel();
+    super.dispose();
   }
 
   @override

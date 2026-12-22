@@ -86,14 +86,12 @@
         "OpenPGP / Ed25519 / Curve25519"
       ],
       "sources": [
-        "https://pub.dev/packages/internxt_client/versions/0.2.3",
-        "https://github.com/CrispStrobe/internxt-dart"
+        "https://github.com/CrispStrobe/internxt-dart/tree/5b4d47e258f8847458926416869ab63bd7b39a8c"
       ],
-      "note": "Required provider. Published legacy modes are preserved for interoperability; standard/public does not mean every construction provides modern authenticated encryption. See residual risks in crypto-audit.md.",
+      "note": "Required provider. Published legacy modes are preserved for interoperability. File AES-CTR can use an available system OpenSSL library, with a Dart implementation for other environments. See residual risks in crypto-audit.md.",
       "rust_engine": {
         "sources": [
-          "packages/crisp_storage/native/crisp_internxt/src/lib.rs",
-          "packages/crisp_storage/native/crisp_internxt/Cargo.toml",
+          "https://github.com/CrispStrobe/crisp-cloud-rs/tree/c9feb6d22722bb0796987e07c705893ef0e514af/crates/crisp-internxt",
           "packages/crisp_storage/native/UPSTREAM-CLOUD.md"
         ],
         "algorithms": [
@@ -849,12 +847,12 @@
     "packages/crisp_storage/lib/src/smb_session_web.dart",
     "packages/crisp_storage/lib/src/smb_transport.dart",
     "packages/crisp_storage/licensing/bundled_notices.json",
+    "packages/crisp_storage/licensing/rust_cloud_dependencies.json",
     "packages/crisp_storage/licensing/rust_dependencies.json",
     "packages/crisp_storage/licensing/upstream/flutter_rust_bridge-2.11.1-LICENSE",
     "packages/crisp_storage/native/crisp_filen/Cargo.toml",
     "packages/crisp_storage/native/crisp_filen/src/lib.rs",
-    "packages/crisp_storage/native/crisp_internxt/Cargo.toml",
-    "packages/crisp_storage/native/crisp_internxt/src/lib.rs",
+    "packages/crisp_storage/native/UPSTREAM-CLOUD.md",
     "packages/crisp_storage/native/crisp_smb/Cargo.lock",
     "packages/crisp_storage/native/crisp_smb/Cargo.toml",
     "packages/crisp_storage/native/crisp_smb/src/lib.rs",

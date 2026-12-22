@@ -11,6 +11,7 @@ import 'dart:io';
 import 'package:args/command_runner.dart';
 import 'package:crisp_storage/crisp_storage.dart' show parseSmbBackend;
 
+import '../adapters/cli_adapter_factory.dart';
 import '../config/cli_config.dart';
 
 class ProvidersCommand extends Command<int> {
@@ -56,6 +57,7 @@ class ProvidersCommand extends Command<int> {
       final smbBackend = type == 'smb'
           ? parseSmbBackend(cfg['smbBackend'])?.name
           : null;
+      final engine = effectiveCliCloudEngine(cfg);
 
       // Build a safe summary — omit credentials
       String info = '';
@@ -70,12 +72,16 @@ class ProvidersCommand extends Command<int> {
         case 'webdav':
           info = '${cfg['username'] ?? ''}@${cfg['host'] ?? ''}';
         default:
-          info = type;
+          info = engine == null ? type : '$type [$engine]';
       }
 
       rows.add({
         'name': name,
         'type': type,
+        if (engine != null) ...{
+          'savedEngine': cfg['engine'],
+          'effectiveEngine': engine,
+        },
         if (type == 'smb') ...{
           'smbBackend': smbBackend,
           'savedSmbBackend': cfg['smbBackend'],

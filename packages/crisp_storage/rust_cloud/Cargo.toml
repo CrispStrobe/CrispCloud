@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MPL-2.0"
 publish = false
-description = "flutter_rust_bridge facade over the vendored crisp-filen and crisp-internxt clients"
+description = "flutter_rust_bridge facade over the crisp-filen and crisp-internxt clients"
 
 [lib]
 crate-type = ["cdylib", "staticlib", "rlib"]
@@ -13,7 +13,7 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 crisp-filen = { path = "../native/crisp_filen" }
-crisp-internxt = { path = "../native/crisp_internxt" }
+crisp-internxt = { git = "https://github.com/CrispStrobe/crisp-cloud-rs.git", rev = "c9feb6d22722bb0796987e07c705893ef0e514af", default-features = false, features = ["socks"] }
 flutter_rust_bridge = "=2.11.1"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }

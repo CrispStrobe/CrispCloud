@@ -8,3 +8,9 @@ Future<void> saveDownload(
   String path, {
   required void Function() checkCurrent,
 }) async => throw UnsupportedError('Native downloads are unavailable.');
+
+Future<void> publishNativeDownload(
+  String path, {
+  required Future<void> Function(String) writeStage,
+  required void Function() checkCurrent,
+}) async => throw UnsupportedError('Native downloads are unavailable.');

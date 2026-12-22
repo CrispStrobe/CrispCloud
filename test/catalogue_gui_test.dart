@@ -54,6 +54,10 @@ class _Backend implements CatalogBackend {
     'origin': 'native_scan',
     'complete': true,
     'issueCount': 0,
+    'linksSkipped': 0,
+    'specialEntriesSkipped': 0,
+    'catalogueFilesSkipped': 0,
+    'incrementalRefresh': true,
     'catalogueId': 'fixture-id',
     'schemaVersion': 2,
   };
@@ -78,6 +82,8 @@ class _Backend implements CatalogBackend {
       case 'scan':
         File(request['output'] as String).writeAsStringSync('managed fixture');
         return info();
+      case 'refresh_changes':
+        return {...info(), 'catalogueId': 'delta-id'};
       case 'import':
         File(request['output'] as String)
             .writeAsStringSync('managed CAF fixture');
@@ -178,6 +184,8 @@ void main() {
   Future<void> launch(
     WidgetTester tester, {
     String? initialPath,
+    String? initialFilenameSearch,
+    Future<Stream<List<String>>> Function(String, String)? openChanges,
     Size size = const Size(1200, 900),
     double scale = 1,
     bool settle = true,
@@ -201,6 +209,8 @@ void main() {
                   backend: backend,
                   library: library,
                   initialPath: initialPath,
+                  initialFilenameSearch: initialFilenameSearch,
+                  openChanges: openChanges,
                   chooseFolder: () async => tmp.path,
                   chooseOpen: (caf) async => caf
                       ? '${tmp.path}/source.caf'
@@ -389,6 +399,70 @@ void main() {
     expect((await library.list()).single.managed, true);
     expect(find.text('Refresh from folder'), findsNothing);
   });
+  testWidgets('watch refresh coalesces changes and closes its folder scope', (
+    tester,
+  ) async {
+    final events = StreamController<List<String>>.broadcast(sync: true);
+    addTearDown(events.close);
+    await launch(tester, openChanges: (_, _) async => events.stream);
+    await tester.runAsync(() async {
+      await tester.tap(find.text('New catalogue'));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Watch for changes'));
+    await tester.tap(find.text('Watch for changes'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Watching for changes while this catalogue is open.'),
+      findsOneWidget,
+    );
+    expect(backend.requests.where((r) => r['op'] == 'scan'), hasLength(2));
+    events.add(['folder/a.txt', 'other.txt']);
+    events.add(['folder', 'folder/b.txt']);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    final request = backend.requests.singleWhere(
+      (r) => r['op'] == 'refresh_changes',
+    );
+    expect(request['changedPaths'], unorderedEquals(['folder', 'other.txt']));
+    expect(request['expectedCatalogueId'], 'fixture-id');
+    expect(
+      backend.requests.lastWhere(
+        (r) => r['op'] == 'query',
+      )['expectedCatalogueId'],
+      'delta-id',
+    );
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await tester.pumpAndSettle();
+    expect(find.byType(CatalogueDialog), findsNothing);
+    expect(events.hasListener, isFalse);
+    expect(local.scopes, isEmpty);
+  });
+
+  test('watcher refuses an oversized batch and releases its scope', () async {
+    final events = StreamController<List<String>>.broadcast(sync: true);
+    addTearDown(events.close);
+    final watch = await CatalogueWatch.start(
+      local: local,
+      root: tmp.path,
+      output: '${tmp.path}/index',
+      open: (_, _) async => events.stream,
+      onChange: (_) {},
+    );
+    events.add([for (var index = 0; index < 33; index++) 'file-$index']);
+    expect(watch.lostEvents, isTrue);
+    expect(watch.takeChanges(), isEmpty);
+    await watch.stop();
+    expect(local.scopes, isEmpty);
+    expect(events.hasListener, isFalse);
+  });
   testWidgets(
     'removing external catalogue forgets reference without deleting its file',
     (tester) async {
@@ -467,6 +541,28 @@ void main() {
     final query = backend.requests.lastWhere((r) => r['op'] == 'query');
     expect(query['expectedCatalogueId'], 'fixture-id');
     expect(query['exactPath'], 'file0399.txt');
+  });
+
+  testWidgets('Find seeds filename-only snapshot search', (tester) async {
+    await library.remember(
+      CatalogueRecord(
+        id: 'one',
+        path: '/catalogue.crispindex',
+        label: 'Saved disk',
+        managed: false,
+        root: '/offline',
+        savedAt: DateTime.now(),
+      ),
+    );
+    await launch(tester, initialFilenameSearch: 'file0399');
+    final request = backend.requests.lastWhere((row) => row['op'] == 'query');
+    expect(request['search'], 'file0399');
+    expect(request['nameOnly'], isTrue);
+    expect(find.text('file0399.txt'), findsOneWidget);
+    expect(
+      find.textContaining('snapshots may omit recent changes'),
+      findsOneWidget,
+    );
   });
   test('corrupt library is reported without erasing earlier bytes', () async {
     final storage = MemoryFileCollectionStorage();

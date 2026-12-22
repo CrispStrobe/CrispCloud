@@ -198,7 +198,7 @@ void main() {
         GalleryViewerDialog(
           files: [FileItem(name: 'red.png', path: '/red.png', isFolder: false)],
           imageLoader: (_) async => data,
-          thumbnailLoader: (_) async => null,
+          thumbnailLoader: (_, _) async => null,
         ),
       ),
     );

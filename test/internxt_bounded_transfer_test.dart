@@ -7,6 +7,8 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:crisp_cloud/services/internxt_client_adapter.dart';
 import 'package:crisp_cloud/services/connection_failure.dart';
 import 'package:crisp_cloud/services/internxt_streaming_transfer.dart';
+import 'package:crisp_storage/crisp_storage.dart'
+    show TransferBandwidthAllocator;
 import 'package:crisp_storage/src/cloud/internxt_streaming_transfer.dart'
     as core;
 import 'package:flutter_test/flutter_test.dart';
@@ -54,6 +56,10 @@ class _Fixture extends http.BaseClient {
   bool extraDownloadByte = false, missingEtag = false;
   bool failStart = false, failFinish = false, failRegister = false;
   bool hideRegistered = false;
+  bool expireDriveToken = false;
+  bool expireRegistration = false;
+  bool rejectRenewal = false;
+  int renewals = 0;
   int metaNotFoundTimes = 0;
   bool wrongUploadMetadata = false, oversizeStart = false;
   String? unsafeDownloadUrl, unsafeUploadUrl;
@@ -89,6 +95,21 @@ class _Fixture extends http.BaseClient {
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     requests.add(request);
+    if (request.url.path == '/users/refresh') {
+      renewals++;
+      expect(request.headers['authorization'], 'Bearer synthetic-token');
+      if (rejectRenewal) return jsonResponse({'error': 'expired'}, 401);
+      return jsonResponse({
+        'newToken': 'renewed-token',
+        'token': 'renewed-legacy-token',
+        'user': {
+          'userId': 'fixture-account',
+          'bridgeUser': 'fixture-bridge',
+          'rootFolderId': 'root-folder',
+          'bucket': _bucket,
+        },
+      });
+    }
     expect(request.followRedirects, isFalse);
     if (request.url.host == 'objects.example.test') {
       expect(request.headers['authorization'], isNull);
@@ -126,11 +147,23 @@ class _Fixture extends http.BaseClient {
       );
     }
     final network = request.url.host == 'network.example.test';
+    final path = request.url.path;
+    if (!network &&
+        request.headers['authorization'] == 'Bearer synthetic-token' &&
+        (expireDriveToken || (expireRegistration && path == '/files'))) {
+      return jsonResponse({'error': 'expired'}, 401);
+    }
     expect(
       request.headers['authorization'],
-      network ? startsWith('Basic ') : 'Bearer synthetic-token',
+      network
+          ? startsWith('Basic ')
+          : anyOf('Bearer synthetic-token', 'Bearer renewed-token'),
     );
-    final path = request.url.path;
+    if (request.method == 'PUT' && path == '/files/download-file/meta') {
+      final body = jsonDecode(utf8.decode(await request.finalize().toBytes()));
+      expect(body, {'plainName': 'renamed', 'type': 'pdf'});
+      return jsonResponse({'uuid': 'download-file'});
+    }
     if (path == '/folders/content/root-folder/folders') {
       return jsonResponse(listingBody ?? {'result': []}, listingStatus);
     }
@@ -231,6 +264,7 @@ void main() {
   late InternxtClientAdapter adapter;
   late _Fixture fixture;
   late Directory temp;
+
   setUp(() async {
     core.InternxtStreamingTransfer.registrationRetryDelays = const [
       Duration.zero,
@@ -256,6 +290,189 @@ void main() {
     getSystemTempDirectory: () => temp,
   );
   Future<void> clean() async => expect(await temp.list().toList(), isEmpty);
+
+  test(
+    'legacy saved Dart account can upload and meters the encrypted request body',
+    () => run(() async {
+      await adapter.config.saveCredentials({
+        'token': 'legacy-token',
+        'newToken': 'synthetic-token',
+        'userId': 'fixture-account',
+        'userIdForAuth': '',
+        'rootFolderId': 'root-folder',
+        'bridgeUser': 'fixture-bridge',
+        'bucketId': _bucket,
+        'mnemonic': _mnemonic,
+      });
+      client.setAuth({});
+      expect(
+        await adapter.restoreSavedSession(
+          (await adapter.config.readCredentials())!,
+        ),
+        isTrue,
+      );
+
+      final allocator = TransferBandwidthAllocator();
+      final job = allocator.openContext('legacy-upload');
+      addTearDown(job.close);
+      await job.run(
+        () => adapter.uploadStream(
+          Stream.value(fixture.plain),
+          fixture.plain.length,
+          'restored.bin',
+          '/',
+          streamSinglePart: true,
+        ),
+      );
+
+      final start = fixture.requests.firstWhere(
+        (request) => request.url.path.endsWith('/files/start'),
+      );
+      final bridgePass = sdk.computeBridgePass('fixture-account');
+      final bridgeAuth = base64Encode(
+        utf8.encode('fixture-bridge:$bridgePass'),
+      );
+      expect(start.headers['authorization'], 'Basic $bridgeAuth');
+      expect(fixture.registrations, 1);
+      expect(allocator.snapshot.uploadBytes, fixture.plain.length);
+      expect(allocator.snapshot.downloadBytes, 0);
+      await clean();
+    }),
+  );
+
+  test(
+    'incomplete Internxt credentials identify the missing field before upload',
+    () => run(() async {
+      client.mnemonic = null;
+      await expectLater(
+        adapter.uploadStream(Stream.value([1]), 1, 'a.bin', '/'),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            contains('encryption key'),
+          ),
+        ),
+      );
+      expect(fixture.requests, isEmpty);
+    }),
+  );
+
+  test(
+    'concurrent expired Dart listings renew and persist once',
+    () => run(() async {
+      fixture.expireDriveToken = true;
+      final listings = await Future.wait([
+        adapter.listPath('/'),
+        adapter.listPath('/'),
+      ]);
+      expect(
+        listings.every((result) => (result['files'] as List).isNotEmpty),
+        isTrue,
+      );
+      expect(fixture.renewals, 1);
+      expect(
+        (await adapter.config.readCredentials())!['newToken'],
+        'renewed-token',
+      );
+    }),
+  );
+
+  test(
+    'a rejected Internxt renewal reports that sign-in is required',
+    () => run(() async {
+      fixture.expireDriveToken = true;
+      fixture.rejectRenewal = true;
+      await expectLater(
+        adapter.listPath('/'),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            contains('Sign in again'),
+          ),
+        ),
+      );
+    }),
+  );
+
+  test(
+    'expired registration renews without uploading the object again',
+    () => run(() async {
+      fixture.expireRegistration = true;
+      await adapter.uploadStream(
+        Stream.value(fixture.plain),
+        fixture.plain.length,
+        'file.bin',
+        '/',
+        streamSinglePart: true,
+      );
+      expect(fixture.renewals, 1);
+      expect(fixture.partLengths, [fixture.plain.length]);
+      expect(fixture.finishes, 1);
+      expect(fixture.registrations, 1);
+      expect(
+        fixture.requests.where((r) => r.url.path == '/files'),
+        hasLength(2),
+      );
+    }),
+  );
+
+  test(
+    'captured Internxt file rename uses a single metadata update',
+    () => run(() async {
+      await adapter.renameCapturedFile(
+        '/file.bin',
+        'download-file',
+        'renamed.pdf',
+      );
+      expect(
+        fixture.requests.map((request) => (request.method, request.url.path)),
+        [('PUT', '/files/download-file/meta')],
+      );
+    }),
+  );
+
+  test(
+    'download counts only file bytes, excluding path and link responses',
+    () => run(() async {
+      final allocator = TransferBandwidthAllocator();
+      final job = allocator.openContext('one-download');
+      addTearDown(job.close);
+      await job.run(() => adapter.downloadStream('/file.bin').drain<void>());
+      expect(allocator.snapshot.downloadBytes, fixture.plain.length);
+      expect(allocator.snapshot.uploadBytes, 0);
+      expect(fixture.requests.length, greaterThan(1));
+    }),
+  );
+
+  test(
+    'thumbnail uses the authenticated network object without loading original metadata',
+    () => run(() async {
+      final descriptor = {
+        'bucket_id': _bucket,
+        'bucket_file': 'network-file',
+        'size': fixture.plain.length,
+      };
+      await expectLater(
+        adapter.downloadThumbnail({
+          ...descriptor,
+          'bucket_id': 'another-bucket',
+        }, maxBytes: fixture.plain.length).drain<void>(),
+        throwsStateError,
+      );
+      expect(fixture.requests, isEmpty);
+      final bytes = await adapter
+          .downloadThumbnail(descriptor, maxBytes: fixture.plain.length)
+          .expand((chunk) => chunk)
+          .toList();
+      expect(bytes, fixture.plain);
+      expect(fixture.requests.map((request) => request.url.host), [
+        'network.example.test',
+        'objects.example.test',
+      ]);
+    }),
+  );
 
   test(
     'missing paths are distinct from denied or malformed directory responses',
@@ -285,10 +502,67 @@ void main() {
       final chunks = await adapter.downloadStream('/file.bin').toList();
       expect(chunks.every((bytes) => bytes.length <= 65536), isTrue);
       expect(chunks.expand((bytes) => bytes), fixture.plain);
-      expect(fixture.closed, greaterThanOrEqualTo(3));
+      expect(fixture.closed, 1, reason: 'The object download client closes.');
+      await adapter.logout();
+      expect(fixture.closed, 2, reason: 'Logout closes the metadata pool.');
       expect(adapter.transferCapabilities.boundedDownload, isTrue);
       expect(adapter.transferCapabilities.boundedUpload, isTrue);
       expect(adapter.transferCapabilities.noReplaceMove, isFalse);
+    }),
+  );
+
+  test(
+    'preview downloads the captured UUID without listing folders',
+    () => run(() async {
+      final bytes = await adapter
+          .downloadPreviewByUuid(
+            'download-file',
+            maxBytes: fixture.plain.length,
+          )
+          .expand((chunk) => chunk)
+          .toList();
+      expect(bytes, fixture.plain);
+      expect(fixture.requests.map((request) => request.url.path), [
+        '/files/download-file/meta',
+        '/buckets/$_bucket/files/network-file/info',
+        '/file',
+      ]);
+    }),
+  );
+
+  test(
+    'preview rejects a stalled metadata request',
+    () => run(() async {
+      final response = Completer<void>();
+      fixture.afterMetadata = () => response.future;
+      final captured = core.InternxtTransferSession(
+        driveUrl: 'https://drive.example.test',
+        networkUrl: 'https://network.example.test',
+        token: 'synthetic-token',
+        mnemonic: _mnemonic,
+        bucket: _bucket,
+        rootFolder: 'root-folder',
+        bridgeUser: 'fixture-bridge',
+        userIdForAuth: 'fixture-account',
+        checkCurrent: () {},
+      );
+      try {
+        await expectLater(
+          const InternxtStreamingTransfer()
+              .downloadByUuid(
+                captured,
+                'download-file',
+                maxBytes: fixture.plain.length,
+                idleTimeout: const Duration(milliseconds: 20),
+              )
+              .drain<void>(),
+          throwsA(isA<TimeoutException>()),
+        );
+        expect(fixture.closed, 1);
+        expect(fixture.downloadReads, 0);
+      } finally {
+        response.complete();
+      }
     }),
   );
 
@@ -298,7 +572,13 @@ void main() {
       final chunks = await adapter.downloadStream('/file.bin').take(1).toList();
       expect(chunks.single.length, 65536);
       expect(fixture.downloadReads, 1);
-      expect(fixture.closed, greaterThanOrEqualTo(3));
+      expect(
+        fixture.closed,
+        1,
+        reason: 'Cancellation closes the object client.',
+      );
+      await adapter.logout();
+      expect(fixture.closed, 2, reason: 'Logout closes the metadata pool.');
     }),
   );
 

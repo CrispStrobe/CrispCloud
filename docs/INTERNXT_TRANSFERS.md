@@ -1,10 +1,25 @@
 # Internxt bounded transfers
 
-The adapter uses the installed `internxt_client` 0.2.3 protocol and crypto APIs,
+The adapter pins the upstream `internxt-dart` commit `5b1333b3ef4492e69e6a38e5f49189b8255bb2e6` for its protocol and crypto APIs,
 with a separate transfer implementation in `internxt_streaming_transfer.dart`.
 It does not call the SDK's whole-file byte upload, streamed-to-memory download,
 or disk download helper. The latter can extend a truncated download to the
 advertised length, which is unsuitable for transfer verification.
+
+## Same-account file moves
+
+For files from one Internxt folder moving into an existing folder, both
+engines check the source and destination for colliding names and changed files.
+They share folder lookups and can reuse folder UUIDs for 15 seconds and
+complete listings for two seconds in the same authenticated session. A file
+batch invalidates the affected listings. Folder mutations clear cached paths.
+Each free slot can send the next metadata PATCH, with up to eight requests in
+flight for batches of 32 files or more and four for smaller batches. Dart reuses
+metadata connections for the signed-in session and fetches files and
+subfolders in parallel. The app flushes the journal for a group of ready moves
+before dispatching the group. Both folders are read directly again to confirm file UUIDs
+and reconcile lost responses without replaying a move. The CLI accepts
+multiple source file paths for this operation.
 
 ## Download
 

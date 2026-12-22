@@ -48,7 +48,6 @@ const _bridges = <_Bridge>[
   _Bridge('rust_cloud', cloudBridgeStem, 'rust_cloud/Cargo.toml', [
     'rust_cloud/',
     'native/crisp_filen/',
-    'native/crisp_internxt/',
   ]),
 ];
 
