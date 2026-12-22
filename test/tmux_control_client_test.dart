@@ -605,7 +605,13 @@ void main() {
       server.deferReplies = true;
       final first = client.resize(120, 40);
       final failed = expectLater(first, throwsA(isA<TmuxControlException>()));
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      // Resizes wait 80 ms before going out; wait for this one to be in
+      // flight rather than a fixed time a busy runner can miss.
+      final sent = Stopwatch()..start();
+      while (!server.commands.contains('refresh-client -C 120x40') &&
+          sent.elapsed < const Duration(seconds: 2)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
       final queued = client.resize(80, 24);
       await client.close();
       await Future.wait([failed, queued]);
