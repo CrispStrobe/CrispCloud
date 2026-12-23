@@ -3576,7 +3576,7 @@
     "packages/quds_office_engine/tool/fidelity/bookmark_copy_oracle.py": "3a013def719a0434f52102ae5a5c813b62fdccd68762efa7a2d07abd986c9ea8",
     "packages/quds_office_engine/tool/fidelity/bookmark_ranges_oracle.py": "e13eb616d96eda868295d81527dac4d77f17dfe5e9b0b5e6e09f3b6e093cf8a2",
     "packages/quds_office_engine/tool/fidelity/bookmarks_oracle.py": "0af0fa98445f85f74f8b46ce4a0a4715aaa32cc09684b21d199c94d3f8fce7d9",
-    "packages/quds_office_engine/tool/fidelity/check.sh": "729ad9ca3039871fadbd70af5a972fcaa48129e8863d7a56664193176b17709b",
+    "packages/quds_office_engine/tool/fidelity/check.sh": "3580af6ceecfd4e1eefad6e271476f422cded2ea50415972bb6460ae76b3ef29",
     "packages/quds_office_engine/tool/fidelity/check_extended_word_review.dart": "9660d2249f8aee1aaa57272ce972538070f2aaa2067a70de16b2c1f77450d5b0",
     "packages/quds_office_engine/tool/fidelity/collect_coverage.py": "71d1968f36146f237a1e028bfd6c0943fb83b00ca6f093f385cb51c16bde8f19",
     "packages/quds_office_engine/tool/fidelity/comment_schema_fixture.dart": "1d944b7744b445701c823fc4cf7e9e8fa2735796257e99b89cc90d9cf7a70ec3",
@@ -3612,7 +3612,7 @@
     "packages/quds_office_engine/tool/fidelity/notes.dart": "a7b5ed2a7813bcf38cdd80e01c1bd4149c6929ba38d8bae556b3cd3db3da682d",
     "packages/quds_office_engine/tool/fidelity/notes_oracle.py": "fb24159a825d174936b6f66cf889b88b14a47dba826a5e91cb815adfff140934",
     "packages/quds_office_engine/tool/fidelity/office_steps.dart": "fee2828cf85a93558c5ae360ca737805dde7678aa36709e1fdb9f9a5ae2ef679",
-    "packages/quds_office_engine/tool/fidelity/output_manifest.json": "56e51deb4ad89447759f5e9480ffd4d8cfec18b01e012143d40b76cf8cabaaad",
+    "packages/quds_office_engine/tool/fidelity/output_manifest.json": "d88f4574cf82e570853a40b1703153e45f5b0b0e14945695bb9cbbaa60fb4245",
     "packages/quds_office_engine/tool/fidelity/revision_story_oracle.py": "45feb26e395a67fafadc55f129610237e0d9e80e86346c1e4274e68dc420500f",
     "packages/quds_office_engine/tool/fidelity/scenarios.dart": "417c5a2aa5f54bc99e2373958d405829544a846bc675ef2074ba186fd35d5074",
     "packages/quds_office_engine/tool/fidelity/scripted_oracle.py": "62a72e4879707fb686950526e43826ab561386f3f2d4e6e2dbbec5dbed7077b2",
@@ -3839,7 +3839,9 @@
     "tool/office-validation/test_writer_table_structure_live.py": "e1e78d5c65fad060859c7bfe0e78768df754e36b58ffc44a896dab884ed804be"
   },
   "local_patch_bases": {
-    "packages/quds_office_engine/lib/src/pdf/file/crypto/pdf_security.dart": "7d5805f6ea23186a1ca2f9bc1e39bc0ceafc438555e14f9594f0e8162c1e3d0f"
+    "packages/quds_office_engine/lib/src/pdf/file/crypto/pdf_security.dart": "7d5805f6ea23186a1ca2f9bc1e39bc0ceafc438555e14f9594f0e8162c1e3d0f",
+    "packages/quds_office_engine/tool/fidelity/check.sh": "729ad9ca3039871fadbd70af5a972fcaa48129e8863d7a56664193176b17709b",
+    "packages/quds_office_engine/tool/fidelity/output_manifest.json": "56e51deb4ad89447759f5e9480ffd4d8cfec18b01e012143d40b76cf8cabaaad"
   },
   "source_branch": "main",
   "source_commit": "1dead8fb5616ae6755b5a23b5f7a72b00ee57ba0",

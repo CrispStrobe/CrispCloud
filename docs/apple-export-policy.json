@@ -15,7 +15,7 @@
   },
   "inventory_sha256": "b144d7251c368017f8661ed8cb620c4679ca3b47e3445d911be36d2700a73edb",
   "pubspec_lock_sha256": "9f7b5bbe21d05d482b8d6697aa608e2ab2b55cd886b3346b64111823cf5f86e1",
-  "reviewed_source_sha256": "d5232f88fddbeb88eaa6ee3c3efe01adf09b6cd7f7b3bf93bead100cad2bb197",
+  "reviewed_source_sha256": "45a153ca87c5f1d359e05d5aa727f6a45a6d48134f2499628d9676343bf7e74a",
   "testflight": {
     "distribution_review": "no_france",
     "reference": "Reviewed external group b044f8c9-394b-47dd-a470-796fd052580a is invitation-only (publicLinkEnabled=false) and contains exactly the project owner (cstr+beta@mailbox.org), who is outside France. The previous public-link group 2649c41c-6c58-4dfd-b07a-03b2f537e73f had its public link disabled on 2026-11-08 and is not used for this release. On 2026-11-15 the existing internal group 66ef90c0-2fa6-4621-a976-c61f6573e1ca also contained exactly the same reviewed project owner. The internal tester resource ID is pinned below and membership is rechecked before assignment; this adds no recipients or public links.",
@@ -67,7 +67,8 @@
       "Build 61: the browser stand-in for SmbSession exposes its connection so the web app compiles. Browsers still cannot open SMB connections; no crypto change.",
       "CI build time limits (.github/workflows/ci.yml): the macOS release build may run for 75 minutes instead of 50, the Ubuntu builds for 45 instead of 30; CI time limits only, with no change to cryptography or to what is shipped.",
       "tool/generate_storage_notices.py links a pinned git dependency (crisp-internxt from the public crisp-cloud-rs repository) to its directory at the exact commit, as NOTICES already did; packages/crisp_storage/licensing/bundled_notices.json records the current Cargo.lock and inventory digests. NOTICES text and the bundled code are unchanged; no change to cryptography.",
-      "lib/providers/panel_provider.dart: a refresh that a newer navigation overtakes now waits for that navigation's local listing instead of returning mid-load, and a refreshed single-storage collection keeps its current storage as the list's source when none of its rows could be verified (rows that could not be verified still get no origin and authorize nothing); file-manager state only, with no change to cryptography or to what is shipped."
+      "lib/providers/panel_provider.dart: a refresh that a newer navigation overtakes now waits for that navigation's local listing instead of returning mid-load, and a refreshed single-storage collection keeps its current storage as the list's source when none of its rows could be verified (rows that could not be verified still get no origin and authorize nothing); file-manager state only, with no change to cryptography or to what is shipped.",
+      "tool/office_fidelity_manifest.json: two vendored Office fidelity test files carry recorded local patches (local_patch_bases keeps their upstream digests): tool/fidelity/output_manifest.json now counts the 367 artifacts it lists, and tool/fidelity/check.sh runs word_extended_revision_test.dart, which produces one of them; test inventory only, with no change to cryptography or to what is shipped."
     ]
   }
 }
