@@ -20,6 +20,7 @@ python3 tool/collect_office_host_coverage.py "$office_host_coverage_dir" -- \
   test/office_ribbon_common_i18n_test.dart \
   test/office_document_service_test.dart \
   test/office_device_export_test.dart \
+  test/office_source_revision_test.dart \
   test/legacy_word_document_test.dart \
   test/legacy_word_conversion_strings_test.dart \
   test/legacy_word_copy_target_test.dart \
