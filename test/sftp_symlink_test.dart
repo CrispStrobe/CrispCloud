@@ -1,6 +1,5 @@
 // Regression tests for #294 using a disposable, loopback-only SFTP server.
 // CI supplies CRISPER_SFTP_PYTHON with paramiko; no external host is required.
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -330,7 +329,6 @@ void main() {
         : Platform.isWindows
         ? 'The loopback fixture requires native POSIX symbolic links'
         : false,
-    timeout: const Timeout(Duration(seconds: 60)),
   );
 }
 
