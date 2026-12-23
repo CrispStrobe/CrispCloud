@@ -28,6 +28,28 @@ void main() {
     adapter = PCloudClientAdapter(config: configService);
   });
 
+  test('pCloud quota uses the saved account region', () async {
+    await configService.saveCredentials({
+      'app_key': 'fixture-app',
+      'access_token': 'fixture-access',
+      'eu_api': 'true',
+    });
+    await http.runWithClient(
+      () async {
+        expect(await adapter.restoreCredentials(), isTrue);
+        expect(await adapter.getQuota(), {'used': 24, 'total': 100});
+      },
+      () => MockClient((request) async {
+        expect(request.url.host, 'eapi.pcloud.com');
+        expect(request.url.path, '/userinfo');
+        return http.Response(
+          '{"result":0,"email":"fixture@example.com","quota":100,"usedquota":24}',
+          200,
+        );
+      }),
+    );
+  });
+
   group('PCloudClientAdapter basic properties', () {
     test('providerName returns pCloud', () {
       expect(adapter.providerName, equals('pCloud'));

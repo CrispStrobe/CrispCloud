@@ -28,6 +28,7 @@ import '../services/read_only_operation_backend.dart';
 import '../services/saved_search_service.dart';
 import 'dialog_text_controller.dart';
 import 'file_operation_conflict_dialog.dart';
+import 'move_destination_field.dart';
 import 'transfer_schedule_dialog.dart';
 import 'archive_endpoint_actions.dart';
 
@@ -47,6 +48,7 @@ Future<FileOperationPlan?> showFileOperationDialog(
   bool requirePreview = false,
   PanelFileOrigin? sourceOrigin,
   PanelFileOrigin? destinationOrigin,
+  PanelSide? initialDestinationSide,
   String? destinationPath,
   FileOperationBackend? sourceBackend,
   bool archiveSourceMove = false,
@@ -92,6 +94,7 @@ Future<FileOperationPlan?> showFileOperationDialog(
     final targetSide =
         externalDestinationSide ??
         lockedDestinationSide ??
+        initialDestinationSide ??
         (side == PanelSide.local ? PanelSide.remote : PanelSide.local);
     if (destinationOrigin == null &&
         destinationPath == null &&
@@ -234,6 +237,7 @@ Future<FileOperationPlan?> showFileOperationDialog(
             kind: kind,
             sourceOrigin: group.key,
             destinationOrigin: destination,
+            initialDestinationSide: initialDestinationSide,
             destinationPath: destinationPath ?? destination.source.currentPath,
             protectedSources: protected,
             allowBackground: false,
@@ -268,6 +272,7 @@ Future<FileOperationPlan?> showFileOperationDialog(
         kind: kind,
         sourceOrigin: sourceOrigin,
         destinationOrigin: destinationOrigin,
+        initialDestinationSide: initialDestinationSide,
         destinationPath: destinationPath,
         sourceBackend: sourceBackend,
         onAccepted: rememberSelection,
@@ -295,6 +300,7 @@ class FileOperationDialog extends ConsumerStatefulWidget {
     this.requirePreview = false,
     this.sourceOrigin,
     this.destinationOrigin,
+    this.initialDestinationSide,
     this.destinationPath,
     this.sourceBackend,
     this.protectedSources = const [],
@@ -318,6 +324,7 @@ class FileOperationDialog extends ConsumerStatefulWidget {
   final bool requirePreview;
   final PanelFileOrigin? sourceOrigin;
   final PanelFileOrigin? destinationOrigin;
+  final PanelSide? initialDestinationSide;
   final String? destinationPath;
 
   /// Read-only snapshot source, e.g. archive members. Requires [sourceOrigin]
@@ -391,6 +398,8 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
   PanelFileOrigin? _sourceOrigin;
   FileOperationBackend? _capturedSourceBackend;
   PanelSide? _destinationSide;
+  PanelSide? _relativeMoveSide;
+  MoveFolderChoices? _moveChoices;
   FileConflictPolicy _fileConflict = FileConflictPolicy.ask;
   DirectoryConflictPolicy _directoryConflict = DirectoryConflictPolicy.merge;
   bool _recursive = true;
@@ -484,21 +493,32 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
         _origins[destinationSide] = widget.destinationOrigin!;
         _destinationSide = destinationSide;
       } else {
-        _origins[widget.side] = _sourceOrigin!;
+        _origins[widget.side] = widget.initialDestinationSide == widget.side
+            ? widget.destinationOrigin ?? _sourceOrigin!
+            : _sourceOrigin!;
         try {
           _origins[opposite] =
-              widget.destinationOrigin ??
+              (widget.initialDestinationSide == widget.side
+                  ? null
+                  : widget.destinationOrigin) ??
               ref.read(panelProvider(opposite)).captureCurrentOrigin();
         } catch (_) {
           /* A disconnected opposite panel is not a destination. */
         }
-        _destinationSide = _origins.containsKey(opposite)
-            ? opposite
-            : widget.side;
+        _destinationSide = widget.initialDestinationSide ??
+            (_origins.containsKey(opposite) ? opposite : widget.side);
       }
       _destination.text =
           widget.destinationPath ??
           _origins[_destinationSide]!.source.currentPath;
+      if (widget.kind == FileOperationKind.move &&
+          widget.lockedDestinationSide == null) {
+        _moveChoices = MoveFolderChoices(
+          widget.side,
+          _origins,
+          (side) => ref.read(panelProvider(side)),
+        );
+      }
       final backend = _capturedSourceBackend!;
       var base = backend.paths.dirname(widget.files.first.path!);
       while (widget.files.any(
@@ -561,7 +581,15 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
 
   Future<void> _preview({bool starting = false}) async {
     final origin = _sourceOrigin;
-    final destinationOrigin = _origins[_destinationSide];
+    final side = _destinationSide;
+    if (side == null) return;
+    final moveTarget = _moveChoices?.resolve(
+      _destination.text,
+      preferred: side,
+      relativeBase: _relativeMoveSide ??
+          (_panel.hasVerifiedDirectoryListing ? widget.side : side),
+    );
+    final destinationOrigin = moveTarget?.origin ?? _origins[side];
     if (origin == null || destinationOrigin == null) return;
     if (_copyMethod == FileCopyMethod.verifiedDelta &&
         !_supportsVerifiedDelta(
@@ -576,6 +604,7 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
       return;
     }
     setState(() {
+      if (moveTarget != null) _destinationSide = moveTarget.side;
       _control = FileOperationControl();
       _preparing = true;
       _preparingToStart = starting;
@@ -594,12 +623,14 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
         files: widget.files,
         source: _capturedSourceBackend!,
         destination: destinationBackend,
-        targetDirectory:
-            widget.kind == FileOperationKind.move &&
+        targetDirectory: moveTarget?.path ??
+            (widget.kind == FileOperationKind.move &&
                 _destination.text.trim().isNotEmpty
-            ? destinationBackend.paths
-                  .join(destinationOrigin.source.currentPath, _destination.text)
-            : _destination.text,
+                ? destinationBackend.paths.join(
+                    destinationOrigin.source.currentPath,
+                    _destination.text,
+                  )
+                : _destination.text),
         control: _control,
         maxEntries: 200000,
         maxDepth: 256,
@@ -1021,6 +1052,28 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final move = widget.kind == FileOperationKind.move;
+    final destinationDecoration = InputDecoration(
+      labelText: context.commanderTr('Destination directory'),
+      border: const OutlineInputBorder(),
+      isDense: true,
+    );
+    List<Widget> operationOptions(List<Widget> Function() children) => move
+        ? [
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: Text(context.commanderTr('Options…')),
+              children: [
+                Builder(
+                  builder: (_) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: children(),
+                  ),
+                ),
+              ],
+            ),
+          ]
+        : children();
     final size = MediaQuery.sizeOf(context);
     final destinationOrigin = _origins[_destinationSide];
     final destinationBackend = destinationOrigin == null
@@ -1106,6 +1159,9 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
       child: PopScope(
         canPop: !_busy,
         child: AlertDialog(
+          insetPadding: move
+              ? const EdgeInsets.symmetric(horizontal: 20, vertical: 16)
+              : null,
           title: Text(
             context.commanderTr("{0} {1} selected item(s)", [
               _verb,
@@ -1113,8 +1169,8 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
             ]),
           ),
           content: SizedBox(
-            width: math.min(920, math.max(280, size.width - 96)),
-            height: math.min(700, math.max(240, size.height - 190)),
+            width: math.min(move ? 640 : 920, math.max(240, size.width - 96)),
+            height: move ? null : math.min(700, math.max(240, size.height - 190)),
             child: SingleChildScrollView(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1145,6 +1201,7 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
                     ),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<PanelSide>(
+                    key: move ? ValueKey(_destinationSide) : null,
                     isExpanded: true,
                     initialValue: _destinationSide,
                     decoration: InputDecoration(
@@ -1168,6 +1225,7 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
                         ? null
                         : (side) => _change(() {
                             _destinationSide = side;
+                            _relativeMoveSide = side;
                             _destination.text =
                                 _origins[side]!.source.currentPath;
                             _preserveTime = false;
@@ -1175,17 +1233,29 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
                           }),
                   ),
                   const SizedBox(height: 10),
-                  TextField(
-                    controller: _destination,
-                    enabled: !_busy && widget.lockedDestinationSide == null,
-                    decoration: InputDecoration(
-                      labelText: context.commanderTr("Destination directory"),
-                      border: const OutlineInputBorder(),
-                      isDense: true,
+                  if (_moveChoices case final choices?)
+                    MoveDestinationField(
+                      controller: _destination,
+                      choices: choices,
+                      enabled: !_busy,
+                      decoration: destinationDecoration,
+                      onSelected: (folder) => _change(() {
+                        _destinationSide = folder.side;
+                        _preserveTime = false;
+                        _copyLinks = false;
+                      }),
+                      onChanged: (_) => _change(() {}),
+                      onSubmit: () => unawaited(_start()),
+                    )
+                  else
+                    TextField(
+                      controller: _destination,
+                      enabled: !_busy && widget.lockedDestinationSide == null,
+                      decoration: destinationDecoration,
+                      onChanged: (_) => _change(() {}),
+                      onSubmitted: (_) => _start(),
                     ),
-                    onChanged: (_) => _change(() {}),
-                    onSubmitted: (_) => _start(),
-                  ),
+                  ...operationOptions(() => [
                   const SizedBox(height: 12),
                   TextField(
                     key: const ValueKey('transfer-duplicate-name-template'),
@@ -1815,6 +1885,7 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
                         "Empty source folders are retained where storage lacks a safe empty-folder delete.",
                       ),
                     ),
+                  ]),
                   if (_error != null)
                     Padding(
                       padding: const EdgeInsets.only(top: 12),

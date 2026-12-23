@@ -91,13 +91,20 @@ void main() {
       final right = harness.container.read(panelProvider(PanelSide.remote));
       await add('Cloud reports', '/one', side: PanelSide.local);
       final source = bookmarks.bookmarks.single.storage;
+      await bookmarks.add(
+        'Local documents',
+        '/local-documents',
+        PanelSide.local,
+        storage: left.captureCurrentOrigin().storageReference,
+      );
       await mount(tester);
       expect(find.text('*'), findsNWidgets(2));
       await menu(tester, PanelSide.remote);
       expect(find.byType(AlertDialog), findsNothing);
       expect(find.byKey(const ValueKey('path-favorites-search')), findsNothing);
-      expect(find.text('/one'), findsOneWidget);
-      expect(find.textContaining('workspace@example.test'), findsOneWidget);
+      expect(find.text('Memory · workspace@example.test: /one'), findsOneWidget);
+      expect(find.text('/local-documents'), findsOneWidget);
+      expect(find.text('Local'), findsNothing);
       await tester.tap(find.text('Cloud reports'));
       await tester.pumpAndSettle();
       expect(right.currentPath, '/one');
@@ -299,7 +306,7 @@ void main() {
       find.ancestor(of: find.text('Legacy'), matching: find.byType(ListTile)),
     );
     expect(item.enabled, isFalse);
-    expect(find.text('Original source not set'), findsOneWidget);
+    expect(find.text('Original source not set: /one'), findsOneWidget);
     await tester.tap(find.text('Edit path favorites…'));
     await tester.pumpAndSettle();
     expect(find.text('Bind original source…'), findsOneWidget);

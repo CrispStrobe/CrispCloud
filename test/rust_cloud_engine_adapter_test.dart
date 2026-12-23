@@ -101,6 +101,14 @@ void main() {
   });
 
   group('Filen Rust engine', () {
+    test('Filen quota uses the active Rust session', () async {
+      filen.engine = CloudEngine.rust;
+      await filen.login('me@example.com', 'pw');
+      api.calls.clear();
+      expect(await filen.getQuota(), {'used': 1024, 'total': 4096});
+      expect(api.calls, ['quota']);
+    });
+
     test('strict rust login stores a versioned Rust session', () async {
       filen.engine = CloudEngine.rust;
       await filen.login('me@example.com', 'pw', twoFactorCode: '654321');
@@ -393,6 +401,12 @@ void main() {
       await internxt.login('t@example.com', 'pw');
       api.calls.clear();
     }
+
+    test('Internxt quota uses the active Rust session', () async {
+      await rustInternxt();
+      expect(await internxt.getQuota(), {'used': 1024, 'total': 4096});
+      expect(api.calls, ['quota']);
+    });
 
     test('login stores only the Rust envelope', () async {
       internxt.engine = CloudEngine.rust;

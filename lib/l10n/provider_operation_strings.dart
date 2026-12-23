@@ -4,6 +4,7 @@ import 'auth_sync_notice_strings.dart';
 import 'provider_workflow_strings.dart';
 import 'package:flutter/widgets.dart';
 import '../services/web_file_failure.dart';
+import '../services/windows_folder_picker.dart';
 import 'web_file_error_strings.dart';
 import '../services/terminal_mount_failure.dart';
 import 'terminal_mount_error_strings.dart';
@@ -49,6 +50,7 @@ String? localizedKnownProviderErrorForLanguage(String language, Object error) {
   final workflow = localizedProviderWorkflowErrorForLanguage(language, error);
   if (workflow != null) return workflow;
   if (error is AuthSyncNotice) return localizedAuthSyncNotice(language, error);
+  if (error is WindowsFolderFailure) return error.message(language);
   if (error is WebFileFailure) return localizedWebFileErrorForLanguage(language, error);
   if (error is TerminalMountFailure)
     return localizedTerminalMountErrorForLanguage(language, error);

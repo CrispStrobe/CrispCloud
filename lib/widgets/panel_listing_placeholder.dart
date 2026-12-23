@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../services/windows_folder_picker.dart';
 import '../l10n/app_localizations.dart';
 import '../l10n/access_and_fkey_strings.dart';
 import '../l10n/commander_strings.dart';
@@ -106,6 +107,7 @@ class PanelListingPlaceholder extends ConsumerWidget {
 
     final navigation = NavigationStrings(context);
     final error = panel.directoryListingError;
+    final windowsFolderFailure = error?.cause is WindowsFolderFailure;
     final denied =
         error?.code == PanelErrorCode.permissionDenied &&
         panel.directoryStorage?.isLocal == true;
@@ -203,10 +205,16 @@ class PanelListingPlaceholder extends ConsumerWidget {
         state == PanelListingState.unavailable) {
       actions.add(
         ElevatedButton.icon(
-          onPressed: denied ? panel.grantAccessToCurrentPath : panel.refresh,
-          icon: Icon(denied ? Icons.folder_open : Icons.refresh),
+          onPressed: windowsFolderFailure
+              ? panel.pickLocalDirectory
+              : denied
+              ? panel.grantAccessToCurrentPath
+              : panel.refresh,
+          icon: Icon(denied || windowsFolderFailure ? Icons.folder_open : Icons.refresh),
           label: Text(
-            denied
+            windowsFolderFailure
+                ? l.openLocalFolder
+                : denied
                 ? AccessAndFKeyStrings(Localizations.localeOf(context))
                       .grantAccess
                 : l.retry,

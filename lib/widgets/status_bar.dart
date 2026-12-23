@@ -126,6 +126,7 @@ class _StatusBarState extends ConsumerState<StatusBar> {
     }
     final used = request.quota?['used'];
     final total = request.quota?['total'];
+    final free = request.quota?['free'];
     final hasUsed = used != null && used >= 0;
     final hasTotal = total != null && total > 0;
     final label = hasUsed && hasTotal
@@ -134,6 +135,8 @@ class _StatusBarState extends ConsumerState<StatusBar> {
         ? strings.value('quotaUsed', formatBytes(used))
         : hasTotal
         ? strings.value('quotaTotal', formatBytes(total))
+        : free != null && free >= 0
+        ? strings.value('quotaFree', formatBytes(free))
         : strings.text('quotaUnavailable');
     return Tooltip(
       message: strings.text(request.failed ? 'quotaFailed' : 'quotaRefresh'),

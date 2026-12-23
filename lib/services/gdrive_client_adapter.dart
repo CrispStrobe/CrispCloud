@@ -17,6 +17,7 @@ import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
 import 'cloud_storage_interface.dart';
+import 'storage_quota.dart';
 import 'cloud_object_reader.dart';
 import 'bounded_http_transfer.dart';
 import 'bounded_transfer_stream.dart';
@@ -295,6 +296,17 @@ class GDriveClientAdapter extends CloudStorageClient
       throw StateError('The source directory could not be verified.');
     }
     return listPath(path);
+  }
+
+  @override
+  Future<Map<String, int>?> getQuota() async {
+    await _ensureToken();
+    final about = await _apiGet('/about', queryParams: {'fields': 'storageQuota'})
+        .timeout(const Duration(seconds: 15));
+    final quota = about['storageQuota'];
+    return quota is Map
+        ? storageQuota(used: quota['usage'], total: quota['limit'])
+        : null;
   }
 
   @override

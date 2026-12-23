@@ -22,7 +22,9 @@ import 'package:crisp_cloud/services/saved_search_service.dart';
 import 'package:crisp_cloud/services/transfer_journal.dart';
 import 'package:crisp_cloud/services/transfer_journal_storage.dart';
 import 'package:crisp_cloud/widgets/file_operation_dialog.dart';
+import 'package:crisp_cloud/widgets/file_operation_quick_start.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -247,6 +249,7 @@ void main() {
     void Function(FileOperationPlan)? onPreparedPlan,
     Future<void> Function(FileOperationPlan)? onForegroundPlan,
     bool inRoute = false,
+    bool quick = false,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -277,7 +280,20 @@ void main() {
             child: child!,
           ),
           home: Scaffold(
-            body: inRoute
+            body: quick
+                ? Consumer(
+                    builder: (context, ref, _) => TextButton(
+                      onPressed: () => showQuickFileOperation(
+                        context,
+                        ref,
+                        PanelSide.remote,
+                        files,
+                        kind: kind,
+                      ),
+                      child: const Text('Open transfer'),
+                    ),
+                  )
+                : inRoute
                 ? Builder(
                     builder: (context) => TextButton(
                       onPressed: () => showDialog<void>(
@@ -293,7 +309,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    if (inRoute) {
+    if (inRoute || quick) {
       await tester.tap(find.text('Open transfer'));
       await tester.pumpAndSettle();
     }
@@ -776,6 +792,21 @@ void main() {
     );
   }
 
+  Future<void> waitForTransferUi(
+    WidgetTester tester,
+    bool Function() condition,
+  ) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 15));
+    while (!condition() && DateTime.now().isBefore(deadline)) {
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+    }
+    await tester.pumpAndSettle();
+    expect(condition(), isTrue);
+  }
+
   for (final kind in FileOperationKind.values) {
     testWidgets(
       'Enter executes ${kind.name} without Preview and closes on completion',
@@ -790,7 +821,10 @@ void main() {
           cloud.files.containsKey('/one.txt'),
           kind != FileOperationKind.move,
         );
-        expect(find.byType(FileOperationDialog), findsNothing);
+        await waitForTransferUi(
+          tester,
+          () => find.byType(FileOperationDialog).evaluate().isEmpty,
+        );
         expect(tester.takeException(), isNull);
       },
     );
@@ -1450,11 +1484,82 @@ void main() {
   );
 
   testWidgets(
+    'quick move completes folders from the current pane before the opposite pane',
+    (tester) async {
+      cloud.folders.addAll(['/opposite', '/opposite/target-other']);
+      final right = container.read(panelProvider(PanelSide.remote));
+      final left = container.read(panelProvider(PanelSide.local));
+      final opposite = left.resolveStorageReference(
+        right.captureCurrentOrigin().storageReference,
+        '/opposite',
+      )!;
+      await tester.runAsync(() => left.navigateToPath('/opposite', origin: opposite));
+      await open(
+        tester,
+        kind: FileOperationKind.move,
+        quick: true,
+        size: const Size(540, 520),
+      );
+      final destination = find.byKey(const ValueKey('quick-transfer-target'));
+      await tester.enterText(destination, 'tar');
+      await tester.pumpAndSettle();
+      expect(find.text('/target'), findsOneWidget);
+      expect(find.text('/opposite/target-other'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('/target')).dy,
+        lessThan(tester.getTopLeft(find.text('/opposite/target-other')).dy),
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(destination).controller!.text, '/target');
+      await tester.tap(find.byKey(const ValueKey('quick-transfer-options')));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(field('Destination directory')).controller!.text,
+        '/target',
+      );
+      expect(find.text('File filter'), findsNothing);
+      await tester.enterText(field('Destination directory'), 'tar');
+      await tester.pumpAndSettle();
+      expect(find.text('/target'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'quick move accepts a relative destination and starts on Enter',
+    (tester) async {
+      await open(tester, kind: FileOperationKind.move, quick: true);
+      await tester.enterText(
+        find.byKey(const ValueKey('quick-transfer-target')),
+        'target',
+      );
+      final transfers = (await tester.runAsync(() async {
+        final notifier = container.read(transferProvider);
+        await notifier.ready;
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        return notifier;
+      }))!;
+      await waitForTransferUi(
+        tester,
+        () => transfers.operations.isNotEmpty && !transfers.hasActiveOperations,
+      );
+      expect(find.byType(FileOperationDialog), findsNothing);
+      expect(transfers.operations.single.targetPath, '/target');
+      expect(cloud.files['/target/one.txt'], utf8.encode('one\n'));
+      expect(cloud.files['/target/two.bin'], [0, 1, 2, 3]);
+      expect(cloud.files.containsKey('/one.txt'), isFalse);
+    },
+  );
+
+  testWidgets(
     'a relative move destination starts without preview and respects filters',
     (tester) async {
       await open(tester, kind: FileOperationKind.move);
       await useCloudDestination(tester);
       await tester.enterText(field('Destination directory'), 'target');
+      await tester.tap(find.text('Options…'));
+      await tester.pumpAndSettle();
       await tester.enterText(field('File filter'), '*.txt');
       await tester.pumpAndSettle();
       expect(find.text('1 files in preview · 2 total rows'), findsNothing);
@@ -1463,9 +1568,11 @@ void main() {
       expect(cloud.files['/target/one.txt'], utf8.encode('one\n'));
       expect(cloud.files['/two.bin'], [0, 1, 2, 3]);
       expect(cloud.deleted, ['/one.txt']);
-      expect(
-        find.text('1 completed · 1 skipped/filtered · 0 failed'),
-        findsOneWidget,
+      await waitForTransferUi(
+        tester,
+        () => find.text('1 completed · 1 skipped/filtered · 0 failed')
+            .evaluate()
+            .isNotEmpty,
       );
     },
   );
@@ -1501,6 +1608,8 @@ void main() {
       };
       await open(tester, kind: FileOperationKind.move);
       await useCloudDestination(tester);
+      await tester.tap(find.text('Options…'));
+      await tester.pumpAndSettle();
       await tester.enterText(field('File filter'), '*.txt');
       await tester.tap(find.text('Preview'));
       await tester.pumpAndSettle();

@@ -503,7 +503,7 @@ void main() {
           locale.value.values.every((value) => value.trim().isNotEmpty),
           isTrue,
         );
-        for (final key in ['quotaUsed', 'quotaTotal']) {
+        for (final key in ['quotaUsed', 'quotaTotal', 'quotaFree']) {
           expect(locale.value[key], contains('{value}'));
         }
       }

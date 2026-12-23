@@ -39,6 +39,31 @@ std::string StringArg(const EncodableMap* args, const char* key) {
   return value ? *value : "";
 }
 
+HRESULT ReadShortcutTarget(const std::wstring& link_path,
+                           std::wstring* target) {
+  ComPtr<IShellLinkW> link;
+  HRESULT status = CoCreateInstance(CLSID_ShellLink, nullptr,
+                                    CLSCTX_INPROC_SERVER,
+                                    IID_PPV_ARGS(link.GetAddressOf()));
+  if (FAILED(status)) return status;
+
+  ComPtr<IPersistFile> file;
+  status = link.As(&file);
+  if (FAILED(status)) return status;
+  status = file->Load(link_path.c_str(), STGM_READ);
+  if (FAILED(status)) return status;
+
+  std::vector<wchar_t> path(32768, L'\0');
+  // Read only the stored filesystem target. Resolving or launching the
+  // shortcut here could search the network or run its command arguments.
+  status = link->GetPath(path.data(), static_cast<int>(path.size()), nullptr, 0);
+  if (status != S_OK || path.front() == L'\0') {
+    return FAILED(status) ? status : HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+  }
+  *target = path.data();
+  return S_OK;
+}
+
 bool IsNetworkPath(std::wstring path) {
   if (path.rfind(LR"(\\?\)", 0) == 0) {
     path.erase(0, 4);
@@ -294,6 +319,20 @@ void RegisterFileOperations(flutter::BinaryMessenger* messenger) {
       messenger, "crispcloud/files", &flutter::StandardMethodCodec::GetInstance());
   channel->SetMethodCallHandler([](const auto& call, auto result) {
     const auto* args = std::get_if<EncodableMap>(call.arguments());
+    if (call.method_name() == "resolveShortcut") {
+      const auto path = Wide(StringArg(args, "path"));
+      std::wstring target;
+      const HRESULT status = path.empty() ? E_INVALIDARG
+                                          : ReadShortcutTarget(path, &target);
+      if (FAILED(status)) {
+        result->Error("shortcut_target_unavailable",
+                      "Windows could not read the shortcut target.",
+                      EncodableValue(static_cast<int32_t>(status)));
+      } else {
+        result->Success(EncodableValue(Utf8FromUtf16(target.c_str())));
+      }
+      return;
+    }
     if (call.method_name() == "startFileDrag") {
       bool accepted = false;
       const HRESULT status = StartFileDrag(args, &accepted);

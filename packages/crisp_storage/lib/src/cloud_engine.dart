@@ -331,6 +331,7 @@ abstract interface class RustCloudApi {
   Future<void> move(int session, String path, String targetFolder);
   Future<String> internxtListUuid(int session, String folderUuid);
   Future<String> internxtSearch(int session, String query, bool detailed);
+  Future<String> quota(int session);
   Future<void> internxtMoveUuidOnce(
     int session,
     String uuid,
@@ -493,6 +494,10 @@ class RustCloudSession {
 
   Future<List<RustCloudEntry>> internxtListUuid(String folderUuid) async =>
       _decodeListing(await _guard(() => api.internxtListUuid(_id, folderUuid)));
+
+  Future<Map<String, int>> quota() async => Map<String, int>.from(
+    jsonDecode(await _guard(() => api.quota(_id))) as Map,
+  );
 
   Future<Map<String, List<Map<String, dynamic>>>> internxtSearch(
     String query, {

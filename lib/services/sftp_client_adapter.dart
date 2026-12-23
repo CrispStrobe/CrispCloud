@@ -516,6 +516,26 @@ class SFTPClientAdapter extends CloudStorageClient
   };
 
   @override
+  Future<Map<String, int>?> getQuota() async {
+    await _ensureConnection();
+    final sftp = _sftp!;
+    try {
+      final info = await sftp.statvfs(rootPath).timeout(const Duration(seconds: 10));
+      final size = info.fundamentalBlockSize;
+      final available = info.freeBlocksForNonRoot;
+      if (!identical(_sftp, sftp) ||
+          size <= 0 ||
+          available < 0 ||
+          available > 0x1fffffffffffff ~/ size) {
+        return null;
+      }
+      return {'free': size * available};
+    } on SftpExtensionError {
+      return null;
+    }
+  }
+
+  @override
   Future<Map<String, dynamic>> listPath(String path) async {
     await _ensureConnection();
 

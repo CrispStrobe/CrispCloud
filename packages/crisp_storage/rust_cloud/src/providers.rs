@@ -80,6 +80,9 @@ impl Backend for FilenBackend {
     fn root(&self) -> Entry {
         Entry::folder(&self.session.root_folder_uuid, "")
     }
+    fn quota(&self) -> anyhow::Result<serde_json::Value> {
+        self.client.storage_quota()
+    }
     fn list(&self, folder: &Entry, fresh: bool) -> anyhow::Result<Vec<Entry>> {
         let items = if fresh {
             self.client.list_folder_fresh(&folder.uuid)?
@@ -270,6 +273,15 @@ impl Backend for InternxtBackend {
     }
     fn root(&self) -> Entry {
         Entry::folder(&self.snapshot().1.root_folder_id, "")
+    }
+    fn quota(&self) -> anyhow::Result<serde_json::Value> {
+        let used = self.run(true, |client, _| Ok(client.storage_usage()?.total))?;
+        let limit = self.run(true, |client, _| client.storage_limit()).ok();
+        let mut quota = serde_json::json!({ "used": used });
+        if let Some(total) = limit.filter(|&value| value > 0) {
+            quota["total"] = total.into();
+        }
+        Ok(quota)
     }
     fn search_internxt(&self, query: &str, detailed: bool) -> anyhow::Result<serde_json::Value> {
         let query = query.trim();

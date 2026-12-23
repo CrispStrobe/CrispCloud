@@ -157,6 +157,10 @@ class NativeRustCloudApi implements RustCloudApi {
       );
 
   @override
+  Future<String> quota(int session) =>
+      _async(() => native.cloudQuota(id: session));
+
+  @override
   Future<void> internxtMoveUuidOnce(
     int session,
     String uuid,

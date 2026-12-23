@@ -42,6 +42,31 @@ String _sourceLabel(
   return panel.storageDisplayName(storage);
 }
 
+Widget _favoriteLocation(
+  BuildContext context,
+  PanelNotifier panel,
+  Bookmark bookmark, {
+  required bool available,
+}) {
+  final location = bookmark.storage?.isLocal == true
+      ? bookmark.path
+      : '${_sourceLabel(context, panel, bookmark)}: ${bookmark.path}';
+  final status = available || !bookmark.isBound
+      ? null
+      : PathFavoritesStrings(context).text(
+          bookmark.collectionId != null ? 'missingCollection' : 'unavailable',
+        );
+  return Tooltip(
+    message: status == null ? location : '$location\n$status',
+    child: Text(
+      location,
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    ),
+  );
+}
+
 bool _available(WidgetRef ref, PanelNotifier panel, Bookmark bookmark) {
   if (bookmark.collectionId case final id?) {
     return ref.read(fileCollectionStoreProvider).get(id) != null;
@@ -150,30 +175,11 @@ Future<void> showPathFavoritesMenu(
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  subtitle: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _sourceLabel(context, panel, row),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      Text(
-                        row.path,
-                        textDirection: TextDirection.ltr,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      if (!_availableFromContainer(container, panel, row) &&
-                          row.isBound)
-                        Text(
-                          strings.text(
-                            row.collectionId != null
-                                ? 'missingCollection'
-                                : 'unavailable',
-                          ),
-                        ),
-                    ],
+                  subtitle: _favoriteLocation(
+                    context,
+                    panel,
+                    row,
+                    available: _availableFromContainer(container, panel, row),
                   ),
                 ),
               ),
@@ -380,26 +386,16 @@ class _PathFavoritesPickerState extends ConsumerState<_PathFavoritesPicker> {
                                 ? Icons.folder_outlined
                                 : Icons.cloud_off_outlined,
                           ),
-                          title: Text(bookmark.name),
-                          subtitle: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(_sourceLabel(context, panel, bookmark)),
-                              Text(
-                                bookmark.path,
-                                textDirection: TextDirection.ltr,
-                              ),
-                              if (!available && bookmark.isBound)
-                                Text(
-                                  strings.text(
-                                    bookmark.collectionId != null
-                                        ? 'missingCollection'
-                                        : bookmark.isBound
-                                        ? 'unavailable'
-                                        : 'unbound',
-                                  ),
-                                ),
-                            ],
+                          title: Text(
+                            bookmark.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: _favoriteLocation(
+                            context,
+                            panel,
+                            bookmark,
+                            available: available,
                           ),
                           onTap: available
                               ? () => Navigator.pop(context, bookmark)

@@ -34,6 +34,7 @@ import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
 import 'cloud_storage_interface.dart';
+import 'storage_quota.dart';
 import 'bounded_http_transfer.dart';
 import 'bounded_transfer_stream.dart';
 import 'transfer_spool.dart';
@@ -332,6 +333,12 @@ class PCloudClientAdapter extends CloudStorageClient
       ..clear()
       ..['/'] = 0;
     return listPath(path);
+  }
+
+  @override
+  Future<Map<String, int>?> getQuota() async {
+    final data = await _requestUserInfo().timeout(const Duration(seconds: 15));
+    return storageQuota(used: data['usedquota'], total: data['quota']);
   }
 
   @override
@@ -806,6 +813,10 @@ class PCloudClientAdapter extends CloudStorageClient
   }
 
   Future<void> _fetchUserInfo() async {
+    await _requestUserInfo(updateEmail: true);
+  }
+
+  Future<Map<String, dynamic>> _requestUserInfo({bool updateEmail = false}) async {
     _ensureToken();
     final epoch = _authEpoch;
     final token = _accessToken!;
@@ -818,7 +829,8 @@ class PCloudClientAdapter extends CloudStorageClient
       throw StateError('The pCloud account changed during authentication.');
     }
     final data = _parseResponse(resp, 'userinfo');
-    _email = data['email'] as String?;
+    if (updateEmail) _email = data['email'] as String?;
+    return data;
   }
 
   /// Parse a pCloud API JSON response and check the result code.

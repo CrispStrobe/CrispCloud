@@ -79,6 +79,8 @@ class SmbSession implements SmbTransport {
   }
 
   @override
+  Future<int> freeSpace() async => (await _open()).freeSpace();
+  @override
   Future<RemoteEntry?> stat(String path) async => (await _open()).stat(path);
   @override
   Stream<List<int>> stream(

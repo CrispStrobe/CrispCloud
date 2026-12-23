@@ -583,6 +583,11 @@ class InternxtClientAdapter extends CloudStorageClient
   }
 
   @override
+  Future<Map<String, int>?> getQuota() =>
+      _rust?.quota() ??
+      _streaming.quota(_capture(requireEncryption: false));
+
+  @override
   Future<Map<String, dynamic>> listPath(String path) =>
       _rust?.listPath(path) ??
       _streaming.list(_capture(requireEncryption: false), path);

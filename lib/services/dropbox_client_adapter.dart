@@ -25,6 +25,7 @@ import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
 import 'cloud_storage_interface.dart';
+import 'storage_quota.dart';
 import 'bounded_http_transfer.dart';
 import 'bounded_transfer_stream.dart';
 import 'conditional_file_publication.dart';
@@ -356,6 +357,22 @@ class DropboxClientAdapter extends CloudStorageClient
   }
 
   // --- List ---
+
+  @override
+  Future<Map<String, int>?> getQuota() async {
+    await _ensureToken();
+    final data = await _rpcPost('/users/get_space_usage', null)
+        .timeout(const Duration(seconds: 15));
+    final allocation = data['allocation'];
+    final total = allocation is Map
+        ? switch (allocation['.tag']) {
+            'individual' => allocation['allocated'],
+            'team' => allocation['user_within_team_space_allocated'],
+            _ => null,
+          }
+        : null;
+    return storageQuota(used: data['used'], total: total);
+  }
 
   @override
   Future<Map<String, dynamic>> listPath(String path) async {

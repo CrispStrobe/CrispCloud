@@ -205,10 +205,10 @@ void main() {
       expect(unavailable.onTap, isNull);
       expect(unavailable.enabled, isFalse);
       expect(
-        find.text(
+        (unavailable.subtitle! as Tooltip).message,
+        endsWith(
           'Connect the original storage account to open this favorite.',
         ),
-        findsOneWidget,
       );
       expect(tester.takeException(), isNull);
     },

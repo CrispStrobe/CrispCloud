@@ -76,6 +76,8 @@ class RustCloudDelegate {
     required bool detailed,
   }) => _run(() => session.internxtSearch(query, detailed: detailed));
 
+  Future<Map<String, int>> quota() => _run(session.quota);
+
   Future<Map<String, dynamic>?> resolvePath(String path) => _run(() async {
     try {
       final entry = await session.stat(path);

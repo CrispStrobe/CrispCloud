@@ -18,6 +18,7 @@ import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
 import 'cloud_storage_interface.dart';
+import 'storage_quota.dart';
 import 'bounded_http_transfer.dart';
 import 'bounded_transfer_stream.dart';
 import 'log_service.dart';
@@ -228,6 +229,17 @@ class OneDriveClientAdapter extends CloudStorageClient {
   }
 
   // --- List ---
+
+  @override
+  Future<Map<String, int>?> getQuota() async {
+    await _ensureToken();
+    final drive = await _graphGet('/me/drive?\$select=quota')
+        .timeout(const Duration(seconds: 15));
+    final quota = drive['quota'];
+    return quota is Map
+        ? storageQuota(used: quota['used'], total: quota['total'])
+        : null;
+  }
 
   @override
   Future<Map<String, dynamic>> listPath(String path) async {

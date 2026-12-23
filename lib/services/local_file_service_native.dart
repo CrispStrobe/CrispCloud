@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:crisp_ios_files/crisp_ios_files.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:file_selector/file_selector.dart' as selector;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -18,6 +19,7 @@ import '../models/file_item.dart';
 import 'broken_link.dart';
 import 'bookmark_service.dart';
 import 'local_file_service.dart';
+import 'windows_folder_picker.dart';
 import 'ios_file_listing.dart';
 import 'native_system.dart';
 import 'macos_bookmark_service.dart';
@@ -712,11 +714,19 @@ class DesktopFileService
 
   @override
   Future<String?> requestDirectoryAccess({String? initialDirectory}) async {
-    final path = await FilePicker.platform.getDirectoryPath(
-      dialogTitle: 'Select Directory',
-      lockParentWindow: true,
-      initialDirectory: initialDirectory,
-    );
+    final path = Platform.isWindows
+        ? await pickWindowsFolder(
+            initialDirectory: initialDirectory,
+            environment: Platform.environment,
+            exists: (path) => Directory(path).exists(),
+            showDialog: selector.getDirectoryPath,
+            verifySelection: verifyWindowsFolderAccess,
+          )
+        : await FilePicker.platform.getDirectoryPath(
+            dialogTitle: 'Select Directory',
+            lockParentWindow: true,
+            initialDirectory: initialDirectory,
+          );
     if (path != null) {
       await BookmarkService.saveLastPath(path);
       currentPath = path;

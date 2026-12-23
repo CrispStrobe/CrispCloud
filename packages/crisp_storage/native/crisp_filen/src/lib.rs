@@ -909,6 +909,28 @@ impl FilenNativeClient {
         }
     }
 
+    /// Server-reported storage usage for this account.
+    pub fn storage_quota(&self) -> Result<serde_json::Value> {
+        let data: serde_json::Value = self.request(
+            reqwest::Method::GET,
+            format!("{}/v3/user/info", self.gateway_url),
+            None,
+        )?;
+        let bytes = |key| {
+            let value = data.get(key)?;
+            value.as_u64().or_else(|| value.as_str()?.parse().ok())
+        };
+        let mut quota = serde_json::Map::new();
+        if let Some(used) = bytes("storageUsed") {
+            quota.insert("used".into(), used.into());
+        }
+        if let Some(total) = bytes("maxStorage").filter(|&value| value > 0) {
+            quota.insert("total".into(), total.into());
+        }
+        anyhow::ensure!(!quota.is_empty(), "Filen response has no storage information");
+        Ok(quota.into())
+    }
+
     fn request<T: serde::de::DeserializeOwned>(
         &self,
         method: reqwest::Method,
