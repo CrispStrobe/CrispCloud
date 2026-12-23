@@ -3816,7 +3816,7 @@
     "packages/quds_reports/test/quds_reports_test.dart": "c28f4aa9dd90d1daaf4c301f5ffb1f8fa1c62c04601e3a73c0fd5aa57d16227e",
     "tool/office-validation/OfficeValidation.csproj": "e9e7985f8af8396d5b0dea81555e3c8ca51b7dba1af68a0e2cd4d2b238347e27",
     "tool/office-validation/Program.cs": "4d41f286855ed11a12ecdf0641773c33285847180a3e5cdbf43ce2385a099880",
-    "tool/office-validation/render.py": "5794fd44994451d266f938578d0773f42ac622c90a12a755371ecf3084afbe7e",
+    "tool/office-validation/render.py": "2f9aa3b619462012e9686b8fb68adfb8e173944fd3172056ed2889da549a8994",
     "tool/office-validation/test_native_render_limitations.py": "ffc4e367871bf40079b2b2868af6b146de5bcfe13b50a17bdede2f2b3398308b",
     "tool/office-validation/test_ocr_pdfa_live.py": "d0ffb0ab296934a97b610893af6ee97eb14aa3be8a9547eb311774fed4601034",
     "tool/office-validation/test_render.py": "1ba68e18608d74387cbc1c779ceb72af76bf7741463c282684aec93bf3825472",
@@ -3844,7 +3844,8 @@
     "packages/quds_office_engine/test/office_features_test.dart": "f3d842f470a4c0958ef4e932383f08d968a0b9e6ff54ad8d33b992a913e8efa6",
     "packages/quds_office_engine/test/word_extended_revision_test.dart": "ca96ade683597d1ddd9e871a245d0b3e26267d55a80dea86f55431f43e9878db",
     "packages/quds_office_engine/tool/fidelity/check.sh": "729ad9ca3039871fadbd70af5a972fcaa48129e8863d7a56664193176b17709b",
-    "packages/quds_office_engine/tool/fidelity/output_manifest.json": "56e51deb4ad89447759f5e9480ffd4d8cfec18b01e012143d40b76cf8cabaaad"
+    "packages/quds_office_engine/tool/fidelity/output_manifest.json": "56e51deb4ad89447759f5e9480ffd4d8cfec18b01e012143d40b76cf8cabaaad",
+    "tool/office-validation/render.py": "5794fd44994451d266f938578d0773f42ac622c90a12a755371ecf3084afbe7e"
   },
   "source_branch": "main",
   "source_commit": "1dead8fb5616ae6755b5a23b5f7a72b00ee57ba0",
