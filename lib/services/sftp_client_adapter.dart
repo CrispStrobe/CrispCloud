@@ -10,7 +10,8 @@ import 'package:crisp_storage/crisp_storage.dart'
         sftpChildPath,
         sftpEntryPath,
         sftpDeletionPath,
-        createSftpDirectory;
+        createSftpDirectory,
+        withSftpFile;
 
 // lib/services/sftp_client_adapter.dart
 import 'dart:async';
@@ -60,15 +61,15 @@ class SFTPClientAdapter extends CloudStorageClient
   @override
   Future<void> deleteDirectoryIfEmpty(String path) async {
     final entry = sftpDeletionPath(path);
-    await _ensureConnection();
-    await _sftp!.rmdir(entry);
+    final sftp = await _ensureConnection();
+    await sftp.rmdir(entry);
   }
 
   @override
   Future<TransferMetadata> readTransferMetadata(String path) async {
     final entry = sftpEntryPath(path);
-    await _ensureConnection();
-    final attributes = await _sftp!.stat(entry, followLink: false);
+    final sftp = await _ensureConnection();
+    final attributes = await sftp.stat(entry, followLink: false);
     return TransferMetadata(
       mode: attributes.mode?.value,
       owner: attributes.userID?.toString(),
@@ -94,8 +95,7 @@ class SFTPClientAdapter extends CloudStorageClient
     TransferMetadata metadata,
   ) async {
     final entry = sftpEntryPath(path);
-    await _ensureConnection();
-    final sftp = _sftp!;
+    final sftp = await _ensureConnection();
     final existing = await sftp.stat(entry, followLink: false);
     if (existing.isSymbolicLink) {
       throw UnsupportedError('Metadata on links is not changed.');
@@ -144,12 +144,22 @@ class SFTPClientAdapter extends CloudStorageClient
     if (expectedVersion != null) {
       throw UnsupportedError('SFTP has no server-enforced version token.');
     }
-    await _ensureConnection();
-    final file = await _sftp!.open(path, mode: SftpFileOpenMode.read);
+    final sftp = await _ensureConnection();
+    final file = await sftp.open(path, mode: SftpFileOpenMode.read);
+    var failed = false;
     try {
-      yield* file.read(offset: offset, length: length);
+      await for (final chunk in file.read(offset: offset, length: length)) {
+        yield chunk;
+      }
+    } catch (_) {
+      failed = true;
+      rethrow;
     } finally {
-      await file.close();
+      try {
+        await file.close();
+      } catch (_) {
+        if (!failed) rethrow;
+      }
     }
   }
 
@@ -213,6 +223,9 @@ class SFTPClientAdapter extends CloudStorageClient
   // SSH State
   SSHClient? _sshClient;
   SftpClient? _sftp;
+  _SftpConnectionAttempt? _connecting;
+  int _connectionGeneration = 0;
+  Future<void> _credentialUpdates = Future.value();
   HostKeyPrompt? confirmHostKey;
   String? _username;
   String? _host;
@@ -234,7 +247,10 @@ class SFTPClientAdapter extends CloudStorageClient
 
   @override
   bool get isAuthenticated =>
-      _sftp != null && _sshClient != null && !_sshClient!.isClosed;
+      _sftp != null &&
+      !_sftp!.isClosed &&
+      _sshClient != null &&
+      !_sshClient!.isClosed;
 
   @override
   String? get userId => _username;
@@ -244,103 +260,146 @@ class SFTPClientAdapter extends CloudStorageClient
 
   // --- Connection Management ---
 
-  Future<void> _ensureConnection({Map<String, String>? credentials}) async {
-    if (credentials == null &&
-        _sshClient != null &&
-        !_sshClient!.isClosed &&
-        _sftp != null) {
-      return;
+  Future<SftpClient> _ensureConnection({
+    Map<String, String>? credentials,
+  }) async {
+    if (credentials == null) {
+      if (isAuthenticated) return _sftp!;
+      final pending = _connecting;
+      if (pending != null) return pending.future;
     }
-    if (credentials != null) await _closeConnection();
-    final creds = credentials ?? await _config.readCredentials();
-    if (creds == null)
-      throw SftpOperationException(
-        SftpOperationCode.notLoggedIn,
-        'Not logged in',
-      );
-
-    _username = creds['username'];
-    _host = creds['host'];
-    final password = creds['password'];
-    final privateKey = creds['privateKey'];
-    _port = int.tryParse(creds['port'] ?? '22') ?? 22;
-
-    if (_host == null ||
-        _username == null ||
-        (password == null && privateKey == null)) {
-      throw SftpOperationException(
-        SftpOperationCode.incompleteCredentials,
-        'Incomplete credentials',
-      );
+    // Publish the replacement synchronously, before waiting for old resources
+    // to close. Other operations must join this login, not reconnect separately
+    // with an older saved account while the explicit login is in flight.
+    final closing = _closeConnection();
+    final attempt = _SftpConnectionAttempt(_connectionGeneration);
+    _connecting = attempt;
+    attempt.future = _connectAttempt(attempt, credentials, closing);
+    try {
+      return await attempt.future;
+    } finally {
+      if (identical(_connecting, attempt)) _connecting = null;
     }
+  }
 
-    List<SSHKeyPair>? identities;
-    if (privateKey != null) {
-      try {
-        identities = SSHKeyPair.fromPem(privateKey, creds['keyPassphrase']);
-        if (identities.isEmpty) throw const FormatException();
-      } catch (_) {
-        throw SftpOperationFormatException(
-          SftpOperationCode.invalidPrivateKey,
-          'Invalid SSH private key or passphrase',
+  SSHClient _sshFor(SftpClient sftp) {
+    final ssh = _sshClient;
+    if (!identical(sftp, _sftp) || ssh == null || ssh.isClosed) {
+      throw const SftpConnectionFailure();
+    }
+    return ssh;
+  }
+
+  void _checkAttempt(_SftpConnectionAttempt attempt) {
+    if (attempt.generation != _connectionGeneration) {
+      throw const SftpConnectionFailure();
+    }
+  }
+
+  Future<SftpClient> _connectAttempt(
+    _SftpConnectionAttempt attempt,
+    Map<String, String>? credentials,
+    Future<void> closing,
+  ) async {
+    try {
+      await closing;
+      _checkAttempt(attempt);
+      if (credentials == null) await _credentialUpdates;
+      _checkAttempt(attempt);
+      final creds = credentials ?? await _config.readCredentials();
+      _checkAttempt(attempt);
+      if (creds == null) {
+        throw SftpOperationException(
+          SftpOperationCode.notLoggedIn,
+          'Not logged in',
         );
       }
-    }
-
-    try {
-      if (kIsWeb) {
-        _log.info('Web environment: connecting via WebSocket to $_host...');
-
-        // 1. Determine WebSocket URI
-        final uri = webSocketEndpoint(_host!, _port);
-
-        // 2. Connect WebSocket
-        final wsChannel = WebSocketChannel.connect(uri);
-        await wsChannel.ready;
-
-        // 3. Wrap in SSHSocket implementation (Fixes the type error)
-        final sshSocket = WebSSHSocket(wsChannel);
-
-        _sshClient = await openVerifiedSsh(
-          sshSocket,
-          username: _username!,
-          password: password,
-          identities: identities,
-          verify: (_, fingerprint) => _config.knownHosts.verify(
-            SshKnownHosts.endpoint(_host!, _port),
-            utf8.decode(fingerprint),
-            prompt: confirmHostKey,
-          ),
+      final username = creds['username'];
+      final host = creds['host'];
+      final password = creds['password'];
+      final privateKey = creds['privateKey'];
+      final port = int.tryParse(creds['port'] ?? '22') ?? 22;
+      if (host == null ||
+          username == null ||
+          (password == null && privateKey == null)) {
+        throw SftpOperationException(
+          SftpOperationCode.incompleteCredentials,
+          'Incomplete credentials',
         );
+      }
+      List<SSHKeyPair>? identities;
+      if (privateKey != null) {
+        try {
+          identities = SSHKeyPair.fromPem(privateKey, creds['keyPassphrase']);
+          if (identities.isEmpty) throw const FormatException();
+        } catch (_) {
+          throw SftpOperationFormatException(
+            SftpOperationCode.invalidPrivateKey,
+            'Invalid SSH private key or passphrase',
+          );
+        }
+      }
+      if (kIsWeb) {
+        final channel = WebSocketChannel.connect(webSocketEndpoint(host, port));
+        attempt.socket = WebSSHSocket(channel);
+        await channel.ready.timeout(const Duration(seconds: 15));
       } else {
-        // Native TCP Connection
-        final socket = await SSHSocket.connect(
-          _host!,
-          _port,
+        attempt.socket = await SSHSocket.connect(
+          host,
+          port,
           timeout: const Duration(seconds: 15),
         );
-
-        _sshClient = await openVerifiedSsh(
-          socket,
-          username: _username!,
-          password: password,
-          identities: identities,
-          verify: (_, fingerprint) => _config.knownHosts.verify(
-            SshKnownHosts.endpoint(_host!, _port),
-            utf8.decode(fingerprint),
-            prompt: confirmHostKey,
-          ),
-        );
       }
-
-      await _sshClient!.authenticated;
-      _sftp = await _sshClient!.sftp();
-    } catch (e) {
-      await _closeConnection();
-      _sshClient = null;
-      _sftp = null;
-      _log.error('Connection error', e);
-      if (e is SftpHostKeyException) rethrow;
+      _checkAttempt(attempt);
+      final prompt = confirmHostKey;
+      final ssh = await openVerifiedSsh(
+        attempt.socket!,
+        username: username,
+        password: password,
+        identities: identities,
+        onCreated: (client) => attempt.ssh = client,
+        verify: (_, fingerprint) async {
+          _checkAttempt(attempt);
+          final accepted = await _config.knownHosts.verify(
+            SshKnownHosts.endpoint(host, port),
+            utf8.decode(fingerprint),
+            prompt: prompt == null
+                ? null
+                : (endpoint, key) async {
+                    _checkAttempt(attempt);
+                    final accepted = await prompt(endpoint, key);
+                    _checkAttempt(attempt);
+                    return accepted;
+                  },
+          );
+          _checkAttempt(attempt);
+          return accepted;
+        },
+      );
+      _checkAttempt(attempt);
+      final sftp = attempt.sftp = await ssh.sftp().timeout(
+        const Duration(seconds: 15),
+      );
+      _checkAttempt(attempt);
+      await sftp.handshake.timeout(const Duration(seconds: 15));
+      _checkAttempt(attempt);
+      if (ssh.isClosed || sftp.isClosed) throw const SftpConnectionFailure();
+      _sshClient = ssh;
+      _sftp = sftp;
+      _username = username;
+      _host = host;
+      _port = port;
+      return sftp;
+    } catch (error) {
+      // A late failure belongs only to this attempt, never to a replacement
+      // connection started by a newer login or a reconnecting caller.
+      await attempt.close();
+      if (error is SftpHostKeyException ||
+          error is SftpOperationFailure ||
+          error is SftpConnectionFailure) {
+        rethrow;
+      }
+      _log.error('Connection error', error);
       throw const SftpConnectionFailure();
     }
   }
@@ -417,48 +476,70 @@ class SFTPClientAdapter extends CloudStorageClient
   }
 
   Future<void> _loginWithCredentials(Map<String, String> credentials) async {
+    final sftp = await _ensureConnection(credentials: credentials);
+    final generation = _connectionGeneration;
+    final ssh = _sshClient;
     try {
-      await _ensureConnection(credentials: credentials);
-      await _config.saveCredentials(credentials);
+      await _updateCredentials(() async {
+        if (generation != _connectionGeneration ||
+            !identical(ssh, _sshClient) ||
+            !identical(sftp, _sftp)) {
+          throw const SftpConnectionFailure();
+        }
+        await _config.saveCredentials(credentials);
+      });
+      if (generation != _connectionGeneration ||
+          !identical(ssh, _sshClient) ||
+          !identical(sftp, _sftp)) {
+        throw const SftpConnectionFailure();
+      }
     } catch (_) {
-      await _closeConnection();
+      if (generation == _connectionGeneration &&
+          identical(ssh, _sshClient) &&
+          identical(sftp, _sftp)) {
+        await _closeConnection();
+      }
       rethrow;
     }
+  }
+
+  Future<void> _updateCredentials(Future<void> Function() update) {
+    final pending = _credentialUpdates.then((_) => update());
+    _credentialUpdates = pending.catchError((Object _) {});
+    return pending;
   }
 
   @override
   Future<bool> is2faNeeded(String email) async => false;
 
   Future<void> _closeConnection() async {
+    _connectionGeneration++;
+    final attempt = _connecting;
     final sftp = _sftp;
     final ssh = _sshClient;
+    _connecting = null;
     _sftp = null;
     _sshClient = null;
-    try {
-      await sftp?.close();
-    } catch (_) {
-      /* May already be disconnected. */
-    }
-    try {
-      await ssh?.close();
-    } catch (_) {
-      /* Transport can already be closed. */
-    }
+    await Future.wait([
+      _closeSftpResources(sftp, ssh, null),
+      if (attempt != null) attempt.close(),
+    ]);
   }
 
   @override
   Future<void> logout() async {
-    await _closeConnection();
-    _sshClient = null;
-    _sftp = null;
-    await _config.clearCredentials();
+    final closing = _closeConnection();
+    // Queue deletion behind any previously-started save, so a delayed secure
+    // storage write cannot resurrect credentials after logout completes.
+    final clearing = _updateCredentials(_config.clearCredentials);
+    await closing;
+    await clearing;
   }
 
   @override
   Future<Map<String, dynamic>?> resolvePath(String path) async {
     final entry = sftpEntryPath(path);
-    await _ensureConnection();
-    final sftp = _sftp!;
+    final sftp = await _ensureConnection();
     try {
       final stat = await sftp.stat(entry, followLink: false);
       return await _browsableEntry(sftp, entry, p.posix.basename(entry), stat);
@@ -470,8 +551,7 @@ class SFTPClientAdapter extends CloudStorageClient
 
   @override
   Future<Map<String, dynamic>?> statExactSource(String path) async {
-    await _ensureConnection();
-    final sftp = _sftp!;
+    final sftp = await _ensureConnection();
     if (path == '/' ||
         !p.posix.isAbsolute(path) ||
         p.posix.normalize(path) != path) {
@@ -537,8 +617,7 @@ class SFTPClientAdapter extends CloudStorageClient
 
   @override
   Future<Map<String, dynamic>> listPath(String path) async {
-    await _ensureConnection();
-    final sftp = _sftp!;
+    final sftp = await _ensureConnection();
 
     final folders = <Map<String, dynamic>>[];
     final files = <Map<String, dynamic>>[];
@@ -583,9 +662,9 @@ class SFTPClientAdapter extends CloudStorageClient
     Function(int, int)? onProgress,
   }) async {
     final remoteFilePath = sftpChildPath(targetPath, fileName);
-    await _ensureConnection();
+    final sftp = await _ensureConnection();
 
-    final file = await _sftp!.open(
+    final file = await sftp.open(
       remoteFilePath,
       mode:
           SftpFileOpenMode.create |
@@ -593,7 +672,7 @@ class SFTPClientAdapter extends CloudStorageClient
           SftpFileOpenMode.truncate,
     );
 
-    try {
+    await withSftpFile(file, (file) async {
       final bytes = Uint8List.fromList(fileData);
 
       int offset = 0;
@@ -610,9 +689,7 @@ class SFTPClientAdapter extends CloudStorageClient
         offset = end;
         if (onProgress != null) onProgress(offset, total);
       }
-    } finally {
-      await file.close();
-    }
+    });
   }
 
   @override
@@ -621,17 +698,24 @@ class SFTPClientAdapter extends CloudStorageClient
     String localPath, {
     Function(int, int)? onProgress,
   }) async {
-    final (file, fileSize) = await _openDownload(remotePath);
-    try {
-      final sink = File(localPath).openWrite();
+    final file = await _openDownload(remotePath);
+    await withSftpFile(file, (file) async {
+      final fileSize = (await file.stat()).size ?? 0;
+      final local = await File(localPath).open(mode: FileMode.write);
+      var succeeded = false;
       try {
-        await sink.addStream(_readDownload(file, fileSize, onProgress));
+        await for (final chunk in _readDownload(file, fileSize, onProgress)) {
+          await local.writeFrom(chunk);
+        }
+        succeeded = true;
       } finally {
-        await sink.close();
+        try {
+          await local.close();
+        } catch (_) {
+          if (succeeded) rethrow;
+        }
       }
-    } finally {
-      await file.close();
-    }
+    });
   }
 
   @override
@@ -651,15 +735,14 @@ class SFTPClientAdapter extends CloudStorageClient
 
   @override
   Future<void> createFolderPath(String path) async {
-    await _ensureConnection();
-    await createSftpDirectory(_sftp!, path);
+    final sftp = await _ensureConnection();
+    await createSftpDirectory(sftp, path);
   }
 
   @override
   Future<void> deletePath(String path) async {
     final entry = sftpDeletionPath(path);
-    await _ensureConnection();
-    final sftp = _sftp!;
+    final sftp = await _ensureConnection();
     // Deleting a directory link must unlink it, never visit its target.
     final stat = await sftp.stat(entry, followLink: false);
 
@@ -695,34 +778,33 @@ class SFTPClientAdapter extends CloudStorageClient
 
   @override
   Future<void> movePath(String sourcePath, String targetPath) async {
-    await _ensureConnection();
-    await _sftp!.rename(sourcePath, targetPath);
+    final sftp = await _ensureConnection();
+    await sftp.rename(sourcePath, targetPath);
   }
 
   @override
   Future<void> renamePath(String path, String newName) async {
     final entry = sftpEntryPath(path);
     final newPath = sftpChildPath(p.posix.dirname(entry), newName);
-    await _ensureConnection();
-    await _sftp!.rename(entry, newPath);
+    final sftp = await _ensureConnection();
+    await sftp.rename(entry, newPath);
   }
 
   // --- Permissions ---
 
   /// Get file stat including permissions.
   Future<SftpFileAttrs> getAttributes(String path) async {
-    await _ensureConnection();
-    return await _sftp!.stat(path);
+    final sftp = await _ensureConnection();
+    return await sftp.stat(path);
   }
 
   /// Set file/folder permissions via SSH chmod command.
   /// [mode] is the octal permission string (e.g. "755", "644").
   Future<void> chmod(String path, String mode) async {
-    await _ensureConnection();
+    final sftp = await _ensureConnection();
     // run() returns stdout as Uint8List; use '&& echo OK' to verify success
-    final result = await _sshClient!.run(
-      'chmod $mode ${_shellEscape(path)} 2>&1',
-    );
+    final result = await _sshFor(sftp)
+        .run('chmod $mode ${_shellEscape(path)} 2>&1');
     final output = String.fromCharCodes(result).trim();
     if (output.isNotEmpty && !output.contains('OK')) {
       throw SftpOperationException(
@@ -737,10 +819,9 @@ class SFTPClientAdapter extends CloudStorageClient
   /// Change file/folder owner via SSH chown command.
   /// [owner] format: "user:group" or just "user".
   Future<void> chown(String path, String owner) async {
-    await _ensureConnection();
-    final result = await _sshClient!.run(
-      'chown $owner ${_shellEscape(path)} 2>&1',
-    );
+    final sftp = await _ensureConnection();
+    final result = await _sshFor(sftp)
+        .run('chown $owner ${_shellEscape(path)} 2>&1');
     final output = String.fromCharCodes(result).trim();
     if (output.isNotEmpty) {
       throw SftpOperationException(
@@ -754,10 +835,9 @@ class SFTPClientAdapter extends CloudStorageClient
 
   /// Get file owner and group via stat command.
   Future<Map<String, String>> getOwnership(String path) async {
-    await _ensureConnection();
-    final result = await _sshClient!.run(
-      'stat -c "%U:%G" ${_shellEscape(path)}',
-    );
+    final sftp = await _ensureConnection();
+    final result = await _sshFor(sftp)
+        .run('stat -c "%U:%G" ${_shellEscape(path)}');
     final output = String.fromCharCodes(result).trim();
     if (output.contains(':')) {
       final parts = output.split(':');
@@ -786,9 +866,9 @@ class SFTPClientAdapter extends CloudStorageClient
   }) async {
     if (length < 0) throw ArgumentError.value(length, 'length');
     final remoteFilePath = sftpChildPath(targetPath, fileName);
-    await _ensureConnection();
+    final sftp = await _ensureConnection();
 
-    final file = await _sftp!.open(
+    final file = await sftp.open(
       remoteFilePath,
       mode:
           SftpFileOpenMode.create |
@@ -796,7 +876,7 @@ class SFTPClientAdapter extends CloudStorageClient
           SftpFileOpenMode.truncate,
     );
 
-    try {
+    await withSftpFile(file, (file) async {
       int written = 0;
       await for (final chunk in validatedTransferParts(
         dataStream,
@@ -807,9 +887,7 @@ class SFTPClientAdapter extends CloudStorageClient
         written += chunk.length;
         onProgress?.call(written, length);
       }
-    } finally {
-      await file.close();
-    }
+    });
   }
 
   @override
@@ -817,23 +895,28 @@ class SFTPClientAdapter extends CloudStorageClient
     String remotePath, {
     Function(int, int)? onProgress,
   }) async* {
-    final (file, fileSize) = await _openDownload(remotePath);
+    final file = await _openDownload(remotePath);
+    var failed = false;
     try {
-      yield* _readDownload(file, fileSize, onProgress);
+      final fileSize = (await file.stat()).size ?? 0;
+      await for (final chunk in _readDownload(file, fileSize, onProgress)) {
+        yield chunk;
+      }
+    } catch (_) {
+      failed = true;
+      rethrow;
     } finally {
-      await file.close();
+      try {
+        await file.close();
+      } catch (_) {
+        if (!failed) rethrow;
+      }
     }
   }
 
-  Future<(SftpFile, int)> _openDownload(String path) async {
-    await _ensureConnection();
-    final file = await _sftp!.open(path, mode: SftpFileOpenMode.read);
-    try {
-      return (file, (await file.stat()).size ?? 0);
-    } catch (_) {
-      await file.close();
-      rethrow;
-    }
+  Future<SftpFile> _openDownload(String path) async {
+    final sftp = await _ensureConnection();
+    return sftp.open(path, mode: SftpFileOpenMode.read);
   }
 
   Stream<List<int>> _readDownload(
@@ -863,4 +946,34 @@ class SFTPClientAdapter extends CloudStorageClient
       onProgress?.call(downloaded, fileSize);
     }
   }
+}
+
+class _SftpConnectionAttempt {
+  _SftpConnectionAttempt(this.generation);
+  final int generation;
+  late final Future<SftpClient> future;
+  SSHSocket? socket;
+  SSHClient? ssh;
+  SftpClient? sftp;
+
+  // Do not memoize cleanup: a cancelled socket/open operation can finish later
+  // and assign a new resource which must also be closed by its failure path.
+  Future<void> close() => _closeSftpResources(sftp, ssh, socket);
+}
+
+Future<void> _closeSftpResources(
+  SftpClient? sftp,
+  SSHClient? ssh,
+  SSHSocket? socket,
+) async {
+  try {
+    await sftp?.close();
+  } catch (_) {}
+  try {
+    if (ssh != null) {
+      await ssh.close();
+    } else {
+      await socket?.close();
+    }
+  } catch (_) {}
 }

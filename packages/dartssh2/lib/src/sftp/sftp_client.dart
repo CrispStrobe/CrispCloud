@@ -73,6 +73,10 @@ class SftpClient {
   /// The handshake information received from the server.
   Future<SftpHandsake> get handshake => _handshake.future;
 
+  /// Whether this SFTP session can no longer accept requests. Its SSH transport
+  /// may still be open and serving other channels.
+  bool get isClosed => _terminalState.isTerminated;
+
   /// Gets the attributes of the file at [path].
   Future<SftpFileAttrs> stat(String path, {bool followLink = true}) async {
     final reply = followLink ? await _sendStat(path) : await _sendLStat(path);
@@ -116,6 +120,7 @@ class SftpClient {
     bool closeDestination = false,
   }) async {
     final file = await open(path, mode: SftpFileOpenMode.read);
+    var downloadFailed = false;
     try {
       return await file.downloadTo(
         destination,
@@ -126,8 +131,16 @@ class SftpClient {
         maxPendingRequests: maxPendingRequests,
         closeDestination: closeDestination,
       );
+    } catch (_) {
+      downloadFailed = true;
+      rethrow;
     } finally {
-      await file.close();
+      try {
+        await file.close();
+      } catch (_) {
+        // Preserve the read or destination error when remote cleanup also fails.
+        if (!downloadFailed) rethrow;
+      }
     }
   }
 
@@ -136,12 +149,25 @@ class SftpClient {
   /// of items.
   Stream<List<SftpName>> readdir(String path) async* {
     final dir = await _opendir(path);
-    while (true) {
-      final names = await _readdir(dir);
-      if (names == null) break;
-      yield names;
+    var readFailed = false;
+    try {
+      while (true) {
+        final names = await _readdir(dir);
+        if (names == null) break;
+        yield names;
+      }
+    } catch (_) {
+      readFailed = true;
+      rethrow;
+    } finally {
+      try {
+        await _close(dir);
+      } catch (_) {
+        // A cleanup failure must not replace the error that stopped READDIR.
+        // With no earlier error, including cancellation, report CLOSE failure.
+        if (!readFailed) rethrow;
+      }
     }
-    await _close(dir);
   }
 
   /// List the items of a directory. This is a convenience method wrapping
@@ -253,16 +279,15 @@ class SftpClient {
 
   /// Close the sftp session.
   ///
-  /// This also closes the underlying SSH channel that the sftp subsystem runs
-  /// on. Without this the channel is leaked: every [SSHClient.sftp] call opens
-  /// a fresh session channel, so an application that opens an sftp session per
-  /// operation would accumulate open channels on the connection until the
-  /// server refuses further `CHANNEL_OPEN`s.
+  /// This immediately closes the owned SSH channel without waiting for the
+  /// subsystem peer to respond. Other channels on the SSH connection remain
+  /// usable, and pending SFTP requests fail with [SftpAbortError].
   Future<void> close() => _closeFuture ??= _closeClient();
 
   Future<void> _closeClient() async {
     _closeError(SftpAbortError('SFTP client closed'));
-    await _channel.close();
+    _channel.destroy();
+    await _channel.done;
   }
 
   void _closeError(Object error, [StackTrace? stackTrace]) {

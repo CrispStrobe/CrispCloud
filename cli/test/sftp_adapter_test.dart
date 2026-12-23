@@ -127,5 +127,31 @@ void main() {
         await expectLater(adapter.delete(path), throwsArgumentError);
       }
     });
+
+    test(
+      'bounded downloads reject nonpositive limits before connecting',
+      () async {
+        for (final limit in [0, -1]) {
+          await expectLater(
+            adapter.downloadBytesBounded('/remote.bin', maxBytes: limit),
+            throwsArgumentError,
+          );
+        }
+      },
+    );
+
+    test(
+      'a disposed adapter rejects new operations without reconnecting',
+      () async {
+        await adapter.dispose();
+        await expectLater(adapter.list('/'), throwsStateError);
+        await expectLater(adapter.stat('/remote.bin'), throwsStateError);
+        await expectLater(
+          adapter.downloadBytes('/remote.bin'),
+          throwsStateError,
+        );
+        await adapter.dispose();
+      },
+    );
   });
 }

@@ -245,7 +245,9 @@ jobs:
         working-directory: cli
         env:
           CRISPER_SFTP_PYTHON: ${{ runner.temp }}/storage-fixture/bin/python
-        run: dart test test/sftp_symlink_test.dart
+        run: |
+          dart test test/sftp_symlink_test.dart test/sftp_download_test.dart \
+            test/sftp_connection_test.dart
 
       - name: Bind the already-built CLI SMB bridge to the fixture
         run: |
