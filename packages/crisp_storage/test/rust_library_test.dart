@@ -86,6 +86,64 @@ void main() {
     });
   });
 
+  group('cargoFor', () {
+    const ios = 'aarch64-apple-ios-sim';
+    const brew = '/opt/homebrew/Cellar/rust/1.100.0';
+    const toolchain = '/u/.rustup/toolchains/stable-aarch64-apple-darwin';
+    String? Function(String, List<String>) runs(Map<String, String> answers) =>
+        (exe, args) => answers['$exe ${args.join(' ')}'];
+
+    test('keeps the PATH cargo when its rustc has the target', () {
+      final found = cargoFor(
+        ios,
+        {'PATH': '/opt/homebrew/bin'},
+        exists: {
+          '/opt/homebrew/bin/cargo',
+          '$brew/lib/rustlib/$ios/lib',
+        }.contains,
+        run: runs({'/opt/homebrew/bin/rustc --print sysroot': brew}),
+      );
+      expect(found, (cargo: '/opt/homebrew/bin/cargo', bin: null));
+    });
+
+    test("uses rustup's toolchain when the PATH rust lacks the target", () {
+      final found = cargoFor(
+        ios,
+        {'PATH': '/opt/homebrew/bin', 'HOME': '/u'},
+        exists: {
+          '/opt/homebrew/bin/cargo',
+          '/opt/homebrew/opt/rustup/bin/rustup',
+          '$toolchain/bin/cargo',
+          '$toolchain/lib/rustlib/$ios/lib',
+        }.contains,
+        run: runs({
+          '/opt/homebrew/bin/rustc --print sysroot': brew,
+          '/opt/homebrew/opt/rustup/bin/rustup which rustc':
+              '$toolchain/bin/rustc',
+        }),
+      );
+      expect(found, (cargo: '$toolchain/bin/cargo', bin: '$toolchain/bin'));
+    });
+
+    test('stays with the PATH cargo when rustup lacks the target too', () {
+      final found = cargoFor(
+        ios,
+        {'PATH': '/opt/homebrew/bin', 'HOME': '/u'},
+        exists: {
+          '/opt/homebrew/bin/cargo',
+          '/opt/homebrew/opt/rustup/bin/rustup',
+          '$toolchain/bin/cargo',
+        }.contains,
+        run: runs({
+          '/opt/homebrew/bin/rustc --print sysroot': brew,
+          '/opt/homebrew/opt/rustup/bin/rustup which rustc':
+              '$toolchain/bin/rustc',
+        }),
+      );
+      expect(found, (cargo: '/opt/homebrew/bin/cargo', bin: null));
+    });
+  });
+
   group('findCargo', () {
     bool Function(String) only(Set<String> paths) => paths.contains;
 

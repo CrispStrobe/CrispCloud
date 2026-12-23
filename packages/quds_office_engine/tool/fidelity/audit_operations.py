@@ -47,7 +47,12 @@ def audit(catalog):
     # coverage just because its filename matches a wildcard.
     scenarios['docx'].extend(FIXTURES/f'word-structure-{phase}.json'
                              for phase in ('create', 'edit', 'remove'))
-    scenarios['docx'].append(FIXTURES/'word-operations.json')
+    scenarios['docx'].extend([
+        FIXTURES/'word-operations.json',
+        FIXTURES/'word-operations-controls.json',
+    ])
+    scenarios['xlsx'].append(FIXTURES/'sheet-operations.json')
+    scenarios['pptx'].append(FIXTURES/'slide-operations.json')
     rows=[]
     for extension, operations in catalog.items():
         evidence={name:[] for name in operations}

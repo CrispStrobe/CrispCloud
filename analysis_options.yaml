@@ -10,6 +10,7 @@ analyzer:
     # upstream style; app analysis should not report that package's lint debt.
     - packages/filen_client/**
     # Upstream PTY runtime keeps its own analysis and native lifecycle tests.
+    - packages/dart_pdf_printing/**
     - packages/flutter_pty2/**
     # Pinned upstream text editor style; host lifecycle regressions run in CI.
     - packages/re_editor/**

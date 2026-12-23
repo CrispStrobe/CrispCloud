@@ -241,6 +241,14 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/storage-fixture"
           "$RUNNER_TEMP/storage-fixture/bin/pip" install --quiet paramiko impacket
 
+      - name: CLI SFTP loopback regressions
+        working-directory: cli
+        env:
+          CRISPER_SFTP_PYTHON: ${{ runner.temp }}/storage-fixture/bin/python
+        run: |
+          dart test test/sftp_symlink_test.dart test/sftp_download_test.dart \
+            test/sftp_connection_test.dart
+
       - name: Bind the already-built CLI SMB bridge to the fixture
         run: |
           python3 -m unittest discover -s tool -p test_ci_smb_fixture_bridge.py
@@ -570,7 +578,9 @@ jobs:
     if: github.event.pull_request.draft != true
     name: Build ${{ matrix.platform }} (Ubuntu)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The Android debug build alone takes 14 to 20 minutes, and up to 28 on a
+    # slow runner; at 30 it was cancelled on main and on PRs (2026-12-22).
+    timeout-minutes: 45
     # Native bridges build independently; the overall workflow still requires tests.
 
     strategy:
@@ -637,6 +647,8 @@ jobs:
         with:
           distribution: zulu
           java-version: '17'
+      - name: Gradle network (Maven Central mirror, retries, cache)
+        uses: ./.github/actions/gradle-network
 
       - name: Cache Gradle (Android only)
         if: matrix.platform == 'android'
@@ -877,7 +889,9 @@ jobs:
     if: github.event.pull_request.draft != true
     name: Build + launch macOS
     runs-on: macos-15-intel
-    timeout-minutes: 50
+    # A release build on an Intel runner takes 43 to 48 minutes; at 50 it was
+    # cancelled on main and on PRs (2026-12-22).
+    timeout-minutes: 75
     needs: analyze
 
     steps:

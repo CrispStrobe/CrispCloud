@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../l10n/commander_strings.dart';
 import '../services/log_service.dart';
 
 String printLabel(BuildContext context) =>
@@ -189,38 +188,8 @@ class _PrintState extends InheritedWidget {
   bool updateShouldNotify(_PrintState oldWidget) => true;
 }
 
-/// Compact File menu in the existing host toolbar; no additional toolbar row.
-class DocumentPrintMenu extends StatelessWidget {
-  const DocumentPrintMenu({super.key});
-  @override
-  Widget build(BuildContext context) {
-    final state = context.dependOnInheritedWidgetOfExactType<_PrintState>();
-    return PopupMenuButton<VoidCallback>(
-      key: const ValueKey('document-print-file-menu'),
-      tooltip: context.commanderTr('File'),
-      onSelected: (callback) => callback(),
-      itemBuilder: (_) => [
-        PopupMenuItem(
-          key: const ValueKey('document-print-command'),
-          enabled: state?.action.isEnabled() ?? false,
-          value: () => unawaited(state!.action.run()),
-          child: ListTile(
-            dense: true,
-            leading: const Icon(Icons.print_outlined),
-            title: Text(printLabel(context)),
-          ),
-        ),
-      ],
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        child: Center(child: Text(context.commanderTr('File'))),
-      ),
-    );
-  }
-}
-
 /// Direct Print command for a viewer/editor toolbar or ribbon. Shares the same
-/// guarded action as File → Print and Cmd/Ctrl+P.
+/// guarded action as Cmd/Ctrl+P.
 class DocumentPrintButton extends StatelessWidget {
   const DocumentPrintButton({super.key, this.iconSize});
   final double? iconSize;

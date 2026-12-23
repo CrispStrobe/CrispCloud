@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from office_host_coverage import (
-    BROWSER_COPY_SOURCE, COPY_TYPES_SOURCE, COPY_TYPE_DECLARATIONS,
+    BROWSER_COPY_SOURCE, COPY_TYPES_SOURCE, COPY_TYPE_DECLARATIONS, SOURCE_REVISION_SOURCE,
     SPACY_SELECTOR_SOURCE, SPACY_FALLBACK_SOURCE, SPACY_NATIVE_SOURCE,
     SPACY_EXPORT_DECLARATION,
     report_coverage, require_all_sources,
@@ -236,6 +236,24 @@ class HostCoverageControls(unittest.TestCase):
         path.write_text(path.read_text() + '// declaration documentation\n')
         latest = report_coverage(lcov, self.root)
         self.assertNotEqual(after['source_tree_sha256'], latest['source_tree_sha256'])
+
+    def test_source_revision_constants_are_declaration_only(self):
+        lcov = self._copy_sources()
+        path = self.root / SOURCE_REVISION_SOURCE
+        repository_source = Path(__file__).resolve().parents[1] / SOURCE_REVISION_SOURCE
+        path.write_bytes(repository_source.read_bytes())
+        report = report_coverage(lcov, self.root)
+        require_all_sources(report)
+        self.assertIn(SOURCE_REVISION_SOURCE,
+                      [entry['path'] for entry in report['declaration_only_sources']])
+        self.assertIn(SOURCE_REVISION_SOURCE, report['source_sha256'])
+        original = path.read_text()
+        for changed in (original + 'int sideEffect() => 1;\n',
+                        original.replace("'1", "'x1", 1),
+                        original.replace('CrispStrobe/CrispOffice', 'example/other', 1)):
+            path.write_text(changed)
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, 'Declaration-only'):
+                report_coverage(lcov, self.root)
 
     def test_executable_body_cannot_hide_in_declaration_only_filename(self):
         lcov = self._copy_sources()

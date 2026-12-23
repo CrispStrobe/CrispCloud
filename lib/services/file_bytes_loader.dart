@@ -281,8 +281,13 @@ Future<Uint8List> _readBounded(
   final iterator = StreamIterator(open());
   void cancelInput() => iterator.cancel().ignore();
   cancellation?.addListener(cancelInput);
+  var finished = false;
   try {
-    while (await iterator.moveNext()) {
+    while (true) {
+      if (!await iterator.moveNext()) {
+        finished = true;
+        break;
+      }
       check();
       final chunk = iterator.current;
       _assertCap(bytes.length + chunk.length, maxBytes);
@@ -292,7 +297,8 @@ Future<Uint8List> _readBounded(
     return bytes.takeBytes();
   } finally {
     cancellation?.removeListener(cancelInput);
-    await iterator.cancel();
+    // A finished stream has nothing left to cancel.
+    if (!finished) await iterator.cancel();
   }
 }
 

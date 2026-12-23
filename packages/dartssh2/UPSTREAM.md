@@ -1,4 +1,4 @@
-# dartssh2 4.1.0 — agent and authentication lifecycle bounds
+# dartssh2 4.1.0 — agent, authentication and SFTP lifecycle bounds
 
 This is the MIT-licensed runtime from the exact `dartssh2` 4.1.0 archive already
 pinned by CrispCloud before the SSH-agent continuation. The package version and
@@ -6,14 +6,15 @@ its runtime dependency constraints are unchanged. `UPSTREAM.json` records the
 archive URL, its verified SHA-256, and all 96 copied upstream file hashes,
 including the package's original analyzer settings.
 
-The application permanently resolves this package through its checked-in
+The application and standalone CLI resolve this package through their checked-in
 `dependency_overrides` entry. This is the production dependency graph, including
 SSH terminals, SFTP clients, native hooks, tests, and release builds.
 
 ## Local changes
 
-Four runtime files change: agent framing, client authentication/channel admission,
-channel send completion and transport flush behavior during key reexchange.
+Six runtime files change: agent framing, client authentication/channel admission,
+channel send completion, transport flush behavior during key reexchange, and
+SFTP directory, file and subsystem cleanup.
 
 `SSHClient.retainedChannelCount` exposes the number of established channels still
 retained in the client, including locally closed channels awaiting the peer's
@@ -59,9 +60,30 @@ Transport flush now also waits for packets queued during key reexchange to drain
 after NEWKEYS. Termination fails that wait. This closes a response-buffering gap
 while preserving the selected ciphers, key-exchange algorithms, host verification
 and SFTP implementation. The source delta is recorded in `agent-channel.patch`.
-`PATCHED.json` pins the resulting four source files and patch. Run
+`PATCHED.json` pins the resulting six source files and patch. Run
 `python3 tool/verify_dartssh2_vendor.py` from the application root to check the
 complete copied-source inventory and local patch identities.
+
+The additional SFTP delta closes directory handles when a listing is cancelled
+or fails, and preserves a primary read error if cleanup also fails. Closing an
+SFTP client destroys only its owned subsystem channel, avoiding an indefinite
+wait for a silent peer while retaining sibling SSH channels. `SftpClient.isClosed`
+reports the existing terminal state so adapters can reconnect after a subsystem
+failure. `test/sftp_channel_lifecycle_test.dart` exercises these paths with real
+channel controllers and deterministic SFTP responses. The two download helpers
+also preserve their original read or destination error when file or destination
+cleanup fails, while still reporting cleanup-only errors.
+
+`SSHClient.sftp()` now awaits subsystem acceptance and rejects a failed request
+before returning a client. Its failure path destroys only that request's channel;
+the SSH transport remains available. `test/sftp_subsystem_test.dart` verifies
+rejected and closed requests and independent sibling sessions against the
+loopback SSH fixture. The app and CLI bound subsystem negotiation and the SFTP
+version handshake separately.
+
+The complete delta is appended to the existing `agent-channel.patch`; upstream
+archive hashes remain unchanged. The full patch was also applied to the pinned
+upstream inventory and checked against every resulting source hash.
 
 The application-level protocol regressions are in
 `test/ssh_agent_channel_test.dart` and `test/ssh_public_key_auth_test.dart`. They

@@ -36,6 +36,44 @@ abstract final class WmlRunEdit {
     return last ?? WmlRunProps();
   }
 
+  /// Formatting for typing at a caret, including at the end of a styled run.
+  static WmlRunProps typingPropsAt(WmlParagraph paragraph, int offset) {
+    final text = paragraph.text;
+    if (offset > 0 && offset <= text.length) {
+      final previous = text.codeUnitAt(offset - 1);
+      if (previous != 0x09 &&
+          previous != 0x0A &&
+          previous != 0x0D &&
+          previous != 0xFFFC) {
+        var end = 0;
+        WmlRun? preceding;
+        for (final inline in paragraph.inlines) {
+          if (inline is WmlBreak) {
+            // An explicit page/column/line break separates the preceding run
+            // from the continuation at the same character offset.
+            if (preceding != null) return propsAt(paragraph, offset);
+            continue;
+          }
+          if (inline is! WmlRun || inline.paragraphAnchoredPicture != null) {
+            continue;
+          }
+          if (preceding != null) break;
+          end += inline.text.length;
+          if (offset > end) continue;
+          if (offset < end) {
+            if (!inline.isAtomic) return inline.properties;
+            break;
+          }
+          preceding = inline;
+        }
+        if (preceding != null && !preceding.isAtomic) {
+          return preceding.properties;
+        }
+      }
+    }
+    return propsAt(paragraph, offset);
+  }
+
   /// splitAt API.
   static void splitAt(WmlParagraph paragraph, int index) {
     if (normalizeRange(paragraph, index, index).start != index) return;
@@ -226,6 +264,7 @@ abstract final class WmlRunEdit {
     int end,
     String insert, {
     int? styleSource,
+    WmlRunProps? insertionProperties,
   }) {
     final range = normalizeRange(paragraph, start, end);
     start = range.start;
@@ -249,7 +288,8 @@ abstract final class WmlRunEdit {
       );
     }
     final styleIndex = styleSource ?? (start == length ? start - 1 : start);
-    final WmlRunProps props = propsAt(paragraph, styleIndex);
+    final WmlRunProps props =
+        insertionProperties ?? propsAt(paragraph, styleIndex);
     final List<int> commentIds = _commentIdsAt(paragraph, styleIndex);
     if (start == end &&
         (WordContentControls.hasInlineControls(paragraph) ||

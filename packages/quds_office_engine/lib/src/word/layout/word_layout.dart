@@ -180,6 +180,7 @@ class LaidOutLine {
     this.sourceParagraph,
     this.proofingOffsets,
     this.emptyCaretOffset,
+    this.sourceCaretEnd,
     this.tocTargetParagraph,
     this.tocLeader = false,
     this.hyperlink,
@@ -209,6 +210,9 @@ class LaidOutLine {
 
   /// Source insertion point for a blank paragraph or an empty soft-break line.
   final int? emptyCaretOffset;
+
+  /// Last insertion point owned by this line, including clipped whitespace.
+  final int? sourceCaretEnd;
 
   /// Note labels can add display-only UTF-16 units before/between source runs.
   /// A null entry denotes such a label; otherwise each entry is the original
@@ -5632,6 +5636,13 @@ class WordLayoutEngine {
       final double markerX = listLabel == null
           ? 0
           : (paraRtl ? lineLeft + lineWidth + 2 : lineLeft - markerSlot);
+      final int? nextSourceLineStart = wrapBreaker == null
+          ? (lineNumber + 1 < broken.length
+                ? broken[lineNumber + 1].logicalStart
+                : null)
+          : (nextOffset < text.length || wrappedFinalEmptyLine
+                ? nextOffset
+                : null);
       final LaidOutLine laid = LaidOutLine(
         glyphs: glyphs,
         x: x,
@@ -5648,6 +5659,11 @@ class WordLayoutEngine {
         sourceText: sourceText ?? text,
         sourceParagraph: paragraph,
         emptyCaretOffset: glyphs.isEmpty ? line.logicalStart : null,
+        sourceCaretEnd: nextSourceLineStart == null
+            ? (nextFlowBreak < breakCount || movesMark
+                  ? (fragmentEnd > 0 ? fragmentEnd - 1 : null)
+                  : text.length)
+            : nextSourceLineStart - 1,
         tocTargetParagraph: tocTargetParagraph,
         overlayText:
             (wrapBreaker == null

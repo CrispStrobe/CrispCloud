@@ -6,7 +6,9 @@ import 'package:crisp_cloud/models/file_item.dart';
 import 'package:crisp_cloud/services/file_conflict_preview_service.dart';
 import 'package:crisp_cloud/services/file_operation_service.dart';
 import 'package:crisp_cloud/widgets/file_operation_conflict_dialog.dart';
+import 'package:crisp_cloud/widgets/dialog_escape_scope.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as image;
 
@@ -108,15 +110,17 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     late Future<FileConflictResolution> pending;
     late BuildContext host;
+    final navigatorKey = GlobalKey<NavigatorState>();
     await tester.pumpWidget(
       MaterialApp(
+        navigatorKey: navigatorKey,
         locale: Locale(language),
         supportedLocales: AppLocalizations.supportedLocales,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context)
               .copyWith(textScaler: TextScaler.linear(scale)),
-          child: child!,
+          child: DialogEscapeScope(navigatorKey: navigatorKey, child: child!),
         ),
         home: Builder(
           builder: (context) {
@@ -189,6 +193,15 @@ void main() {
       expect((await review.result).decision, FileConflictDecision.replace);
     });
   }
+
+  testWidgets('Escape cancels the file conflict question', (tester) async {
+    final review = await show(tester);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect((await review.result).decision, FileConflictDecision.cancel);
+  });
 
   testWidgets(
     'paired previews retain the original sources and allowlisted details',

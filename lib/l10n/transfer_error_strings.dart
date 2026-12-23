@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../models/operation_progress.dart';
+import 'provider_operation_strings.dart';
 
 /// Render app-authored transfer errors without modifying provider details.
 class TransferErrorStrings {
@@ -23,7 +24,14 @@ class TransferErrorStrings {
     final summary = text(code.name, operation.errorArguments);
     if (code == TransferErrorCode.cancelled) return summary;
     final reason = operation.files
-        ?.map((file) => file.error)
+        ?.map(
+          (file) => switch (file.errorCause) {
+            null => file.error,
+            final cause =>
+              localizedKnownProviderErrorForLanguage(language, cause) ??
+                  file.error,
+          },
+        )
         .nonNulls
         .where((message) => message.isNotEmpty)
         .firstOrNull;

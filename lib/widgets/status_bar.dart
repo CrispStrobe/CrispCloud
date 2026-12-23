@@ -10,6 +10,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/file_item.dart';
 import '../providers/providers.dart';
+import '../providers/status_notice_provider.dart';
+import '../l10n/commander_strings.dart';
 import '../l10n/app_localizations.dart';
 import '../l10n/misc_ui_strings.dart';
 import '../l10n/quick_search_status_strings.dart';
@@ -28,6 +30,183 @@ class StatusBar extends ConsumerStatefulWidget {
 
 class _StatusBarState extends ConsumerState<StatusBar> {
   _QuotaRequest? _quotaRequest;
+  late final StatusNoticeNotifier _notices;
+  bool _canHostNotices = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _notices = ref.read(statusNoticeProvider.notifier)
+      ..attach(this, () => mounted && _canHostNotices);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Phones have no room for a sentence here, and a covered page has no
+    // visible status bar. Both keep ordinary snackbars.
+    _canHostNotices =
+        MediaQuery.sizeOf(context).width > 800 && TickerMode.of(context);
+  }
+
+  @override
+  void dispose() {
+    _notices.detach(this);
+    _queueFocus.dispose();
+    super.dispose();
+  }
+
+  void _showFullNotice(StatusNotice notice) => showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      content: SizedBox(
+        width: 480,
+        child: SingleChildScrollView(child: SelectableText(notice.message)),
+      ),
+      actions: [
+        TextButton(
+          autofocus: true,
+          onPressed: () => Navigator.pop(context),
+          child: Text(MaterialLocalizations.of(context).closeButtonLabel),
+        ),
+      ],
+    ),
+  );
+
+  Widget _noticeArea(StatusNotice notice, TextStyle style, double maxWidth) {
+    final colors = Theme.of(context).colorScheme;
+    final color = notice.isError ? colors.error : colors.primary;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxWidth),
+      child: Row(
+        key: const ValueKey('status-notice'),
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            notice.isError ? Icons.error_outline : Icons.info_outline,
+            size: 14,
+            color: color,
+          ),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Tooltip(
+              message: notice.message,
+              child: InkWell(
+                canRequestFocus: false,
+                onTap: () => _showFullNotice(notice),
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    notice.message.replaceAll(RegExp(r'\s+'), ' '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: style.copyWith(color: color),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (notice.actionLabel case final label?)
+            TextButton(
+              key: const ValueKey('status-notice-action'),
+              onPressed: notice.onAction,
+              style: _compactButton,
+              child: Text(label, style: const TextStyle(fontSize: 12)),
+            ),
+          InkWell(
+            key: const ValueKey('status-notice-close'),
+            canRequestFocus: false,
+            onTap: notice.onDismiss,
+            child: Tooltip(
+              message: MaterialLocalizations.of(context).closeButtonTooltip,
+              child: Icon(Icons.close, size: 14, color: style.color),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static final _compactButton = TextButton.styleFrom(
+    padding: const EdgeInsets.symmetric(horizontal: 4),
+    minimumSize: const Size(0, 20),
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+  );
+
+  /// A small progress indicator for the transfer queue. Clicking it expands
+  /// or hides the full queue with its controls.
+  Widget? _queueIndicator(TextStyle style) {
+    final transfers = ref.watch(transferProvider);
+    final open = ref.watch(operationsPanelOpenProvider);
+    final summary = transfers.queueSummary;
+    final attention =
+        summary.waiting + summary.failed + summary.interrupted > 0 ||
+        transfers.recoveryError != null;
+    if (summary.liveJobs == 0 && !attention && !open) return null;
+    final theme = Theme.of(context);
+    final working = summary.running > 0;
+    final progress = summary.progress;
+    final parts = [
+      if (working) context.commanderTr('{0} running', [summary.running]),
+      if (summary.queued > 0)
+        context.commanderTr('{0} queued', [summary.queued]),
+      if (summary.scheduled > 0)
+        context.commanderTr('{0} scheduled', [summary.scheduled]),
+      if (summary.paused > 0)
+        context.commanderTr('{0} paused', [summary.paused]),
+      if (summary.waiting > 0)
+        context.commanderTr('{0} waiting for a decision', [summary.waiting]),
+      if (summary.failed > 0)
+        context.commanderTr('{0} failed', [summary.failed]),
+      if (summary.interrupted > 0)
+        context.commanderTr('{0} interrupted', [summary.interrupted]),
+      if (working && progress != null) '${(progress * 100).round()} %',
+      if (summary.bytesPerSecond > 0) formatSpeed(summary.bytesPerSecond),
+    ];
+    return Tooltip(
+      message: transfers.recoveryError ?? context.commanderTr('Operations'),
+      child: TextButton(
+        key: const ValueKey('status-queue-toggle'),
+        focusNode: _queueFocus,
+        style: _compactButton,
+        onPressed: () =>
+            ref.read(operationsPanelOpenProvider.notifier).state = !open,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (working)
+              SizedBox(
+                width: 12,
+                height: 12,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.5,
+                  value: progress,
+                ),
+              )
+            else
+              Icon(
+                attention ? Icons.warning_amber : Icons.swap_vert,
+                size: 14,
+                color: attention ? theme.colorScheme.error : style.color,
+              ),
+            const SizedBox(width: 6),
+            Text(
+              parts.isEmpty
+                  ? context.commanderTr('Operations')
+                  : parts.join(' · '),
+              style: attention
+                  ? style.copyWith(color: theme.colorScheme.error)
+                  : style,
+            ),
+            Icon(open ? Icons.expand_more : Icons.expand_less, size: 14),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Clicking the indicator must not take keyboard focus from the file list.
+  final _queueFocus = FocusNode(canRequestFocus: false, skipTraversal: true);
 
   /// Quota belongs to the displayed storage session, not to a provider label
   /// or the physical left/right position of its pane.
@@ -248,6 +427,7 @@ class _StatusBarState extends ConsumerState<StatusBar> {
       (file) => knownSize(file) == null,
     );
 
+    final narrow = MediaQuery.sizeOf(context).width <= 800;
     final activeOps = transfers.operations.where((op) => op.isActive).length;
     final totalTransferred = transfers.operations
         .where((op) => op.isActive)
@@ -255,6 +435,9 @@ class _StatusBarState extends ConsumerState<StatusBar> {
     final totalSize = transfers.operations
         .where((op) => op.isActive)
         .fold<int>(0, (s, op) => s + op.totalBytes);
+
+    final notice = ref.watch(statusNoticeProvider);
+    final queue = narrow ? null : _queueIndicator(style);
 
     return Container(
       constraints: const BoxConstraints(minHeight: 28),
@@ -383,9 +566,32 @@ class _StatusBarState extends ConsumerState<StatusBar> {
                     ),
                   ],
 
-                  const Spacer(),
+                  Expanded(
+                    child: notice == null
+                        ? const SizedBox.shrink()
+                        : Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            child: Align(
+                              alignment: AlignmentDirectional.centerStart,
+                              heightFactor: 1,
+                              child: _noticeArea(
+                                notice,
+                                style,
+                                constraints.maxWidth * .45,
+                              ),
+                            ),
+                          ),
+                  ),
 
-                  if (activeOps > 0) ...[
+                  if (queue != null) ...[
+                    queue,
+                    const SizedBox(width: 8),
+                    Container(width: 1, height: 14, color: theme.dividerColor),
+                    const SizedBox(width: 16),
+                  ],
+
+                  // Narrow windows keep the queue panel itself on screen.
+                  if (narrow && activeOps > 0) ...[
                     SizedBox(
                       width: 12,
                       height: 12,

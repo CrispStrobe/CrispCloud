@@ -28,15 +28,21 @@ class SearchCommand extends Command<int> {
       '${runner?.executableName ?? 'crispcloud'} search <pattern> [--path <remote-path>] [--recursive] [options]';
 
   final CliConfig config;
+  final CliStorageClient Function(String, Map<String, dynamic>) _adapterFactory;
+  final StringSink _output;
+  final StringSink _errorOutput;
 
-  SearchCommand(this.config) {
+  SearchCommand(
+    this.config, {
+    CliStorageClient Function(String, Map<String, dynamic>)? adapterFactory,
+    StringSink? output,
+    StringSink? errorOutput,
+  }) : _adapterFactory = adapterFactory ?? createAdapter,
+       _output = output ?? stdout,
+       _errorOutput = errorOutput ?? stderr {
     argParser
       ..addOption('provider', abbr: 'p', help: 'Provider name.')
-      ..addOption(
-        'path',
-        defaultsTo: '/',
-        help: 'Remote path to search in.',
-      )
+      ..addOption('path', defaultsTo: '/', help: 'Remote path to search in.')
       ..addFlag(
         'recursive',
         abbr: 'r',
@@ -62,38 +68,41 @@ class SearchCommand extends Command<int> {
 
     final pattern = rest.first;
     final remotePath = args['path'] as String;
-    final providerName = config.resolveProviderName(args['provider'] as String?);
+    final providerName = config.resolveProviderName(
+      args['provider'] as String?,
+    );
     final recursive = args['recursive'] as bool;
     final asJson = args['json'] as bool;
 
     final providerCfg = config.providerConfig(providerName);
     if (providerCfg == null) {
-      stderr.writeln('Unknown provider: $providerName');
+      _errorOutput.writeln('Unknown provider: $providerName');
       return 1;
     }
 
-    final adapter = createAdapter(providerName, providerCfg);
+    final adapter = _adapterFactory(providerName, providerCfg);
     try {
       final results = <CliFileItem>[];
       await _search(adapter, remotePath, pattern, recursive, results);
 
       if (asJson) {
-        stdout.writeln(
-          const JsonEncoder.withIndent('  ')
-              .convert(results.map((r) => r.toJson()).toList()),
+        _output.writeln(
+          const JsonEncoder.withIndent(
+            '  ',
+          ).convert(results.map((r) => r.toJson()).toList()),
         );
       } else {
         if (results.isEmpty) {
-          stdout.writeln('No files matching "$pattern" found.');
+          _output.writeln('No files matching "$pattern" found.');
         } else {
           for (final r in results) {
-            stdout.writeln(r.path);
+            _output.writeln(r.path);
           }
         }
       }
       return 0;
     } catch (e) {
-      stderr.writeln('Search failed: $e');
+      _errorOutput.writeln('Search failed: $e');
       return 1;
     } finally {
       await adapter.dispose();
@@ -111,10 +120,11 @@ class SearchCommand extends Command<int> {
     final regex = _globToRegex(pattern);
 
     for (final item in items) {
+      if (item.name == '.' || item.name == '..') continue;
       if (!item.isDirectory && regex.hasMatch(item.name)) {
         results.add(item);
       }
-      if (item.isDirectory && recursive) {
+      if (item.isDirectory && !item.isSymlink && recursive) {
         await _search(adapter, item.path, pattern, recursive, results);
       }
     }

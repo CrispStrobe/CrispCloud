@@ -440,8 +440,13 @@ Future<Uint8List> _collectGalleryStream(
   void cancelInput() => iterator.cancel().ignore();
   cancellation?.addListener(cancelInput);
   final bytes = BytesBuilder(copy: false);
+  var finished = false;
   try {
-    while (await iterator.moveNext()) {
+    while (true) {
+      if (!await iterator.moveNext()) {
+        finished = true;
+        break;
+      }
       _checkReadState(isCurrent, cancellation);
       final chunk = iterator.current;
       _checkGallerySize(bytes.length + chunk.length, maxBytes);
@@ -451,7 +456,8 @@ Future<Uint8List> _collectGalleryStream(
     return bytes.takeBytes();
   } finally {
     cancellation?.removeListener(cancelInput);
-    await iterator.cancel();
+    // A finished stream has nothing left to cancel.
+    if (!finished) await iterator.cancel();
   }
 }
 

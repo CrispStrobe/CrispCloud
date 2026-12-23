@@ -991,7 +991,6 @@ class _ImageEditorDialogState extends ConsumerState<ImageEditorDialog> {
                   icon: const Icon(Icons.close),
                 ),
                 const SizedBox(width: 6),
-                const DocumentPrintMenu(),
                 const DocumentPrintButton(),
                 Expanded(
                   child: Text(

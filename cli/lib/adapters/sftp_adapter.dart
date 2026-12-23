@@ -1,6 +1,15 @@
 import 'dart:convert';
 import 'package:crisp_storage/crisp_storage.dart'
-    show HostKeyPrompt, SftpHostKeyException, openVerifiedSsh;
+    show
+        HostKeyPrompt,
+        SftpHostKeyException,
+        createSftpDirectory,
+        openVerifiedSsh,
+        readSftpBrowsableEntry,
+        sftpChildPath,
+        sftpDeletionPath,
+        sftpEntryPath,
+        withSftpFile;
 // lib/adapters/sftp_adapter.dart
 //
 // Pure-Dart SFTP adapter for the crisp CLI, backed by dartssh2.
@@ -28,6 +37,11 @@ class SftpCliAdapter implements CliStorageClient, CliBoundedDownload {
   HostKeyPrompt? confirmHostKey;
   SSHClient? _ssh;
   SftpClient? _sftp;
+  SSHClient? _pendingSsh;
+  Future<void>? _connecting;
+  Future<void>? _disposing;
+  int _connectionGeneration = 0;
+  bool _disposed = false;
 
   SftpCliAdapter({
     required String username,
@@ -97,64 +111,151 @@ class SftpCliAdapter implements CliStorageClient, CliBoundedDownload {
   @override
   String get providerName => 'SFTP';
 
-  Future<void> _ensureConnected() async {
-    if (_ssh != null && !_ssh!.isClosed && _sftp != null) return;
+  Future<SftpClient> _ensureConnected() async {
+    if (_disposed) throw StateError('The SFTP adapter has been disposed.');
+    final cached = _sftp;
+    if (_ssh != null && !_ssh!.isClosed && cached != null && !cached.isClosed) {
+      return cached;
+    }
 
-    final socket = await SSHSocket.connect(
-      _host,
-      _port,
-      timeout: const Duration(seconds: 20),
-    );
-    _ssh = await openVerifiedSsh(
-      socket,
-      username: _username,
-      password: _password,
-      verify: (_, bytes) async {
-        final observed = utf8.decode(bytes);
-        if (_hostKey == observed) return true;
-        final endpoint = '$_host:$_port';
-        if (_hostKey != null ||
-            confirmHostKey == null ||
-            !await confirmHostKey!(endpoint, observed)) {
-          throw SftpHostKeyException(
-            observed,
-            expected: _hostKey,
-            endpoint: endpoint,
-          );
-        }
-        _hostKey = observed;
-        return true;
-      },
-    );
-    await _ssh!.authenticated;
-    _sftp = await _ssh!.sftp();
+    // Concurrent operations share one attempt, including its failure. A later
+    // operation may retry after that attempt has finished cleaning up.
+    final connecting = _connecting ??= _connect(++_connectionGeneration);
+    try {
+      await connecting;
+    } finally {
+      if (identical(_connecting, connecting)) _connecting = null;
+    }
+    if (_disposed) throw StateError('The SFTP adapter has been disposed.');
+    final connected = _sftp;
+    if (connected == null || connected.isClosed) {
+      throw SftpAbortError('The SFTP session closed before the operation.');
+    }
+    return connected;
+  }
+
+  void _checkConnectionAttempt(int generation) {
+    if (_disposed || generation != _connectionGeneration) {
+      throw StateError('The SFTP connection attempt was cancelled.');
+    }
+  }
+
+  Future<void> _connect(int generation) async {
+    final previousSftp = _sftp;
+    final previousSsh = _ssh;
+    _sftp = null;
+    _ssh = null;
+    await _closeClients(previousSftp, previousSsh);
+
+    SSHSocket? socket;
+    SSHClient? candidateSsh;
+    SftpClient? candidateSftp;
+    var installed = false;
+    try {
+      _checkConnectionAttempt(generation);
+      socket = await SSHSocket.connect(
+        _host,
+        _port,
+        timeout: const Duration(seconds: 20),
+      );
+      _checkConnectionAttempt(generation);
+      final ssh = await openVerifiedSsh(
+        socket,
+        username: _username,
+        password: _password,
+        onCreated: (client) {
+          candidateSsh = client;
+          _pendingSsh = client;
+        },
+        verify: (_, bytes) async {
+          _checkConnectionAttempt(generation);
+          final observed = utf8.decode(bytes);
+          if (_hostKey == observed) return true;
+          final endpoint = '$_host:$_port';
+          final prompt = confirmHostKey;
+          if (_hostKey != null || prompt == null) {
+            throw SftpHostKeyException(
+              observed,
+              expected: _hostKey,
+              endpoint: endpoint,
+            );
+          }
+          final approved = await prompt(endpoint, observed);
+          _checkConnectionAttempt(generation);
+          if (!approved) {
+            throw SftpHostKeyException(observed, endpoint: endpoint);
+          }
+          _hostKey = observed;
+          return true;
+        },
+      );
+      _checkConnectionAttempt(generation);
+      final sftp = candidateSftp = await ssh.sftp().timeout(
+        const Duration(seconds: 20),
+      );
+      await sftp.handshake.timeout(const Duration(seconds: 20));
+      _checkConnectionAttempt(generation);
+      if (ssh.isClosed || sftp.isClosed) {
+        throw SftpAbortError('The SFTP session closed during connection.');
+      }
+      _ssh = ssh;
+      _sftp = sftp;
+      installed = true;
+    } finally {
+      if (identical(_pendingSsh, candidateSsh)) _pendingSsh = null;
+      if (!installed) {
+        await _closeClients(candidateSftp, candidateSsh);
+        if (candidateSsh == null) socket?.destroy();
+      }
+    }
+  }
+
+  Future<void> _closeClients(SftpClient? sftp, SSHClient? ssh) async {
+    try {
+      await sftp?.close();
+    } catch (_) {}
+    try {
+      await ssh?.close();
+    } catch (_) {}
   }
 
   @override
   Future<List<CliFileItem>> list(String remotePath) async {
-    await _ensureConnected();
-    final items = await _sftp!.listdir(remotePath);
+    final directory = sftpEntryPath(remotePath);
+    final sftp = await _ensureConnected();
+    final items = await sftp.listdir(directory);
     final result = <CliFileItem>[];
     for (final item in items) {
       if (item.filename == '.' || item.filename == '..') continue;
-      final fullPath = p.posix.join(remotePath, item.filename);
-      final modTime = item.attr.modifyTime;
-      final modifiedAt = modTime != null
-          ? DateTime.fromMillisecondsSinceEpoch(
-              modTime * 1000,
-            ).toIso8601String()
-          : null;
+      final fullPath = sftpChildPath(directory, item.filename);
       result.add(
-        CliFileItem(
-          name: item.filename,
-          path: fullPath,
-          isDirectory: item.attr.isDirectory,
-          size: item.attr.size,
-          modifiedAt: modifiedAt,
-        ),
+        await _browsableItem(sftp, fullPath, item.filename, item.attr),
       );
     }
     return result;
+  }
+
+  Future<CliFileItem> _browsableItem(
+    SftpClient sftp,
+    String path,
+    String name,
+    SftpFileAttrs attrs,
+  ) async {
+    final entry = await readSftpBrowsableEntry(sftp, path, attrs);
+    final modified = entry.attrs.modifyTime;
+    return CliFileItem(
+      name: name,
+      path: path,
+      isDirectory: entry.attrs.isDirectory,
+      size: entry.attrs.size,
+      modifiedAt: modified == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(
+              modified * 1000,
+            ).toIso8601String(),
+      isSymlink: entry.isSymlink,
+      symlinkTarget: entry.symlinkTarget,
+    );
   }
 
   @override
@@ -164,9 +265,9 @@ class SftpCliAdapter implements CliStorageClient, CliBoundedDownload {
     String remoteDir, {
     void Function(int sent, int total)? onProgress,
   }) async {
-    await _ensureConnected();
-    final remoteFilePath = p.posix.join(remoteDir, fileName);
-    final file = await _sftp!.open(
+    final remoteFilePath = sftpChildPath(remoteDir, fileName);
+    final sftp = await _ensureConnected();
+    final file = await sftp.open(
       remoteFilePath,
       mode:
           SftpFileOpenMode.create |
@@ -174,7 +275,7 @@ class SftpCliAdapter implements CliStorageClient, CliBoundedDownload {
           SftpFileOpenMode.truncate,
     );
 
-    try {
+    return withSftpFile<void>(file, (file) async {
       final bytes = Uint8List.fromList(data);
       const chunkSize = 32 * 1024;
       int offset = 0;
@@ -183,22 +284,19 @@ class SftpCliAdapter implements CliStorageClient, CliBoundedDownload {
         final end = (offset + chunkSize > bytes.length)
             ? bytes.length
             : offset + chunkSize;
-        await file.writeBytes(bytes.sublist(offset, end));
+        await file.writeBytes(bytes.sublist(offset, end), offset: offset);
         offset = end;
         onProgress?.call(offset, bytes.length);
       }
-    } finally {
-      await file.close();
-    }
+    });
   }
 
   @override
   Future<List<int>> downloadBytes(String remotePath) async {
-    await _ensureConnected();
-    final file = await _sftp!.open(remotePath, mode: SftpFileOpenMode.read);
-    final builder = BytesBuilder(copy: false);
-
-    try {
+    final sftp = await _ensureConnected();
+    final file = await sftp.open(remotePath, mode: SftpFileOpenMode.read);
+    return withSftpFile(file, (file) async {
+      final builder = BytesBuilder(copy: false);
       int offset = 0;
       while (true) {
         final chunk = await file.readBytes(length: 32 * 1024, offset: offset);
@@ -207,9 +305,7 @@ class SftpCliAdapter implements CliStorageClient, CliBoundedDownload {
         offset += chunk.length;
       }
       return builder.takeBytes();
-    } finally {
-      await file.close();
-    }
+    });
   }
 
   @override
@@ -218,9 +314,9 @@ class SftpCliAdapter implements CliStorageClient, CliBoundedDownload {
     required int maxBytes,
   }) async {
     if (maxBytes < 1) throw ArgumentError.value(maxBytes, 'maxBytes');
-    await _ensureConnected();
-    final file = await _sftp!.open(remotePath, mode: SftpFileOpenMode.read);
-    try {
+    final sftp = await _ensureConnected();
+    final file = await sftp.open(remotePath, mode: SftpFileOpenMode.read);
+    return withSftpFile(file, (file) async {
       if (((await file.stat()).size ?? 0) > maxBytes) {
         throw CliDownloadLimitException(maxBytes);
       }
@@ -237,9 +333,7 @@ class SftpCliAdapter implements CliStorageClient, CliBoundedDownload {
         }
         builder.add(chunk);
       }
-    } finally {
-      await file.close();
-    }
+    });
   }
 
   @override
@@ -248,89 +342,83 @@ class SftpCliAdapter implements CliStorageClient, CliBoundedDownload {
     String localPath, {
     void Function(int received, int total)? onProgress,
   }) async {
-    await _ensureConnected();
-    final file = await _sftp!.open(remotePath, mode: SftpFileOpenMode.read);
-    final fileSize = (await file.stat()).size ?? 0;
-    final localFile = File(localPath);
-    final sink = localFile.openWrite();
-
-    try {
-      int downloaded = 0;
-      int offset = 0;
-      while (true) {
-        final chunk = await file.readBytes(length: 32 * 1024, offset: offset);
-        if (chunk.isEmpty) break;
-        sink.add(chunk);
-        offset += chunk.length;
-        downloaded += chunk.length;
-        onProgress?.call(downloaded, fileSize);
+    final sftp = await _ensureConnected();
+    final file = await sftp.open(remotePath, mode: SftpFileOpenMode.read);
+    return withSftpFile<void>(file, (file) async {
+      final fileSize = (await file.stat()).size ?? 0;
+      final destination = await File(localPath).open(mode: FileMode.write);
+      var succeeded = false;
+      try {
+        var offset = 0;
+        while (true) {
+          final chunk = await file.readBytes(length: 32 * 1024, offset: offset);
+          if (chunk.isEmpty) break;
+          // Wait for local acceptance before reading another chunk or reporting
+          // progress. Buffered sink errors can otherwise arrive much later.
+          await destination.writeFrom(chunk);
+          offset += chunk.length;
+          onProgress?.call(offset, fileSize);
+        }
+        succeeded = true;
+      } finally {
+        try {
+          await destination.close();
+        } catch (_) {
+          if (succeeded) rethrow;
+        }
       }
-    } finally {
-      await sink.close();
-      await file.close();
-    }
+    });
   }
 
   @override
   Future<void> createDirectory(String remotePath) async {
-    await _ensureConnected();
-    try {
-      await _sftp!.mkdir(remotePath);
-    } catch (_) {
-      // ignore if already exists
-    }
+    final sftp = await _ensureConnected();
+    await createSftpDirectory(sftp, remotePath);
   }
 
   @override
   Future<void> delete(String remotePath) async {
-    await _ensureConnected();
-    final stat = await _sftp!.stat(remotePath);
-    if (stat.isDirectory) {
-      await _deleteDir(remotePath);
-    } else {
-      await _sftp!.remove(remotePath);
-    }
+    final path = sftpDeletionPath(remotePath);
+    final sftp = await _ensureConnected();
+    await _deleteEntry(sftp, path);
   }
 
-  Future<void> _deleteDir(String path) async {
-    final items = await _sftp!.listdir(path);
-    for (final item in items) {
-      if (item.filename == '.' || item.filename == '..') continue;
-      final full = p.posix.join(path, item.filename);
-      if (item.attr.isDirectory) {
-        await _deleteDir(full);
-      } else {
-        await _sftp!.remove(full);
-      }
+  Future<void> _deleteEntry(SftpClient sftp, String path) async {
+    final attrs = await sftp.stat(path, followLink: false);
+    if (!attrs.isDirectory) {
+      await sftp.remove(path);
+      return;
     }
-    await _sftp!.rmdir(path);
+    final items = await sftp.listdir(path);
+    // Validate every name before the first removal in this directory. READDIR
+    // attributes may be stale, so each child is classified by a fresh LSTAT.
+    final children = [
+      for (final item in items)
+        if (item.filename != '.' && item.filename != '..')
+          sftpChildPath(path, item.filename),
+    ];
+    for (final child in children) {
+      await _deleteEntry(sftp, child);
+    }
+    await sftp.rmdir(path);
   }
 
   @override
   Future<void> move(String sourcePath, String targetPath) async {
-    await _ensureConnected();
-    await _sftp!.rename(sourcePath, targetPath);
+    final sftp = await _ensureConnected();
+    await sftp.rename(sourcePath, targetPath);
   }
 
   @override
   Future<CliFileItem?> stat(String remotePath) async {
-    await _ensureConnected();
+    final path = sftpEntryPath(remotePath);
+    final sftp = await _ensureConnected();
     try {
-      final s = await _sftp!.stat(remotePath);
-      final modTime = s.modifyTime;
-      return CliFileItem(
-        name: p.posix.basename(remotePath),
-        path: remotePath,
-        isDirectory: s.isDirectory,
-        size: s.size,
-        modifiedAt: modTime != null
-            ? DateTime.fromMillisecondsSinceEpoch(
-                modTime * 1000,
-              ).toIso8601String()
-            : null,
-      );
-    } catch (_) {
-      return null;
+      final attrs = await sftp.stat(path, followLink: false);
+      return await _browsableItem(sftp, path, p.posix.basename(path), attrs);
+    } on SftpStatusError catch (error) {
+      if (error.code == SftpStatusCode.noSuchFile) return null;
+      rethrow;
     }
   }
 
@@ -340,14 +428,18 @@ class SftpCliAdapter implements CliStorageClient, CliBoundedDownload {
   }
 
   @override
-  Future<void> dispose() async {
-    try {
-      await _sftp?.close();
-    } catch (_) {}
-    try {
-      await _ssh?.close();
-    } catch (_) {}
+  Future<void> dispose() => _disposing ??= _dispose();
+
+  Future<void> _dispose() async {
+    _disposed = true;
+    _connectionGeneration++;
+    final sftp = _sftp;
+    final ssh = _ssh;
+    final pendingSsh = _pendingSsh;
     _ssh = null;
     _sftp = null;
+    _pendingSsh = null;
+    await _closeClients(sftp, ssh);
+    if (!identical(pendingSsh, ssh)) await _closeClients(null, pendingSsh);
   }
 }

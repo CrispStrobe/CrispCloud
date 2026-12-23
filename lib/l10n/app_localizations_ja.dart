@@ -1249,10 +1249,6 @@ class AppLocalizationsJa extends AppLocalizations {
   String get officeMail => 'メール';
 
   @override
-  String get officeEditorAbout =>
-      'CrispOffice の編集機能は、独立したオープンソースの CrispOffice 文書エンジン（MIT）を使用しています。OOXML 文書（.docx、.xlsx、.pptx）に対応し、変更を元のファイルに保存します。';
-
-  @override
   String get officeTrademarkNotice =>
       '製品名は、ファイル形式と互換性の説明にのみ使用しています。CrispOffice は独立したソフトウェアであり、Microsoft やその他のオフィススイートの提供元との提携関係はなく、後援や承認も受けていません。';
 }

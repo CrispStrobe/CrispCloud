@@ -1074,7 +1074,10 @@ class MyApp extends ConsumerWidget {
       // `barrierDismissible: false` that Flutter's own DismissAction ignores.
       builder: (context, child) => DialogEscapeScope(
         navigatorKey: appNavigatorKey,
-        child: AppScaffoldMessenger(child: child ?? const SizedBox.shrink()),
+        child: AppScaffoldMessenger(
+          useStatusBar: true,
+          child: child ?? const SizedBox.shrink(),
+        ),
       ),
       theme: themeService.lightTheme,
       darkTheme: themeService.darkTheme,
@@ -1195,8 +1198,7 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
       final inactiveFor = inactiveAt == null
           ? Duration.zero
           : DateTime.now().difference(inactiveAt);
-      if (pausedAt != null ||
-          inactiveFor >= const Duration(seconds: 2)) {
+      if (pausedAt != null || inactiveFor >= const Duration(seconds: 2)) {
         // The panels compare a fresh bounded snapshot/listing and do nothing
         // when nothing changed, so returning to the app does not flash a
         // spinner or rebuild an unchanged pane. Never create a panel just

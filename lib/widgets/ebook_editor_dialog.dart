@@ -1818,10 +1818,7 @@ class _EbookEditorDialogState extends ConsumerState<EbookEditorDialog> {
                   overflow: TextOverflow.ellipsis,
                 ),
                 actions: [
-                  if (_document != null) ...const [
-                    DocumentPrintMenu(),
-                    DocumentPrintButton(),
-                  ],
+                  if (_document != null) ...const [DocumentPrintButton()],
                   if (widget.positionLabel != null) Text(widget.positionLabel!),
                   if (widget.onPrevious != null)
                     IconButton(

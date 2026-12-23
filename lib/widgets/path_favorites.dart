@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
+import '../l10n/app_localizations.dart';
 import '../l10n/commander_strings.dart';
 import '../l10n/path_favorites_strings.dart';
 import '../models/panel_side.dart';
@@ -39,30 +40,76 @@ String _sourceLabel(
   if (bookmark.collectionId != null) return strings.text('collection');
   final storage = bookmark.storage;
   if (storage == null) return strings.text('unbound');
+  if (storage.isLocal) return AppLocalizations.of(context)!.local;
   return panel.storageDisplayName(storage);
 }
 
-Widget _favoriteLocation(
+/// One line with the source and the path, such as "Local: C:\\Data", or why
+/// the favorite cannot be opened.
+String _locationLine(
   BuildContext context,
   PanelNotifier panel,
   Bookmark bookmark, {
   required bool available,
 }) {
-  final location = bookmark.storage?.isLocal == true
-      ? bookmark.path
-      : '${_sourceLabel(context, panel, bookmark)}: ${bookmark.path}';
-  final status = available || !bookmark.isBound
-      ? null
-      : PathFavoritesStrings(context).text(
-          bookmark.collectionId != null ? 'missingCollection' : 'unavailable',
-        );
+  final source = _sourceLabel(context, panel, bookmark);
+  final location = '$source: \u2066${bookmark.path}\u2069';
+  if (available || !bookmark.isBound) return location;
+  final reason = PathFavoritesStrings(
+    context,
+  ).text(bookmark.collectionId != null ? 'missingCollection' : 'unavailable');
+  return '$reason · $location';
+}
+
+/// Two compact lines: the name, then its location.
+Widget _favoriteRow(
+  BuildContext context,
+  PanelNotifier panel,
+  Bookmark bookmark, {
+  required bool available,
+}) {
+  final theme = Theme.of(context);
+  final location = _locationLine(
+    context,
+    panel,
+    bookmark,
+    available: available,
+  );
   return Tooltip(
-    message: status == null ? location : '$location\n$status',
-    child: Text(
-      location,
-      textDirection: TextDirection.ltr,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
+    message: location,
+    waitDuration: const Duration(milliseconds: 600),
+    child: Row(
+      children: [
+        Icon(
+          available ? Icons.folder_outlined : Icons.cloud_off_outlined,
+          size: 18,
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                bookmark.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13, height: 1.25),
+              ),
+              Text(
+                location,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.25,
+                  color: available ? theme.colorScheme.onSurfaceVariant : null,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     ),
   );
 }
@@ -163,24 +210,14 @@ Future<void> showPathFavoritesMenu(
               key: ValueKey('path-favorite-menu-${row.identity}'),
               value: row,
               enabled: _availableFromContainer(container, panel, row),
+              height: 38,
               child: SizedBox(
                 width: width,
-                child: ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  enabled: _availableFromContainer(container, panel, row),
-                  leading: const Icon(Icons.folder_outlined),
-                  title: Text(
-                    row.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  subtitle: _favoriteLocation(
-                    context,
-                    panel,
-                    row,
-                    available: _availableFromContainer(container, panel, row),
-                  ),
+                child: _favoriteRow(
+                  context,
+                  panel,
+                  row,
+                  available: _availableFromContainer(container, panel, row),
                 ),
               ),
             ),
@@ -381,17 +418,9 @@ class _PathFavoritesPickerState extends ConsumerState<_PathFavoritesPicker> {
                             'path-favorite-menu-${bookmark.identity}',
                           ),
                           enabled: available,
-                          leading: Icon(
-                            available
-                                ? Icons.folder_outlined
-                                : Icons.cloud_off_outlined,
-                          ),
-                          title: Text(
-                            bookmark.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          subtitle: _favoriteLocation(
+                          dense: true,
+                          minTileHeight: 38,
+                          title: _favoriteRow(
                             context,
                             panel,
                             bookmark,

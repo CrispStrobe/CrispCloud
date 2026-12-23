@@ -360,10 +360,9 @@ packages:
   dart_pdf_printing:
     dependency: "direct main"
     description:
-      name: dart_pdf_printing
-      sha256: b401c3f7651ff3d5315dc8f64556fb5550e0a75b65bbf4ffe6a29aabcb8309f4
-      url: "https://pub.dev"
-    source: hosted
+      path: "packages/dart_pdf_printing"
+      relative: true
+    source: path
     version: "0.11.0"
   dart_pg:
     dependency: transitive

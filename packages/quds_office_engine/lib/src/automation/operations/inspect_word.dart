@@ -8,6 +8,27 @@ import 'word_structure_steps.dart';
 
 Map<String, Object?> inspectWord(WmlDocument doc) {
   final anchors = wordParagraphAnchors(doc);
+  final citationLocations = <WmlParagraph, Map<String, Object?>>{
+    for (final (index, paragraph) in doc.paragraphs.indexed)
+      paragraph: {'story': 'body', 'paragraph': index},
+    for (final note in [...doc.footnotes, ...doc.endnotes])
+      for (final (index, paragraph) in note.allParagraphs.indexed)
+        paragraph: {
+          'story': note.endnote ? 'endnote' : 'footnote',
+          'note': note.id,
+          'paragraph': index,
+        },
+  };
+  Map<String, Object?> fieldLocation(WmlZoteroField field) => {
+    ...?citationLocations[field.paragraph],
+    if (!citationLocations.containsKey(field.paragraph)) 'paragraph': -1,
+    'start': field.start,
+    'end': field.end,
+    if (citationLocations[field.paragraphs.last]?['paragraph']
+        case final int index)
+      'endParagraph': index,
+  };
+
   Map<String, Object?> p(WmlParagraph value) => <String, Object?>{
     'text': value.text,
     'style': value.properties.styleId,
@@ -232,10 +253,14 @@ Map<String, Object?> inspectWord(WmlDocument doc) {
         },
     ],
     'citations': <Object?>[
-      for (final f in _zoteroFields(doc, ZoteroFieldKind.citation))
+      for (final (index, f) in _zoteroFields(
+        doc,
+        ZoteroFieldKind.citation,
+      ).indexed)
         <String, Object?>{
           'text': f.cachedText,
-          'paragraph': doc.paragraphs.toList().indexOf(f.paragraph),
+          'index': index,
+          ...fieldLocation(f),
           'editable': f.canEdit,
           'items': <Object?>[
             for (final item
@@ -251,9 +276,13 @@ Map<String, Object?> inspectWord(WmlDocument doc) {
         },
     ],
     'bibliographies': <Object?>[
-      for (final f in _zoteroFields(doc, ZoteroFieldKind.bibliography))
+      for (final (index, f) in _zoteroFields(
+        doc,
+        ZoteroFieldKind.bibliography,
+      ).indexed)
         <String, Object?>{
-          'paragraph': doc.paragraphs.toList().indexOf(f.paragraph),
+          'index': index,
+          ...fieldLocation(f),
           'editable': f.canEdit,
         },
     ],

@@ -509,6 +509,8 @@ jobs:
         with:
           distribution: zulu
           java-version: '17'
+      - name: Gradle network (Maven Central mirror, retries, cache)
+        uses: ./.github/actions/gradle-network
 
       - name: Cache Flutter SDK + pub
         uses: actions/cache@v5

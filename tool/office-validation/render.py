@@ -390,9 +390,17 @@ def word_picture_package_geometry(path, case):
             check(props, 'w:jc', {'w:val': 'left'}, [])
             if has_empty_run:
                 run = check(first, 'w:r', {}, ['w:rPr', 'w:t'])
-                run_props = check(run, 'w:rPr', {}, ['w:rFonts', 'w:b', 'w:i', 'w:color', 'w:sz'])
+                run_props = check(run, 'w:rPr')
+                # The engine also writes caps/smallCaps off explicitly and keeps
+                # the host template's kerning; each value is still exact.
+                expected = (('b', '0'), ('i', '0'), ('color', '000000'), ('sz', '22'))
+                if [child.tag for child in run_props] != [q('w:' + tag) for tag in (
+                        'rFonts', 'b', 'i', 'color', 'sz')]:
+                    expected = (('b', '0'), ('i', '0'), ('caps', '0'), ('smallCaps', '0'),
+                                ('color', '000000'), ('kern', '1'), ('sz', '22'))
+                check(run_props, '.', {}, ['w:rFonts', *('w:' + tag for tag, _ in expected)])
                 check(run_props, 'w:rFonts', {'w:ascii': 'Arial', 'w:hAnsi': 'Arial', 'w:cs': 'Arial'}, [])
-                for tag, value in (('b', '0'), ('i', '0'), ('color', '000000'), ('sz', '22')):
+                for tag, value in expected:
                     check(run_props, 'w:' + tag, {'w:val': value}, [])
                 text = check(run, 'w:t', {'xml:space': 'preserve'}, [])
                 if text.text:

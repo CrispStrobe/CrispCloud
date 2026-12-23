@@ -1,7 +1,7 @@
 // Helpers shared by the build hook and the runtime loaders for the optional
 // Rust bridges (`crisp_smb_bridge` for SMB, `crisp_cloud_bridge` for
 // Filen/Internxt). No FFI or Flutter imports: unit-testable anywhere.
-import 'dart:io' show File;
+import 'dart:io' show File, Process;
 
 /// Library stem of the Rust SMB bridge (`rust/`).
 const smbBridgeStem = 'crisp_smb_bridge';
@@ -114,6 +114,83 @@ String findCargo(
     if (check(candidate)) return candidate;
   }
   return name;
+}
+
+/// The `cargo` to build [target] with, and a toolchain `bin` directory to
+/// put first on `PATH` (so that cargo runs the matching `rustc`), or null.
+///
+/// [findCargo]'s cargo is used if its own `rustc` has the target's standard
+/// library. Otherwise rustup's default toolchain is used if it has it: a
+/// plain `rust` (Homebrew's, say) found first on `PATH` lacks the iOS and
+/// Android libraries that `rustup target add` installs. [run] runs a command
+/// and returns its trimmed output, or null on failure.
+({String cargo, String? bin}) cargoFor(
+  String target,
+  Map<String, String> environment, {
+  bool Function(String path)? exists,
+  String? Function(String executable, List<String> arguments)? run,
+  bool windows = false,
+}) {
+  final check = exists ?? _exists;
+  final exec = run ?? _run;
+  final slash = windows ? r'\' : '/';
+  final cargo = findCargo(environment, exists: check, windows: windows);
+  bool hasTarget(String? sysroot) =>
+      sysroot != null &&
+      sysroot.isNotEmpty &&
+      check('$sysroot${slash}lib${slash}rustlib$slash$target${slash}lib');
+  String dirOf(String path) {
+    final i = path.lastIndexOf(slash);
+    return i <= 0 ? '' : path.substring(0, i);
+  }
+
+  final rustc = windows ? 'rustc.exe' : 'rustc';
+  final beside = dirOf(cargo);
+  final ownRustc = beside.isEmpty ? rustc : '$beside$slash$rustc';
+  if (hasTarget(exec(ownRustc, ['--print', 'sysroot']))) {
+    return (cargo: cargo, bin: null);
+  }
+  for (final rustup in _rustupCandidates(environment, slash, windows)) {
+    if (!check(rustup)) continue;
+    final toolchainRustc = exec(rustup, ['which', 'rustc']);
+    if (toolchainRustc == null || toolchainRustc.isEmpty) continue;
+    final bin = dirOf(toolchainRustc);
+    if (bin.isEmpty || !hasTarget(dirOf(bin))) continue;
+    final toolchainCargo = '$bin$slash${windows ? 'cargo.exe' : 'cargo'}';
+    if (check(toolchainCargo)) return (cargo: toolchainCargo, bin: bin);
+  }
+  return (cargo: cargo, bin: null);
+}
+
+Iterable<String> _rustupCandidates(
+  Map<String, String> environment,
+  String slash,
+  bool windows,
+) sync* {
+  final name = windows ? 'rustup.exe' : 'rustup';
+  for (final dir in (environment['PATH'] ?? '').split(windows ? ';' : ':')) {
+    if (dir.isNotEmpty) yield '$dir$slash$name';
+  }
+  final home =
+      environment['CARGO_HOME'] ??
+      ((environment['HOME'] ?? environment['USERPROFILE']) == null
+          ? null
+          : '${environment['HOME'] ?? environment['USERPROFILE']}$slash.cargo');
+  if (home != null) yield '$home${slash}bin$slash$name';
+  // Homebrew's rustup formula is keg-only: not on PATH by default.
+  if (!windows) {
+    yield '/opt/homebrew/opt/rustup/bin/rustup';
+    yield '/usr/local/opt/rustup/bin/rustup';
+  }
+}
+
+String? _run(String executable, List<String> arguments) {
+  try {
+    final result = Process.runSync(executable, arguments);
+    return result.exitCode == 0 ? (result.stdout as String).trim() : null;
+  } catch (_) {
+    return null;
+  }
 }
 
 bool _exists(String path) => File(path).existsSync();

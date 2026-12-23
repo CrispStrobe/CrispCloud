@@ -1,7 +1,7 @@
 name: crisp
 description: CrispCloud CLI companion — manage cloud storage from the terminal.
 publish_to: 'none'
-version: 1.3.11
+version: 1.3.12
 
 executables:
   crispcloud:
@@ -32,6 +32,9 @@ dev_dependencies:
 
 dependency_overrides:
   pointycastle: ^4.0.0
+  # Share the reviewed SFTP transport fixes used by the app.
+  dartssh2:
+    path: ../packages/dartssh2
   pdf_document:
     path: ../packages/pdf_document
 

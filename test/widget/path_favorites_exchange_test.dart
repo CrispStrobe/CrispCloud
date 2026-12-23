@@ -196,19 +196,18 @@ void main() {
       await tester.tap(find.text('Close'));
       await tester.pumpAndSettle();
       await menu(tester);
-      final unavailable = tester.widget<ListTile>(
+      final unavailable = tester.widget<PopupMenuItem<Object>>(
         find.ancestor(
           of: find.text('Unavailable account'),
-          matching: find.byType(ListTile),
+          matching: find.byType(PopupMenuItem<Object>),
         ),
       );
-      expect(unavailable.onTap, isNull);
       expect(unavailable.enabled, isFalse);
       expect(
-        (unavailable.subtitle! as Tooltip).message,
-        endsWith(
+        find.textContaining(
           'Connect the original storage account to open this favorite.',
         ),
+        findsOneWidget,
       );
       expect(tester.takeException(), isNull);
     },

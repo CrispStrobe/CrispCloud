@@ -788,13 +788,23 @@ class SSHClient {
     await _authenticated.future;
 
     final channelController = await _openSessionChannel();
-    channelController.sendSubsystem('sftp');
-
-    return SftpClient(
-      channelController.channel,
-      printDebug: printDebug,
-      printTrace: printTrace,
-    );
+    try {
+      if (!await channelController.sendSubsystem('sftp')) {
+        throw SSHChannelRequestError('Failed to start SFTP subsystem');
+      }
+      return SftpClient(
+        channelController.channel,
+        printDebug: printDebug,
+        printTrace: printTrace,
+      );
+    } catch (_) {
+      try {
+        channelController.destroy();
+      } catch (_) {
+        // Cleanup must not hide the subsystem request's original failure.
+      }
+      rethrow;
+    }
   }
 
   /// Create a new [SSHHttpClient] that can be used to make HTTP requests

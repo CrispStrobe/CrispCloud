@@ -212,7 +212,7 @@ _MetafileScan _scanLegacyWordMetafile(
   if (bytes.length > legacyWordMetafileByteLimit) {
     throw const FormatException('Metafile exceeds its byte limit.');
   }
-  final input = _MetaBytes(bytes);
+  final input = _MetaBytes(_withoutWmfPadding(bytes, format));
   return switch (format) {
     LegacyWordImageFormat.emf => _scanEmf(input),
     LegacyWordImageFormat.wmf => _scanWmf(input, bounds),
@@ -230,6 +230,7 @@ LegacyWordMetafileInfo _parseLegacyWordMetafile(
   int maxPreviewCharacters = 8 * 1024 * 1024,
   bool allowWmfGdiFallback = false,
 }) {
+  bytes = _withoutWmfPadding(bytes, format);
   final input = _MetaBytes(bytes);
   final scan = _scanLegacyWordMetafile(bytes, format, bounds);
   if (maxPreviewCharacters < 0 || maxPreviewCharacters > 8 * 1024 * 1024) {
@@ -488,6 +489,25 @@ _MetafileScan _scanEmf(_MetaBytes input) {
     native,
     handles,
   );
+}
+
+/// A WMF is a sequence of 16-bit words, but Word stores some OfficeArt WMF
+/// blobs with one trailing pad byte after the declared `mtSize` words; the
+/// metafile itself, end record included, is complete. Only that single byte
+/// is dropped; any other disagreement with `mtSize` is still rejected by
+/// [_scanWmf].
+Uint8List _withoutWmfPadding(Uint8List bytes, LegacyWordImageFormat format) {
+  if (format != LegacyWordImageFormat.wmf || bytes.length.isEven) return bytes;
+  final data = ByteData.sublistView(bytes);
+  final start =
+      bytes.length >= 4 && data.getUint32(0, Endian.little) == 0x9ac6cdd7
+      ? 22
+      : 0;
+  if (bytes.length < start + 18) return bytes;
+  final words = data.getUint32(start + 6, Endian.little);
+  return words * 2 == bytes.length - start - 1
+      ? Uint8List.sublistView(bytes, 0, bytes.length - 1)
+      : bytes;
 }
 
 _MetafileScan _scanWmf(

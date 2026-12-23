@@ -8,8 +8,9 @@ export 'smb_listing_timing.dart';
 
 /// Browsers cannot connect to SMB TCP sockets.
 class SmbSession {
+  final RemoteConnection connection;
   final SmbBackend backend;
-  SmbSession(RemoteConnection connection, {SmbBackend? backend})
+  SmbSession(this.connection, {SmbBackend? backend})
     : backend = backend ?? connection.smbBackend ?? configuredSmbBackend();
   SmbBackend? get effectiveBackend => null;
   Never _unsupported() => throw RemoteUnsupportedError(

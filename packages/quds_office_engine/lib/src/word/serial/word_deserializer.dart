@@ -4846,9 +4846,31 @@ class WordDeserializer {
             .replaceAll('&amp;', '&')
             .replaceAll('&lt;', '<')
             .replaceAll('&gt;', '>');
+        _dropOwnedWatermarkParagraphs(document, match.group(0)!);
         return;
       }
     }
+  }
+
+  /// The serializer writes [WmlDocument.watermark] into the first section's
+  /// header. A paragraph there holding only that same VML watermark would be
+  /// written again beside it, duplicating the shape and its id, so the
+  /// document property owns it instead. Any other content keeps the paragraph.
+  void _dropOwnedWatermarkParagraphs(WmlDocument document, String stringAttr) {
+    if (document.sections.isEmpty) return;
+    bool isWatermark(WmlInline inline) =>
+        inline is WmlOpaqueInline &&
+        inline.content.xml.contains('textpath') &&
+        inline.content.xml.contains(stringAttr);
+    document.sections.first.header.removeWhere(
+      (WmlParagraph paragraph) =>
+          paragraph.inlines.any(isWatermark) &&
+          paragraph.inlines.every(
+            (WmlInline inline) =>
+                isWatermark(inline) ||
+                (inline is WmlRun && inline.text.isEmpty),
+          ),
+    );
   }
 
   void _readNotes(WmlDocument document, OpcPackage package, String docUri) {
@@ -5279,6 +5301,34 @@ class WordDeserializer {
     final paragraph = WmlParagraph(properties: WmlParagraphProps(styleId: id));
     cascade.paragraph(paragraph, const []);
     return paragraph.properties;
+  }
+
+  /// Names and types of the native named styles in an imported Word file.
+  List<({String id, String name, String type, String? basedOn})> nativeStyles(
+    WmlDocument document,
+  ) {
+    final cascade = _StyleCascade(this, document);
+    if (!cascade._load(includeTheme: false)) return const [];
+    return [
+      for (final entry in cascade.styles.entries)
+        (
+          id: entry.key,
+          name:
+              entry.value
+                  .firstChild('name', namespaceUri: OfficeNamespaces.w)
+                  ?.getAttribute('val', namespaceUri: OfficeNamespaces.w) ??
+              entry.key,
+          type:
+              entry.value.getAttribute(
+                'type',
+                namespaceUri: OfficeNamespaces.w,
+              ) ??
+              'paragraph',
+          basedOn: entry.value
+              .firstChild('basedOn', namespaceUri: OfficeNamespaces.w)
+              ?.getAttribute('val', namespaceUri: OfficeNamespaces.w),
+        ),
+    ];
   }
 
   /// Recompute effective formatting after editing a source style definition.

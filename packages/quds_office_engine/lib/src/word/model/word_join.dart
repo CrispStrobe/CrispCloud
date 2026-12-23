@@ -678,8 +678,9 @@ abstract final class WordJoin {
             inline.hyperlink = WmlHyperlink(anchor: renamed[anchor]);
           }
           final field = inline.fieldInstruction;
-          if (field != null)
+          if (field != null) {
             inline.fieldInstruction = _retarget(field, renamed);
+          }
         }
       }
     }

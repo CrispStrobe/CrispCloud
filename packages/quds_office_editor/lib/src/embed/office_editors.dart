@@ -327,10 +327,13 @@ class QudsWordEditor extends StatefulWidget {
 }
 
 class _QudsWordEditorState extends State<QudsWordEditor>
-    with TickerProviderStateMixin {
+    with WidgetsBindingObserver {
   late final FocusNode _focus;
   late final bool _ownsFocus;
-  late final Ticker _ticker;
+  Timer? _caretBlink;
+  bool _caretCanBlink = false;
+  bool _animationsEnabled = true;
+  bool _appActive = true;
   final GlobalKey _canvasKey = GlobalKey(debugLabel: 'word-document-canvas');
   OverlayEntry? _contextMenu;
   bool _contextKeyboard = false;
@@ -497,17 +500,9 @@ class _QudsWordEditorState extends State<QudsWordEditor>
     _focus = widget.focusNode ?? FocusNode(debugLabel: 'QudsWordEditor');
     _c.input.inputAllowed = _inputGuard;
     _c.detachInput();
-    _ticker = createTicker((Duration elapsed) {
-      if (!_c.config.showsCaret) return;
-      final bool before = _c.caret.visible;
-      _c.caret.tick(elapsed);
-      if (before != _c.caret.visible && mounted) {
-        final render = _canvasKey.currentContext?.findRenderObject();
-        if (render is RenderWordCanvas && render.hasFocus) {
-          render.repaintCaret();
-        }
-      }
-    })..start();
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _appActive = lifecycle == null || lifecycle == AppLifecycleState.resumed;
+    WidgetsBinding.instance.addObserver(this);
     _c.addListener(_onCtrl);
     SemanticsBinding.instance.addSemanticsEnabledListener(_onSemanticsChanged);
     _c.onSpellCheckRequested ??= _openProofing;
@@ -532,6 +527,7 @@ class _QudsWordEditorState extends State<QudsWordEditor>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _animationsEnabled = TickerMode.valuesOf(context).enabled;
     _c.input.viewId = View.of(context).viewId;
     final route = ModalRoute.of(context);
     final isCurrent = route?.isCurrent ?? true;
@@ -539,6 +535,7 @@ class _QudsWordEditorState extends State<QudsWordEditor>
         !identical(_inputRoute, route) || _inputRouteWasCurrent != isCurrent;
     _inputRoute = route;
     _inputRouteWasCurrent = isCurrent;
+    _syncCaretBlink();
     if (!routeChanged) return;
     if (!isCurrent) _dismissContextMenu();
     // A route can cover or reveal Word without changing its primary focus
@@ -685,6 +682,7 @@ class _QudsWordEditorState extends State<QudsWordEditor>
 
   void _onCtrl() {
     if (mounted) {
+      _syncCaretBlink(restart: true);
       _inlineReviewTimer?.cancel();
       if (_contextMenu != null &&
           (_contextContentRevision != _c.contentRevision ||
@@ -706,7 +704,8 @@ class _QudsWordEditorState extends State<QudsWordEditor>
       _c.detachInput();
       _c.input.inputAllowed = () => false;
     }
-    _ticker.dispose();
+    _caretBlink?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     SemanticsBinding.instance.removeSemanticsEnabledListener(
       _onSemanticsChanged,
     );
@@ -1186,8 +1185,51 @@ class _QudsWordEditorState extends State<QudsWordEditor>
       _c.detachInput();
     }
     if (mounted) {
+      _syncCaretBlink();
       setState(() {});
     }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appActive = state == AppLifecycleState.resumed;
+    _syncCaretBlink();
+  }
+
+  void _syncCaretBlink({bool restart = false}) {
+    final canBlink =
+        _appActive &&
+        _animationsEnabled &&
+        _focus.hasPrimaryFocus &&
+        (_inputRoute?.isCurrent ?? true) &&
+        _c.config.showsCaret &&
+        _c.caret.isCollapsed;
+    if (canBlink == _caretCanBlink && !restart) return;
+    _caretCanBlink = canBlink;
+    _caretBlink?.cancel();
+    _caretBlink = null;
+    _setCaretVisible(true);
+    if (!canBlink) return;
+
+    // A stationary caret stays visible after ten seconds. Wake the renderer
+    // only for the half-second visibility changes while editing is active.
+    _caretBlink = Timer.periodic(const Duration(milliseconds: 500), (timer) {
+      if (timer.tick >= 20) {
+        timer.cancel();
+        _caretBlink = null;
+        _setCaretVisible(true);
+      } else {
+        _setCaretVisible(!_c.caret.visible);
+      }
+    });
+  }
+
+  void _setCaretVisible(bool visible) {
+    final caret = _c.caret;
+    if (caret.visible == visible) return;
+    caret.visible = visible;
+    final render = _canvasKey.currentContext?.findRenderObject();
+    if (render is RenderWordCanvas && render.hasFocus) render.repaintCaret();
   }
 
   KeyEventResult _onWordKey(FocusNode node, KeyEvent event) {

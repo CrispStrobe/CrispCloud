@@ -1,5 +1,46 @@
 ## 0.1.0-dev.1
 
+- Decode Word 6/95 8-bit text in the code page of each run's font charset
+  instead of always as Windows-1252. The font is resolved from the font
+  table, character and paragraph property pages, style sheet and piece
+  properties; Windows-1250 to 1258 and 874 tables are checked against
+  Windows and Python. Cyrillic text in US-English files such as POI's
+  `52117.doc` was mojibake ("Óñòàíîâêà" for "Установка"). Text whose
+  charset is unknown uses the code page of the FIB language and reports the
+  new `LegacyWordTextLimitation.characterSetAssumed`; non-US languages such
+  as German are no longer refused. Windows-1252 decoding (also of Write
+  and Word for Windows 1.x/2.x text) now includes Ž and ž (0x8E/0x9E).
+- Read the piece table of fast-saved Word 6/95 files from the Word 6 `fcClx`
+  (FIB offset 0x160) instead of the Word 97 offset 0x1A2, which refused every
+  fast-saved Word 6/95 file (POI's `Bug60942.doc`,
+  `website-orthodox-april.doc`).
+- Add a JavaScript build of the lenient text extraction
+  (`tool/js/legacy_doc_parser_js.dart`, global `legacyDocExtractText`
+  returning JSON) for embedded engines, with a QuickJS parity check against
+  the Dart VM and releases tagged `js-v*`.
+- Add `extractLegacyWordDocumentText`, a lenient text API for search and
+  preview: all stories of Word 97–2003 through the structured model in
+  recover mode, falling back to the piece table of all stories and then to
+  damaged-container recovery; text-only readers for Word for DOS, Windows
+  Write, Word for Windows 1.x/2.x and WordPerfect 5.x. Encrypted input throws
+  the new `LegacyWordEncryptedException` (a `FormatException`, so existing
+  handlers still apply); recognised but unsupported variants throw
+  `LegacyWordUnsupportedFormatException`.
+- Read WordDocument streams up to the admitted file size (64 MiB) instead of
+  the 32 MiB per-stream limit: pictures kept in that stream no longer refuse
+  the document. Text limits are unchanged.
+- Accept the single pad byte Word writes after some OfficeArt WMF pictures.
+  In recover mode, a metafile that still cannot be validated is kept as an
+  opaque image, and media that cannot be read at all is omitted with
+  `imagesOmitted`/`floatingObjectsOmitted` instead of refusing the document.
+- In recover mode, an out-of-range character or paragraph property value
+  (for example a zero font size) is ignored with
+  `recoveredNonconformingProperties`; table-defining operations stay strict.
+- Accept the document-wide final-range sentinel for header text boxes, as
+  already done for main-story text boxes.
+- Recognise Windows Write files with objects and Word for Windows 1.x files
+  as `LegacyWordFileKind.wordForDos`.
+
 - Render literal list labels and supported ancestor/legal substitutions even
   when an unused number format is unsupported; preserve exact TAB characters
   in native numbering attributes.

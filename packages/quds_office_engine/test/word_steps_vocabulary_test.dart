@@ -23,6 +23,63 @@ String _xml(WmlDocument doc) =>
     WordSerializer().write(doc).getPart('/word/document.xml')!.readText();
 
 void main() {
+  test('translated segments can carry native formatting into a new order', () {
+    final doc = _read(
+      '<w:p><w:pPr><w:jc w:val="center"/></w:pPr>'
+      '<w:r><w:rPr><w:b/><w:sz w:val="28"/></w:rPr><w:t>Office</w:t></w:r>'
+      '<w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve"> local</w:t></w:r></w:p>',
+    );
+    cli.applyStep(doc, {
+      'op': 'replaceStyledParagraph',
+      'paragraph': 0,
+      'expectText': 'Office local',
+      'segments': [
+        {'run': 1, 'text': 'Lokales '},
+        {'run': 0, 'text': 'B?ro'},
+      ],
+    });
+    final reopened = WordDeserializer().read(WordSerializer().write(doc));
+    final paragraph = reopened.paragraphs.single;
+    final runs = paragraph.inlines.whereType<WmlRun>().toList();
+    expect(paragraph.text, 'Lokales B?ro');
+    expect(paragraph.properties.justification, WmlJustification.center);
+    expect(runs.first.properties.italic, isTrue);
+    expect(runs.last.properties.bold, isTrue);
+    expect(runs.last.properties.fontSizeHalfPoints, 28);
+  });
+
+  test('exact run edits refuse text inside a field spanning paragraphs', () {
+    final doc = WmlDocument.empty(text: '');
+    doc.sections.single.blocks
+      ..clear()
+      ..addAll([
+        WmlParagraph(
+          inlines: [
+            WmlFieldBoundary(kind: WmlFieldBoundaryKind.begin),
+            WmlFieldBoundary(
+              kind: WmlFieldBoundaryKind.instruction,
+              text: 'REF target',
+            ),
+            WmlFieldBoundary(kind: WmlFieldBoundaryKind.separate),
+          ],
+        ),
+        WmlParagraph(inlines: [WmlRun(text: 'cached field result')]),
+        WmlParagraph(
+          inlines: [WmlFieldBoundary(kind: WmlFieldBoundaryKind.end)],
+        ),
+      ]);
+    expect(
+      () => cli.applyStep(doc, {
+        'op': 'replaceRunText',
+        'paragraph': 1,
+        'run': 0,
+        'text': 'changed',
+      }),
+      throwsArgumentError,
+    );
+    expect(doc.paragraphs.elementAt(1).text, 'cached field result');
+  });
+
   test('alignment accepts both, start and end', () {
     final doc = _read('<w:p><w:r><w:t>a</w:t></w:r></w:p>');
     cli.applyStep(doc, {

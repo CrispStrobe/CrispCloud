@@ -68,6 +68,25 @@ class LegacyWordNotCompoundException extends FormatException {
   final LegacyWordFileKind kind;
 }
 
+/// The document is encrypted or password-protected; no reader in this
+/// package decrypts. Thrown instead of a bare [FormatException].
+class LegacyWordEncryptedException extends FormatException {
+  const LegacyWordEncryptedException([
+    super.message =
+        'This Word document is encrypted. Open it in Word and save an unlocked copy.',
+  ]);
+}
+
+/// The format was recognised ([kind]) but this variant cannot be read, for
+/// example a fast-saved Word 2 file or WordPerfect 6 and later.
+class LegacyWordUnsupportedFormatException extends FormatException {
+  const LegacyWordUnsupportedFormatException(this.kind, String message)
+    : super(message);
+
+  /// The detected format.
+  final LegacyWordFileKind kind;
+}
+
 /// Identifies the format of [bytes] from its signature (no parsing).
 LegacyWordFileKind sniffLegacyWordFile(Uint8List bytes) {
   if (bytes.isEmpty) return LegacyWordFileKind.empty;
@@ -86,8 +105,12 @@ LegacyWordFileKind sniffLegacyWordFile(Uint8List bytes) {
   if (startsWith(const [0xFF, 0x57, 0x50, 0x43])) {
     return LegacyWordFileKind.wordPerfect;
   }
-  // Word for Windows 1.x/DOS (0xBE31) and Word 2.x (0xA5DB) FIB magic.
+  // Word for DOS / Windows Write (0xBE31, 0xBE32 with OLE objects), Word for
+  // Windows 1.x (0xA59B/0xA59C) and Word 2.x (0xA5DB) FIB magic.
   if (startsWith(const [0x31, 0xBE, 0x00, 0x00]) ||
+      startsWith(const [0x32, 0xBE, 0x00, 0x00]) ||
+      startsWith(const [0x9B, 0xA5, 0x21, 0x00]) ||
+      startsWith(const [0x9C, 0xA5, 0x21, 0x00]) ||
       startsWith(const [0xDB, 0xA5, 0x2D, 0x00])) {
     return LegacyWordFileKind.wordForDos;
   }

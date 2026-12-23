@@ -147,7 +147,7 @@ List<PlatformMenuItem> configuredPlatformMenus(
 /// Both the wide menu bar and compact menu button use the same layout and
 /// callback registry as native browser menus. Fixed controls are supplied by
 /// the host and are never read from the imported tree.
-class ConfigurableBrowserMenu extends StatelessWidget {
+class ConfigurableBrowserMenu extends StatefulWidget {
   const ConfigurableBrowserMenu({
     super.key,
     required this.layout,
@@ -169,12 +169,68 @@ class ConfigurableBrowserMenu extends StatelessWidget {
   /// The iPhone toolbar uses the same button for menus and access to the drawer.
   final VoidCallback? onOpenDrawer;
 
+  static final _open = <_ConfigurableBrowserMenuState>[];
+
+  /// F10: opens the first menu of the visible browser menu bar.
+  static bool openMainMenu() => _open.isNotEmpty && _open.last._openFirst();
+
+  @override
+  State<ConfigurableBrowserMenu> createState() =>
+      _ConfigurableBrowserMenuState();
+}
+
+class _ConfigurableBrowserMenuState extends State<ConfigurableBrowserMenu> {
+  final _firstMenu = MenuController();
+  final _firstFocus = FocusNode(debugLabel: 'browser-menu-first');
+  final _compactMenu = MenuController();
+  bool _compact = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.preview) ConfigurableBrowserMenu._open.add(this);
+  }
+
+  @override
+  void dispose() {
+    ConfigurableBrowserMenu._open.remove(this);
+    _firstFocus.dispose();
+    super.dispose();
+  }
+
+  bool _openFirst() {
+    if (_compact) {
+      _compactMenu.open();
+      return true;
+    }
+    if (widget.layout.menus.isEmpty) return false;
+    _firstFocus.requestFocus();
+    _firstMenu.open();
+    return true;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final ConfigurableBrowserMenu(
+      :layout,
+      :commands,
+      :fixedCommands,
+      :preview,
+      :inToolbar,
+      :onOpenDrawer,
+    ) = widget;
     final strings = BrowserMenuStrings(context);
+    // A long menu's scrollbar covers the last 10 pixels of every row. Keep
+    // shortcut texts and submenu arrows clear of it.
+    const popupRowStyle = ButtonStyle(
+      padding: WidgetStatePropertyAll(
+        EdgeInsetsDirectional.only(start: 12, end: 20),
+      ),
+    );
     Widget command(BrowserMenuCommandBinding binding, String key) =>
         MenuItemButton(
           key: ValueKey(key),
+          style: popupRowStyle,
           onPressed: preview ? null : binding.onSelected,
           shortcut: preview ? null : binding.shortcut,
           child: ConstrainedBox(
@@ -217,6 +273,12 @@ class ConfigurableBrowserMenu extends StatelessWidget {
           BrowserMenuNodeKind.separator => const Divider(height: 8),
           BrowserMenuNodeKind.submenu => SubmenuButton(
             key: ValueKey('browser-menu-${entry.id}'),
+            controller: identical(entry, layout.menus.firstOrNull)
+                ? _firstMenu
+                : null,
+            focusNode: identical(entry, layout.menus.firstOrNull)
+                ? _firstFocus
+                : null,
             menuStyle: topLevel ? toolbarPopupStyle : null,
             style: topLevel && inToolbar
                 ? const ButtonStyle(
@@ -225,7 +287,9 @@ class ConfigurableBrowserMenu extends StatelessWidget {
                       EdgeInsets.symmetric(horizontal: 10),
                     ),
                   )
-                : null,
+                : topLevel
+                ? null
+                : popupRowStyle,
             menuChildren: children(entry.children),
             child: topLevel && inToolbar
                 ? MenuAcceleratorLabel(
@@ -284,11 +348,13 @@ class ConfigurableBrowserMenu extends StatelessWidget {
         final compact =
             openDrawer != null ||
             constraints.maxWidth < (inToolbar ? 600 : 650);
+        _compact = compact;
         final menus = menusFor(toolbarMode: inToolbar && !compact);
         if (compact) {
           return Align(
             alignment: AlignmentDirectional.centerStart,
             child: MenuAnchor(
+              controller: _compactMenu,
               menuChildren: [
                 ...menus,
                 if (openDrawer != null)
@@ -325,17 +391,21 @@ class ConfigurableBrowserMenu extends StatelessWidget {
         if (inToolbar) {
           return Align(
             alignment: AlignmentDirectional.centerStart,
-            child: MenuBar(
-              key: const ValueKey('browser-menu-toolbar'),
-              style: const MenuStyle(
-                padding: WidgetStatePropertyAll(EdgeInsets.zero),
-                backgroundColor: WidgetStatePropertyAll(Colors.transparent),
-                elevation: WidgetStatePropertyAll(0),
-                shape: WidgetStatePropertyAll(
-                  RoundedRectangleBorder(borderRadius: BorderRadius.zero),
+            // Long translations or custom menus stay reachable.
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: MenuBar(
+                key: const ValueKey('browser-menu-toolbar'),
+                style: const MenuStyle(
+                  padding: WidgetStatePropertyAll(EdgeInsets.zero),
+                  backgroundColor: WidgetStatePropertyAll(Colors.transparent),
+                  elevation: WidgetStatePropertyAll(0),
+                  shape: WidgetStatePropertyAll(
+                    RoundedRectangleBorder(borderRadius: BorderRadius.zero),
+                  ),
                 ),
+                children: menus,
               ),
-              children: menus,
             ),
           );
         }

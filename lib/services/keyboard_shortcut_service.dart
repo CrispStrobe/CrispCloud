@@ -106,6 +106,7 @@ enum ShortcutAction {
   calculateFolderSizes,
   openSettings,
   insertCommandDirectory,
+  calculateOccupiedSpace,
 }
 
 /// Alt+1…Alt+9 activate tab N (Total Commander); Alt+0 the last tab.
@@ -554,6 +555,11 @@ class KeyboardShortcutService {
       shift: true,
     ),
     ShortcutAction.openSettings: const ShortcutBinding(key: ',', ctrl: true),
+    // Ctrl+L used to be an alias of Go to; TC and DC count space with it.
+    ShortcutAction.calculateOccupiedSpace: const ShortcutBinding(
+      key: 'L',
+      ctrl: true,
+    ),
     // Command-entry scope (like Ctrl+Enter): literal Control on every system.
     ShortcutAction.insertCommandDirectory: const ShortcutBinding(
       key: 'P',
@@ -608,8 +614,8 @@ class KeyboardShortcutService {
       const ShortcutBinding(key: 'N', ctrl: true),
       if (_isMac) const ShortcutBinding(key: 'N', meta: true, shift: true),
     ],
+    ShortcutAction.unpackFiles: [const ShortcutBinding(key: 'F6', alt: true)],
     ShortcutAction.goToFolder: [
-      const ShortcutBinding(key: 'L', ctrl: true),
       if (_isMac) const ShortcutBinding(key: 'G', meta: true, shift: true),
     ],
     // Cmd+Shift+. is Finder's own toggle for hidden files.

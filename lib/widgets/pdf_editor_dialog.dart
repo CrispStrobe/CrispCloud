@@ -7,6 +7,7 @@ import 'pdf_review_status.dart';
 
 import '../services/pdf_open_preferences.dart';
 import '../services/document_printing.dart';
+import 'document_page_controls.dart';
 import 'document_print_scope.dart';
 import '../services/document_workspace_session.dart';
 import '../services/document_activity.dart';
@@ -1083,63 +1084,64 @@ class _PdfEditorDialogState extends ConsumerState<PdfEditorDialog> {
     child: Text(context.pdfTr(message)),
   );
 
+  List<Widget> _officeTools(office.PdfEditorController c) => [
+    IconButton(
+      key: const ValueKey('office-pdf-undo'),
+      tooltip: context.pdfTr('Undo'),
+      onPressed: !_busy && c.commands.canUndo ? c.undo : null,
+      icon: const Icon(Icons.undo),
+    ),
+    IconButton(
+      tooltip: context.pdfTr('Redo'),
+      onPressed: !_busy && c.commands.canRedo ? c.redo : null,
+      icon: const Icon(Icons.redo),
+    ),
+    IconButton(
+      key: const ValueKey('office-pdf-rotate'),
+      tooltip: context.pdfTr('Rotate page'),
+      onPressed: !_busy && (c.file?.permissions?.canModify ?? true)
+          ? () => c.rotateCurrentPage(90)
+          : null,
+      icon: const Icon(Icons.rotate_right),
+    ),
+    IconButton(
+      tooltip: context.pdfTr('Highlight'),
+      onPressed:
+          !_busy &&
+              c.selection != null &&
+              (c.file?.permissions?.canAnnotate ?? true)
+          ? c.highlightSelection
+          : null,
+      icon: const Icon(Icons.highlight),
+    ),
+    IconButton(
+      tooltip: context.pdfTr('Zoom out'),
+      onPressed: () => c.zoomBy(1 / 1.2),
+      icon: const Icon(Icons.zoom_out),
+    ),
+    IconButton(
+      tooltip: context.pdfTr('Zoom in'),
+      onPressed: () => c.zoomBy(1.2),
+      icon: const Icon(Icons.zoom_in),
+    ),
+    ...documentFitButtons(
+      context,
+      onWidth: () => c.applyFitPolicy(office.PdfFitPolicy.width),
+      onPage: () => c.applyFitPolicy(office.PdfFitPolicy.page),
+    ),
+  ];
+
   Widget _buildSurface() {
     if (_officeController case final c?) {
       final editor = office.QudsPdfEditor(
         controller: c,
         config: c.config,
-        toolbarBuilder: (context, c) => Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            IconButton(
-              key: const ValueKey('office-pdf-undo'),
-              tooltip: context.pdfTr('Undo'),
-              onPressed: !_busy && c.commands.canUndo ? c.undo : null,
-              icon: const Icon(Icons.undo),
-            ),
-            IconButton(
-              tooltip: context.pdfTr('Redo'),
-              onPressed: !_busy && c.commands.canRedo ? c.redo : null,
-              icon: const Icon(Icons.redo),
-            ),
-            IconButton(
-              key: const ValueKey('office-pdf-rotate'),
-              tooltip: context.pdfTr('Rotate page'),
-              onPressed: !_busy && (c.file?.permissions?.canModify ?? true)
-                  ? () => c.rotateCurrentPage(90)
-                  : null,
-              icon: const Icon(Icons.rotate_right),
-            ),
-            IconButton(
-              tooltip: context.pdfTr('Highlight'),
-              onPressed:
-                  !_busy &&
-                      c.selection != null &&
-                      (c.file?.permissions?.canAnnotate ?? true)
-                  ? c.highlightSelection
-                  : null,
-              icon: const Icon(Icons.highlight),
-            ),
-            IconButton(
-              tooltip: context.pdfTr('Zoom out'),
-              onPressed: () => c.zoomBy(1 / 1.2),
-              icon: const Icon(Icons.zoom_out),
-            ),
-            IconButton(
-              tooltip: context.pdfTr('Zoom in'),
-              onPressed: () => c.zoomBy(1.2),
-              icon: const Icon(Icons.zoom_in),
-            ),
-            TextButton(
-              onPressed: () => c.applyFitPolicy(office.PdfFitPolicy.width),
-              child: Text(context.pdfTr('Fit width')),
-            ),
-            TextButton(
-              onPressed: () => c.applyFitPolicy(office.PdfFitPolicy.page),
-              child: Text(context.pdfTr('Fit page')),
-            ),
-          ],
-        ),
+        toolbarBuilder: _wide && !ref.watch(nativePdfToolbarReadyProvider)
+            ? null
+            : (context, _) => Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: _officeTools(c),
+              ),
       );
       return Column(
         children: [
@@ -1168,6 +1170,9 @@ class _PdfEditorDialogState extends ConsumerState<PdfEditorDialog> {
           documentId: _store!.documentId,
           autoRenderWorker: widget.autoRenderWorker,
           features: PdfEditorFeatures(tools: _editingTools, toolbar: !floating),
+          headerBuilder: _wide && !ref.watch(nativePdfToolbarReadyProvider)
+              ? _mergedHeader
+              : null,
           // The surface owns Ctrl/Cmd+S. Registering another
           // host binding would risk starting two writes.
           showSaveButton: false,
@@ -1241,10 +1246,132 @@ class _PdfEditorDialogState extends ConsumerState<PdfEditorDialog> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
+  /// Wide enough for the title, the document actions and the view tools in
+  /// one bar.
+  bool get _wide => MediaQuery.sizeOf(context).width >= 1200;
+
+  Widget _closeButton() => IconButton(
+    key: const ValueKey('pdf-close'),
+    tooltip: context.pdfTr('Close'),
+    onPressed: _busy ? null : _requestClose,
+    icon: const Icon(Icons.close),
+  );
+
+  Widget _titleBlock({bool dense = false}) {
+    final dirty = _isDirty;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '${widget.file.name}${dirty ? ' *' : ''}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: dense ? const TextStyle(fontSize: 14, height: 1.25) : null,
+        ),
+        Text(
+          context.pdfTr(
+            _busy
+                ? 'Saving…'
+                : dirty
+                ? 'Unsaved changes'
+                : 'PDF editor',
+          ),
+          style: dense
+              ? const TextStyle(fontSize: 10.5, height: 1.25)
+              : Theme.of(context).textTheme.labelSmall,
+        ),
+      ],
+    );
+  }
+
+  List<Widget> _documentActions() {
     final dirty = _isDirty;
     final controller = _controller;
+    return [
+      const DocumentPrintButton(),
+      if (controller != null) ...[
+        IconButton(
+          key: const ValueKey('pdf-save'),
+          tooltip: context.pdfTr(_copyOnly ? 'Save a copy' : 'Save'),
+          onPressed: !_busy && (dirty || _copyOnly)
+              ? () => unawaited(_save())
+              : null,
+          icon: const Icon(Icons.save_outlined),
+        ),
+        if (!_copyOnly)
+          IconButton(
+            key: const ValueKey('pdf-save-copy'),
+            tooltip: context.pdfTr('Save a copy'),
+            onPressed: _busy ? null : () => unawaited(_save(copy: true)),
+            icon: const Icon(Icons.save_as_outlined),
+          ),
+        IconButton(
+          key: const ValueKey('pdf-export-copy'),
+          tooltip: context.pdfTr(_deviceExportLabel),
+          onPressed: _busy ? null : () => unawaited(_exportDevice()),
+          icon: const Icon(Icons.download_outlined),
+        ),
+      ],
+      ListenableBuilder(
+        listenable: Listenable.merge([
+          _viewer,
+          if (_controller != null) _controller!,
+        ]),
+        builder: (context, _) => IconButton(
+          key: const ValueKey('pdf-attach-note'),
+          tooltip: pdfWorkspaceTr(context, 'Attach note'),
+          icon: const Icon(Icons.add_comment_outlined),
+          onPressed: !_busy && _canAttachNote
+              ? () => unawaited(_attachNote())
+              : null,
+        ),
+      ),
+    ];
+  }
+
+  /// The single top bar of a wide window: close and title, then page number,
+  /// zoom, search, view options and panels, then the document actions.
+  Widget _mergedHeader(BuildContext context, PdfHeaderParts parts) {
+    final theme = Theme.of(context);
+    return Material(
+      key: const ValueKey('pdf-merged-header'),
+      color: theme.appBarTheme.backgroundColor ?? theme.colorScheme.surface,
+      child: Container(
+        height: kToolbarHeight,
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: theme.dividerColor)),
+        ),
+        child: Row(
+          children: [
+            _closeButton(),
+            const SizedBox(width: 8),
+            Expanded(child: _titleBlock(dense: true)),
+            for (final part in [
+              parts.pageNumber,
+              parts.zoom,
+              parts.search,
+              parts.viewOptions,
+              parts.panelSwitch,
+            ])
+              ?part,
+            const SizedBox(height: 28, child: VerticalDivider(width: 16)),
+            ..._documentActions(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final merged =
+        _wide &&
+        _controller != null &&
+        _officeController == null &&
+        !_loading &&
+        _error == null;
     final printContent = PopScope(
       canPop: _allowPop,
       onPopInvokedWithResult: (didPop, result) {
@@ -1255,80 +1382,22 @@ class _PdfEditorDialogState extends ConsumerState<PdfEditorDialog> {
         child: Scaffold(
           appBar: ref.watch(nativePdfToolbarReadyProvider)
               ? null
+              : merged
+              ? null
               : AppBar(
                   automaticallyImplyLeading: false,
-                  leading: IconButton(
-                    key: const ValueKey('pdf-close'),
-                    tooltip: context.pdfTr('Close'),
-                    onPressed: _busy ? null : _requestClose,
-                    icon: const Icon(Icons.close),
-                  ),
-                  title: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '${widget.file.name}${dirty ? ' *' : ''}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      Text(
-                        context.pdfTr(
-                          _busy
-                              ? 'Saving…'
-                              : dirty
-                              ? 'Unsaved changes'
-                              : 'PDF editor',
-                        ),
-                        style: Theme.of(context).textTheme.labelSmall,
-                      ),
-                    ],
-                  ),
+                  leading: _closeButton(),
+                  title: _titleBlock(),
                   actions: [
-                    const DocumentPrintMenu(),
-                    const DocumentPrintButton(),
-                    if (controller != null) ...[
-                      IconButton(
-                        key: const ValueKey('pdf-save'),
-                        tooltip: context.pdfTr(
-                          _copyOnly ? 'Save a copy' : 'Save',
+                    if (_wide && _officeController != null)
+                      ListenableBuilder(
+                        listenable: _officeController!,
+                        builder: (context, _) => Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: _officeTools(_officeController!),
                         ),
-                        onPressed: !_busy && (dirty || _copyOnly)
-                            ? () => unawaited(_save())
-                            : null,
-                        icon: const Icon(Icons.save_outlined),
                       ),
-                      if (!_copyOnly)
-                        IconButton(
-                          key: const ValueKey('pdf-save-copy'),
-                          tooltip: context.pdfTr('Save a copy'),
-                          onPressed: _busy
-                              ? null
-                              : () => unawaited(_save(copy: true)),
-                          icon: const Icon(Icons.save_as_outlined),
-                        ),
-                      IconButton(
-                        key: const ValueKey('pdf-export-copy'),
-                        tooltip: context.pdfTr(_deviceExportLabel),
-                        onPressed: _busy
-                            ? null
-                            : () => unawaited(_exportDevice()),
-                        icon: const Icon(Icons.download_outlined),
-                      ),
-                    ],
-                    ListenableBuilder(
-                      listenable: Listenable.merge([
-                        _viewer,
-                        if (_controller != null) _controller!,
-                      ]),
-                      builder: (context, _) => IconButton(
-                        key: const ValueKey('pdf-attach-note'),
-                        tooltip: pdfWorkspaceTr(context, 'Attach note'),
-                        icon: const Icon(Icons.add_comment_outlined),
-                        onPressed: !_busy && _canAttachNote
-                            ? () => unawaited(_attachNote())
-                            : null,
-                      ),
-                    ),
+                    ..._documentActions(),
                   ],
                 ),
           body: Column(

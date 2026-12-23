@@ -11,10 +11,35 @@ class CaretEngine {
   CaretEngine();
 
   /// Index into [WmlDocument.paragraphs].
-  int paragraphIndex = 0;
+  int get paragraphIndex => _paragraphIndex;
+  set paragraphIndex(int value) {
+    if (_paragraphIndex != value) _visualLine = null;
+    _paragraphIndex = value;
+  }
+
+  int _paragraphIndex = 0;
 
   /// logicalIndex API.
-  int logicalIndex = 0;
+  int get logicalIndex => _logicalIndex;
+  set logicalIndex(int value) {
+    if (_logicalIndex != value) _visualLine = null;
+    _logicalIndex = value;
+  }
+
+  int _logicalIndex = 0;
+  LaidOutLine? _visualLine;
+
+  /// Remembers the upstream edge when two visual lines share a source offset.
+  void preferVisualLine(LaidOutLine? line) {
+    _visualLine =
+        line != null &&
+            line.paragraphIndex == paragraphIndex &&
+            line.glyphs.isNotEmpty &&
+            logicalIndex == logicalSpan(line).max &&
+            logicalIndex > (line.sourceCaretEnd ?? logicalIndex - 1)
+        ? line
+        : null;
+  }
 
   /// selectionAnchor API.
   int selectionAnchor = 0;
@@ -717,12 +742,13 @@ class CaretEngine {
 
   /// True when this caret should be painted on [line].
   ///
-  /// Uses min/max logical indices so RTL visual order (high index first)
-  /// still matches. The exclusive end belongs to [line] only when it is
-  /// the last line of the paragraph.
+  /// Uses source offsets so RTL order and trimmed trailing whitespace match.
   bool isOnLine(LaidOutLine line, {required bool lastOfParagraph}) {
     if (line.paragraphIndex != paragraphIndex) {
       return false;
+    }
+    if (_visualLine case final preferred?) {
+      return identical(line, preferred);
     }
     if (line.glyphs.isEmpty) {
       return line.emptyCaretOffset == null
@@ -730,13 +756,9 @@ class CaretEngine {
           : line.emptyCaretOffset == logicalIndex;
     }
     final (:int min, :int max) = logicalSpan(line);
-    if (logicalIndex < min) {
-      return false;
-    }
-    if (logicalIndex < max) {
-      return true;
-    }
-    return logicalIndex == max && lastOfParagraph;
+    final visibleEnd = lastOfParagraph ? max : max - 1;
+    final end = math.max(visibleEnd, line.sourceCaretEnd ?? visibleEnd);
+    return logicalIndex >= min && logicalIndex <= end;
   }
 
   /// Direction hook: true when the insertion point writes RTL.

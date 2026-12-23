@@ -152,8 +152,8 @@ void main() {
         for (final name in names) {
           await File('${pagedPath.path}/$name').create();
         }
-        final listed = await s.browse(s.urlForPath('paged'));
-        expect(listed.map((entry) => entry.name), orderedEquals(names));
+        final pagedListing = await s.browse(s.urlForPath('paged'));
+        expect(pagedListing.map((entry) => entry.name), orderedEquals(names));
         final encryption = session(encrypted: true);
         await expectLater(
           encryption.browse(''),

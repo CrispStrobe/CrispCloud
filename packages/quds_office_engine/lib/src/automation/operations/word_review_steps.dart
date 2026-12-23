@@ -62,19 +62,43 @@ enum WordFindScope { body, notes, headers, comments, all }
 /// One query for [WordFind.find] and the `findReplace` operation.
 final class WordFindQuery {
   WordFindQuery({
-    required this.find,
+    this.find = '',
     this.regex = false,
     this.matchCase = false,
     this.wholeWord = false,
     this.scope = WordFindScope.body,
     this.match = const {},
   }) {
-    if (find.isEmpty || find.length > 1000) {
-      throw ArgumentError('find must be 1–1000 characters');
+    if (find.length > 1000 || (find.isEmpty && (match.isEmpty || regex))) {
+      throw ArgumentError(
+        'Provide literal text or a nonempty formatting filter.',
+      );
     }
     final unknown = match.keys.toSet().difference(_matchKeys);
     if (unknown.isNotEmpty) {
       throw ArgumentError('Unknown match keys: ${unknown.join(', ')}');
+    }
+    for (final entry in match.entries) {
+      final valid = switch (entry.key) {
+        'bold' || 'italic' || 'underline' || 'strike' => entry.value is bool,
+        'heading' =>
+          entry.value is bool ||
+              (entry.value is int &&
+                  (entry.value as int) >= 1 &&
+                  (entry.value as int) <= 9),
+        'size' =>
+          entry.value is num &&
+              (entry.value as num).isFinite &&
+              (entry.value as num) > 0 &&
+              (entry.value as num) <= 1638,
+        _ =>
+          entry.value is String &&
+              (entry.value as String).trim().isNotEmpty &&
+              (entry.value as String).length <= 256,
+      };
+      if (!valid) {
+        throw ArgumentError('Invalid formatting value for ${entry.key}.');
+      }
     }
     final source = regex ? find : RegExp.escape(find);
     try {
@@ -98,7 +122,7 @@ final class WordFindQuery {
       throw ArgumentError('match must be an object');
     }
     return WordFindQuery(
-      find: s.string('find'),
+      find: s.string('find', fallback: ''),
       regex: s.boolean('regex', fallback: false),
       matchCase: s.boolean('matchCase', fallback: false),
       wholeWord: s.boolean('wholeWord', fallback: false),
@@ -249,7 +273,7 @@ abstract final class WordFind {
     for (final (story, paragraphs) in stories(doc, query.scope)) {
       for (final (index, paragraph) in paragraphs.indexed) {
         final gone = deleted[paragraph] ?? const <WmlRevision>[];
-        for (final match in _paragraphMatches(doc, paragraph, query)) {
+        for (final match in _paragraphRanges(doc, paragraph, query)) {
           if (gone.any((r) => r.start < match.end && r.end > match.start)) {
             continue;
           }
@@ -259,9 +283,9 @@ abstract final class WordFind {
               paragraph: index,
               start: match.start,
               end: match.end,
-              text: match[0]!,
+              text: paragraph.text.substring(match.start, match.end),
               context: _context(paragraph.text, match.start, match.end),
-              groups: [for (var i = 0; i <= match.groupCount; i++) match[i]],
+              groups: match.groups,
             ),
           );
           if (result.length >= limit) return result;
@@ -271,15 +295,27 @@ abstract final class WordFind {
     return result;
   }
 
-  static Iterable<RegExpMatch> _paragraphMatches(
+  static Iterable<({int start, int end, List<String?> groups})>
+  _paragraphRanges(
     WmlDocument doc,
     WmlParagraph paragraph,
     WordFindQuery query,
   ) sync* {
     final text = paragraph.text;
-    if (text.isEmpty) return;
-    if (!_paragraphMatchesFilter(doc, paragraph, query.match)) return;
+    if (text.isEmpty || !_paragraphMatchesFilter(doc, paragraph, query.match)) {
+      return;
+    }
     final runs = _segments(paragraph);
+    if (query.find.isEmpty) {
+      for (final segment in runs) {
+        if (!segment.run.isAtomic &&
+            segment.run.text.trim().isNotEmpty &&
+            _runMatches(doc, segment.run, query.match)) {
+          yield (start: segment.start, end: segment.end, groups: const []);
+        }
+      }
+      return;
+    }
     for (final match in query.pattern.allMatches(text)) {
       if (match.end == match.start) continue;
       final covered = runs.where(
@@ -290,7 +326,11 @@ abstract final class WordFind {
       if (!covered.every((r) => _runMatches(doc, r.run, query.match))) {
         continue;
       }
-      yield match;
+      yield (
+        start: match.start,
+        end: match.end,
+        groups: [for (var i = 0; i <= match.groupCount; i++) match[i]],
+      );
     }
   }
 
@@ -571,6 +611,9 @@ void _findReplace(
     ])
       if (values.containsKey(key)) key: values[key],
   });
+  if (query.find.isEmpty) {
+    throw ArgumentError('Find and replace requires text.');
+  }
   final replace = s.has('replace') ? s.string('replace') : null;
   final format = values['format'];
   if (format != null && format is! Map) {
