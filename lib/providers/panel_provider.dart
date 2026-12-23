@@ -267,6 +267,9 @@ class PanelNotifier extends ChangeNotifier {
   String _activeTabId = '';
 
   final _refreshLock = AsyncLock();
+
+  /// The most recently started local directory load, until it settles.
+  Future<void>? _localLoad;
   final _tabSaveLock = AsyncLock();
   StorageReference? _pendingTabStorage;
   Timer? _refreshDebounce;
@@ -1707,6 +1710,7 @@ class PanelNotifier extends ChangeNotifier {
     List<FileItem> results, {
     PanelFileOrigin? origin,
     PanelFileOrigin? Function(FileItem)? originForFile,
+    PanelFileOrigin? listOrigin,
     String title = 'Search results',
     FileCollection? collection,
     CollectionSearch? search,
@@ -1794,7 +1798,9 @@ class PanelNotifier extends ChangeNotifier {
     _stopLocalWatcher();
     _showingSearchResults = true;
     _fileListTitle = collection?.name ?? title;
-    _fileListOrigin = mixed ? null : commonOrigin;
+    _fileListOrigin = mixed
+        ? null
+        : commonOrigin ?? (listOrigin?.isCurrent == true ? listOrigin : null);
     _collectionId = collection?.id;
     _collectionSearch = collection?.search ?? search;
     _listingGeneration++;
@@ -3142,6 +3148,16 @@ class PanelNotifier extends ChangeNotifier {
         await openCollection(saved.id);
         return;
       }
+      // A refresh can find every row missing, which verifies none of them.
+      // The list itself still belongs to its one current storage; missing
+      // rows stay without an origin and authorize nothing.
+      final storages = {
+        for (final entry in result.collection.entries)
+          entry.reference.storage.id,
+      };
+      final singleSource = storages.length == 1
+          ? sources[storages.single]
+          : null;
       showSearchResults(
         result.collection.entries
             .map(
@@ -3156,6 +3172,7 @@ class PanelNotifier extends ChangeNotifier {
             )
             .toList(),
         collection: result.collection,
+        listOrigin: singleSource,
         originForFile: (file) {
           final key = '${file.storageId}\u0000${file.path}';
           final source = sources[file.storageId];
@@ -6422,12 +6439,15 @@ class PanelNotifier extends ChangeNotifier {
           _localFileService.currentPath = path;
           await _localFileService.refresh();
           // Preparing a refresh must not start a new local load after a
-          // newer tab, source, or navigation has already taken over.
+          // newer tab, source, or navigation has already taken over. Wait for
+          // that newer load instead, so the refresh still returns after a
+          // published listing rather than in the middle of one.
           if (_isDisposed ||
               tabId != _activeTabId ||
               generation != _listingGeneration ||
               path != _localPath ||
               sourceBeforeRefresh != _ref.read(panelSourceProvider(side))) {
+            await _settleLocalLoads();
             return;
           }
           await _loadLocalFiles();
@@ -9476,6 +9496,35 @@ class PanelNotifier extends ChangeNotifier {
   }
 
   Future<void> _loadLocalFiles({
+    bool fallbackOnMissing = true,
+    bool Function()? sourceIsCurrent,
+    bool allowAccessRequests = true,
+    List<FileSystemEntity>? directorySnapshot,
+  }) {
+    final load = _loadLocalFilesNow(
+      fallbackOnMissing: fallbackOnMissing,
+      sourceIsCurrent: sourceIsCurrent,
+      allowAccessRequests: allowAccessRequests,
+      directorySnapshot: directorySnapshot,
+    );
+    _localLoad = load;
+    return load.whenComplete(() {
+      if (identical(_localLoad, load)) _localLoad = null;
+    });
+  }
+
+  /// Wait until the newest local load, including any it was replaced by, has
+  /// settled. Its own caller reports its failure; this only waits for it.
+  Future<void> _settleLocalLoads() async {
+    for (var load = _localLoad; load != null; load = _localLoad) {
+      try {
+        await load;
+      } catch (_) {}
+      if (_isDisposed || identical(load, _localLoad)) return;
+    }
+  }
+
+  Future<void> _loadLocalFilesNow({
     bool fallbackOnMissing = true,
     bool Function()? sourceIsCurrent,
     bool allowAccessRequests = true,
