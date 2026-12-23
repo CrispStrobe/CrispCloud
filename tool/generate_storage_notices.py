@@ -49,9 +49,22 @@ def generate(metadata_directory=None):
             key = (package['name'], package['version'])
             if key not in bases:
                 raise ValueError(f'Inventory package absent from resolved graph: {key}')
-            source = (f'https://crates.io/crates/{key[0]}/{key[1]}' if package['source'].startswith('registry+')
-                      else 'Corresponding source: ' + str(bases[key].relative_to(ROOT))
-                      + ' in the CrispCloud source linked from About.')
+            if package['source'].startswith('registry+'):
+                source = f'https://crates.io/crates/{key[0]}/{key[1]}'
+            elif package['source'].startswith('git+'):
+                # A pinned git dependency lives in Cargo's checkout, outside
+                # this tree: link its directory in the public repository at the
+                # exact commit (checkouts/<name>-<hash>/<short rev>/<path>).
+                repository, _, commit = package['source'][len('git+'):].partition('#')
+                repository = repository.split('?', 1)[0].removesuffix('.git')
+                parts = bases[key].parts
+                if not commit or 'checkouts' not in parts or not repository.startswith('https://github.com/'):
+                    raise ValueError(f'Unsupported git dependency source: {key}')
+                inner = '/'.join(parts[parts.index('checkouts') + 3:])
+                source = f'{repository}/tree/{commit}' + (f'/{inner}' if inner else '')
+            else:
+                source = ('Corresponding source: ' + str(bases[key].relative_to(ROOT))
+                          + ' in the CrispCloud source linked from About.')
             header = f'{key[0]} {key[1]}\nSPDX: {package["license_expression"]}\nSelected grant: {package["selected_grant"]}\nSource: {source}\n\n'
             texts = []
             for entry in package['license_files']:

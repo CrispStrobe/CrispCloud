@@ -53,6 +53,12 @@ typedef OfficeSaveAsExporter = Future<String?> Function(
 });
 """
 
+SOURCE_REVISION_SOURCE = 'lib/services/office_source_revision.dart'
+# Two string constants naming the vendored commit for the About dialog. Only
+# the 40-hex commit may vary; any other token makes the source executable scope.
+SOURCE_REVISION_DECLARATION = re.compile(
+    r"constofficeSourceRevision='[0-9a-f]{40}';"
+    r"constofficeSourceUrl='https://github\.com/CrispStrobe/CrispOffice/tree/\$officeSourceRevision';")
 
 def _without_comments(source):
     # Reviewed packets admit only their fixed import/export URI strings;
@@ -101,6 +107,19 @@ def classify_sources(sources, hashes):
             'source_sha256': hashes[COPY_TYPES_SOURCE],
             'status': 'checked_declarations_only',
             'reason': 'Verified enum and function typedefs; no authored executable bodies.',
+        })
+    if SOURCE_REVISION_SOURCE in sources:
+        # Only whole-line comments are dropped: the URL itself contains '//'.
+        tokens = re.sub(r'(?m)^\s*//.*$|\s+', '',
+                        sources[SOURCE_REVISION_SOURCE].read_text(encoding='utf-8'))
+        if not SOURCE_REVISION_DECLARATION.fullmatch(tokens):
+            raise ValueError('Declaration-only Office source changed; review its executable scope: '
+                             + SOURCE_REVISION_SOURCE)
+        declarations.append({
+            'path': SOURCE_REVISION_SOURCE,
+            'source_sha256': hashes[SOURCE_REVISION_SOURCE],
+            'status': 'checked_declarations_only',
+            'reason': 'Verified commit and URL string constants; no authored executable bodies.',
         })
     spacy_sources = {SPACY_SELECTOR_SOURCE, SPACY_FALLBACK_SOURCE, SPACY_NATIVE_SOURCE}
     if spacy_sources.intersection(sources):

@@ -35,7 +35,8 @@ WmlRun firstRun(WmlDocument d) =>
 WmlDocument reopen(WmlDocument d) =>
     WordDeserializer().readBytes(WordSerializer().writeBytes(d));
 String move(String kind, String name, int id, String content) =>
-    '<w:${kind}RangeStart w:id="$id" w:name="$name"/>'
+    '<w:${kind}RangeStart w:id="$id" w:name="$name" '
+    'w:author="Original reviewer" w:date="2026-11-19T10:00:00Z"/>'
     '<w:$kind $meta>$content</w:$kind><w:${kind}RangeEnd w:id="$id"/>';
 void main() {
   test(

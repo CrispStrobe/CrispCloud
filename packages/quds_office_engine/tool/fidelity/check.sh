@@ -45,7 +45,8 @@ dart test \
   test/word_edit_integrity_test.dart test/inline_field_fidelity_test.dart \
   test/word_structure_steps_test.dart test/word_structure_integrity_test.dart \
   test/word_table_grid_addressing_test.dart \
-  test/word_revision_story_test.dart test/word_step_atomicity_test.dart \
+  test/word_revision_story_test.dart test/word_extended_revision_test.dart \
+  test/word_step_atomicity_test.dart \
   test/word_bibliography_fidelity_test.dart test/note_marker_fidelity_test.dart \
   test/word_note_script_break_test.dart \
   test/word_revision_validation_test.dart test/word_tree_test.dart \

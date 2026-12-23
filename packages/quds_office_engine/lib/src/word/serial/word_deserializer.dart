@@ -4846,9 +4846,31 @@ class WordDeserializer {
             .replaceAll('&amp;', '&')
             .replaceAll('&lt;', '<')
             .replaceAll('&gt;', '>');
+        _dropOwnedWatermarkParagraphs(document, match.group(0)!);
         return;
       }
     }
+  }
+
+  /// The serializer writes [WmlDocument.watermark] into the first section's
+  /// header. A paragraph there holding only that same VML watermark would be
+  /// written again beside it, duplicating the shape and its id, so the
+  /// document property owns it instead. Any other content keeps the paragraph.
+  void _dropOwnedWatermarkParagraphs(WmlDocument document, String stringAttr) {
+    if (document.sections.isEmpty) return;
+    bool isWatermark(WmlInline inline) =>
+        inline is WmlOpaqueInline &&
+        inline.content.xml.contains('textpath') &&
+        inline.content.xml.contains(stringAttr);
+    document.sections.first.header.removeWhere(
+      (WmlParagraph paragraph) =>
+          paragraph.inlines.any(isWatermark) &&
+          paragraph.inlines.every(
+            (WmlInline inline) =>
+                isWatermark(inline) ||
+                (inline is WmlRun && inline.text.isEmpty),
+          ),
+    );
   }
 
   void _readNotes(WmlDocument document, OpcPackage package, String docUri) {
