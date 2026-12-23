@@ -333,6 +333,43 @@ void main() {
     expect(preview.single.index, 1);
   });
 
+  test('a reopened VML watermark is written once and can be replaced', () {
+    int shapes(WmlDocument document) {
+      final OpcPackage package = WordSerializer().write(document);
+      return package.parts
+          .where((PackagePart part) => part.uri.contains('/word/header'))
+          .map(
+            (PackagePart part) => 'id="PowerPlusWaterMarkObject"'
+                .allMatches(part.readText())
+                .length,
+          )
+          .fold(0, (int sum, int count) => sum + count);
+    }
+
+    final WmlDocument document = WmlDocument.empty(text: 'Body');
+    document.sections.first.header.add(
+      WmlParagraph(inlines: <WmlInline>[WmlRun(text: 'Header text')]),
+    );
+    document.watermark = 'DRAFT';
+    var reopened = WordDeserializer().readBytes(
+      WordSerializer().writeBytes(document),
+    );
+    for (var cycle = 0; cycle < 3; cycle++) {
+      expect(reopened.watermark, 'DRAFT');
+      expect(shapes(reopened), 1, reason: 'cycle $cycle');
+      expect(reopened.sections.first.header.first.text, 'Header text');
+      reopened = WordDeserializer().readBytes(
+        WordSerializer().writeBytes(reopened),
+      );
+    }
+    reopened.watermark = 'FINAL';
+    final replaced = WordDeserializer().readBytes(
+      WordSerializer().writeBytes(reopened),
+    );
+    expect(replaced.watermark, 'FINAL');
+    expect(shapes(replaced), 1);
+  });
+
   test('round-trips footnote refs revisions styles and VML watermark', () {
     WordStyles.extras.clear();
     final WmlDocument document = WmlDocument.empty(text: 'Hello');
