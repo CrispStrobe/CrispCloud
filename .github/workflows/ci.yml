@@ -241,6 +241,12 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/storage-fixture"
           "$RUNNER_TEMP/storage-fixture/bin/pip" install --quiet paramiko impacket
 
+      - name: CLI SFTP loopback regressions
+        working-directory: cli
+        env:
+          CRISPER_SFTP_PYTHON: ${{ runner.temp }}/storage-fixture/bin/python
+        run: dart test test/sftp_symlink_test.dart
+
       - name: Bind the already-built CLI SMB bridge to the fixture
         run: |
           python3 -m unittest discover -s tool -p test_ci_smb_fixture_bridge.py

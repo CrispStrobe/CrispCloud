@@ -1,6 +1,14 @@
 import 'dart:convert';
 import 'package:crisp_storage/crisp_storage.dart'
-    show HostKeyPrompt, SftpHostKeyException, openVerifiedSsh;
+    show
+        HostKeyPrompt,
+        SftpHostKeyException,
+        createSftpDirectory,
+        openVerifiedSsh,
+        readSftpBrowsableEntry,
+        sftpChildPath,
+        sftpDeletionPath,
+        sftpEntryPath;
 // lib/adapters/sftp_adapter.dart
 //
 // Pure-Dart SFTP adapter for the crisp CLI, backed by dartssh2.
@@ -132,29 +140,42 @@ class SftpCliAdapter implements CliStorageClient, CliBoundedDownload {
 
   @override
   Future<List<CliFileItem>> list(String remotePath) async {
+    final directory = sftpEntryPath(remotePath);
     await _ensureConnected();
-    final items = await _sftp!.listdir(remotePath);
+    final sftp = _sftp!;
+    final items = await sftp.listdir(directory);
     final result = <CliFileItem>[];
     for (final item in items) {
       if (item.filename == '.' || item.filename == '..') continue;
-      final fullPath = p.posix.join(remotePath, item.filename);
-      final modTime = item.attr.modifyTime;
-      final modifiedAt = modTime != null
-          ? DateTime.fromMillisecondsSinceEpoch(
-              modTime * 1000,
-            ).toIso8601String()
-          : null;
+      final fullPath = sftpChildPath(directory, item.filename);
       result.add(
-        CliFileItem(
-          name: item.filename,
-          path: fullPath,
-          isDirectory: item.attr.isDirectory,
-          size: item.attr.size,
-          modifiedAt: modifiedAt,
-        ),
+        await _browsableItem(sftp, fullPath, item.filename, item.attr),
       );
     }
     return result;
+  }
+
+  Future<CliFileItem> _browsableItem(
+    SftpClient sftp,
+    String path,
+    String name,
+    SftpFileAttrs attrs,
+  ) async {
+    final entry = await readSftpBrowsableEntry(sftp, path, attrs);
+    final modified = entry.attrs.modifyTime;
+    return CliFileItem(
+      name: name,
+      path: path,
+      isDirectory: entry.attrs.isDirectory,
+      size: entry.attrs.size,
+      modifiedAt: modified == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(
+              modified * 1000,
+            ).toIso8601String(),
+      isSymlink: entry.isSymlink,
+      symlinkTarget: entry.symlinkTarget,
+    );
   }
 
   @override
@@ -164,8 +185,8 @@ class SftpCliAdapter implements CliStorageClient, CliBoundedDownload {
     String remoteDir, {
     void Function(int sent, int total)? onProgress,
   }) async {
+    final remoteFilePath = sftpChildPath(remoteDir, fileName);
     await _ensureConnected();
-    final remoteFilePath = p.posix.join(remoteDir, fileName);
     final file = await _sftp!.open(
       remoteFilePath,
       mode:
@@ -183,7 +204,7 @@ class SftpCliAdapter implements CliStorageClient, CliBoundedDownload {
         final end = (offset + chunkSize > bytes.length)
             ? bytes.length
             : offset + chunkSize;
-        await file.writeBytes(bytes.sublist(offset, end));
+        await file.writeBytes(bytes.sublist(offset, end), offset: offset);
         offset = end;
         onProgress?.call(offset, bytes.length);
       }
@@ -274,36 +295,34 @@ class SftpCliAdapter implements CliStorageClient, CliBoundedDownload {
   @override
   Future<void> createDirectory(String remotePath) async {
     await _ensureConnected();
-    try {
-      await _sftp!.mkdir(remotePath);
-    } catch (_) {
-      // ignore if already exists
-    }
+    await createSftpDirectory(_sftp!, remotePath);
   }
 
   @override
   Future<void> delete(String remotePath) async {
+    final path = sftpDeletionPath(remotePath);
     await _ensureConnected();
-    final stat = await _sftp!.stat(remotePath);
-    if (stat.isDirectory) {
-      await _deleteDir(remotePath);
-    } else {
-      await _sftp!.remove(remotePath);
-    }
+    await _deleteEntry(_sftp!, path);
   }
 
-  Future<void> _deleteDir(String path) async {
-    final items = await _sftp!.listdir(path);
-    for (final item in items) {
-      if (item.filename == '.' || item.filename == '..') continue;
-      final full = p.posix.join(path, item.filename);
-      if (item.attr.isDirectory) {
-        await _deleteDir(full);
-      } else {
-        await _sftp!.remove(full);
-      }
+  Future<void> _deleteEntry(SftpClient sftp, String path) async {
+    final attrs = await sftp.stat(path, followLink: false);
+    if (!attrs.isDirectory) {
+      await sftp.remove(path);
+      return;
     }
-    await _sftp!.rmdir(path);
+    final items = await sftp.listdir(path);
+    // Validate every name before the first removal in this directory. READDIR
+    // attributes may be stale, so each child is classified by a fresh LSTAT.
+    final children = [
+      for (final item in items)
+        if (item.filename != '.' && item.filename != '..')
+          sftpChildPath(path, item.filename),
+    ];
+    for (final child in children) {
+      await _deleteEntry(sftp, child);
+    }
+    await sftp.rmdir(path);
   }
 
   @override
@@ -314,23 +333,15 @@ class SftpCliAdapter implements CliStorageClient, CliBoundedDownload {
 
   @override
   Future<CliFileItem?> stat(String remotePath) async {
+    final path = sftpEntryPath(remotePath);
     await _ensureConnected();
+    final sftp = _sftp!;
     try {
-      final s = await _sftp!.stat(remotePath);
-      final modTime = s.modifyTime;
-      return CliFileItem(
-        name: p.posix.basename(remotePath),
-        path: remotePath,
-        isDirectory: s.isDirectory,
-        size: s.size,
-        modifiedAt: modTime != null
-            ? DateTime.fromMillisecondsSinceEpoch(
-                modTime * 1000,
-              ).toIso8601String()
-            : null,
-      );
-    } catch (_) {
-      return null;
+      final attrs = await sftp.stat(path, followLink: false);
+      return await _browsableItem(sftp, path, p.posix.basename(path), attrs);
+    } on SftpStatusError catch (error) {
+      if (error.code == SftpStatusCode.noSuchFile) return null;
+      rethrow;
     }
   }
 

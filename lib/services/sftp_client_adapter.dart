@@ -1,7 +1,16 @@
 import '../models/storage_reference.dart';
 
 import 'package:crisp_storage/crisp_storage.dart'
-    show SshKnownHosts, HostKeyPrompt, openVerifiedSsh, SftpHostKeyException;
+    show
+        SshKnownHosts,
+        HostKeyPrompt,
+        openVerifiedSsh,
+        SftpHostKeyException,
+        readSftpBrowsableEntry,
+        sftpChildPath,
+        sftpEntryPath,
+        sftpDeletionPath,
+        createSftpDirectory;
 
 // lib/services/sftp_client_adapter.dart
 import 'dart:async';
@@ -15,6 +24,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:flutter/foundation.dart'; // for kIsWeb
 
 import 'cloud_storage_interface.dart';
+import 'bounded_transfer_stream.dart';
 import 'connection_failure.dart';
 import 'log_service.dart';
 import 'secure_storage_service.dart';
@@ -49,14 +59,16 @@ class SFTPClientAdapter extends CloudStorageClient
 
   @override
   Future<void> deleteDirectoryIfEmpty(String path) async {
+    final entry = sftpDeletionPath(path);
     await _ensureConnection();
-    await _sftp!.rmdir(path);
+    await _sftp!.rmdir(entry);
   }
 
   @override
   Future<TransferMetadata> readTransferMetadata(String path) async {
+    final entry = sftpEntryPath(path);
     await _ensureConnection();
-    final attributes = await _sftp!.stat(path, followLink: false);
+    final attributes = await _sftp!.stat(entry, followLink: false);
     return TransferMetadata(
       mode: attributes.mode?.value,
       owner: attributes.userID?.toString(),
@@ -81,16 +93,18 @@ class SFTPClientAdapter extends CloudStorageClient
     String path,
     TransferMetadata metadata,
   ) async {
+    final entry = sftpEntryPath(path);
     await _ensureConnection();
-    final existing = await _sftp!.stat(path, followLink: false);
+    final sftp = _sftp!;
+    final existing = await sftp.stat(entry, followLink: false);
     if (existing.isSymbolicLink) {
       throw UnsupportedError('Metadata on links is not changed.');
     }
     // SFTP v3 writes UID/GID and access/modification times as pairs.
     final times = metadata.modified != null || metadata.accessed != null;
     final owners = metadata.owner != null || metadata.group != null;
-    await _sftp!.setStat(
-      path,
+    await sftp.setStat(
+      entry,
       SftpFileAttrs(
         mode: metadata.mode == null ? null : SftpFileMode.value(metadata.mode!),
         userID: owners
@@ -442,12 +456,15 @@ class SFTPClientAdapter extends CloudStorageClient
 
   @override
   Future<Map<String, dynamic>?> resolvePath(String path) async {
+    final entry = sftpEntryPath(path);
     await _ensureConnection();
+    final sftp = _sftp!;
     try {
-      final stat = await _sftp!.stat(path, followLink: false);
-      return await _browsableEntry(path, p.posix.basename(path), stat);
-    } catch (e) {
-      return null;
+      final stat = await sftp.stat(entry, followLink: false);
+      return await _browsableEntry(sftp, entry, p.posix.basename(entry), stat);
+    } on SftpStatusError catch (error) {
+      if (error.code == SftpStatusCode.noSuchFile) return null;
+      rethrow;
     }
   }
 
@@ -500,60 +517,45 @@ class SFTPClientAdapter extends CloudStorageClient
   };
 
   Future<Map<String, dynamic>> _browsableEntry(
+    SftpClient sftp,
     String path,
     String name,
     SftpFileAttrs item,
   ) async {
-    var attributes = item;
-    String? target;
-    if (item.isSymbolicLink) {
-      // Let the server resolve relative, absolute and chained links. Keep the
-      // alias path and link identity even when displaying target attributes.
-      try {
-        attributes = await _sftp!.stat(path);
-      } on SftpStatusError catch (error) {
-        if (error.code == SftpStatusCode.noConnection ||
-            error.code == SftpStatusCode.connectionLost) {
-          rethrow;
-        }
-        // A dangling, inaccessible or looping link must not hide its siblings.
-      }
-      try {
-        target = await _sftp!.readlink(path);
-      } on SftpStatusError catch (error) {
-        if (error.code == SftpStatusCode.noConnection ||
-            error.code == SftpStatusCode.connectionLost) {
-          rethrow;
-        }
-        // READLINK is optional metadata; some servers do not support it.
-      }
-    }
+    final entry = await readSftpBrowsableEntry(sftp, path, item);
+    final attributes = entry.attrs;
     return {
       ..._directoryEntry(path, name, attributes),
       'updatedAt': attributes.modifyTime == null
           ? null
           : DateTime.fromMillisecondsSinceEpoch(attributes.modifyTime! * 1000)
                 .toIso8601String(),
-      if (item.isSymbolicLink) 'isSymlink': true,
-      if (target != null) 'symlinkTarget': target,
+      if (entry.isSymlink) 'isSymlink': true,
+      if (entry.symlinkTarget != null) 'symlinkTarget': entry.symlinkTarget,
     };
   }
 
   @override
   Future<Map<String, dynamic>> listPath(String path) async {
     await _ensureConnection();
+    final sftp = _sftp!;
 
     final folders = <Map<String, dynamic>>[];
     final files = <Map<String, dynamic>>[];
 
     try {
-      final items = await _sftp!.listdir(path);
+      final items = await sftp.listdir(path);
 
       for (final item in items) {
         if (item.filename == '.' || item.filename == '..') continue;
 
-        final fullPath = p.posix.join(path, item.filename);
-        final map = await _browsableEntry(fullPath, item.filename, item.attr);
+        final fullPath = sftpChildPath(path, item.filename);
+        final map = await _browsableEntry(
+          sftp,
+          fullPath,
+          item.filename,
+          item.attr,
+        );
 
         if (map['type'] == 'folder') {
           folders.add(map);
@@ -580,8 +582,8 @@ class SFTPClientAdapter extends CloudStorageClient
     String targetPath, {
     Function(int, int)? onProgress,
   }) async {
+    final remoteFilePath = sftpChildPath(targetPath, fileName);
     await _ensureConnection();
-    final remoteFilePath = p.posix.join(targetPath, fileName);
 
     final file = await _sftp!.open(
       remoteFilePath,
@@ -603,7 +605,7 @@ class SFTPClientAdapter extends CloudStorageClient
         if (end > total) end = total;
 
         final chunk = bytes.sublist(offset, end);
-        await file.writeBytes(chunk);
+        await file.writeBytes(chunk, offset: offset);
 
         offset = end;
         if (onProgress != null) onProgress(offset, total);
@@ -650,39 +652,45 @@ class SFTPClientAdapter extends CloudStorageClient
   @override
   Future<void> createFolderPath(String path) async {
     await _ensureConnection();
-    try {
-      await _sftp!.mkdir(path);
-    } catch (e) {
-      // Ignore if exists
-    }
+    await createSftpDirectory(_sftp!, path);
   }
 
   @override
   Future<void> deletePath(String path) async {
+    final entry = sftpDeletionPath(path);
     await _ensureConnection();
+    final sftp = _sftp!;
     // Deleting a directory link must unlink it, never visit its target.
-    final stat = await _sftp!.stat(path, followLink: false);
+    final stat = await sftp.stat(entry, followLink: false);
 
     if (stat.isDirectory) {
-      await _deleteDirectoryRecursive(path);
+      await _deleteDirectoryRecursive(sftp, entry);
     } else {
-      await _sftp!.remove(path);
+      await sftp.remove(entry);
     }
   }
 
-  Future<void> _deleteDirectoryRecursive(String path) async {
-    final items = await _sftp!.listdir(path);
+  Future<void> _deleteDirectoryRecursive(SftpClient sftp, String path) async {
+    final items = await sftp.listdir(path);
+    // Validate the entire listing before deleting any sibling. READDIR names
+    // are filenames, never absolute paths or paths containing traversal.
+    final children = <String>[];
     for (final item in items) {
       if (item.filename == '.' || item.filename == '..') continue;
-      final fullPath = p.posix.join(path, item.filename);
+      children.add(sftpChildPath(path, item.filename));
+    }
+    for (final fullPath in children) {
+      // READDIR attributes can be missing, followed, or stale. Re-check the
+      // entry itself before descending so a listed link is never traversed.
+      final attributes = await sftp.stat(fullPath, followLink: false);
 
-      if (item.attr.isDirectory) {
-        await _deleteDirectoryRecursive(fullPath);
+      if (attributes.isDirectory) {
+        await _deleteDirectoryRecursive(sftp, fullPath);
       } else {
-        await _sftp!.remove(fullPath);
+        await sftp.remove(fullPath);
       }
     }
-    await _sftp!.rmdir(path);
+    await sftp.rmdir(path);
   }
 
   @override
@@ -693,9 +701,10 @@ class SFTPClientAdapter extends CloudStorageClient
 
   @override
   Future<void> renamePath(String path, String newName) async {
+    final entry = sftpEntryPath(path);
+    final newPath = sftpChildPath(p.posix.dirname(entry), newName);
     await _ensureConnection();
-    final newPath = p.posix.join(p.posix.dirname(path), newName);
-    await _sftp!.rename(path, newPath);
+    await _sftp!.rename(entry, newPath);
   }
 
   // --- Permissions ---
@@ -775,8 +784,9 @@ class SFTPClientAdapter extends CloudStorageClient
     String targetPath, {
     Function(int, int)? onProgress,
   }) async {
+    if (length < 0) throw ArgumentError.value(length, 'length');
+    final remoteFilePath = sftpChildPath(targetPath, fileName);
     await _ensureConnection();
-    final remoteFilePath = p.posix.join(targetPath, fileName);
 
     final file = await _sftp!.open(
       remoteFilePath,
@@ -788,8 +798,12 @@ class SFTPClientAdapter extends CloudStorageClient
 
     try {
       int written = 0;
-      await for (final chunk in dataStream) {
-        await file.writeBytes(Uint8List.fromList(chunk));
+      await for (final chunk in validatedTransferParts(
+        dataStream,
+        length,
+        32 * 1024,
+      )) {
+        await file.writeBytes(chunk, offset: written);
         written += chunk.length;
         onProgress?.call(written, length);
       }

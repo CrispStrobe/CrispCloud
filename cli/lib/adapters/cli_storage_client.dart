@@ -16,12 +16,18 @@ class CliFileItem {
   final int? size;
   final String? modifiedAt; // ISO-8601 or provider-native string
 
+  /// Link identity is independent of the target's [isDirectory] value.
+  final bool isSymlink;
+  final String? symlinkTarget;
+
   const CliFileItem({
     required this.name,
     required this.path,
     required this.isDirectory,
     this.size,
     this.modifiedAt,
+    this.isSymlink = false,
+    this.symlinkTarget,
   });
 
   Map<String, dynamic> toJson() => {
@@ -30,6 +36,8 @@ class CliFileItem {
     'type': isDirectory ? 'folder' : 'file',
     if (size != null) 'size': size,
     if (modifiedAt != null) 'modified': modifiedAt,
+    if (isSymlink) 'isSymlink': true,
+    if (isSymlink && symlinkTarget != null) 'symlinkTarget': symlinkTarget,
   };
 }
 
