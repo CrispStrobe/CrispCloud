@@ -6,20 +6,30 @@ import 'package:crisp/adapters/sftp_adapter.dart';
 /// A disposable SFTP server shared with the app's transport regression tests.
 /// Its host key comes from the child process, never from an external host.
 class SftpFixture {
-  SftpFixture._(this.root, this.process, this.errors, this.client);
+  SftpFixture._(
+    this.root,
+    this.process,
+    this.errors,
+    this.client,
+    this.auditLog,
+  );
 
   final Directory root;
   final Process process;
   final Future<void> errors;
   final SftpCliAdapter client;
+  final File? auditLog;
 
   static Future<SftpFixture> start(
     String python, {
     bool allowRemove = false,
     bool allowWrite = false,
+    bool audit = false,
+    bool trustHostKey = true,
     Map<String, Object?> faults = const {},
   }) async {
     final root = await Directory.systemTemp.createTemp('crisp_cli_sftp_');
+    final auditLog = audit ? File('${root.path}.audit.jsonl') : null;
     Process? process;
     Future<void>? errors;
     try {
@@ -37,6 +47,7 @@ class SftpFixture {
         'password',
         if (allowRemove) '--allow-remove',
         if (allowWrite) '--allow-write',
+        if (auditLog != null) ...['--audit-jsonl', auditLog.path],
         if (faults.isNotEmpty) ...['--faults-json', jsonEncode(faults)],
       ]);
       errors = process.stderr.drain<void>();
@@ -58,8 +69,9 @@ class SftpFixture {
           password: 'fixture-password',
           host: '127.0.0.1',
           port: info['port'] as int,
-          hostKey: info['hostKey'] as String,
+          hostKey: trustHostKey ? info['hostKey'] as String : null,
         ),
+        auditLog,
       );
     } catch (_) {
       if (process != null) {
@@ -68,8 +80,19 @@ class SftpFixture {
       }
       await errors;
       await root.delete(recursive: true);
+      if (auditLog != null && await auditLog.exists()) await auditLog.delete();
       rethrow;
     }
+  }
+
+  Future<List<Map<String, dynamic>>> readEvents() async {
+    final log = auditLog;
+    if (log == null) throw StateError('Start the fixture with audit: true');
+    if (!await log.exists()) return [];
+    return (await log.readAsLines())
+        .where((line) => line.isNotEmpty)
+        .map((line) => jsonDecode(line) as Map<String, dynamic>)
+        .toList();
   }
 
   Future<void> close() async {
@@ -86,6 +109,9 @@ class SftpFixture {
       );
       await errors;
       await root.delete(recursive: true);
+      if (auditLog != null && await auditLog!.exists()) {
+        await auditLog!.delete();
+      }
     }
   }
 }

@@ -278,6 +278,7 @@ class SftpFile {
   }) async {
     _mustNotBeClosed();
     var bytesRead = 0;
+    var downloadFailed = false;
 
     try {
       await destination.addStream(
@@ -292,9 +293,17 @@ class SftpFile {
           maxPendingRequests: maxPendingRequests,
         ),
       );
+    } catch (_) {
+      downloadFailed = true;
+      rethrow;
     } finally {
       if (closeDestination) {
-        await destination.close();
+        try {
+          await destination.close();
+        } catch (_) {
+          // A destination-close error must not hide an earlier transfer error.
+          if (!downloadFailed) rethrow;
+        }
       }
     }
 

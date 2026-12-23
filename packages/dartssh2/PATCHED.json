@@ -2,8 +2,10 @@
   "files": {
     "lib/src/ssh_agent.dart": "631817f31647692897868b5d608c822772ddf5777606e500c9b80537cbce6d37",
     "lib/src/ssh_channel.dart": "ddee287d90cbb75f91c45aad1b90e88ecf126af4337b523db05a6edc170984e2",
-    "lib/src/ssh_client.dart": "07aa54cd6c7ae67290be75c78611614894f1411177eab2caa192954584c33a76",
-    "lib/src/ssh_transport.dart": "5d3c29e612d323c70d9c9c5c72c44973f439e7f71f8437cfc6eed73abf1ef834"
+    "lib/src/ssh_client.dart": "3e0ea66d996fd189c984037cd0cd4ae1212da2b547b88fd1d0c4f0a338870c99",
+    "lib/src/ssh_transport.dart": "5d3c29e612d323c70d9c9c5c72c44973f439e7f71f8437cfc6eed73abf1ef834",
+    "lib/src/sftp/sftp_client.dart": "c803d1242d72546cd3675c1c35dfbc43df079b810bc64b0fbc908afa5730cdfe",
+    "lib/src/sftp/sftp_file.dart": "4e8a5e3f3f98205047859ec75b569dbe51919a0ab09ae8efae66db623ac6ce75"
   },
-  "patch_sha256": "b1f578cc5a3024ec49830ceeb07db000f8ad23ef1fd2d4a2729a962efbfa6011"
+  "patch_sha256": "4b591d6383b8221ca8b0e38f5b4176d87c6db5599add2cba6e6789dfac46b3b6"
 }

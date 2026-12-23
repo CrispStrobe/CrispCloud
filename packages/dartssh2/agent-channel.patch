@@ -786,3 +786,109 @@
      await socket.flush();
    }
  
+
+--- a/lib/src/ssh_client.dart
++++ b/lib/src/ssh_client.dart
+@@ -791,7 +791,17 @@
+-    channelController.sendSubsystem('sftp');
+-
+-    return SftpClient(
+-      channelController.channel,
+-      printDebug: printDebug,
+-      printTrace: printTrace,
+-    );
++    try {
++      if (!await channelController.sendSubsystem('sftp')) {
++        throw SSHChannelRequestError('Failed to start SFTP subsystem');
++      }
++      return SftpClient(
++        channelController.channel,
++        printDebug: printDebug,
++        printTrace: printTrace,
++      );
++    } catch (_) {
++      try {
++        channelController.destroy();
++      } catch (_) {
++        // Cleanup must not hide the subsystem request's original failure.
++      }
++      rethrow;
++    }
+
+--- a/lib/src/sftp/sftp_client.dart
++++ b/lib/src/sftp/sftp_client.dart
+@@ -75,0 +76,4 @@
++  /// Whether this SFTP session can no longer accept requests. Its SSH transport
++  /// may still be open and serving other channels.
++  bool get isClosed => _terminalState.isTerminated;
++
+@@ -118,0 +123 @@
++    var downloadFailed = false;
+@@ -128,0 +134,3 @@
++    } catch (_) {
++      downloadFailed = true;
++      rethrow;
+@@ -130 +138,6 @@
+-      await file.close();
++      try {
++        await file.close();
++      } catch (_) {
++        // Preserve the read or destination error when remote cleanup also fails.
++        if (!downloadFailed) rethrow;
++      }
+@@ -139,6 +152,19 @@
+-    while (true) {
+-      final names = await _readdir(dir);
+-      if (names == null) break;
+-      yield names;
+-    }
+-    await _close(dir);
++    var readFailed = false;
++    try {
++      while (true) {
++        final names = await _readdir(dir);
++        if (names == null) break;
++        yield names;
++      }
++    } catch (_) {
++      readFailed = true;
++      rethrow;
++    } finally {
++      try {
++        await _close(dir);
++      } catch (_) {
++        // A cleanup failure must not replace the error that stopped READDIR.
++        // With no earlier error, including cancellation, report CLOSE failure.
++        if (!readFailed) rethrow;
++      }
++    }
+@@ -256,5 +282,3 @@
+-  /// This also closes the underlying SSH channel that the sftp subsystem runs
+-  /// on. Without this the channel is leaked: every [SSHClient.sftp] call opens
+-  /// a fresh session channel, so an application that opens an sftp session per
+-  /// operation would accumulate open channels on the connection until the
+-  /// server refuses further `CHANNEL_OPEN`s.
++  /// This immediately closes the owned SSH channel without waiting for the
++  /// subsystem peer to respond. Other channels on the SSH connection remain
++  /// usable, and pending SFTP requests fail with [SftpAbortError].
+@@ -265 +289,2 @@
+-    await _channel.close();
++    _channel.destroy();
++    await _channel.done;
+
+--- a/lib/src/sftp/sftp_file.dart
++++ b/lib/src/sftp/sftp_file.dart
+@@ -280,0 +281 @@
++    var downloadFailed = false;
+@@ -294,0 +296,3 @@
++    } catch (_) {
++      downloadFailed = true;
++      rethrow;
+@@ -297 +301,6 @@
+-        await destination.close();
++        try {
++          await destination.close();
++        } catch (_) {
++          // A destination-close error must not hide an earlier transfer error.
++          if (!downloadFailed) rethrow;
++        }
