@@ -126,18 +126,20 @@ void main() {
       expect(envelope['provider'], 'filen');
     });
 
-    test('strict rust reports unavailability before sending credentials',
-        () async {
-      api.available = false;
-      filen.engine = CloudEngine.rust;
-      await expectLater(
-        filen.login('me@example.com', 'pw'),
-        throwsA(isA<RustCloudUnavailable>()),
-      );
-      expect(api.calls, isEmpty);
-      expect(await filenConfig.readCredentials(), isNull);
-      expect(filen.isAuthenticated, isFalse);
-    });
+    test(
+      'strict rust reports unavailability before sending credentials',
+      () async {
+        api.available = false;
+        filen.engine = CloudEngine.rust;
+        await expectLater(
+          filen.login('me@example.com', 'pw'),
+          throwsA(isA<RustCloudUnavailable>()),
+        );
+        expect(api.calls, isEmpty);
+        expect(await filenConfig.readCredentials(), isNull);
+        expect(filen.isAuthenticated, isFalse);
+      },
+    );
 
     test('auto never falls back after a Rust sign-in failure', () async {
       filen.engine = CloudEngine.auto;
@@ -162,18 +164,20 @@ void main() {
       expect(api.initializeCalls, 1);
     });
 
-    test('restore of a Rust session never falls back when unavailable',
-        () async {
-      api.available = false;
-      await expectLater(
-        filen.restoreSavedSession({
-          'email': 'me@example.com',
-          'rustSession': FakeRustCloudApi.envelope('filen'),
-        }),
-        throwsA(isA<RustCloudUnavailable>()),
-      );
-      expect(filen.isAuthenticated, isFalse);
-    });
+    test(
+      'restore of a Rust session never falls back when unavailable',
+      () async {
+        api.available = false;
+        await expectLater(
+          filen.restoreSavedSession({
+            'email': 'me@example.com',
+            'rustSession': FakeRustCloudApi.envelope('filen'),
+          }),
+          throwsA(isA<RustCloudUnavailable>()),
+        );
+        expect(filen.isAuthenticated, isFalse);
+      },
+    );
 
     test('restore rejects an Internxt envelope in Filen credentials', () async {
       await expectLater(
@@ -313,34 +317,39 @@ void main() {
       expect(chunks.expand((c) => c).toList(), [1, 2, 3, 4, 5]);
     });
 
-    test('cancelled stream releases the private stage after native download stops',
-        () async {
-      await rustFilen();
-      final staged = Completer<File>();
-      final nativeStopped = Completer<void>();
-      addTearDown(() {
-        if (!nativeStopped.isCompleted) nativeStopped.complete();
-      });
-      api.onDownloadFile = (path) async {
-        final file = File(path);
-        await file.writeAsBytes([1, 2, 3]);
-        staged.complete(file);
-        await nativeStopped.future;
-      };
-      final subscription = filen.downloadStream('/a.txt').listen(
-        (_) => fail('A cancelled stream must not deliver staged bytes.'),
-      );
-      final file = await staged.future;
-      await subscription.cancel();
-      expect(api.cancelled, hasLength(1));
-      expect(await file.exists(), isTrue);
-      nativeStopped.complete();
-      final deadline = DateTime.now().add(const Duration(seconds: 5));
-      while (await file.parent.exists() && DateTime.now().isBefore(deadline)) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
-      expect(await file.parent.exists(), isFalse);
-    });
+    test(
+      'cancelled stream releases the private stage after native download stops',
+      () async {
+        await rustFilen();
+        final staged = Completer<File>();
+        final nativeStopped = Completer<void>();
+        addTearDown(() {
+          if (!nativeStopped.isCompleted) nativeStopped.complete();
+        });
+        api.onDownloadFile = (path) async {
+          final file = File(path);
+          await file.writeAsBytes([1, 2, 3]);
+          staged.complete(file);
+          await nativeStopped.future;
+        };
+        final subscription = filen
+            .downloadStream('/a.txt')
+            .listen(
+              (_) => fail('A cancelled stream must not deliver staged bytes.'),
+            );
+        final file = await staged.future;
+        await subscription.cancel();
+        expect(api.cancelled, hasLength(1));
+        expect(await file.exists(), isTrue);
+        nativeStopped.complete();
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (await file.parent.exists() &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(await file.parent.exists(), isFalse);
+      },
+    );
 
     test('downloadFileByPath publishes the downloaded file', () async {
       await rustFilen();
@@ -360,9 +369,7 @@ void main() {
     test('failed download keeps an existing destination', () async {
       await rustFilen();
       final target = File('${temp.path}/keep.bin')..writeAsBytesSync([9]);
-      api.nextError = const RustCloudException(
-        RustCloudErrorCode.integrity,
-      );
+      api.nextError = const RustCloudException(RustCloudErrorCode.integrity);
       await expectLater(
         filen.downloadFileByPath('/a.txt', target.path),
         throwsA(isA<RustCloudException>()),
@@ -416,8 +423,10 @@ void main() {
       expect(internxt.effectiveEngine, CloudEngine.rust);
       final saved = (await internxt.config.readCredentials())!;
       expect(saved.keys.toSet(), {'email', 'engine', 'rustSession'});
-      expect(jsonDecode(saved['rustSession'] as String)['provider'],
-          'internxt');
+      expect(
+        jsonDecode(saved['rustSession'] as String)['provider'],
+        'internxt',
+      );
     });
 
     test('2FA is reported by sign-in, not a Dart pre-check', () async {
@@ -442,10 +451,7 @@ void main() {
       api.available = false;
       internxt.engine = CloudEngine.auto;
       // The Dart login would contact the network; stop at engine selection.
-      final selected = await selectCloudEngine(
-        internxt.engine,
-        api.initialize,
-      );
+      final selected = await selectCloudEngine(internxt.engine, api.initialize);
       expect(selected, CloudEngine.dart);
     });
 

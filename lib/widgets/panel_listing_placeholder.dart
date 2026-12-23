@@ -175,19 +175,14 @@ class PanelListingPlaceholder extends ConsumerWidget {
                         ),
                       );
                 }
-              : () => showConnectionDialogScreen(
-                  context,
-                  targetSide: side,
-                ),
+              : () => showConnectionDialogScreen(context, targetSide: side),
         ),
       );
     } else if (state == PanelListingState.disconnected) {
       actions.add(
         ElevatedButton.icon(
-          onPressed: () => showConnectionDialogScreen(
-            context,
-            targetSide: side,
-          ),
+          onPressed: () =>
+              showConnectionDialogScreen(context, targetSide: side),
           icon: const Icon(Icons.login),
           label: Text(l.connectToCloudShort),
         ),
@@ -210,7 +205,9 @@ class PanelListingPlaceholder extends ConsumerWidget {
               : denied
               ? panel.grantAccessToCurrentPath
               : panel.refresh,
-          icon: Icon(denied || windowsFolderFailure ? Icons.folder_open : Icons.refresh),
+          icon: Icon(
+            denied || windowsFolderFailure ? Icons.folder_open : Icons.refresh,
+          ),
           label: Text(
             windowsFolderFailure
                 ? l.openLocalFolder

@@ -330,7 +330,13 @@ class SFTPClientAdapter extends CloudStorageClient
       List<SSHKeyPair>? identities;
       if (privateKey != null) {
         try {
-          identities = SSHKeyPair.fromPem(privateKey, creds['keyPassphrase']);
+          // An omitted passphrase is stored as an empty string, but dartssh2
+          // rejects any non-null passphrase for an unencrypted OpenSSH key.
+          final passphrase = creds['keyPassphrase'];
+          identities = SSHKeyPair.fromPem(
+            privateKey,
+            passphrase == null || passphrase.isEmpty ? null : passphrase,
+          );
           if (identities.isEmpty) throw const FormatException();
         } catch (_) {
           throw SftpOperationFormatException(
@@ -620,7 +626,9 @@ class SFTPClientAdapter extends CloudStorageClient
     await _ensureConnection();
     final sftp = _sftp!;
     try {
-      final info = await sftp.statvfs(rootPath).timeout(const Duration(seconds: 10));
+      final info = await sftp
+          .statvfs(rootPath)
+          .timeout(const Duration(seconds: 10));
       final size = info.fundamentalBlockSize;
       final available = info.freeBlocksForNonRoot;
       if (!identical(_sftp, sftp) ||

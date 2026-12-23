@@ -343,7 +343,9 @@ class WebDavClientAdapter extends CloudStorageClient
   @override
   Future<Map<String, int>?> getQuota() async {
     try {
-      return parseDavQuota(utf8.decode(await _readProperties(rootPath, davQuotaProperties)));
+      return parseDavQuota(
+        utf8.decode(await _readProperties(rootPath, davQuotaProperties)),
+      );
     } on dio.DioException catch (error) {
       final status = error.response?.statusCode;
       if (status == 405 || status == 501) return null;
@@ -351,7 +353,10 @@ class WebDavClientAdapter extends CloudStorageClient
     }
   }
 
-  Future<Uint8List> _readProperties(String remotePath, String properties) async {
+  Future<Uint8List> _readProperties(
+    String remotePath,
+    String properties,
+  ) async {
     if (!p.posix.isAbsolute(remotePath)) {
       throw ArgumentError.value(remotePath, 'remotePath', 'Must be absolute');
     }
@@ -385,9 +390,7 @@ class WebDavClientAdapter extends CloudStorageClient
         await for (final chunk in body.stream) {
           if (bytes.length + chunk.length > 256 * 1024) {
             cancel.cancel('The WebDAV authentication response is too large.');
-            throw StateError(
-              'The WebDAV properties response is too large.',
-            );
+            throw StateError('The WebDAV properties response is too large.');
           }
           bytes.add(chunk);
         }

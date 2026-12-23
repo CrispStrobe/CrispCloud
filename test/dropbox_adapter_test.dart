@@ -38,7 +38,10 @@ void main() {
       () => MockClient((request) async {
         if (request.url.path == '/2/users/get_space_usage') {
           expect(request.headers['authorization'], 'Bearer fixture-access');
-          return http.Response('{"used":24,"allocation":{".tag":"team","allocated":999,"user_within_team_space_allocated":100}}', 200);
+          return http.Response(
+            '{"used":24,"allocation":{".tag":"team","allocated":999,"user_within_team_space_allocated":100}}',
+            200,
+          );
         }
         expect(request.url.path, endsWith('/token'));
         return http.Response(

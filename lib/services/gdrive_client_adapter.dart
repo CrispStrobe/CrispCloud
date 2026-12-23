@@ -301,8 +301,10 @@ class GDriveClientAdapter extends CloudStorageClient
   @override
   Future<Map<String, int>?> getQuota() async {
     await _ensureToken();
-    final about = await _apiGet('/about', queryParams: {'fields': 'storageQuota'})
-        .timeout(const Duration(seconds: 15));
+    final about = await _apiGet(
+      '/about',
+      queryParams: {'fields': 'storageQuota'},
+    ).timeout(const Duration(seconds: 15));
     final quota = about['storageQuota'];
     return quota is Map
         ? storageQuota(used: quota['usage'], total: quota['limit'])
@@ -336,7 +338,9 @@ class GDriveClientAdapter extends CloudStorageClient
         final map = item as Map<String, dynamic>;
         final isFolder =
             map['mimeType'] == 'application/vnd.google-apps.folder';
-        final name = GDriveNameCodec.fromDrive(map['name'] as String? ?? 'Unknown');
+        final name = GDriveNameCodec.fromDrive(
+          map['name'] as String? ?? 'Unknown',
+        );
         final id = map['id'] as String;
 
         // Cache folder ID
@@ -432,7 +436,9 @@ class GDriveClientAdapter extends CloudStorageClient
         final map = item as Map<String, dynamic>;
         final isFolder =
             map['mimeType'] == 'application/vnd.google-apps.folder';
-        final name = GDriveNameCodec.fromDrive(map['name'] as String? ?? 'Unknown');
+        final name = GDriveNameCodec.fromDrive(
+          map['name'] as String? ?? 'Unknown',
+        );
         final id = map['id'] as String;
 
         final entry = <String, dynamic>{
@@ -1405,7 +1411,9 @@ class GDriveClientAdapter extends CloudStorageClient
             map['mimeType'] == 'application/vnd.google-apps.folder';
         if (isFolder) continue; // Skip folders for content search
 
-        final name = GDriveNameCodec.fromDrive(map['name'] as String? ?? 'Unknown');
+        final name = GDriveNameCodec.fromDrive(
+          map['name'] as String? ?? 'Unknown',
+        );
         final id = map['id'] as String;
 
         results.add({

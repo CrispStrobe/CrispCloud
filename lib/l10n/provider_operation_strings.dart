@@ -2,7 +2,9 @@ import 'mount_guard_error_strings.dart';
 import '../services/auth_sync_notice.dart';
 import 'auth_sync_notice_strings.dart';
 import 'provider_workflow_strings.dart';
+
 import 'package:flutter/widgets.dart';
+
 import '../services/web_file_failure.dart';
 import '../services/windows_folder_picker.dart';
 import 'web_file_error_strings.dart';
@@ -42,7 +44,10 @@ import 's3_operation_strings.dart';
 /// Returns null for unknown errors so each caller can retain its fallback.
 String? localizedKnownProviderError(BuildContext context, Object error) =>
     localizedProviderWorkflowError(context, error) ??
-    localizedKnownProviderErrorForLanguage(Localizations.maybeLocaleOf(context)?.languageCode ?? 'en', error);
+    localizedKnownProviderErrorForLanguage(
+      Localizations.maybeLocaleOf(context)?.languageCode ?? 'en',
+      error,
+    );
 
 String? localizedKnownProviderErrorForLanguage(String language, Object error) {
   final mountGuard = localizedMountGuardErrorForLanguage(language, error);
@@ -51,7 +56,8 @@ String? localizedKnownProviderErrorForLanguage(String language, Object error) {
   if (workflow != null) return workflow;
   if (error is AuthSyncNotice) return localizedAuthSyncNotice(language, error);
   if (error is WindowsFolderFailure) return error.message(language);
-  if (error is WebFileFailure) return localizedWebFileErrorForLanguage(language, error);
+  if (error is WebFileFailure)
+    return localizedWebFileErrorForLanguage(language, error);
   if (error is TerminalMountFailure)
     return localizedTerminalMountErrorForLanguage(language, error);
   if (error is AzureHetznerFailure)
@@ -85,7 +91,8 @@ String? localizedKnownProviderErrorForLanguage(String language, Object error) {
   if (error is OneDriveOperationFailure) {
     return localizedOneDriveErrorForLanguage(language, error);
   }
-  if (error is S3OperationFailure) return localizedS3ErrorForLanguage(language, error);
+  if (error is S3OperationFailure)
+    return localizedS3ErrorForLanguage(language, error);
   if (error is PCloudOperationFailure) {
     return localizedPCloudErrorForLanguage(language, error);
   }

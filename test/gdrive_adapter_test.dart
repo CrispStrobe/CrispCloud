@@ -45,7 +45,10 @@ void main() {
         if (request.url.path == '/drive/v3/about') {
           expect(request.headers['authorization'], 'Bearer fixture-access');
           expect(request.url.queryParameters['fields'], 'storageQuota');
-          return http.Response('{"storageQuota":{"usage":"24","limit":"100","usageInDrive":"10"}}', 200);
+          return http.Response(
+            '{"storageQuota":{"usage":"24","limit":"100","usageInDrive":"10"}}',
+            200,
+          );
         }
         expect(request.url.path, endsWith('/token'));
         return http.Response(

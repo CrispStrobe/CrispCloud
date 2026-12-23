@@ -55,13 +55,15 @@ class DropboxClientAdapter extends CloudStorageClient
   Future<FilePublicationVersion> inspectForPublication(
     String path, {
     required void Function() checkCurrent,
-  }) => _filePublication.inspectForPublication(path, checkCurrent: checkCurrent);
+  }) =>
+      _filePublication.inspectForPublication(path, checkCurrent: checkCurrent);
 
   @override
   Stream<List<int>> readForPublication(
     FilePublicationVersion version, {
     required void Function() checkCurrent,
-  }) => _filePublication.readForPublication(version, checkCurrent: checkCurrent);
+  }) =>
+      _filePublication.readForPublication(version, checkCurrent: checkCurrent);
 
   @override
   Future<FilePublicationVersion> publishFileVersion(
@@ -235,7 +237,10 @@ class DropboxClientAdapter extends CloudStorageClient
     _appSecret = parts.length > 1 ? parts[1].trim() : null;
 
     if (_appKey == null || _appKey!.isEmpty) {
-      throw DropboxOperationFailure(DropboxOperationCode.appKey, 'App Key is required');
+      throw DropboxOperationFailure(
+        DropboxOperationCode.appKey,
+        'App Key is required',
+      );
     }
 
     // Try stored refresh token
@@ -361,8 +366,10 @@ class DropboxClientAdapter extends CloudStorageClient
   @override
   Future<Map<String, int>?> getQuota() async {
     await _ensureToken();
-    final data = await _rpcPost('/users/get_space_usage', null)
-        .timeout(const Duration(seconds: 15));
+    final data = await _rpcPost(
+      '/users/get_space_usage',
+      null,
+    ).timeout(const Duration(seconds: 15));
     final allocation = data['allocation'];
     final total = allocation is Map
         ? switch (allocation['.tag']) {
@@ -869,7 +876,11 @@ class DropboxClientAdapter extends CloudStorageClient
   // --- Internal ---
 
   Future<void> _ensureToken() async {
-    if (_accessToken == null) throw DropboxOperationFailure(DropboxOperationCode.unauthenticated, 'Not authenticated');
+    if (_accessToken == null)
+      throw DropboxOperationFailure(
+        DropboxOperationCode.unauthenticated,
+        'Not authenticated',
+      );
     if (_tokenExpiry != null && DateTime.now().isAfter(_tokenExpiry!)) {
       await _refreshAccessToken();
     }
@@ -877,7 +888,10 @@ class DropboxClientAdapter extends CloudStorageClient
 
   Future<void> _refreshAccessToken() async {
     if (_refreshToken == null || _appKey == null) {
-      throw DropboxOperationFailure(DropboxOperationCode.missingRefresh, 'Cannot refresh: missing refresh token or app key');
+      throw DropboxOperationFailure(
+        DropboxOperationCode.missingRefresh,
+        'Cannot refresh: missing refresh token or app key',
+      );
     }
 
     final body = <String, String>{
@@ -923,7 +937,11 @@ class DropboxClientAdapter extends CloudStorageClient
       await launchUrl(authUri, mode: LaunchMode.externalApplication);
     } else {
       await server.close();
-      throw const ConnectionFailure(ConnectionFailureCode.oauthBrowserUnavailable, 'Could not open browser for Dropbox authorization', {'provider': 'Dropbox'});
+      throw const ConnectionFailure(
+        ConnectionFailureCode.oauthBrowserUnavailable,
+        'Could not open browser for Dropbox authorization',
+        {'provider': 'Dropbox'},
+      );
     }
 
     String? authCode;
@@ -966,7 +984,11 @@ class DropboxClientAdapter extends CloudStorageClient
     }
 
     if (authCode == null) {
-      throw const ConnectionFailure(ConnectionFailureCode.oauthCancelled, 'Dropbox authorization was cancelled or failed', {'provider': 'Dropbox'});
+      throw const ConnectionFailure(
+        ConnectionFailureCode.oauthCancelled,
+        'Dropbox authorization was cancelled or failed',
+        {'provider': 'Dropbox'},
+      );
     }
 
     final tokenBody = <String, String>{
@@ -1030,7 +1052,11 @@ class DropboxClientAdapter extends CloudStorageClient
     }
 
     if (resp.statusCode != 200) {
-      throw DropboxOperationFailure(DropboxOperationCode.api, 'Dropbox API error (${resp.statusCode}): ${resp.body}', {'status': resp.statusCode, 'body': resp.body});
+      throw DropboxOperationFailure(
+        DropboxOperationCode.api,
+        'Dropbox API error (${resp.statusCode}): ${resp.body}',
+        {'status': resp.statusCode, 'body': resp.body},
+      );
     }
 
     // Some endpoints (like delete) return empty body
@@ -1097,7 +1123,11 @@ class DropboxClientAdapter extends CloudStorageClient
     final resp = await http.Response.fromStream(await req.send());
 
     if (resp.statusCode != 200) {
-      throw DropboxOperationFailure(DropboxOperationCode.paperExport, 'Paper export failed (${resp.statusCode}): ${resp.body}', {'status': resp.statusCode, 'body': resp.body});
+      throw DropboxOperationFailure(
+        DropboxOperationCode.paperExport,
+        'Paper export failed (${resp.statusCode}): ${resp.body}',
+        {'status': resp.statusCode, 'body': resp.body},
+      );
     }
 
     return resp.body;

@@ -188,10 +188,7 @@ Future<void> startFileOperationDirect(
               // Name the concrete failure; the queue row keeps the full detail.
               final reason = failedEntries.first.message;
               errors.addError(
-                '${errorStrings.text('someFilesFailed', {
-                  'failed': failedEntries.length,
-                  'total': plan.entries.length,
-                })}${reason == null || reason.isEmpty ? '' : ': $reason'}',
+                '${errorStrings.text('someFilesFailed', {'failed': failedEntries.length, 'total': plan.entries.length})}${reason == null || reason.isEmpty ? '' : ': $reason'}',
               );
             }
           })
@@ -208,7 +205,10 @@ Future<void> startFileOperationDirect(
               if (arrived != null && plan.destination.isCurrent) {
                 ref
                     .read(panelProvider(targetSide))
-                    .placeCursorOnCompletedRow(destination, arrived.destination);
+                    .placeCursorOnCompletedRow(
+                      destination,
+                      arrived.destination,
+                    );
               }
             } catch (_) {
               // A pane closed meanwhile; nothing to refresh.
@@ -276,7 +276,8 @@ class _QuickTransferDialogState extends State<_QuickTransferDialog> {
   void _close(_QuickChoice choice) {
     final target = _controller.text;
     final choices = widget.moveChoices;
-    final destination = _selectedFolder ??
+    final destination =
+        _selectedFolder ??
         (choices == null
             ? null
             : choices.resolve(
@@ -362,8 +363,8 @@ Future<void> showQuickFileOperation(
   }
 
   final oppositeOrigin = capture(targetPanel);
-  final currentOrigin = kind == FileOperationKind.move &&
-          !sourcePanel.showingSearchResults
+  final currentOrigin =
+      kind == FileOperationKind.move && !sourcePanel.showingSearchResults
       ? capture(sourcePanel)
       : null;
   final targetOrigin = oppositeOrigin ?? currentOrigin;
@@ -396,7 +397,8 @@ Future<void> showQuickFileOperation(
   );
   if (result == null || !context.mounted || !sourceIsCurrent()) return;
   final destination = result.destination;
-  final destinationPath = destination?.path ??
+  final destinationPath =
+      destination?.path ??
       (result.target.trim().isEmpty || result.target == target
           ? null
           : result.target);

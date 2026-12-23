@@ -327,7 +327,9 @@ class NextcloudClientAdapter extends CloudStorageClient
     );
     if (response.statusCode == 405 || response.statusCode == 501) return null;
     if (response.statusCode != 207) {
-      throw StateError('Nextcloud storage quota failed (HTTP ${response.statusCode}).');
+      throw StateError(
+        'Nextcloud storage quota failed (HTTP ${response.statusCode}).',
+      );
     }
     return parseDavQuota(response.body);
   }
@@ -888,7 +890,8 @@ class NextcloudClientAdapter extends CloudStorageClient
     req.headers['Authorization'] = _basicAuth(username, password);
     req.headers['Depth'] = depth;
     req.headers['Content-Type'] = 'application/xml; charset=utf-8';
-    req.body = properties ??
+    req.body =
+        properties ??
         '''<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">
   <d:prop>

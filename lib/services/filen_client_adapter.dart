@@ -249,7 +249,10 @@ class FilenClientAdapter extends CloudStorageClient
     // Choose the engine before any credential leaves this method. Auto uses
     // Dart only when the Rust library cannot load; sign-in failures never
     // switch engines.
-    final selected = await selectCloudEngine(engine, () => _rustApi.initialize());
+    final selected = await selectCloudEngine(
+      engine,
+      () => _rustApi.initialize(),
+    );
     if (selected == CloudEngine.rust) {
       final session = await RustCloudSession.login(
         _rustApi,
@@ -403,13 +406,14 @@ class FilenClientAdapter extends CloudStorageClient
     final rust = _rust;
     if (rust != null) return rust.quota();
     final (_, _, _, checkCurrent) = _captureTransfer();
-    final response = await _client.api.makeRequest(
-      'GET',
-      Uri.parse('${FilenClient.apiUrl}/v3/user/info'),
-    ).timeout(const Duration(seconds: 15));
+    final response = await _client.api
+        .makeRequest('GET', Uri.parse('${FilenClient.apiUrl}/v3/user/info'))
+        .timeout(const Duration(seconds: 15));
     checkCurrent();
     final payload = jsonDecode(response.body);
-    final data = payload is Map && payload['status'] == true ? payload['data'] : null;
+    final data = payload is Map && payload['status'] == true
+        ? payload['data']
+        : null;
     if (data is! Map) {
       throw StateError('Filen returned no account storage information.');
     }

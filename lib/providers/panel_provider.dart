@@ -6892,7 +6892,8 @@ class PanelNotifier extends ChangeNotifier {
         path = path.substring(homeIndex);
       }
     }
-    if (!kIsWeb && Platform.isWindows &&
+    if (!kIsWeb &&
+        Platform.isWindows &&
         RegExp(r'^[A-Za-z]:(?![/\\])').hasMatch(path)) {
       return path;
     }
@@ -7026,7 +7027,8 @@ class PanelNotifier extends ChangeNotifier {
       _isTypeahead = false;
     }
     if (!isRemote) {
-      final hasAccess = windowsLocal ||
+      final hasAccess =
+          windowsLocal ||
           !allowAccessRequests ||
           await _localFileService.hasAccessToPath(path);
       if (!stillNavigating()) return;
@@ -7218,9 +7220,11 @@ class PanelNotifier extends ChangeNotifier {
         } on PlatformException catch (error) {
           _log.warn('Windows shortcut target lookup failed', error);
           if (isCurrent()) {
-            _ref.read(errorProvider).addError(
-              'Could not read the target of "${item.name}". Check the shortcut’s Properties in File Explorer.',
-            );
+            _ref
+                .read(errorProvider)
+                .addError(
+                  'Could not read the target of "${item.name}". Check the shortcut’s Properties in File Explorer.',
+                );
           }
           return;
         }
@@ -7247,17 +7251,21 @@ class PanelNotifier extends ChangeNotifier {
           Uri.file(target),
           mode: LaunchMode.externalApplication,
         )) {
-          throw StateError('Windows could not open "$target" with its default app.');
+          throw StateError(
+            'Windows could not open "$target" with its default app.',
+          );
         }
       } else {
-        throw StateError('The shortcut target "$target" is missing or unavailable.');
+        throw StateError(
+          'The shortcut target "$target" is missing or unavailable.',
+        );
       }
     } catch (error) {
       if (isCurrent()) {
         final detail = error is StateError ? error.message : error.toString();
-        _ref.read(errorProvider).addError(
-          'Could not follow "${item.name}". $detail',
-        );
+        _ref
+            .read(errorProvider)
+            .addError('Could not follow "${item.name}". $detail');
       }
     }
   }
@@ -7334,12 +7342,14 @@ class PanelNotifier extends ChangeNotifier {
       _ref.read(errorProvider).addError(error.toString(), cause: error);
       return;
     }
-    _ref.read(errorProvider).addError(
-      'Could not open the folder picker: $error',
-      code: PanelErrorCode.pickFailed,
-      arguments: {'error': error},
-      cause: error,
-    );
+    _ref
+        .read(errorProvider)
+        .addError(
+          'Could not open the folder picker: $error',
+          code: PanelErrorCode.pickFailed,
+          arguments: {'error': error},
+          cause: error,
+        );
   }
 
   Future<void> pickLocalDirectory() async {
@@ -7359,7 +7369,8 @@ class PanelNotifier extends ChangeNotifier {
     final previous = _localPath;
     final String chosen;
     try {
-      final initial = initialDirectory ??
+      final initial =
+          initialDirectory ??
           (_windowsDesktop && directoryStorage?.isLocal != true
               ? null
               : kIsWeb || p.isAbsolute(previous)
@@ -7396,16 +7407,20 @@ class PanelNotifier extends ChangeNotifier {
         _createTabLocation(chosen, origin.storageReference);
       }
       await navigateToPath(chosen, origin: origin);
-      return !_isDisposed && currentPath == chosen && hasVerifiedDirectoryListing;
+      return !_isDisposed &&
+          currentPath == chosen &&
+          hasVerifiedDirectoryListing;
     } catch (error) {
       _log.warn('Opening the selected folder failed', error);
       if (!_isDisposed && tabId == _activeTabId) {
-        _ref.read(errorProvider).addError(
-          'Could not open "$chosen": $error',
-          code: PanelErrorCode.navigationFailed,
-          arguments: {'error': '"$chosen": $error'},
-          cause: error,
-        );
+        _ref
+            .read(errorProvider)
+            .addError(
+              'Could not open "$chosen": $error',
+              code: PanelErrorCode.navigationFailed,
+              arguments: {'error': '"$chosen": $error'},
+              cause: error,
+            );
       }
       return false;
     }
@@ -9747,7 +9762,9 @@ class PanelNotifier extends ChangeNotifier {
                 : _localFileService.listDirectorySnapshot(listingPath));
       } on FileSystemException catch (e) {
         if (!stillCurrent()) return;
-        if (!allowAccessRequests || _windowsDesktop || !_isPermissionDenied(e)) {
+        if (!allowAccessRequests ||
+            _windowsDesktop ||
+            !_isPermissionDenied(e)) {
           rethrow;
         }
         // A symlinked folder may point outside the granted root, or a saved

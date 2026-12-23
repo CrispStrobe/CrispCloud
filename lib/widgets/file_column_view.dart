@@ -583,8 +583,9 @@ class _FileColumnViewState extends ConsumerState<FileColumnView> {
           return;
         }
         if ((file.isFolder && (open || !panel.canLaunchApplication(file))) ||
-            (open && (isDefaultArchiveFilename(file.name) ||
-                panel.isWindowsShortcut(file)))) {
+            (open &&
+                (isDefaultArchiveFilename(file.name) ||
+                    panel.isWindowsShortcut(file)))) {
           await panel.navigateInto(file);
         } else if (open) {
           viewSelectedFile(context, ref);

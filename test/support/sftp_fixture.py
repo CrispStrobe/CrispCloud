@@ -83,6 +83,14 @@ if auth_mode == 'publickey':
     client_key = paramiko.RSAKey.generate(2048)
     client_key.write_private_key_file(str(root / 'fixture-key'), password='fixture-passphrase')
     client_key.write_private_key_file(str(root / 'fixture-key-plain'))
+    # ssh-keygen's default format; dartssh2 rejects a passphrase given for it
+    # when unencrypted, so this covers the empty-passphrase path.
+    from cryptography.hazmat.primitives import serialization
+    (root / 'fixture-key-openssh').write_bytes(client_key.key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.OpenSSH,
+        serialization.NoEncryption(),
+    ))
     paramiko.RSAKey.generate(2048).write_private_key_file(str(root / 'fixture-key-untrusted'))
 key = paramiko.RSAKey.generate(2048)
 listener = socket.socket()

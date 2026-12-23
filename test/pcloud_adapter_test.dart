@@ -303,13 +303,16 @@ void main() {
       expect(result, isNull);
     });
 
-    test('deltaUpload declines before authentication even when enabled', () async {
-      adapter.deltaSyncEnabled = true;
-      expect(
-        await adapter.deltaUpload('/tmp/any.bin', '/remote/any.bin'),
-        isNull,
-      );
-    });
+    test(
+      'deltaUpload declines before authentication even when enabled',
+      () async {
+        adapter.deltaSyncEnabled = true;
+        expect(
+          await adapter.deltaUpload('/tmp/any.bin', '/remote/any.bin'),
+          isNull,
+        );
+      },
+    );
 
     test('fileOpen throws when not authenticated', () {
       expect(

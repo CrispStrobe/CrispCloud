@@ -471,6 +471,11 @@ void main() {
         destinationOrigin: scenario == 'remote destination' ? origin : null,
         destinationPath: scenario == 'remote destination' ? '/target' : null,
       );
+      if (scenario == 'move') {
+        // Moves keep their transfer settings folded under Options….
+        await tester.tap(find.text('Options…'));
+        await tester.pumpAndSettle();
+      }
       expect(
         copyMethod(tester).items!
             .singleWhere((item) => item.value == FileCopyMethod.verifiedDelta)
@@ -1501,7 +1506,9 @@ void main() {
         right.captureCurrentOrigin().storageReference,
         '/opposite',
       )!;
-      await tester.runAsync(() => left.navigateToPath('/opposite', origin: opposite));
+      await tester.runAsync(
+        () => left.navigateToPath('/opposite', origin: opposite),
+      );
       await open(
         tester,
         kind: FileOperationKind.move,
@@ -1523,7 +1530,10 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('quick-transfer-options')));
       await tester.pumpAndSettle();
       expect(
-        tester.widget<TextField>(field('Destination directory')).controller!.text,
+        tester
+            .widget<TextField>(field('Destination directory'))
+            .controller!
+            .text,
         '/target',
       );
       expect(find.text('File filter'), findsNothing);
@@ -1534,31 +1544,30 @@ void main() {
     },
   );
 
-  testWidgets(
-    'quick move accepts a relative destination and starts on Enter',
-    (tester) async {
-      await open(tester, kind: FileOperationKind.move, quick: true);
-      await tester.enterText(
-        find.byKey(const ValueKey('quick-transfer-target')),
-        'target',
-      );
-      final transfers = (await tester.runAsync(() async {
-        final notifier = container.read(transferProvider);
-        await notifier.ready;
-        await tester.testTextInput.receiveAction(TextInputAction.done);
-        return notifier;
-      }))!;
-      await waitForTransferUi(
-        tester,
-        () => transfers.operations.isNotEmpty && !transfers.hasActiveOperations,
-      );
-      expect(find.byType(FileOperationDialog), findsNothing);
-      expect(transfers.operations.single.targetPath, '/target');
-      expect(cloud.files['/target/one.txt'], utf8.encode('one\n'));
-      expect(cloud.files['/target/two.bin'], [0, 1, 2, 3]);
-      expect(cloud.files.containsKey('/one.txt'), isFalse);
-    },
-  );
+  testWidgets('quick move accepts a relative destination and starts on Enter', (
+    tester,
+  ) async {
+    await open(tester, kind: FileOperationKind.move, quick: true);
+    await tester.enterText(
+      find.byKey(const ValueKey('quick-transfer-target')),
+      'target',
+    );
+    final transfers = (await tester.runAsync(() async {
+      final notifier = container.read(transferProvider);
+      await notifier.ready;
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      return notifier;
+    }))!;
+    await waitForTransferUi(
+      tester,
+      () => transfers.operations.isNotEmpty && !transfers.hasActiveOperations,
+    );
+    expect(find.byType(FileOperationDialog), findsNothing);
+    expect(transfers.operations.single.targetPath, '/target');
+    expect(cloud.files['/target/one.txt'], utf8.encode('one\n'));
+    expect(cloud.files['/target/two.bin'], [0, 1, 2, 3]);
+    expect(cloud.files.containsKey('/one.txt'), isFalse);
+  });
 
   testWidgets(
     'a relative move destination starts without preview and respects filters',
@@ -1578,7 +1587,8 @@ void main() {
       expect(cloud.deleted, ['/one.txt']);
       await waitForTransferUi(
         tester,
-        () => find.text('1 completed · 1 skipped/filtered · 0 failed')
+        () => find
+            .text('1 completed · 1 skipped/filtered · 0 failed')
             .evaluate()
             .isNotEmpty,
       );

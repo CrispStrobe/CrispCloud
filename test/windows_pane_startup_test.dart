@@ -28,6 +28,7 @@ class _Local extends Fake implements LocalFileService {
     if (pickerFailure case final error?) throw error;
     return pickedPath;
   }
+
   @override
   String currentPath;
   @override
@@ -57,6 +58,7 @@ class _Auth extends ChangeNotifier implements AuthNotifier {
     client.current = true;
     notifyListeners();
   }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -88,14 +90,19 @@ void main() {
     cloud.put('/from-cloud.txt', [1]);
     auth = _Auth(cloud);
     local = _Local(home.path);
-    container = ProviderContainer(overrides: [
-      authProvider.overrideWith((_) => auth),
-      localFileServiceProvider.overrideWithValue(local),
-    ]);
+    container = ProviderContainer(
+      overrides: [
+        authProvider.overrideWith((_) => auth),
+        localFileServiceProvider.overrideWithValue(local),
+      ],
+    );
     left = container.read(panelProvider(PanelSide.local));
     right = container.read(panelProvider(PanelSide.remote));
-    await until(() => left.hasVerifiedDirectoryListing &&
-        panelListingState(right) == PanelListingState.disconnected);
+    await until(
+      () =>
+          left.hasVerifiedDirectoryListing &&
+          panelListingState(right) == PanelListingState.disconnected,
+    );
   });
 
   tearDown(() async {
@@ -112,8 +119,10 @@ void main() {
     expect(right.activeTab?.isCloudSetup, isTrue);
     expect(right.directoryStorage?.isLocal, isFalse);
     expect(right.files, isEmpty);
-    expect(container.read(panelSourceProvider(PanelSide.remote)),
-        isA<RemotePanelSource>());
+    expect(
+      container.read(panelSourceProvider(PanelSide.remote)),
+      isA<RemotePanelSource>(),
+    );
   });
 
   test('reconnection refreshes an unchanged selected cloud source', () async {
@@ -124,30 +133,37 @@ void main() {
     expect(right.files!.any((file) => file.name == 'from-cloud.txt'), isTrue);
   });
 
-  test('connecting fills the right cloud pane without replacing local Home',
-      () async {
-    auth.connect();
-    await until(() => right.hasVerifiedDirectoryListing &&
-        right.files!.any((file) => file.name == 'from-cloud.txt'));
-    expect(right.directoryStorage?.isLocal, isFalse);
-    expect(right.activeTab?.isCloudSetup, isFalse);
-    expect(left.currentPath, home.path);
-    expect(left.directoryStorage?.isLocal, isTrue);
-    expect(left.files!.any((file) => file.name == 'from-home.txt'), isTrue);
-  });
+  test(
+    'connecting fills the right cloud pane without replacing local Home',
+    () async {
+      auth.connect();
+      await until(
+        () =>
+            right.hasVerifiedDirectoryListing &&
+            right.files!.any((file) => file.name == 'from-cloud.txt'),
+      );
+      expect(right.directoryStorage?.isLocal, isFalse);
+      expect(right.activeTab?.isCloudSetup, isFalse);
+      expect(left.currentPath, home.path);
+      expect(left.directoryStorage?.isLocal, isTrue);
+      expect(left.files!.any((file) => file.name == 'from-home.txt'), isTrue);
+    },
+  );
 
-  test('an explicit local choice on the right replaces the setup placeholder',
-      () async {
-    final origin = right.resolveStorageReference(
-      storageReferenceForSource(LocalPanelSource(home.path)),
-      home.path,
-    )!;
-    await right.navigateToPath(home.path, origin: origin);
-    expect(right.hasVerifiedDirectoryListing, isTrue);
-    expect(right.directoryStorage?.isLocal, isTrue);
-    expect(right.activeTab?.isCloudSetup, isFalse);
-    expect(right.currentPath, home.path);
-  });
+  test(
+    'an explicit local choice on the right replaces the setup placeholder',
+    () async {
+      final origin = right.resolveStorageReference(
+        storageReferenceForSource(LocalPanelSource(home.path)),
+        home.path,
+      )!;
+      await right.navigateToPath(home.path, origin: origin);
+      expect(right.hasVerifiedDirectoryListing, isTrue);
+      expect(right.directoryStorage?.isLocal, isTrue);
+      expect(right.activeTab?.isCloudSetup, isFalse);
+      expect(right.currentPath, home.path);
+    },
+  );
 
   test('first local browse on the right lets Windows choose Home', () async {
     local.pickedPath = home.path;

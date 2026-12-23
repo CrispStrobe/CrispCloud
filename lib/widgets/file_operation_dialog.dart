@@ -505,7 +505,8 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
         } catch (_) {
           /* A disconnected opposite panel is not a destination. */
         }
-        _destinationSide = widget.initialDestinationSide ??
+        _destinationSide =
+            widget.initialDestinationSide ??
             (_origins.containsKey(opposite) ? opposite : widget.side);
       }
       _destination.text =
@@ -586,7 +587,8 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
     final moveTarget = _moveChoices?.resolve(
       _destination.text,
       preferred: side,
-      relativeBase: _relativeMoveSide ??
+      relativeBase:
+          _relativeMoveSide ??
           (_panel.hasVerifiedDirectoryListing ? widget.side : side),
     );
     final destinationOrigin = moveTarget?.origin ?? _origins[side];
@@ -623,9 +625,10 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
         files: widget.files,
         source: _capturedSourceBackend!,
         destination: destinationBackend,
-        targetDirectory: moveTarget?.path ??
+        targetDirectory:
+            moveTarget?.path ??
             (widget.kind == FileOperationKind.move &&
-                _destination.text.trim().isNotEmpty
+                    _destination.text.trim().isNotEmpty
                 ? destinationBackend.paths.join(
                     destinationOrigin.source.currentPath,
                     _destination.text,
@@ -1180,7 +1183,9 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
           ),
           content: SizedBox(
             width: math.min(move ? 640 : 920, math.max(240, size.width - 96)),
-            height: move ? null : math.min(700, math.max(240, size.height - 190)),
+            height: move
+                ? null
+                : math.min(700, math.max(240, size.height - 190)),
             child: SingleChildScrollView(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1265,637 +1270,673 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
                       onChanged: (_) => _change(() {}),
                       onSubmitted: (_) => _start(),
                     ),
-                  ...operationOptions(() => [
-                  const SizedBox(height: 12),
-                  TextField(
-                    key: const ValueKey('transfer-duplicate-name-template'),
-                    controller: _duplicateNameTemplate,
-                    enabled: !_busy,
-                    decoration: InputDecoration(
-                      labelText: context.commanderTr(
-                        "Keep both filename template",
-                      ),
-                      helperText: context.commanderTr(
-                        "{name} is the filename without extension; {ext} includes the dot. A {counter} or {counter:000} is required.",
-                      ),
-                      helperMaxLines: 4,
-                      border: const OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                    onChanged: (_) => _change(() {}),
-                    onSubmitted: (_) => _start(),
-                  ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      if (_profiles.keys.any(
-                        (name) => !name.startsWith('@default:'),
-                      ))
-                        PopupMenuButton<String>(
-                          tooltip: context.commanderTr("Load transfer profile"),
-                          onSelected: (name) =>
-                              _change(() => _applyProfile(_profiles[name]!)),
-                          itemBuilder: (_) => _profiles.keys
-                              .where((name) => !name.startsWith('@default:'))
-                              .map(
-                                (name) => PopupMenuItem(
-                                  value: name,
-                                  child: Text(name),
-                                ),
-                              )
-                              .toList(),
-                          child: Padding(
-                            padding: const EdgeInsets.all(8),
-                            child: Text(context.commanderTr("Load profile")),
+                  ...operationOptions(
+                    () => [
+                      const SizedBox(height: 12),
+                      TextField(
+                        key: const ValueKey('transfer-duplicate-name-template'),
+                        controller: _duplicateNameTemplate,
+                        enabled: !_busy,
+                        decoration: InputDecoration(
+                          labelText: context.commanderTr(
+                            "Keep both filename template",
                           ),
+                          helperText: context.commanderTr(
+                            "{name} is the filename without extension; {ext} includes the dot. A {counter} or {counter:000} is required.",
+                          ),
+                          helperMaxLines: 4,
+                          border: const OutlineInputBorder(),
+                          isDense: true,
                         ),
-                      TextButton(
-                        onPressed: _busy ? null : () => _saveProfile(),
-                        child: Text(context.commanderTr("Save profile")),
+                        onChanged: (_) => _change(() {}),
+                        onSubmitted: (_) => _start(),
                       ),
-                      TextButton(
-                        onPressed: _busy
-                            ? null
-                            : () => _saveProfile(defaults: true),
-                        child: Text(context.commanderTr("Save as defaults")),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          if (_profiles.keys.any(
+                            (name) => !name.startsWith('@default:'),
+                          ))
+                            PopupMenuButton<String>(
+                              tooltip: context.commanderTr(
+                                "Load transfer profile",
+                              ),
+                              onSelected: (name) => _change(
+                                () => _applyProfile(_profiles[name]!),
+                              ),
+                              itemBuilder: (_) => _profiles.keys
+                                  .where(
+                                    (name) => !name.startsWith('@default:'),
+                                  )
+                                  .map(
+                                    (name) => PopupMenuItem(
+                                      value: name,
+                                      child: Text(name),
+                                    ),
+                                  )
+                                  .toList(),
+                              child: Padding(
+                                padding: const EdgeInsets.all(8),
+                                child: Text(
+                                  context.commanderTr("Load profile"),
+                                ),
+                              ),
+                            ),
+                          TextButton(
+                            onPressed: _busy ? null : () => _saveProfile(),
+                            child: Text(context.commanderTr("Save profile")),
+                          ),
+                          TextButton(
+                            onPressed: _busy
+                                ? null
+                                : () => _saveProfile(defaults: true),
+                            child: Text(
+                              context.commanderTr("Save as defaults"),
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
-                  if (widget.files.length == 1)
-                    TextField(
-                      controller: _targetName,
-                      enabled: !_busy,
-                      decoration: InputDecoration(
-                        labelText: context.commanderTr(
-                          "Destination item name (optional)",
-                        ),
-                        helperText: context.commanderTr(
-                          "A new name for the selected file or folder.",
-                        ),
-                        border: const OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      onChanged: (_) => _change(() {}),
-                      onSubmitted: (_) => _start(),
-                    ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _nameMask,
-                    enabled: !_busy,
-                    decoration: InputDecoration(
-                      labelText: context.commanderTr(
-                        "Destination filename mask",
-                      ),
-                      helperText: context.commanderTr(
-                        "*.* keeps names · *.bak changes extension · *.*.bak appends · [N]_[C:000].[E]",
-                      ),
-                      helperMaxLines: 2,
-                      border: const OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                    onChanged: (_) => _change(() {}),
-                    onSubmitted: (_) => _start(),
-                  ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 12,
-                    runSpacing: 12,
-                    children: [
-                      SizedBox(
-                        width: 270,
-                        child: DropdownButtonFormField<FileConflictPolicy>(
-                          isExpanded: true,
-                          initialValue: _fileConflict,
+                      if (widget.files.length == 1)
+                        TextField(
+                          controller: _targetName,
+                          enabled: !_busy,
                           decoration: InputDecoration(
-                            labelText: context.commanderTr("Existing files"),
+                            labelText: context.commanderTr(
+                              "Destination item name (optional)",
+                            ),
+                            helperText: context.commanderTr(
+                              "A new name for the selected file or folder.",
+                            ),
                             border: const OutlineInputBorder(),
                             isDense: true,
                           ),
-                          items: [
-                            DropdownMenuItem(
-                              value: FileConflictPolicy.ask,
-                              child: Text(
-                                context.commanderTr("Ask for each conflict"),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            DropdownMenuItem(
-                              value: FileConflictPolicy.skip,
-                              child: Text(
-                                context.commanderTr("Skip existing files"),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            DropdownMenuItem(
-                              value: FileConflictPolicy.replace,
-                              child: Text(
-                                context.commanderTr("Replace existing files"),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            DropdownMenuItem(
-                              value: FileConflictPolicy.replaceIfNewer,
-                              child: Text(
-                                context.commanderTr(
-                                  "Replace only if source is newer",
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            DropdownMenuItem(
-                              value: FileConflictPolicy.replaceIfLarger,
-                              child: Text(
-                                context.commanderTr(
-                                  "Replace if source is larger",
-                                ),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            DropdownMenuItem(
-                              value: FileConflictPolicy.replaceIfSmaller,
-                              child: Text(
-                                context.commanderTr(
-                                  "Replace if source is smaller",
-                                ),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            DropdownMenuItem(
-                              value: FileConflictPolicy.resumeVerified,
-                              enabled:
-                                  _copyMethod != FileCopyMethod.verifiedDelta,
-                              child: Text(
-                                context.commanderTr(
-                                  "Resume after prefix verification",
-                                ),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            DropdownMenuItem(
-                              value: FileConflictPolicy.append,
-                              enabled:
-                                  _copyMethod != FileCopyMethod.verifiedDelta,
-                              child: Text(
-                                context.commanderTr(
-                                  "Append source to destination",
-                                ),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            DropdownMenuItem(
-                              value: FileConflictPolicy.keepBoth,
-                              child: Text(
-                                context.commanderTr(
-                                  "Keep both (number new copies)",
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                          onChanged: _busy
-                              ? null
-                              : (value) =>
-                                    _change(() => _fileConflict = value!),
+                          onChanged: (_) => _change(() {}),
+                          onSubmitted: (_) => _start(),
                         ),
-                      ),
-                      SizedBox(
-                        width: 245,
-                        child: DropdownButtonFormField<DirectoryConflictPolicy>(
-                          isExpanded: true,
-                          initialValue: _directoryConflict,
-                          decoration: InputDecoration(
-                            labelText: context.commanderTr("Existing folders"),
-                            border: const OutlineInputBorder(),
-                            isDense: true,
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: _nameMask,
+                        enabled: !_busy,
+                        decoration: InputDecoration(
+                          labelText: context.commanderTr(
+                            "Destination filename mask",
                           ),
-                          items: [
-                            DropdownMenuItem(
-                              value: DirectoryConflictPolicy.merge,
-                              child: Text(
-                                context.commanderTr("Merge contents"),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            DropdownMenuItem(
-                              value: DirectoryConflictPolicy.skip,
-                              child: Text(
-                                context.commanderTr("Skip whole folder"),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            DropdownMenuItem(
-                              value: DirectoryConflictPolicy.ask,
-                              child: Text(
-                                context.commanderTr("Ask for each folder"),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                          onChanged: _busy
-                              ? null
-                              : (value) =>
-                                    _change(() => _directoryConflict = value!),
+                          helperText: context.commanderTr(
+                            "*.* keeps names · *.bak changes extension · *.*.bak appends · [N]_[C:000].[E]",
+                          ),
+                          helperMaxLines: 2,
+                          border: const OutlineInputBorder(),
+                          isDense: true,
                         ),
+                        onChanged: (_) => _change(() {}),
+                        onSubmitted: (_) => _start(),
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      OutlinedButton.icon(
-                        onPressed: _busy ? null : _chooseSearchCriteria,
-                        icon: const Icon(Icons.saved_search),
-                        label: Text(
-                          context.commanderTr("Use saved search criteria"),
-                        ),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 12,
+                        children: [
+                          SizedBox(
+                            width: 270,
+                            child: DropdownButtonFormField<FileConflictPolicy>(
+                              isExpanded: true,
+                              initialValue: _fileConflict,
+                              decoration: InputDecoration(
+                                labelText: context.commanderTr(
+                                  "Existing files",
+                                ),
+                                border: const OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                              items: [
+                                DropdownMenuItem(
+                                  value: FileConflictPolicy.ask,
+                                  child: Text(
+                                    context.commanderTr(
+                                      "Ask for each conflict",
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                DropdownMenuItem(
+                                  value: FileConflictPolicy.skip,
+                                  child: Text(
+                                    context.commanderTr("Skip existing files"),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                DropdownMenuItem(
+                                  value: FileConflictPolicy.replace,
+                                  child: Text(
+                                    context.commanderTr(
+                                      "Replace existing files",
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                DropdownMenuItem(
+                                  value: FileConflictPolicy.replaceIfNewer,
+                                  child: Text(
+                                    context.commanderTr(
+                                      "Replace only if source is newer",
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                DropdownMenuItem(
+                                  value: FileConflictPolicy.replaceIfLarger,
+                                  child: Text(
+                                    context.commanderTr(
+                                      "Replace if source is larger",
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                DropdownMenuItem(
+                                  value: FileConflictPolicy.replaceIfSmaller,
+                                  child: Text(
+                                    context.commanderTr(
+                                      "Replace if source is smaller",
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                DropdownMenuItem(
+                                  value: FileConflictPolicy.resumeVerified,
+                                  enabled:
+                                      _copyMethod !=
+                                      FileCopyMethod.verifiedDelta,
+                                  child: Text(
+                                    context.commanderTr(
+                                      "Resume after prefix verification",
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                DropdownMenuItem(
+                                  value: FileConflictPolicy.append,
+                                  enabled:
+                                      _copyMethod !=
+                                      FileCopyMethod.verifiedDelta,
+                                  child: Text(
+                                    context.commanderTr(
+                                      "Append source to destination",
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                DropdownMenuItem(
+                                  value: FileConflictPolicy.keepBoth,
+                                  child: Text(
+                                    context.commanderTr(
+                                      "Keep both (number new copies)",
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                              onChanged: _busy
+                                  ? null
+                                  : (value) =>
+                                        _change(() => _fileConflict = value!),
+                            ),
+                          ),
+                          SizedBox(
+                            width: 245,
+                            child:
+                                DropdownButtonFormField<
+                                  DirectoryConflictPolicy
+                                >(
+                                  isExpanded: true,
+                                  initialValue: _directoryConflict,
+                                  decoration: InputDecoration(
+                                    labelText: context.commanderTr(
+                                      "Existing folders",
+                                    ),
+                                    border: const OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                  items: [
+                                    DropdownMenuItem(
+                                      value: DirectoryConflictPolicy.merge,
+                                      child: Text(
+                                        context.commanderTr("Merge contents"),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: DirectoryConflictPolicy.skip,
+                                      child: Text(
+                                        context.commanderTr(
+                                          "Skip whole folder",
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: DirectoryConflictPolicy.ask,
+                                      child: Text(
+                                        context.commanderTr(
+                                          "Ask for each folder",
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                  onChanged: _busy
+                                      ? null
+                                      : (value) => _change(
+                                          () => _directoryConflict = value!,
+                                        ),
+                                ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: _busy ? null : _chooseSearchCriteria,
+                            icon: const Icon(Icons.saved_search),
+                            label: Text(
+                              context.commanderTr("Use saved search criteria"),
+                            ),
+                          ),
+                          if (_searchCriteria != null)
+                            TextButton.icon(
+                              onPressed: _busy
+                                  ? null
+                                  : () => _change(() => _searchCriteria = null),
+                              icon: const Icon(Icons.clear),
+                              label: Text(
+                                context.commanderTr("Clear saved criteria"),
+                              ),
+                            ),
+                        ],
                       ),
                       if (_searchCriteria != null)
-                        TextButton.icon(
-                          onPressed: _busy
-                              ? null
-                              : () => _change(() => _searchCriteria = null),
-                          icon: const Icon(Icons.clear),
-                          label: Text(
-                            context.commanderTr("Clear saved criteria"),
-                          ),
-                        ),
-                    ],
-                  ),
-                  if (_searchCriteria != null)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: Text(
-                        context.commanderTr(
-                          "Additional criteria: {0} {1}{2}. Applied together with the filters below. Selected items and Include subfolders define the scope.",
-                          [
-                            _searchCriteria!.nameMode.name,
-                            _searchCriteria!.namePattern,
-                            _searchCriteria!.extensions.isEmpty
-                                ? ""
-                                : " · types: ${_searchCriteria!.extensions.join(", ")}",
-                          ],
-                        ),
-                      ),
-                    ),
-                  TextField(
-                    controller: _mask,
-                    enabled: !_busy,
-                    decoration: InputDecoration(
-                      labelText: context.commanderTr("File filter"),
-                      hintText: context.commanderTr("*.jpg;*.png|thumb*"),
-                      helperText: context.commanderTr(
-                        "Filters files within selected folders. Excluded files stay in the source.",
-                      ),
-                      helperMaxLines: 2,
-                      border: const OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                    onChanged: (_) => _change(() {}),
-                    onSubmitted: (_) => _start(),
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 12,
-                    runSpacing: 10,
-                    children: [
-                      _field(
-                        _minimumSize,
-                        context.commanderTr("Minimum size (bytes)"),
-                        width: 190,
-                      ),
-                      _field(
-                        _maximumSize,
-                        context.commanderTr("Maximum size (bytes)"),
-                        width: 190,
-                      ),
-                      _field(
-                        _modifiedAfter,
-                        context.commanderTr("Modified on/after (ISO date)"),
-                        width: 250,
-                      ),
-                      _field(
-                        _modifiedBefore,
-                        context.commanderTr("Modified on/before (ISO date)"),
-                        width: 250,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  _field(
-                    _excludedDirectories,
-                    context.commanderTr(
-                      "Exclude directories (wildcards; optional)",
-                    ),
-                    width: 800,
-                  ),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      _toggle(
-                        context.commanderTr(
-                          "Exclude empty folders after filtering",
-                        ),
-                        _excludeEmpty,
-                        (v) => _excludeEmpty = v,
-                      ),
-                      _toggle(
-                        context.commanderTr("Include hidden names"),
-                        _includeHidden,
-                        (v) => _includeHidden = v,
-                      ),
-                      _toggle(
-                        context.commanderTr(
-                          "Use native/server operations when supported",
-                        ),
-                        _native,
-                        (v) => _native = v,
-                        enabled: _copyMethod == FileCopyMethod.automatic,
-                      ),
-                    ],
-                  ),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      _toggle(
-                        context.commanderTr("Regular expression"),
-                        _regex,
-                        (value) => _regex = value,
-                      ),
-                      _toggle(
-                        context.commanderTr("Case sensitive"),
-                        _caseSensitive,
-                        (value) => _caseSensitive = value,
-                      ),
-                      _toggle(
-                        context.commanderTr("Match full source path"),
-                        _matchPath,
-                        (value) => _matchPath = value,
-                      ),
-                    ],
-                  ),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      _toggle(
-                        context.commanderTr("Include subfolders"),
-                        _recursive,
-                        (value) => _recursive = value,
-                      ),
-                      _toggle(
-                        context.commanderTr("Preserve relative paths"),
-                        _relative,
-                        (value) => _relative = value,
-                      ),
-                      _toggle(
-                        context.commanderTr("Stop on first error"),
-                        _stopOnError,
-                        (value) => _stopOnError = value,
-                      ),
-                    ],
-                  ),
-                  if (_relative)
-                    TextField(
-                      controller: _relativeBase,
-                      enabled: !_busy,
-                      decoration: InputDecoration(
-                        labelText: context.commanderTr(
-                          "Relative to source directory",
-                        ),
-                        helperText: context.commanderTr(
-                          "All selected paths must be below this directory.",
-                        ),
-                        border: const OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      onChanged: (_) => _change(() {}),
-                      onSubmitted: (_) => _start(),
-                    ),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      _toggle(
-                        context.commanderTr("Verify contents (SHA-256)"),
-                        _verify,
-                        (value) {
-                          _verify = value;
-                          if (!value) _sidecars = false;
-                        },
-                      ),
-                      _toggle(
-                        context.commanderTr(
-                          "Save metadata sidecars (verified copy)",
-                        ),
-                        _sidecars,
-                        (value) {
-                          _sidecars = value;
-                          if (value) _verify = true;
-                        },
-                      ),
-                      _toggle(
-                        context.commanderTr("Preserve file modification times"),
-                        _preserveTime,
-                        (value) => _preserveTime = value,
-                        enabled: supportsTime,
-                      ),
-                      _toggle(
-                        context.commanderTr("Copy symbolic links as links"),
-                        _copyLinks,
-                        (value) => _copyLinks = value,
-                        enabled: supportsLinks,
-                      ),
-                    ],
-                  ),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      _toggle(
-                        context.commanderTr("Preserve permissions"),
-                        _preservePermissions,
-                        (v) => _preservePermissions = v,
-                        enabled: supportsPermissions,
-                      ),
-                      _toggle(
-                        context.commanderTr("Preserve owner/group"),
-                        _preserveOwnership,
-                        (v) => _preserveOwnership = v,
-                        enabled: supportsOwnership,
-                      ),
-                      _toggle(
-                        context.commanderTr("Preserve extended attributes"),
-                        _preserveXattrs,
-                        (v) => _preserveXattrs = v,
-                        enabled: supportsXattrs,
-                      ),
-                      _toggle(
-                        context.commanderTr("Preserve ACL"),
-                        _preserveAcl,
-                        (v) => _preserveAcl = v,
-                        enabled: supportsAcl,
-                      ),
-                      _toggle(
-                        context.commanderTr("Preserve Windows attributes"),
-                        _preserveWindowsAttributes,
-                        (v) => _preserveWindowsAttributes = v,
-                        enabled: supportsWindowsAttributes,
-                      ),
-                    ],
-                  ),
-                  if (hasUnsupportedSettings)
-                    const Text(
-                      'Some selected preservation settings are unavailable for these storages. Clear those settings or choose compatible storage before starting.',
-                    ),
-                  DropdownButtonFormField<FileCopyMethod>(
-                    key: const ValueKey('transfer-copy-method'),
-                    initialValue: _copyMethod,
-                    isExpanded: true,
-                    decoration: InputDecoration(
-                      labelText: context.commanderTr("Copy method"),
-                      helperText: _copyMethod == FileCopyMethod.verifiedDelta
-                          ? context.commanderTr(
-                              unavailableVerifiedDelta
-                                  ? 'Verified block reuse requires regular S3 files copied to native local storage, without append, partial resume, or disk preallocation.'
-                                  : 'The first copy downloads the whole file once and builds a verified block map. Later copies can reuse local blocks for the same S3 version during this connection.',
-                            )
-                          : supportsClone
-                          ? context.commanderTr(
-                              "A required clone fails if the filesystem cannot create it; it never falls back to a full copy.",
-                            )
-                          : context.commanderTr(
-                              "Copy-on-write clones require both paths on the same supported native storage.",
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Text(
+                            context.commanderTr(
+                              "Additional criteria: {0} {1}{2}. Applied together with the filters below. Selected items and Include subfolders define the scope.",
+                              [
+                                _searchCriteria!.nameMode.name,
+                                _searchCriteria!.namePattern,
+                                _searchCriteria!.extensions.isEmpty
+                                    ? ""
+                                    : " · types: ${_searchCriteria!.extensions.join(", ")}",
+                              ],
                             ),
-                      helperMaxLines: 4,
-                      border: const OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                    items: [
-                      DropdownMenuItem(
-                        value: FileCopyMethod.automatic,
-                        child: Text(
-                          context.commanderTr("Automatic"),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      DropdownMenuItem(
-                        value: FileCopyMethod.stream,
-                        child: Text(
-                          context.commanderTr("Stream all data"),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      DropdownMenuItem(
-                        value: FileCopyMethod.copyOnWrite,
-                        enabled: supportsClone,
-                        child: Text(
-                          context.commanderTr("Require copy-on-write clone"),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      DropdownMenuItem(
-                        value: FileCopyMethod.verifiedDelta,
-                        enabled: supportsVerifiedDelta,
-                        child: Text(
-                          context.commanderTr('Reuse verified S3 blocks'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                    onChanged: _busy
-                        ? null
-                        : (value) {
-                            if (value == null) return;
-                            _change(() {
-                              _copyMethod = value;
-                              if (value == FileCopyMethod.copyOnWrite ||
-                                  value == FileCopyMethod.verifiedDelta) {
-                                _preallocate = false;
-                              }
-                            });
-                          },
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    key: const ValueKey('transfer-client-rate'),
-                    controller: _clientRate,
-                    enabled: !_busy,
-                    keyboardType: const TextInputType.numberWithOptions(
-                      decimal: true,
-                    ),
-                    decoration: InputDecoration(
-                      labelText: context.commanderTr(
-                        "Client streaming rate (KiB/s)",
-                      ),
-                      hintText: context.commanderTr("Unlimited"),
-                      helperText: context.commanderTr(
-                        "Limits bytes fed to the copy stream. Verification and native/server-side copies are not limited; buffered uploads may still burst.",
-                      ),
-                      helperMaxLines: 5,
-                      border: const OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                    onChanged: (_) => _change(() {}),
-                    onSubmitted: (_) => _start(),
-                  ),
-                  _toggle(
-                    context.commanderTr(
-                      "Reserve destination disk space before copying",
-                    ),
-                    _preallocate,
-                    (value) => _preallocate = value,
-                    enabled:
-                        supportsAllocation &&
-                        _copyMethod != FileCopyMethod.copyOnWrite &&
-                        _copyMethod != FileCopyMethod.verifiedDelta,
-                  ),
-                  Text(
-                    supportsAllocation
-                        ? context.commanderTr(
-                            "Physical allocation requires known file sizes and cannot be combined with a required clone.",
-                          )
-                        : context.commanderTr(
-                            "This destination cannot reserve physical disk space.",
                           ),
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    context.commanderTr(
-                      "Links are never followed. SHA-256 verification reads both copies and can add cloud traffic.",
-                    ),
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  if (!supportsTime)
-                    Text(
-                      context.commanderTr(
-                        "The destination does not expose modification-time preservation.",
+                        ),
+                      TextField(
+                        controller: _mask,
+                        enabled: !_busy,
+                        decoration: InputDecoration(
+                          labelText: context.commanderTr("File filter"),
+                          hintText: context.commanderTr("*.jpg;*.png|thumb*"),
+                          helperText: context.commanderTr(
+                            "Filters files within selected folders. Excluded files stay in the source.",
+                          ),
+                          helperMaxLines: 2,
+                          border: const OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        onChanged: (_) => _change(() {}),
+                        onSubmitted: (_) => _start(),
                       ),
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  if (widget.kind == FileOperationKind.move &&
-                          sourceBackend is! LocalOperationBackend ||
-                      (widget.kind == FileOperationKind.move &&
-                          !(sourceBackend?.supportsSymbolicLinks ?? false)))
-                    Text(
-                      context.commanderTr(
-                        "Empty source folders are retained where storage lacks a safe empty-folder delete.",
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 10,
+                        children: [
+                          _field(
+                            _minimumSize,
+                            context.commanderTr("Minimum size (bytes)"),
+                            width: 190,
+                          ),
+                          _field(
+                            _maximumSize,
+                            context.commanderTr("Maximum size (bytes)"),
+                            width: 190,
+                          ),
+                          _field(
+                            _modifiedAfter,
+                            context.commanderTr("Modified on/after (ISO date)"),
+                            width: 250,
+                          ),
+                          _field(
+                            _modifiedBefore,
+                            context.commanderTr(
+                              "Modified on/before (ISO date)",
+                            ),
+                            width: 250,
+                          ),
+                        ],
                       ),
-                    ),
-                  ]),
+                      const SizedBox(height: 10),
+                      _field(
+                        _excludedDirectories,
+                        context.commanderTr(
+                          "Exclude directories (wildcards; optional)",
+                        ),
+                        width: 800,
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          _toggle(
+                            context.commanderTr(
+                              "Exclude empty folders after filtering",
+                            ),
+                            _excludeEmpty,
+                            (v) => _excludeEmpty = v,
+                          ),
+                          _toggle(
+                            context.commanderTr("Include hidden names"),
+                            _includeHidden,
+                            (v) => _includeHidden = v,
+                          ),
+                          _toggle(
+                            context.commanderTr(
+                              "Use native/server operations when supported",
+                            ),
+                            _native,
+                            (v) => _native = v,
+                            enabled: _copyMethod == FileCopyMethod.automatic,
+                          ),
+                        ],
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          _toggle(
+                            context.commanderTr("Regular expression"),
+                            _regex,
+                            (value) => _regex = value,
+                          ),
+                          _toggle(
+                            context.commanderTr("Case sensitive"),
+                            _caseSensitive,
+                            (value) => _caseSensitive = value,
+                          ),
+                          _toggle(
+                            context.commanderTr("Match full source path"),
+                            _matchPath,
+                            (value) => _matchPath = value,
+                          ),
+                        ],
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          _toggle(
+                            context.commanderTr("Include subfolders"),
+                            _recursive,
+                            (value) => _recursive = value,
+                          ),
+                          _toggle(
+                            context.commanderTr("Preserve relative paths"),
+                            _relative,
+                            (value) => _relative = value,
+                          ),
+                          _toggle(
+                            context.commanderTr("Stop on first error"),
+                            _stopOnError,
+                            (value) => _stopOnError = value,
+                          ),
+                        ],
+                      ),
+                      if (_relative)
+                        TextField(
+                          controller: _relativeBase,
+                          enabled: !_busy,
+                          decoration: InputDecoration(
+                            labelText: context.commanderTr(
+                              "Relative to source directory",
+                            ),
+                            helperText: context.commanderTr(
+                              "All selected paths must be below this directory.",
+                            ),
+                            border: const OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                          onChanged: (_) => _change(() {}),
+                          onSubmitted: (_) => _start(),
+                        ),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          _toggle(
+                            context.commanderTr("Verify contents (SHA-256)"),
+                            _verify,
+                            (value) {
+                              _verify = value;
+                              if (!value) _sidecars = false;
+                            },
+                          ),
+                          _toggle(
+                            context.commanderTr(
+                              "Save metadata sidecars (verified copy)",
+                            ),
+                            _sidecars,
+                            (value) {
+                              _sidecars = value;
+                              if (value) _verify = true;
+                            },
+                          ),
+                          _toggle(
+                            context.commanderTr(
+                              "Preserve file modification times",
+                            ),
+                            _preserveTime,
+                            (value) => _preserveTime = value,
+                            enabled: supportsTime,
+                          ),
+                          _toggle(
+                            context.commanderTr("Copy symbolic links as links"),
+                            _copyLinks,
+                            (value) => _copyLinks = value,
+                            enabled: supportsLinks,
+                          ),
+                        ],
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          _toggle(
+                            context.commanderTr("Preserve permissions"),
+                            _preservePermissions,
+                            (v) => _preservePermissions = v,
+                            enabled: supportsPermissions,
+                          ),
+                          _toggle(
+                            context.commanderTr("Preserve owner/group"),
+                            _preserveOwnership,
+                            (v) => _preserveOwnership = v,
+                            enabled: supportsOwnership,
+                          ),
+                          _toggle(
+                            context.commanderTr("Preserve extended attributes"),
+                            _preserveXattrs,
+                            (v) => _preserveXattrs = v,
+                            enabled: supportsXattrs,
+                          ),
+                          _toggle(
+                            context.commanderTr("Preserve ACL"),
+                            _preserveAcl,
+                            (v) => _preserveAcl = v,
+                            enabled: supportsAcl,
+                          ),
+                          _toggle(
+                            context.commanderTr("Preserve Windows attributes"),
+                            _preserveWindowsAttributes,
+                            (v) => _preserveWindowsAttributes = v,
+                            enabled: supportsWindowsAttributes,
+                          ),
+                        ],
+                      ),
+                      if (hasUnsupportedSettings)
+                        const Text(
+                          'Some selected preservation settings are unavailable for these storages. Clear those settings or choose compatible storage before starting.',
+                        ),
+                      DropdownButtonFormField<FileCopyMethod>(
+                        key: const ValueKey('transfer-copy-method'),
+                        initialValue: _copyMethod,
+                        isExpanded: true,
+                        decoration: InputDecoration(
+                          labelText: context.commanderTr("Copy method"),
+                          helperText:
+                              _copyMethod == FileCopyMethod.verifiedDelta
+                              ? context.commanderTr(
+                                  unavailableVerifiedDelta
+                                      ? 'Verified block reuse requires regular S3 files copied to native local storage, without append, partial resume, or disk preallocation.'
+                                      : 'The first copy downloads the whole file once and builds a verified block map. Later copies can reuse local blocks for the same S3 version during this connection.',
+                                )
+                              : supportsClone
+                              ? context.commanderTr(
+                                  "A required clone fails if the filesystem cannot create it; it never falls back to a full copy.",
+                                )
+                              : context.commanderTr(
+                                  "Copy-on-write clones require both paths on the same supported native storage.",
+                                ),
+                          helperMaxLines: 4,
+                          border: const OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        items: [
+                          DropdownMenuItem(
+                            value: FileCopyMethod.automatic,
+                            child: Text(
+                              context.commanderTr("Automatic"),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          DropdownMenuItem(
+                            value: FileCopyMethod.stream,
+                            child: Text(
+                              context.commanderTr("Stream all data"),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          DropdownMenuItem(
+                            value: FileCopyMethod.copyOnWrite,
+                            enabled: supportsClone,
+                            child: Text(
+                              context.commanderTr(
+                                "Require copy-on-write clone",
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          DropdownMenuItem(
+                            value: FileCopyMethod.verifiedDelta,
+                            enabled: supportsVerifiedDelta,
+                            child: Text(
+                              context.commanderTr('Reuse verified S3 blocks'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                        onChanged: _busy
+                            ? null
+                            : (value) {
+                                if (value == null) return;
+                                _change(() {
+                                  _copyMethod = value;
+                                  if (value == FileCopyMethod.copyOnWrite ||
+                                      value == FileCopyMethod.verifiedDelta) {
+                                    _preallocate = false;
+                                  }
+                                });
+                              },
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        key: const ValueKey('transfer-client-rate'),
+                        controller: _clientRate,
+                        enabled: !_busy,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        decoration: InputDecoration(
+                          labelText: context.commanderTr(
+                            "Client streaming rate (KiB/s)",
+                          ),
+                          hintText: context.commanderTr("Unlimited"),
+                          helperText: context.commanderTr(
+                            "Limits bytes fed to the copy stream. Verification and native/server-side copies are not limited; buffered uploads may still burst.",
+                          ),
+                          helperMaxLines: 5,
+                          border: const OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        onChanged: (_) => _change(() {}),
+                        onSubmitted: (_) => _start(),
+                      ),
+                      _toggle(
+                        context.commanderTr(
+                          "Reserve destination disk space before copying",
+                        ),
+                        _preallocate,
+                        (value) => _preallocate = value,
+                        enabled:
+                            supportsAllocation &&
+                            _copyMethod != FileCopyMethod.copyOnWrite &&
+                            _copyMethod != FileCopyMethod.verifiedDelta,
+                      ),
+                      Text(
+                        supportsAllocation
+                            ? context.commanderTr(
+                                "Physical allocation requires known file sizes and cannot be combined with a required clone.",
+                              )
+                            : context.commanderTr(
+                                "This destination cannot reserve physical disk space.",
+                              ),
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        context.commanderTr(
+                          "Links are never followed. SHA-256 verification reads both copies and can add cloud traffic.",
+                        ),
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      if (!supportsTime)
+                        Text(
+                          context.commanderTr(
+                            "The destination does not expose modification-time preservation.",
+                          ),
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      if (widget.kind == FileOperationKind.move &&
+                              sourceBackend is! LocalOperationBackend ||
+                          (widget.kind == FileOperationKind.move &&
+                              !(sourceBackend?.supportsSymbolicLinks ?? false)))
+                        Text(
+                          context.commanderTr(
+                            "Empty source folders are retained where storage lacks a safe empty-folder delete.",
+                          ),
+                        ),
+                    ],
+                  ),
                   if (_error != null)
                     Padding(
                       padding: const EdgeInsets.only(top: 12),

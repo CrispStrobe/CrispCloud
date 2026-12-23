@@ -160,7 +160,10 @@ class PCloudClientAdapter extends CloudStorageClient
 
     if (_appKey == null || _appKey!.isEmpty) {
       throw PCloudOperationFailure(
-          PCloudOperationCode.appKey, 'App Key is required', {});
+        PCloudOperationCode.appKey,
+        'App Key is required',
+        {},
+      );
     }
 
     // Try stored access token (pCloud long-lived tokens don't expire)
@@ -294,8 +297,11 @@ class PCloudClientAdapter extends CloudStorageClient
         }
       }
       if (!found) {
-        throw PCloudOperationFailure(PCloudOperationCode.folderNotFound,
-            'pCloud folder not found: $builtPath', {'path': builtPath});
+        throw PCloudOperationFailure(
+          PCloudOperationCode.folderNotFound,
+          'pCloud folder not found: $builtPath',
+          {'path': builtPath},
+        );
       }
     }
 
@@ -784,7 +790,10 @@ class PCloudClientAdapter extends CloudStorageClient
   void _ensureToken() {
     if (_accessToken == null) {
       throw PCloudOperationFailure(
-          PCloudOperationCode.notAuthenticated, 'Not authenticated', {});
+        PCloudOperationCode.notAuthenticated,
+        'Not authenticated',
+        {},
+      );
     }
   }
 
@@ -808,22 +817,26 @@ class PCloudClientAdapter extends CloudStorageClient
         return (item['fileid'] as num).toInt();
       }
     }
-    throw PCloudOperationFailure(PCloudOperationCode.fileNotFound,
-        'pCloud file not found: $filePath', {'path': filePath});
+    throw PCloudOperationFailure(
+      PCloudOperationCode.fileNotFound,
+      'pCloud file not found: $filePath',
+      {'path': filePath},
+    );
   }
 
   Future<void> _fetchUserInfo() async {
     await _requestUserInfo(updateEmail: true);
   }
 
-  Future<Map<String, dynamic>> _requestUserInfo({bool updateEmail = false}) async {
+  Future<Map<String, dynamic>> _requestUserInfo({
+    bool updateEmail = false,
+  }) async {
     _ensureToken();
     final epoch = _authEpoch;
     final token = _accessToken!;
     final base = _apiBase;
-    final uri = Uri.parse(
-      '$base/userinfo',
-    ).replace(queryParameters: {'access_token': token});
+    final uri = Uri.parse('$base/userinfo')
+        .replace(queryParameters: {'access_token': token});
     final resp = await http.get(uri);
     if (epoch != _authEpoch || token != _accessToken || base != _apiBase) {
       throw StateError('The pCloud account changed during authentication.');
@@ -873,9 +886,10 @@ class PCloudClientAdapter extends CloudStorageClient
     } else {
       await server.close();
       throw const ConnectionFailure(
-          ConnectionFailureCode.oauthBrowserUnavailable,
-          'Could not open browser for pCloud authorization',
-          {'provider': 'pCloud'});
+        ConnectionFailureCode.oauthBrowserUnavailable,
+        'Could not open browser for pCloud authorization',
+        {'provider': 'pCloud'},
+      );
     }
 
     String? authCode;
@@ -924,9 +938,10 @@ class PCloudClientAdapter extends CloudStorageClient
     }
     if (authCode == null) {
       throw const ConnectionFailure(
-          ConnectionFailureCode.oauthCancelled,
-          'pCloud authorization was cancelled or failed',
-          {'provider': 'pCloud'});
+        ConnectionFailureCode.oauthCancelled,
+        'pCloud authorization was cancelled or failed',
+        {'provider': 'pCloud'},
+      );
     }
 
     // Exchange code for access token
@@ -958,8 +973,11 @@ class PCloudClientAdapter extends CloudStorageClient
 
     _accessToken = tokenData['access_token'] as String?;
     if (_accessToken == null || _accessToken!.isEmpty) {
-      throw PCloudOperationFailure(PCloudOperationCode.noAccessToken,
-          'pCloud: no access token in response', {});
+      throw PCloudOperationFailure(
+        PCloudOperationCode.noAccessToken,
+        'pCloud: no access token in response',
+        {},
+      );
     }
 
     // If the response indicates EU location, switch to EU API
@@ -1011,9 +1029,10 @@ class PCloudClientAdapter extends CloudStorageClient
     final resp = await http.get(uri);
     if (resp.statusCode != 200) {
       throw PCloudOperationFailure(
-          PCloudOperationCode.rangeDownload,
-          'pCloud file_pread failed (HTTP ${resp.statusCode})',
-          {'status': resp.statusCode});
+        PCloudOperationCode.rangeDownload,
+        'pCloud file_pread failed (HTTP ${resp.statusCode})',
+        {'status': resp.statusCode},
+      );
     }
     return resp.bodyBytes;
   }
@@ -1074,7 +1093,6 @@ class PCloudClientAdapter extends CloudStorageClient
   }) async {
     return null;
   }
-
 }
 
 class _PCloudUploadRequest extends http.BaseRequest {

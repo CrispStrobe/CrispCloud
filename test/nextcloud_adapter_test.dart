@@ -26,22 +26,30 @@ void main() {
     adapter = NextcloudClientAdapter(config: configService);
   });
 
-  test('Nextcloud quota requests depth zero and ignores missing properties', () async {
-    await configService.saveCredentials({
-      'serverUrl': 'https://nextcloud.example.test',
-      'username': 'fixture',
-      'password': 'fixture-password',
-    });
-    await http.runWithClient(() async {
-      expect(await adapter.restoreCredentials(), isTrue);
-      expect(await adapter.getQuota(), {'used': 24, 'total': 100, 'free': 76});
-    }, () => MockClient((request) async {
-      expect(request.method, 'PROPFIND');
-      expect(request.headers['depth'], '0');
-      if (!request.body.contains('quota-used-bytes')) {
-        return http.Response('<d:multistatus xmlns:d="DAV:"/>', 207);
-      }
-      return http.Response('''
+  test(
+    'Nextcloud quota requests depth zero and ignores missing properties',
+    () async {
+      await configService.saveCredentials({
+        'serverUrl': 'https://nextcloud.example.test',
+        'username': 'fixture',
+        'password': 'fixture-password',
+      });
+      await http.runWithClient(
+        () async {
+          expect(await adapter.restoreCredentials(), isTrue);
+          expect(await adapter.getQuota(), {
+            'used': 24,
+            'total': 100,
+            'free': 76,
+          });
+        },
+        () => MockClient((request) async {
+          expect(request.method, 'PROPFIND');
+          expect(request.headers['depth'], '0');
+          if (!request.body.contains('quota-used-bytes')) {
+            return http.Response('<d:multistatus xmlns:d="DAV:"/>', 207);
+          }
+          return http.Response('''
 <d:multistatus xmlns:d="DAV:"><d:response>
   <d:propstat><d:prop><d:quota-used-bytes>999</d:quota-used-bytes></d:prop>
   <d:status>HTTP/1.1 404 Not Found</d:status></d:propstat>
@@ -49,8 +57,10 @@ void main() {
   <d:quota-available-bytes>76</d:quota-available-bytes></d:prop>
   <d:status>HTTP/1.1 200 OK</d:status></d:propstat>
 </d:response></d:multistatus>''', 207);
-    }));
-  });
+        }),
+      );
+    },
+  );
 
   group('NextcloudClientAdapter basic properties', () {
     test('providerName returns Nextcloud', () {
