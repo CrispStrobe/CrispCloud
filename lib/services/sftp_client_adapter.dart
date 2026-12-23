@@ -444,24 +444,8 @@ class SFTPClientAdapter extends CloudStorageClient
   Future<Map<String, dynamic>?> resolvePath(String path) async {
     await _ensureConnection();
     try {
-      final stat = await _sftp!.stat(path);
-
-      // FIX: Handle int timestamp safely
-      String? updatedAt;
-      if (stat.modifyTime != null) {
-        updatedAt = DateTime.fromMillisecondsSinceEpoch(
-          stat.modifyTime! * 1000,
-        ).toIso8601String();
-      }
-
-      return {
-        'type': stat.isDirectory ? 'folder' : 'file',
-        'name': p.posix.basename(path),
-        'path': path,
-        'size': stat.size,
-        'updatedAt': updatedAt,
-        'uuid': path,
-      };
+      final stat = await _sftp!.stat(path, followLink: false);
+      return await _browsableEntry(path, p.posix.basename(path), stat);
     } catch (e) {
       return null;
     }
@@ -515,6 +499,46 @@ class SFTPClientAdapter extends CloudStorageClient
     if (item.isSymbolicLink) 'isSymlink': true,
   };
 
+  Future<Map<String, dynamic>> _browsableEntry(
+    String path,
+    String name,
+    SftpFileAttrs item,
+  ) async {
+    var attributes = item;
+    String? target;
+    if (item.isSymbolicLink) {
+      // Let the server resolve relative, absolute and chained links. Keep the
+      // alias path and link identity even when displaying target attributes.
+      try {
+        attributes = await _sftp!.stat(path);
+      } on SftpStatusError catch (error) {
+        if (error.code == SftpStatusCode.noConnection ||
+            error.code == SftpStatusCode.connectionLost) {
+          rethrow;
+        }
+        // A dangling, inaccessible or looping link must not hide its siblings.
+      }
+      try {
+        target = await _sftp!.readlink(path);
+      } on SftpStatusError catch (error) {
+        if (error.code == SftpStatusCode.noConnection ||
+            error.code == SftpStatusCode.connectionLost) {
+          rethrow;
+        }
+        // READLINK is optional metadata; some servers do not support it.
+      }
+    }
+    return {
+      ..._directoryEntry(path, name, attributes),
+      'updatedAt': attributes.modifyTime == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(attributes.modifyTime! * 1000)
+                .toIso8601String(),
+      if (item.isSymbolicLink) 'isSymlink': true,
+      if (target != null) 'symlinkTarget': target,
+    };
+  }
+
   @override
   Future<Map<String, dynamic>> listPath(String path) async {
     await _ensureConnection();
@@ -529,10 +553,9 @@ class SFTPClientAdapter extends CloudStorageClient
         if (item.filename == '.' || item.filename == '..') continue;
 
         final fullPath = p.posix.join(path, item.filename);
-        final isDir = item.attr.isDirectory;
-        final map = _directoryEntry(fullPath, item.filename, item.attr);
+        final map = await _browsableEntry(fullPath, item.filename, item.attr);
 
-        if (isDir) {
+        if (map['type'] == 'folder') {
           folders.add(map);
         } else {
           files.add(map);
@@ -637,7 +660,8 @@ class SFTPClientAdapter extends CloudStorageClient
   @override
   Future<void> deletePath(String path) async {
     await _ensureConnection();
-    final stat = await _sftp!.stat(path);
+    // Deleting a directory link must unlink it, never visit its target.
+    final stat = await _sftp!.stat(path, followLink: false);
 
     if (stat.isDirectory) {
       await _deleteDirectoryRecursive(path);
