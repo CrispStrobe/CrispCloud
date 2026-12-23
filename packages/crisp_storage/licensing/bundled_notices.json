@@ -5,10 +5,10 @@
     "LICENSE": "8c6b08692c14d86683090e86598393e7ee8e10284a784be842764eea83d25d3d",
     "rust/Cargo.lock": "83e223e1de23bc1a66ee92e99fd0374d4dc1e0c7f295312226a92c85b8ac3c75",
     "licensing/rust_dependencies.json": "a5b55034c6be8b865745e291a10dbf01f0c8796ca0136ec3fec93cacace9b01e",
-    "rust_cloud/Cargo.lock": "81d41086210fc93d39d637a134b6793bed7737bd13132cc93f7f3dcf1fabeac3",
-    "licensing/rust_cloud_dependencies.json": "eb8d8dadc80c85ec90520fc7a99c2657f00ce317bfa4387d0d0e374631296910"
+    "rust_cloud/Cargo.lock": "3bafe8545c5553297b9b9cae18cbfa35ebad1b3de36e792c56e01aa8cd3183cc",
+    "licensing/rust_cloud_dependencies.json": "877ef074ee6909aede2794831aeb53a89001670b87a4b58919a8225bd60a6c7e"
   },
-  "notices_sha256": "583d1ea91381fea6ee0e969be098d2575b9018b2c31cc3d8c34df4441ff856ec",
+  "notices_sha256": "d2aa0e093c2b9d35be85008fe85bc9cef4c55cf675b9f6e732df225f4fbdf952",
   "packages": [
     {
       "name": "addr2line",
@@ -252,7 +252,7 @@
     },
     {
       "name": "crisp-internxt",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     {
       "name": "crisp_cloud_bridge",
