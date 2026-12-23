@@ -493,13 +493,15 @@ class TransferScheduler<T extends TransferOperation> {
         task.operation.isCancelled ||
         task.operation.isPaused ||
         _extraSlots.containsKey(taskId) ||
-        _usedSlots >= maxConcurrent)
+        _usedSlots >= maxConcurrent) {
       return null;
+    }
     for (final provider in task.providerNames) {
       if ((_providerMinDelayMs[provider] ?? 0) > 0 ||
           _activeCountForProvider(provider) >=
-              (_providerLimits[provider] ?? maxConcurrent))
+              (_providerLimits[provider] ?? maxConcurrent)) {
         return null;
+      }
     }
     final reservation = Object();
     _extraSlots[taskId] = reservation;
