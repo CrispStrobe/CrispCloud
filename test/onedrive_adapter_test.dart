@@ -29,6 +29,31 @@ void main() {
     adapter = OneDriveClientAdapter(config: configService);
   });
 
+  test('OneDrive quota uses account metadata', () async {
+    await configService.saveCredentials({
+      'client_id': 'fixture-app',
+      'refresh_token': 'fixture-refresh',
+    });
+    await http.runWithClient(
+      () async {
+        expect(await adapter.restoreCredentials(), isTrue);
+        expect(await adapter.getQuota(), {'used': 24, 'total': 100});
+      },
+      () => MockClient((request) async {
+        if (request.url.path == '/v1.0/me/drive') {
+          expect(request.headers['authorization'], 'Bearer fixture-access');
+          expect(request.url.queryParameters[r'$select'], 'quota');
+          return http.Response('{"quota":{"used":24,"total":100}}', 200);
+        }
+        expect(request.url.path, endsWith('/token'));
+        return http.Response(
+          '{"access_token":"fixture-access","expires_in":3600}',
+          200,
+        );
+      }),
+    );
+  });
+
   group('OneDriveClientAdapter basic properties', () {
     test('providerName returns OneDrive', () {
       expect(adapter.providerName, equals('OneDrive'));

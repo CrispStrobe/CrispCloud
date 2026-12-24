@@ -24,6 +24,7 @@ import '../services/file_operation_profiles.dart';
 import '../services/file_operation_service.dart';
 import 'file_operation_conflict_dialog.dart';
 import 'file_operation_dialog.dart';
+import 'move_destination_field.dart';
 
 PanelSide _opposite(PanelSide side) =>
     side == PanelSide.local ? PanelSide.remote : PanelSide.local;
@@ -45,6 +46,7 @@ Future<void> startFileOperationDirect(
   PanelFileOrigin? sourceOrigin,
   Map<PanelFileOrigin, List<FileItem>>? sourceGroups,
   PanelFileOrigin? destinationOrigin,
+  PanelSide? destinationSide,
   String? destinationPath,
   Future<void> Function()? onSettled,
 }) async {
@@ -63,13 +65,14 @@ Future<void> startFileOperationDirect(
       sourceOrigin: sourceOrigin,
       sourceGroups: sourceGroups,
       destinationOrigin: destinationOrigin,
+      initialDestinationSide: destinationSide,
       destinationPath: destinationPath,
     );
     await onSettled?.call();
   }
 
   final sourcePanel = ref.read(panelProvider(side));
-  final targetSide = _opposite(side);
+  final targetSide = destinationSide ?? _opposite(side);
   final targetPanel = ref.read(panelProvider(targetSide));
   // Archive endpoints own their own container review.
   if ((destinationOrigin == null && targetPanel.isInArchive) ||
@@ -185,10 +188,7 @@ Future<void> startFileOperationDirect(
               // Name the concrete failure; the queue row keeps the full detail.
               final reason = failedEntries.first.message;
               errors.addError(
-                '${errorStrings.text('someFilesFailed', {
-                  'failed': failedEntries.length,
-                  'total': plan.entries.length,
-                })}${reason == null || reason.isEmpty ? '' : ': $reason'}',
+                '${errorStrings.text('someFilesFailed', {'failed': failedEntries.length, 'total': plan.entries.length})}${reason == null || reason.isEmpty ? '' : ': $reason'}',
               );
             }
           })
@@ -205,7 +205,10 @@ Future<void> startFileOperationDirect(
               if (arrived != null && plan.destination.isCurrent) {
                 ref
                     .read(panelProvider(targetSide))
-                    .placeCursorOnCompletedRow(destination, arrived.destination);
+                    .placeCursorOnCompletedRow(
+                      destination,
+                      arrived.destination,
+                    );
               }
             } catch (_) {
               // A pane closed meanwhile; nothing to refresh.
@@ -221,9 +224,10 @@ Future<void> startFileOperationDirect(
 enum _QuickChoice { start, options }
 
 class _QuickTransferResult {
-  const _QuickTransferResult(this.choice, this.target);
+  const _QuickTransferResult(this.choice, this.target, this.destination);
   final _QuickChoice choice;
   final String target;
+  final MoveDestination? destination;
 }
 
 /// Owns the target controller for the lifetime of the dialog route. Disposing
@@ -235,11 +239,15 @@ class _QuickTransferDialog extends StatefulWidget {
     required this.target,
     required this.label,
     required this.count,
+    required this.targetSide,
+    this.moveChoices,
   });
 
   final String target;
   final String label;
   final int count;
+  final PanelSide targetSide;
+  final MoveFolderChoices? moveChoices;
 
   @override
   State<_QuickTransferDialog> createState() => _QuickTransferDialogState();
@@ -247,6 +255,7 @@ class _QuickTransferDialog extends StatefulWidget {
 
 class _QuickTransferDialogState extends State<_QuickTransferDialog> {
   late final TextEditingController _controller;
+  MoveDestination? _selectedFolder;
 
   @override
   void initState() {
@@ -264,10 +273,20 @@ class _QuickTransferDialogState extends State<_QuickTransferDialog> {
     super.dispose();
   }
 
-  void _close(_QuickChoice choice) => Navigator.pop(
-    context,
-    _QuickTransferResult(choice, _controller.text),
-  );
+  void _close(_QuickChoice choice) {
+    final target = _controller.text;
+    final choices = widget.moveChoices;
+    final destination =
+        _selectedFolder ??
+        (choices == null
+            ? null
+            : choices.resolve(
+                target,
+                preferred: widget.targetSide,
+                relativeBase: choices.currentSide,
+              ));
+    Navigator.pop(context, _QuickTransferResult(choice, target, destination));
+  }
 
   @override
   Widget build(BuildContext context) => CallbackShortcuts(
@@ -284,12 +303,23 @@ class _QuickTransferDialogState extends State<_QuickTransferDialog> {
       ),
       content: SizedBox(
         width: 520,
-        child: TextField(
-          key: const ValueKey('quick-transfer-target'),
-          controller: _controller,
-          autofocus: true,
-          onSubmitted: (_) => _close(_QuickChoice.start),
-        ),
+        child: widget.moveChoices != null
+            ? MoveDestinationField(
+                fieldKey: const ValueKey('quick-transfer-target'),
+                controller: _controller,
+                choices: widget.moveChoices!,
+                autofocus: true,
+                decoration: const InputDecoration(isDense: true),
+                onChanged: (_) => _selectedFolder = null,
+                onSelected: (folder) => _selectedFolder = folder,
+                onSubmit: () => _close(_QuickChoice.start),
+              )
+            : TextField(
+                key: const ValueKey('quick-transfer-target'),
+                controller: _controller,
+                autofocus: true,
+                onSubmitted: (_) => _close(_QuickChoice.start),
+              ),
       ),
       actions: [
         TextButton(
@@ -321,30 +351,57 @@ Future<void> showQuickFileOperation(
   required FileOperationKind kind,
 }) async {
   if (files.isEmpty) return;
-  final targetPanel = ref.read(panelProvider(_opposite(side)));
+  final opposite = _opposite(side);
+  final targetPanel = ref.read(panelProvider(opposite));
   final sourcePanel = ref.read(panelProvider(side));
-  String target;
-  try {
-    if (targetPanel.isInArchive || sourcePanel.isInArchive) {
-      throw StateError('archive');
+  PanelFileOrigin? capture(PanelNotifier panel) {
+    try {
+      return panel.captureCurrentOrigin();
+    } on StateError {
+      return null;
     }
-    target = targetPanel.captureCurrentOrigin().source.currentPath;
-  } catch (_) {
-    // Archives and unverified destinations need the full review.
+  }
+
+  final oppositeOrigin = capture(targetPanel);
+  final currentOrigin =
+      kind == FileOperationKind.move && !sourcePanel.showingSearchResults
+      ? capture(sourcePanel)
+      : null;
+  final targetOrigin = oppositeOrigin ?? currentOrigin;
+  if (targetPanel.isInArchive ||
+      sourcePanel.isInArchive ||
+      targetOrigin == null) {
     await showFileOperationDialog(context, ref, side, files, kind: kind);
     return;
   }
+  final targetSide = oppositeOrigin != null ? opposite : side;
+  final target = targetOrigin.source.currentPath;
+  final sourceIsCurrent = sourcePanel.captureOperationSession();
+  final moveChoices = kind == FileOperationKind.move
+      ? MoveFolderChoices(side, {
+          if (currentOrigin != null) side: currentOrigin,
+          if (oppositeOrigin != null) opposite: oppositeOrigin,
+        }, (side) => ref.read(panelProvider(side)))
+      : null;
   final label = kind == FileOperationKind.copy ? 'Copy' : 'Move';
   if (!context.mounted) return;
   final result = await showDialog<_QuickTransferResult>(
     context: context,
-    builder: (_) =>
-        _QuickTransferDialog(target: target, label: label, count: files.length),
+    builder: (_) => _QuickTransferDialog(
+      target: target,
+      label: label,
+      count: files.length,
+      targetSide: targetSide,
+      moveChoices: moveChoices,
+    ),
   );
-  if (result == null || !context.mounted) return;
-  final destinationPath = result.target.trim().isEmpty || result.target == target
-      ? null
-      : result.target;
+  if (result == null || !context.mounted || !sourceIsCurrent()) return;
+  final destination = result.destination;
+  final destinationPath =
+      destination?.path ??
+      (result.target.trim().isEmpty || result.target == target
+          ? null
+          : result.target);
   if (result.choice == _QuickChoice.options) {
     await showFileOperationDialog(
       context,
@@ -352,6 +409,8 @@ Future<void> showQuickFileOperation(
       side,
       files,
       kind: kind,
+      destinationOrigin: destination?.origin,
+      initialDestinationSide: destination?.side,
       destinationPath: destinationPath,
     );
     return;
@@ -362,6 +421,8 @@ Future<void> showQuickFileOperation(
     side,
     files,
     kind: kind,
+    destinationOrigin: destination?.origin,
+    destinationSide: destination?.side,
     destinationPath: destinationPath,
   );
 }

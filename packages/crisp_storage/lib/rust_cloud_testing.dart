@@ -155,6 +155,12 @@ class FakeRustCloudApi implements RustCloudApi {
   }
 
   @override
+  Future<String> quota(int session) async {
+    calls.add('quota');
+    return '{"used":1024,"total":4096}';
+  }
+
+  @override
   Future<void> internxtMoveUuidOnce(
     int session,
     String uuid,

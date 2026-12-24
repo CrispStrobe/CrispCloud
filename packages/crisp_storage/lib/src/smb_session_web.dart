@@ -23,6 +23,7 @@ class SmbSession {
     String path, {
     void Function(SmbListingTiming)? onTiming,
   }) => _unsupported();
+  Future<int> freeSpace() => _unsupported();
   Future<RemoteEntry?> stat(String path) => _unsupported();
   Stream<List<int>> stream(
     String path, {

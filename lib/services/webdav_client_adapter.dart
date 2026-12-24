@@ -11,6 +11,7 @@ import 'package:webdav_client/webdav_client.dart' as webdav;
 import 'package:path/path.dart' as p;
 
 import 'cloud_storage_interface.dart';
+import 'storage_quota.dart';
 import 'bounded_transfer_stream.dart';
 import 'log_service.dart';
 import 'secure_storage_service.dart';
@@ -332,6 +333,30 @@ class WebDavClientAdapter extends CloudStorageClient
   /// Authenticate with a bounded depth-zero probe, not an entire directory
   /// listing. A redirect must not carry saved credentials to another endpoint.
   Future<void> restoreSession({String remotePath = '/'}) async {
+    await _readProperties(
+      remotePath,
+      '<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/>'
+      '</d:prop></d:propfind>',
+    );
+  }
+
+  @override
+  Future<Map<String, int>?> getQuota() async {
+    try {
+      return parseDavQuota(
+        utf8.decode(await _readProperties(rootPath, davQuotaProperties)),
+      );
+    } on dio.DioException catch (error) {
+      final status = error.response?.statusCode;
+      if (status == 405 || status == 501) return null;
+      rethrow;
+    }
+  }
+
+  Future<Uint8List> _readProperties(
+    String remotePath,
+    String properties,
+  ) async {
     if (!p.posix.isAbsolute(remotePath)) {
       throw ArgumentError.value(remotePath, 'remotePath', 'Must be absolute');
     }
@@ -347,9 +372,7 @@ class WebDavClientAdapter extends CloudStorageClient
         client,
         'PROPFIND',
         Uri(pathSegments: remotePath.split('/')).toString(),
-        data:
-            '<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/>'
-            '</d:prop></d:propfind>',
+        data: properties,
         cancelToken: cancel,
         optionsHandler: (options) {
           options.responseType = dio.ResponseType.stream;
@@ -362,21 +385,20 @@ class WebDavClientAdapter extends CloudStorageClient
           };
         },
       );
-      var bytes = 0;
+      final bytes = BytesBuilder(copy: false);
       if (response.data case final body?) {
         await for (final chunk in body.stream) {
-          bytes += chunk.length;
-          if (bytes > 256 * 1024) {
+          if (bytes.length + chunk.length > 256 * 1024) {
             cancel.cancel('The WebDAV authentication response is too large.');
-            throw StateError(
-              'The WebDAV authentication response is too large.',
-            );
+            throw StateError('The WebDAV properties response is too large.');
           }
+          bytes.add(chunk);
         }
       }
       if (response.statusCode != 207) {
         throw StateError('The saved WebDAV account was not authenticated.');
       }
+      return bytes.takeBytes();
     } finally {
       timeout.cancel();
     }

@@ -73,6 +73,9 @@ pub trait Backend: Send + Sync {
     fn account(&self) -> String;
     fn root(&self) -> Entry;
     fn list(&self, folder: &Entry, fresh: bool) -> anyhow::Result<Vec<Entry>>;
+    fn quota(&self) -> anyhow::Result<serde_json::Value> {
+        Err(CloudError::new(ErrorCode::Provider).into())
+    }
     fn search_internxt(&self, _query: &str, _detailed: bool) -> anyhow::Result<serde_json::Value> {
         Err(CloudError::new(ErrorCode::Provider).into())
     }
@@ -376,6 +379,10 @@ impl Engine {
         self.backend
             .list(&Entry::folder(folder, ""), true)
             .map_err(|error| fail(error, None))
+    }
+
+    pub fn quota(&self) -> CloudResult<serde_json::Value> {
+        self.backend.quota().map_err(|error| fail(error, None))
     }
 
     pub fn search_internxt(&self, query: &str, detailed: bool) -> CloudResult<serde_json::Value> {

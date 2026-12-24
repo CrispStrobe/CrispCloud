@@ -56,6 +56,7 @@ class _Fixture extends http.BaseClient {
   bool extraDownloadByte = false, missingEtag = false;
   bool failStart = false, failFinish = false, failRegister = false;
   bool hideRegistered = false;
+  int quotaLimitStatus = 200;
   bool expireDriveToken = false;
   bool expireRegistration = false;
   bool rejectRenewal = false;
@@ -159,6 +160,12 @@ class _Fixture extends http.BaseClient {
           ? startsWith('Basic ')
           : anyOf('Bearer synthetic-token', 'Bearer renewed-token'),
     );
+    if (path == '/users/usage') {
+      return jsonResponse({'drive': 140, 'backup': 10, 'total': '150'});
+    }
+    if (path == '/users/limit') {
+      return jsonResponse({'maxSpaceBytes': '2048'}, quotaLimitStatus);
+    }
     if (request.method == 'PUT' && path == '/files/download-file/meta') {
       final body = jsonDecode(utf8.decode(await request.finalize().toBytes()));
       expect(body, {'plainName': 'renamed', 'type': 'pdf'});
@@ -290,6 +297,28 @@ void main() {
     getSystemTempDirectory: () => temp,
   );
   Future<void> clean() async => expect(await temp.list().toList(), isEmpty);
+
+  test(
+    'Dart quota renews the session and reads account totals without listing',
+    () => run(() async {
+      fixture.expireDriveToken = true;
+      expect(await adapter.getQuota(), {'used': 150, 'total': 2048});
+      expect(fixture.renewals, 1);
+      expect(fixture.requests.map((request) => request.url.path).toSet(), {
+        '/users/usage',
+        '/users/limit',
+        '/users/refresh',
+      });
+    }),
+  );
+
+  test(
+    'Dart quota still reports bytes used when the limit is unavailable',
+    () => run(() async {
+      fixture.quotaLimitStatus = 403;
+      expect(await adapter.getQuota(), {'used': 150});
+    }),
+  );
 
   test(
     'legacy saved Dart account can upload and meters the encrypted request body',

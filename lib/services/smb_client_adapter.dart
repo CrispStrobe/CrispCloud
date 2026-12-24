@@ -209,6 +209,14 @@ class SmbClientAdapter extends CloudStorageClient
   }
 
   @override
+  Future<Map<String, int>?> getQuota() async {
+    final session = await _ensure();
+    final bytes = await session.freeSpace();
+    _checkCurrent(session);
+    return bytes >= 0 ? {'free': bytes} : null;
+  }
+
+  @override
   Future<Map<String, dynamic>> listPath(String path) async {
     final session = await _ensure();
     final entries = await session.browse(_url(session, path));

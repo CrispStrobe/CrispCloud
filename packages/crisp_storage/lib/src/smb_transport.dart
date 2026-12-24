@@ -11,6 +11,7 @@ abstract interface class SmbTransport {
     String path, {
     void Function(SmbListingTiming)? onTiming,
   });
+  Future<int> freeSpace();
   Future<RemoteEntry?> stat(String path);
   Stream<List<int>> stream(String path, {void Function(int, int)? onProgress});
   Future<void> download(

@@ -18,6 +18,7 @@ import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
 import 'cloud_storage_interface.dart';
+import 'storage_quota.dart';
 import 'bounded_http_transfer.dart';
 import 'bounded_transfer_stream.dart';
 import 'log_service.dart';
@@ -109,8 +110,10 @@ class OneDriveClientAdapter extends CloudStorageClient {
     _clientSecret = parts.length > 1 ? parts[1].trim() : null;
 
     if (_clientId == null || _clientId!.isEmpty) {
-      throw OneDriveOperationFailure(OneDriveOperationCode.clientIdRequired,
-          'Application (Client) ID is required');
+      throw OneDriveOperationFailure(
+        OneDriveOperationCode.clientIdRequired,
+        'Application (Client) ID is required',
+      );
     }
 
     // Try stored refresh token first
@@ -228,6 +231,17 @@ class OneDriveClientAdapter extends CloudStorageClient {
   }
 
   // --- List ---
+
+  @override
+  Future<Map<String, int>?> getQuota() async {
+    await _ensureToken();
+    final drive = await _graphGet('/me/drive?\$select=quota')
+        .timeout(const Duration(seconds: 15));
+    final quota = drive['quota'];
+    return quota is Map
+        ? storageQuota(used: quota['used'], total: quota['total'])
+        : null;
+  }
 
   @override
   Future<Map<String, dynamic>> listPath(String path) async {
@@ -598,16 +612,20 @@ class OneDriveClientAdapter extends CloudStorageClient {
     final downloadUrl = meta['@microsoft.graph.downloadUrl'] as String?;
 
     if (downloadUrl == null) {
-      throw OneDriveOperationFailure(OneDriveOperationCode.downloadUrl,
-          'No download URL for: $remotePath', {'path': remotePath});
+      throw OneDriveOperationFailure(
+        OneDriveOperationCode.downloadUrl,
+        'No download URL for: $remotePath',
+        {'path': remotePath},
+      );
     }
 
     final resp = await http.get(Uri.parse(downloadUrl));
     if (resp.statusCode != 200) {
       throw OneDriveOperationFailure(
-          OneDriveOperationCode.download,
-          'OneDrive download failed (${resp.statusCode})',
-          {'status': resp.statusCode});
+        OneDriveOperationCode.download,
+        'OneDrive download failed (${resp.statusCode})',
+        {'status': resp.statusCode},
+      );
     }
 
     onProgress?.call(resp.bodyBytes.length, resp.bodyBytes.length);
@@ -847,7 +865,9 @@ class OneDriveClientAdapter extends CloudStorageClient {
   Future<void> _ensureToken() async {
     if (_accessToken == null)
       throw OneDriveOperationFailure(
-          OneDriveOperationCode.notAuthenticated, 'Not authenticated');
+        OneDriveOperationCode.notAuthenticated,
+        'Not authenticated',
+      );
     if (_tokenExpiry != null && DateTime.now().isAfter(_tokenExpiry!)) {
       await _refreshAccessToken();
     }
@@ -855,8 +875,10 @@ class OneDriveClientAdapter extends CloudStorageClient {
 
   Future<void> _refreshAccessToken() async {
     if (_refreshToken == null || _clientId == null) {
-      throw OneDriveOperationFailure(OneDriveOperationCode.refreshCredentials,
-          'Cannot refresh: missing refresh token or client ID');
+      throw OneDriveOperationFailure(
+        OneDriveOperationCode.refreshCredentials,
+        'Cannot refresh: missing refresh token or client ID',
+      );
     }
 
     final body = <String, String>{
@@ -908,9 +930,10 @@ class OneDriveClientAdapter extends CloudStorageClient {
     } else {
       await server.close();
       throw const ConnectionFailure(
-          ConnectionFailureCode.oauthBrowserUnavailable,
-          'Could not open browser for Microsoft authorization',
-          {'provider': 'Microsoft'});
+        ConnectionFailureCode.oauthBrowserUnavailable,
+        'Could not open browser for Microsoft authorization',
+        {'provider': 'Microsoft'},
+      );
     }
 
     String? authCode;
@@ -954,9 +977,10 @@ class OneDriveClientAdapter extends CloudStorageClient {
 
     if (authCode == null) {
       throw const ConnectionFailure(
-          ConnectionFailureCode.oauthCancelled,
-          'Microsoft authorization was cancelled or failed',
-          {'provider': 'Microsoft'});
+        ConnectionFailureCode.oauthCancelled,
+        'Microsoft authorization was cancelled or failed',
+        {'provider': 'Microsoft'},
+      );
     }
 
     // Exchange code for tokens
@@ -1131,9 +1155,10 @@ class OneDriveClientAdapter extends CloudStorageClient {
 
     if (resp.statusCode != 200) {
       throw OneDriveOperationFailure(
-          OneDriveOperationCode.graph,
-          'Graph API error (${resp.statusCode}): ${resp.body}',
-          {'status': resp.statusCode, 'body': resp.body});
+        OneDriveOperationCode.graph,
+        'Graph API error (${resp.statusCode}): ${resp.body}',
+        {'status': resp.statusCode, 'body': resp.body},
+      );
     }
 
     return json.decode(resp.body) as Map<String, dynamic>;

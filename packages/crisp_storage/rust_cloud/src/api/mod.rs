@@ -170,6 +170,10 @@ pub async fn cloud_internxt_list_uuid(id: u64, folder_uuid: String) -> anyhow::R
     .await)
 }
 
+pub async fn cloud_quota(id: u64) -> anyhow::Result<String> {
+    out(on_worker(id, |engine| Ok(engine.quota()?.to_string())).await)
+}
+
 pub async fn cloud_internxt_search(
     id: u64,
     query: String,

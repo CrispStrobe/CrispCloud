@@ -252,6 +252,10 @@ impl Session {
                     }
                     Ok(Value::Null)
                 }
+                "freeSpace" => {
+                    let info = client.fs_info(tree).await?;
+                    Ok(json!(info.free_bytes))
+                },
                 "stat" => {
                     match client.stat_with_identity(tree, &path).await {
                         Ok((s, identity)) => { if s.is_link() { return Err(Error::new("LinksUnsupported")); }

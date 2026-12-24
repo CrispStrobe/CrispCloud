@@ -94,6 +94,9 @@ Future<String> cloudInternxtListUuid({
   folderUuid: folderUuid,
 );
 
+Future<String> cloudQuota({required int id}) =>
+    CloudRustLib.instance.api.crateApiCloudQuota(id: id);
+
 Future<String> cloudInternxtSearch({
   required int id,
   required String query,

@@ -335,6 +335,55 @@ class InternxtStreamingTransfer {
     }
   }
 
+  Future<Map<String, int>> quota(InternxtTransferSession session) async {
+    const timeout = Duration(seconds: 10);
+    final [usage, limit] = await Future.wait([
+      _json(
+        session,
+        _endpoint(session.driveUrl, ['users', 'usage']),
+        operation: 'Internxt storage usage',
+        timeout: timeout,
+      ),
+      _json(
+        session,
+        _endpoint(session.driveUrl, ['users', 'limit']),
+        operation: 'Internxt storage limit',
+        timeout: timeout,
+      ).then<Map<String, dynamic>?>(
+        (result) => result,
+        onError: (Object _) => null,
+      ),
+    ]);
+    session.checkCurrent();
+
+    int? bytes(Object? value) {
+      final count = value is int
+          ? value
+          : value is String
+          ? int.tryParse(value.trim())
+          : null;
+      return count != null && count >= 0 ? count : null;
+    }
+
+    final drive = bytes(usage?['drive']);
+    final backup = bytes(usage?['backup']);
+    final used =
+        bytes(usage?['total']) ??
+        bytes(usage?['usage']) ??
+        bytes(usage?['used']) ??
+        (drive != null && backup != null ? drive + backup : null);
+    final total = bytes(limit?['maxSpaceBytes']) ?? bytes(usage?['limit']);
+    if (used == null && (total == null || total == 0)) {
+      throw const FormatException(
+        'Internxt returned no storage usage or limit.',
+      );
+    }
+    return {
+      if (used != null) 'used': used,
+      if (total != null && total > 0) 'total': total,
+    };
+  }
+
   /// SDK path functions accept external caches. Fresh request-local maps avoid
   /// the session class's inaccessible one-hour cache after direct uploads.
   Future<Map<String, dynamic>> resolve(

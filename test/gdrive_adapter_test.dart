@@ -31,6 +31,34 @@ void main() {
     adapter = GDriveClientAdapter(config: configService);
   });
 
+  test('Google Drive quota uses account metadata', () async {
+    await configService.saveCredentials({
+      'client_id': 'fixture-app',
+      'refresh_token': 'fixture-refresh',
+    });
+    await http.runWithClient(
+      () async {
+        expect(await adapter.restoreCredentials(), isTrue);
+        expect(await adapter.getQuota(), {'used': 24, 'total': 100});
+      },
+      () => MockClient((request) async {
+        if (request.url.path == '/drive/v3/about') {
+          expect(request.headers['authorization'], 'Bearer fixture-access');
+          expect(request.url.queryParameters['fields'], 'storageQuota');
+          return http.Response(
+            '{"storageQuota":{"usage":"24","limit":"100","usageInDrive":"10"}}',
+            200,
+          );
+        }
+        expect(request.url.path, endsWith('/token'));
+        return http.Response(
+          '{"access_token":"fixture-access","expires_in":3600}',
+          200,
+        );
+      }),
+    );
+  });
+
   group('GDriveNameCodec', () {
     test('maps Drive names with separators to path-safe look-alikes', () {
       final shown = GDriveNameCodec.fromDrive(r'Budget 2025/26 \ draft');

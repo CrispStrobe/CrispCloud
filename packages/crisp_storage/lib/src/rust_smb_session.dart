@@ -333,6 +333,9 @@ class RustSmbSession implements SmbTransport {
   }
 
   @override
+  Future<int> freeSpace() async => await _request('freeSpace') as int;
+
+  @override
   Future<RemoteEntry?> stat(String path) async {
     final row = await _request('stat', path: path);
     return row == null

@@ -25,6 +25,33 @@ void main() {
     adapter = DropboxClientAdapter(config: configService);
   });
 
+  test('Dropbox quota uses account metadata', () async {
+    await configService.saveCredentials({
+      'app_key': 'fixture-app',
+      'refresh_token': 'fixture-refresh',
+    });
+    await http.runWithClient(
+      () async {
+        expect(await adapter.restoreCredentials(), isTrue);
+        expect(await adapter.getQuota(), {'used': 24, 'total': 100});
+      },
+      () => MockClient((request) async {
+        if (request.url.path == '/2/users/get_space_usage') {
+          expect(request.headers['authorization'], 'Bearer fixture-access');
+          return http.Response(
+            '{"used":24,"allocation":{".tag":"team","allocated":999,"user_within_team_space_allocated":100}}',
+            200,
+          );
+        }
+        expect(request.url.path, endsWith('/token'));
+        return http.Response(
+          '{"access_token":"fixture-access","expires_in":3600}',
+          200,
+        );
+      }),
+    );
+  });
+
   group('DropboxClientAdapter basic properties', () {
     test('providerName returns Dropbox', () {
       expect(adapter.providerName, equals('Dropbox'));

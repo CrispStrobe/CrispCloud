@@ -72,6 +72,7 @@ import 'package:path/path.dart' as p;
 
 import 'batch_rename_dialog.dart' show showBatchRenameDialog;
 import 'file_operation_dialog.dart';
+import 'file_operation_quick_start.dart';
 import 'file_name_dialog.dart';
 import 'file_clipboard_actions.dart';
 import 'archive_workspace_dialog.dart';
@@ -109,7 +110,9 @@ bool openLocalFileOnEnter(
   if (kIsWeb || file.isFolder || panel.isInArchive) return false;
   // Archives follow the same navigation path as folders. Double-click already
   // calls navigateInto/enterArchive; Enter must not hand them to the OS.
-  if (ArchiveService.isArchive(file.name)) return false;
+  if (ArchiveService.isArchive(file.name) || panel.isWindowsShortcut(file)) {
+    return false;
+  }
   final origin = panel.originForOperation(file);
   if (origin == null || origin.source is! LocalPanelSource) return false;
   unawaited(
@@ -1198,11 +1201,16 @@ void showFileContextMenu(
           Icons.open_in_new,
           context.commanderTr("Open with System App"),
         ),
-        onTap: () => Future.delayed(Duration.zero, () {
+        onTap: () => Future.delayed(Duration.zero, () async {
           if (!context.mounted) {
             return;
           }
           if (current()) {
+            final panel = ref.read(panelProvider(side));
+            if (panel.isWindowsShortcut(file)) {
+              await panel.navigateInto(file);
+              return;
+            }
             nativeAction([
               file.path!,
             ], () => openWithSystemEditor(context, file.path!));
@@ -2296,7 +2304,7 @@ void _showMoveDialog(
   PanelSide side,
   List<FileItem> files,
 ) {
-  showFileOperationDialog(
+  showQuickFileOperation(
     context,
     ref,
     side,

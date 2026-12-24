@@ -10,10 +10,12 @@ import 'dart:io';
 import 'dart:typed_data' show Uint32List;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter/widgets.dart' show FocusNode;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:uuid/uuid.dart';
 
 import 'show_hidden_files_provider.dart';
@@ -46,6 +48,7 @@ import '../services/storage_trash.dart';
 import '../services/trash_history_store.dart';
 import 'trash_history_provider.dart';
 import '../services/native_file_operations.dart';
+import '../services/windows_folder_picker.dart';
 import '../services/native_system.dart';
 import '../services/multi_rename_service.dart';
 import '../services/rename_batch_service.dart';
@@ -6762,6 +6765,10 @@ class PanelNotifier extends ChangeNotifier {
   Future<bool> grantAccessToPath(String path) async {
     final source = _ref.read(panelSourceProvider(side));
     if (!source.isLocal && !kIsWeb) return false;
+    if (_windowsDesktop) {
+      return _pickLocalDirectory(initialDirectory: path.isEmpty ? null : path);
+    }
+
     if (isInArchive) {
       _clearArchiveState();
     }
@@ -6796,10 +6803,17 @@ class PanelNotifier extends ChangeNotifier {
     if (mobileFiles && (target == '/' || target.isEmpty)) {
       initialDirectory = await _localFileService.getSafeFallbackDirectory();
     }
-    final String? granted = await _localFileService.requestDirectoryAccess(
-      initialDirectory: initialDirectory,
-    );
-    if (granted == null) return false;
+    final isCurrent = captureOperationSession();
+    String? granted;
+    try {
+      granted = await _localFileService.requestDirectoryAccess(
+        initialDirectory: initialDirectory,
+      );
+    } catch (error) {
+      if (isCurrent()) _reportFolderPickerFailure(error);
+      return false;
+    }
+    if (granted == null || !isCurrent()) return false;
     if (mobileFiles || !await _localFileService.hasAccessToPath(target)) {
       if (!await _localFileService.hasAccessToPath(granted)) {
         _ref
@@ -6877,6 +6891,11 @@ class PanelNotifier extends ChangeNotifier {
       if (homeIndex > 0) {
         path = path.substring(homeIndex);
       }
+    }
+    if (!kIsWeb &&
+        Platform.isWindows &&
+        RegExp(r'^[A-Za-z]:(?![/\\])').hasMatch(path)) {
+      return path;
     }
     if (!kIsWeb) {
       if (!p.isAbsolute(path)) path = p.join(currentPath, path);
@@ -6956,13 +6975,6 @@ class PanelNotifier extends ChangeNotifier {
         (sourceOrigin?.isCurrent ?? true) &&
         (canContinue?.call() ?? true);
     if (!stillNavigating()) return;
-    // A verified, explicit location choice (picker, source dropdown or a
-    // reconnected saved account) replaces an unavailable legacy tab. Without
-    // clearing this marker, refresh() repeatedly reopens the *old* source and
-    // the new local folder looks permanently disconnected.
-    if (sourceOrigin != null && sourceOrigin.isCurrent) {
-      _pendingTabStorage = null;
-    }
     if (_isArchiveVirtualPath(path)) {
       final archive = path.split(':/').first;
       path = !isRemote
@@ -6970,6 +6982,17 @@ class PanelNotifier extends ChangeNotifier {
                 ? p.dirname(archive)
                 : (kIsWeb ? '/' : (Platform.environment['HOME'] ?? '/')))
           : p.posix.dirname(archive);
+    }
+    final windowsLocal = !kIsWeb && Platform.isWindows && !isRemote;
+    if (windowsLocal && allowAccessRequests) {
+      try {
+        await verifyWindowsFolderAccess(path);
+      } on WindowsFolderFailure catch (error) {
+        if (stillNavigating()) {
+          _ref.read(errorProvider).addError(error.toString(), cause: error);
+        }
+        return;
+      }
     }
     List<FileSystemEntity>? directorySnapshot;
     if (!isRemote && !allowAccessRequests) {
@@ -6989,6 +7012,11 @@ class PanelNotifier extends ChangeNotifier {
       }
     }
     if (!stillNavigating()) return;
+    // A verified location choice replaces an unavailable legacy tab.
+    // Otherwise refresh would reopen the old source.
+    if (sourceOrigin != null && sourceOrigin.isCurrent) {
+      _pendingTabStorage = null;
+    }
     _leaveFileList();
     // Explicit path navigation leaves archive mode before loading a real path.
     if (isInArchive) _clearArchiveState();
@@ -7000,14 +7028,22 @@ class PanelNotifier extends ChangeNotifier {
     }
     if (!isRemote) {
       final hasAccess =
-          !allowAccessRequests || await _localFileService.hasAccessToPath(path);
+          windowsLocal ||
+          !allowAccessRequests ||
+          await _localFileService.hasAccessToPath(path);
       if (!stillNavigating()) return;
       if (!hasAccess) {
         if (kIsWeb) return;
         final target = path;
-        final granted = await _localFileService.requestDirectoryAccess(
-          initialDirectory: p.dirname(target),
-        );
+        String? granted;
+        try {
+          granted = await _localFileService.requestDirectoryAccess(
+            initialDirectory: p.dirname(target),
+          );
+        } catch (error) {
+          if (stillNavigating()) _reportFolderPickerFailure(error);
+          return;
+        }
         if (!stillNavigating()) return;
         if (granted == null) {
           _ref
@@ -7158,6 +7194,82 @@ class PanelNotifier extends ChangeNotifier {
     }
   }
 
+  bool isWindowsShortcut(FileItem item) =>
+      _windowsDesktop &&
+      !isInArchive &&
+      !item.isFolder &&
+      item.name.toLowerCase().endsWith('.lnk') &&
+      originForOperation(item)?.source is LocalPanelSource;
+
+  Future<void> _followWindowsShortcut(FileItem item) async {
+    final origin = originForOperation(item);
+    final path = item.path;
+    if (origin == null || !origin.isCurrent || path == null) return;
+    final isCurrent = captureOperationSession();
+    final native = _ref.read(nativeFileOperationsProvider);
+    final seen = <String>{};
+    var target = path;
+    try {
+      while (target.toLowerCase().endsWith('.lnk')) {
+        if (seen.length >= 16 || !seen.add(p.normalize(target).toLowerCase())) {
+          throw StateError('The shortcut points to a loop of shortcuts.');
+        }
+        String? resolved;
+        try {
+          resolved = await native.resolveWindowsShortcut(target);
+        } on PlatformException catch (error) {
+          _log.warn('Windows shortcut target lookup failed', error);
+          if (isCurrent()) {
+            _ref
+                .read(errorProvider)
+                .addError(
+                  'Could not read the target of "${item.name}". Check the shortcut’s Properties in File Explorer.',
+                );
+          }
+          return;
+        }
+        if (!isCurrent() || !origin.isCurrent) return;
+        if (resolved == null ||
+            !(Platform.isWindows
+                ? isFullyQualifiedWindowsFolder(resolved)
+                : p.isAbsolute(resolved))) {
+          throw StateError('The shortcut has no usable filesystem target.');
+        }
+        target = resolved;
+      }
+      final type = await FileSystemEntity.type(target);
+      if (!isCurrent() || !origin.isCurrent) return;
+      if (type == FileSystemEntityType.directory) {
+        final targetOrigin = resolveStorageReference(
+          storageReferenceForSource(LocalPanelSource(target)),
+          target,
+        );
+        if (targetOrigin == null || !targetOrigin.isCurrent) return;
+        await navigateToPath(target, origin: targetOrigin);
+      } else if (type == FileSystemEntityType.file) {
+        if (!await launchUrl(
+          Uri.file(target),
+          mode: LaunchMode.externalApplication,
+        )) {
+          throw StateError(
+            'Windows could not open "$target" with its default app.',
+          );
+        }
+      } else {
+        throw StateError(
+          'The shortcut target "$target" is missing or unavailable.',
+        );
+      }
+    } catch (error) {
+      if (isCurrent()) {
+        final detail = error is StateError ? error.message : error.toString();
+        _ref
+            .read(errorProvider)
+            .addError('Could not follow "${item.name}". $detail');
+      }
+    }
+  }
+
   Future<void> navigateInto(
     FileItem item, {
     bool browseApplicationBundle = false,
@@ -7181,6 +7293,10 @@ class PanelNotifier extends ChangeNotifier {
       return;
     }
     if (hasPartialDirectoryListing && operationOrigin == null) return;
+    if (isWindowsShortcut(item)) {
+      await _followWindowsShortcut(item);
+      return;
+    }
     if (!browseApplicationBundle && canLaunchApplication(item)) {
       await launchApplication(item);
       return;
@@ -7217,32 +7333,63 @@ class PanelNotifier extends ChangeNotifier {
     await navigateToPath(path, origin: operationOrigin);
   }
 
+  void _reportFolderPickerFailure(Object error) {
+    _log.warn('Folder selection failed', error);
+    if (error is WindowsFolderFailure) {
+      if (error.cause case final cause?) {
+        _log.warn('Windows folder details', cause);
+      }
+      _ref.read(errorProvider).addError(error.toString(), cause: error);
+      return;
+    }
+    _ref
+        .read(errorProvider)
+        .addError(
+          'Could not open the folder picker: $error',
+          code: PanelErrorCode.pickFailed,
+          arguments: {'error': error},
+          cause: error,
+        );
+  }
+
   Future<void> pickLocalDirectory() async {
-    _log.info('pickLocalDirectory (web=$kIsWeb)');
+    await _pickLocalDirectory();
+  }
+
+  Future<bool> _pickLocalDirectory({String? initialDirectory}) async {
     final tabId = _activeTabId;
     final revision = _navigationRevision;
+    final sources = _ref.read(panelSourceProvider(side).notifier);
+    final selectionRevision = sources.sourceSelectionRevision;
+    bool isCurrent() =>
+        !_isDisposed &&
+        tabId == _activeTabId &&
+        revision == _navigationRevision &&
+        selectionRevision == sources.sourceSelectionRevision;
+    final previous = _localPath;
+    final String chosen;
     try {
-      // A stale cloud tab may have no valid local path; never hand Windows a
-      // POSIX "/" root as its initialDirectory.
-      final previous = _localPath;
-      final initial = kIsWeb || p.isAbsolute(previous)
-          ? previous
-          : await _localFileService.getSafeFallbackDirectory();
-      if (_isDisposed ||
-          tabId != _activeTabId ||
-          revision != _navigationRevision)
-        return;
-      final chosen = await _localFileService.requestDirectoryAccess(
+      final initial =
+          initialDirectory ??
+          (_windowsDesktop && directoryStorage?.isLocal != true
+              ? null
+              : kIsWeb || p.isAbsolute(previous)
+              ? previous
+              : await _localFileService.getSafeFallbackDirectory());
+      if (!isCurrent()) return false;
+      final selection = await _localFileService.requestDirectoryAccess(
         initialDirectory: initial,
       );
-      if (_isDisposed ||
-          chosen == null ||
-          tabId != _activeTabId ||
-          revision != _navigationRevision)
-        return;
+      if (!isCurrent() || selection == null) return false;
+      chosen = selection;
       if (!(kIsWeb ? p.posix : p.context).isAbsolute(chosen)) {
         throw FileSystemException('Select an absolute folder path.', chosen);
       }
+    } catch (error) {
+      if (isCurrent()) _reportFolderPickerFailure(error);
+      return false;
+    }
+    try {
       // The *chosen* path always wins, even when the previous folder is
       // readable. navigateToPath also binds the selected pane's real storage,
       // updates tab/history and clears an unavailable legacy tab marker.
@@ -7251,7 +7398,7 @@ class PanelNotifier extends ChangeNotifier {
         storageReferenceForSource(source),
         chosen,
       );
-      if (origin == null || !origin.isCurrent) return;
+      if (origin == null || !origin.isCurrent) return false;
       if (activeTab case final tab?
           when tab.lockMode == TabLockMode.locked &&
               _tabLocationDiffers(tab, chosen, origin.storageReference)) {
@@ -7260,17 +7407,22 @@ class PanelNotifier extends ChangeNotifier {
         _createTabLocation(chosen, origin.storageReference);
       }
       await navigateToPath(chosen, origin: origin);
-    } catch (e) {
-      _log.warn('operation failed', e);
-      if (!_isDisposed) {
+      return !_isDisposed &&
+          currentPath == chosen &&
+          hasVerifiedDirectoryListing;
+    } catch (error) {
+      _log.warn('Opening the selected folder failed', error);
+      if (!_isDisposed && tabId == _activeTabId) {
         _ref
             .read(errorProvider)
             .addError(
-              'Error picking directory: $e',
-              code: PanelErrorCode.pickFailed,
-              arguments: {'error': e},
+              'Could not open "$chosen": $error',
+              code: PanelErrorCode.navigationFailed,
+              arguments: {'error': '"$chosen": $error'},
+              cause: error,
             );
       }
+      return false;
     }
   }
 
@@ -8142,10 +8294,11 @@ class PanelNotifier extends ChangeNotifier {
     if (origin.source.isLocal && !kIsWeb) {
       final paths = p.context;
       if (home) {
-        path =
-            Platform.environment['HOME'] ??
-            Platform.environment['USERPROFILE'] ??
-            await _localFileService.getSafeFallbackDirectory();
+        path = Platform.isWindows
+            ? await _localFileService.getSafeFallbackDirectory()
+            : Platform.environment['HOME'] ??
+                  Platform.environment['USERPROFILE'] ??
+                  await _localFileService.getSafeFallbackDirectory();
       } else if (!paths.isAbsolute(path)) {
         path = paths.rootPrefix(origin.source.currentPath);
       } else if (Platform.isWindows) {
@@ -9609,7 +9762,11 @@ class PanelNotifier extends ChangeNotifier {
                 : _localFileService.listDirectorySnapshot(listingPath));
       } on FileSystemException catch (e) {
         if (!stillCurrent()) return;
-        if (!allowAccessRequests || !_isPermissionDenied(e)) rethrow;
+        if (!allowAccessRequests ||
+            _windowsDesktop ||
+            !_isPermissionDenied(e)) {
+          rethrow;
+        }
         // A symlinked folder may point outside the granted root, or a saved
         // bookmark may no longer resolve after a rebuild. Ask for the target
         // folder and retry once.
@@ -9891,6 +10048,10 @@ class PanelNotifier extends ChangeNotifier {
       if (!stillCurrent()) return;
       _log.warn('operation failed', e);
       _isLoading = false;
+      final windowsFailure =
+          !kIsWeb && Platform.isWindows && e is FileSystemException
+          ? WindowsFolderFailure.read(listingPath, e)
+          : null;
       final description = e.toString();
       final missing =
           e is PathNotFoundException ||
@@ -9918,6 +10079,14 @@ class PanelNotifier extends ChangeNotifier {
               );
           return;
         }
+      }
+      if (windowsFailure != null) {
+        _files = [];
+        final message = windowsFailure.toString();
+        _directoryListingFailure = AppError(message, cause: windowsFailure);
+        _ref.read(errorProvider).addError(message, cause: windowsFailure);
+        notifyListeners();
+        return;
       }
       if (!kIsWeb &&
           (e is PathAccessException ||

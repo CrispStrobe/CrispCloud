@@ -22,6 +22,7 @@ import 'package:path/path.dart' as p;
 import 'package:xml/xml.dart' as xml;
 
 import 'cloud_storage_interface.dart';
+import 'storage_quota.dart';
 import 'bounded_http_transfer.dart';
 import 'bounded_transfer_stream.dart';
 import 'transfer_stream_request.dart';
@@ -313,6 +314,25 @@ class NextcloudClientAdapter extends CloudStorageClient
   // ---------------------------------------------------------------------------
   // List
   // ---------------------------------------------------------------------------
+
+  @override
+  Future<Map<String, int>?> getQuota() async {
+    await _ensureAuth();
+    final response = await _propfind(
+      _davUri(_serverUrl!, _username!, '/'),
+      _username!,
+      _password!,
+      depth: '0',
+      properties: davQuotaProperties,
+    );
+    if (response.statusCode == 405 || response.statusCode == 501) return null;
+    if (response.statusCode != 207) {
+      throw StateError(
+        'Nextcloud storage quota failed (HTTP ${response.statusCode}).',
+      );
+    }
+    return parseDavQuota(response.body);
+  }
 
   @override
   Future<Map<String, dynamic>> listPath(String path) async {
@@ -863,6 +883,7 @@ class NextcloudClientAdapter extends CloudStorageClient
     String password, {
     String depth = '1',
     bool principal = false,
+    String? properties,
   }) async {
     final req = http.Request('PROPFIND', uri);
     req.followRedirects = false;
@@ -870,6 +891,7 @@ class NextcloudClientAdapter extends CloudStorageClient
     req.headers['Depth'] = depth;
     req.headers['Content-Type'] = 'application/xml; charset=utf-8';
     req.body =
+        properties ??
         '''<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">
   <d:prop>

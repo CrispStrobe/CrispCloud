@@ -7,8 +7,10 @@ import 'package:crisp_cloud/providers/panel_source_provider.dart';
 import 'package:crisp_cloud/services/local_file_service.dart';
 import 'package:crisp_cloud/services/panel_source_service.dart';
 import 'package:crisp_cloud/services/storage_identity.dart';
+import 'package:crisp_cloud/services/windows_folder_picker.dart';
 import 'package:crisp_cloud/widgets/panel_listing_placeholder.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -17,6 +19,16 @@ import 'support/workflow_fake_client.dart';
 
 class _Local extends Fake implements LocalFileService {
   _Local(this.currentPath);
+  String? pickedPath;
+  Object? pickerFailure;
+  final List<String?> pickerHints = [];
+  @override
+  Future<String?> requestDirectoryAccess({String? initialDirectory}) async {
+    pickerHints.add(initialDirectory);
+    if (pickerFailure case final error?) throw error;
+    return pickedPath;
+  }
+
   @override
   String currentPath;
   @override
@@ -46,6 +58,7 @@ class _Auth extends ChangeNotifier implements AuthNotifier {
     client.current = true;
     notifyListeners();
   }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -62,6 +75,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory home;
   late _Auth auth;
+  late _Local local;
   late ProviderContainer container;
   late PanelNotifier left;
   late PanelNotifier right;
@@ -75,14 +89,20 @@ void main() {
     final cloud = WorkflowFakeClient()..current = false;
     cloud.put('/from-cloud.txt', [1]);
     auth = _Auth(cloud);
-    container = ProviderContainer(overrides: [
-      authProvider.overrideWith((_) => auth),
-      localFileServiceProvider.overrideWithValue(_Local(home.path)),
-    ]);
+    local = _Local(home.path);
+    container = ProviderContainer(
+      overrides: [
+        authProvider.overrideWith((_) => auth),
+        localFileServiceProvider.overrideWithValue(local),
+      ],
+    );
     left = container.read(panelProvider(PanelSide.local));
     right = container.read(panelProvider(PanelSide.remote));
-    await until(() => left.hasVerifiedDirectoryListing &&
-        panelListingState(right) == PanelListingState.disconnected);
+    await until(
+      () =>
+          left.hasVerifiedDirectoryListing &&
+          panelListingState(right) == PanelListingState.disconnected,
+    );
   });
 
   tearDown(() async {
@@ -99,8 +119,10 @@ void main() {
     expect(right.activeTab?.isCloudSetup, isTrue);
     expect(right.directoryStorage?.isLocal, isFalse);
     expect(right.files, isEmpty);
-    expect(container.read(panelSourceProvider(PanelSide.remote)),
-        isA<RemotePanelSource>());
+    expect(
+      container.read(panelSourceProvider(PanelSide.remote)),
+      isA<RemotePanelSource>(),
+    );
   });
 
   test('reconnection refreshes an unchanged selected cloud source', () async {
@@ -111,29 +133,83 @@ void main() {
     expect(right.files!.any((file) => file.name == 'from-cloud.txt'), isTrue);
   });
 
-  test('connecting fills the right cloud pane without replacing local Home',
-      () async {
-    auth.connect();
-    await until(() => right.hasVerifiedDirectoryListing &&
-        right.files!.any((file) => file.name == 'from-cloud.txt'));
-    expect(right.directoryStorage?.isLocal, isFalse);
-    expect(right.activeTab?.isCloudSetup, isFalse);
-    expect(left.currentPath, home.path);
-    expect(left.directoryStorage?.isLocal, isTrue);
-    expect(left.files!.any((file) => file.name == 'from-home.txt'), isTrue);
+  test(
+    'connecting fills the right cloud pane without replacing local Home',
+    () async {
+      auth.connect();
+      await until(
+        () =>
+            right.hasVerifiedDirectoryListing &&
+            right.files!.any((file) => file.name == 'from-cloud.txt'),
+      );
+      expect(right.directoryStorage?.isLocal, isFalse);
+      expect(right.activeTab?.isCloudSetup, isFalse);
+      expect(left.currentPath, home.path);
+      expect(left.directoryStorage?.isLocal, isTrue);
+      expect(left.files!.any((file) => file.name == 'from-home.txt'), isTrue);
+    },
+  );
+
+  test(
+    'an explicit local choice on the right replaces the setup placeholder',
+    () async {
+      final origin = right.resolveStorageReference(
+        storageReferenceForSource(LocalPanelSource(home.path)),
+        home.path,
+      )!;
+      await right.navigateToPath(home.path, origin: origin);
+      expect(right.hasVerifiedDirectoryListing, isTrue);
+      expect(right.directoryStorage?.isLocal, isTrue);
+      expect(right.activeTab?.isCloudSetup, isFalse);
+      expect(right.currentPath, home.path);
+    },
+  );
+
+  test('first local browse on the right lets Windows choose Home', () async {
+    local.pickedPath = home.path;
+    await right.pickLocalDirectory();
+    expect(local.pickerHints, [null]);
+    expect(right.currentPath, home.path);
+    expect(right.directoryStorage?.isLocal, isTrue);
   });
 
-  test('an explicit local choice on the right replaces the setup placeholder',
-      () async {
-    final origin = right.resolveStorageReference(
-      storageReferenceForSource(LocalPanelSource(home.path)),
-      home.path,
-    )!;
-    await right.navigateToPath(home.path, origin: origin);
-    expect(right.hasVerifiedDirectoryListing, isTrue);
-    expect(right.directoryStorage?.isLocal, isTrue);
-    expect(right.activeTab?.isCloudSetup, isFalse);
-    expect(right.currentPath, home.path);
+  test('a folder denied by Windows leaves the right pane in place', () async {
+    final path = right.currentPath;
+    local.pickerFailure = const WindowsFolderFailure(
+      WindowsFolderProblem.inaccessible,
+      path: r'C:\Dokumente und Einstellungen',
+    );
+    await right.pickLocalDirectory();
+    expect(right.currentPath, path);
+    expect(right.activeTab?.isCloudSetup, isTrue);
+    final failure = container.read(errorProvider).lastAppError!;
+    expect(failure.cause, isA<WindowsFolderFailure>());
+    expect(failure.message, contains('File Explorer'));
+    expect(failure.message, isNot(contains('parent')));
+  });
+
+  test('opening a Windows folder shortcut navigates to its target', () async {
+    final target = await Directory('${home.path}/destination').create();
+    await File('${home.path}/destination.lnk').writeAsString('fixture');
+    await left.refresh();
+    final shortcut = left.files!.singleWhere(
+      (file) => file.name == 'destination.lnk',
+    );
+    const channel = MethodChannel('crispcloud/files');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'resolveShortcut');
+      expect(call.arguments['path'], shortcut.path);
+      return target.path;
+    });
+    try {
+      await left.navigateInto(shortcut);
+      expect(left.currentPath, target.path);
+      expect(left.hasVerifiedDirectoryListing, isTrue);
+    } finally {
+      messenger.setMockMethodCallHandler(channel, null);
+    }
   });
 
   test('only explicit setup tabs may reopen without storage identity', () {

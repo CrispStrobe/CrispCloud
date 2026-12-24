@@ -37,7 +37,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.11.1";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1098370837;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1504321239;
 
 // Section: executor
 
@@ -609,6 +609,42 @@ fn wire__crate__api__cloud_purge_trash_impl(
         },
     )
 }
+fn wire__crate__api__cloud_quota_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "cloud_quota",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_id = <u64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || async move {
+                        let output_ok = crate::api::cloud_quota(api_id).await?;
+                        Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__cloud_release_transfer_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -1091,12 +1127,13 @@ fn pde_ffi_dispatcher_primary_impl(
         12 => wire__crate__api__cloud_move_impl(port, ptr, rust_vec_len, data_len),
         14 => wire__crate__api__cloud_open_session_impl(port, ptr, rust_vec_len, data_len),
         15 => wire__crate__api__cloud_purge_trash_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__cloud_rename_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__cloud_restore_trash_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__cloud_stat_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__cloud_trash_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__cloud_trash_with_receipt_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__cloud_upload_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__cloud_quota_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__cloud_rename_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__cloud_restore_trash_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__cloud_stat_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__cloud_trash_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__cloud_trash_with_receipt_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__cloud_upload_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1113,10 +1150,10 @@ fn pde_ffi_dispatcher_sync_impl(
         2 => wire__crate__api__cloud_cancel_transfer_impl(ptr, rust_vec_len, data_len),
         3 => wire__crate__api__cloud_close_session_impl(ptr, rust_vec_len, data_len),
         13 => wire__crate__api__cloud_new_transfer_impl(ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__cloud_release_transfer_impl(ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__cloud_session_info_impl(ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__cloud_session_revision_impl(ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__cloud_transfer_progress_impl(ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__cloud_release_transfer_impl(ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__cloud_session_info_impl(ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__cloud_session_revision_impl(ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__cloud_transfer_progress_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

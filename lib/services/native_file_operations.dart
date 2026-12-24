@@ -35,6 +35,9 @@ class NativeFileOperations {
         TargetPlatform.windows,
       ].contains(defaultTargetPlatform);
 
+  Future<String?> resolveWindowsShortcut(String path) =>
+      channel.invokeMethod<String>('resolveShortcut', {'path': path});
+
   Future<TrashReceipt> trash(String path) async {
     final result = await channel.invokeMapMethod<String, dynamic>('trash', {
       'path': path,

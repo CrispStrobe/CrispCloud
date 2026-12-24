@@ -1,7 +1,9 @@
 // lib/services/filen_client_adapter.dart
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'cloud_storage_interface.dart';
+import 'storage_quota.dart';
 
 import 'package:filen_client/filen_client.dart';
 import 'package:crisp_storage/rust_cloud.dart';
@@ -247,7 +249,10 @@ class FilenClientAdapter extends CloudStorageClient
     // Choose the engine before any credential leaves this method. Auto uses
     // Dart only when the Rust library cannot load; sign-in failures never
     // switch engines.
-    final selected = await selectCloudEngine(engine, () => _rustApi.initialize());
+    final selected = await selectCloudEngine(
+      engine,
+      () => _rustApi.initialize(),
+    );
     if (selected == CloudEngine.rust) {
       final session = await RustCloudSession.login(
         _rustApi,
@@ -394,6 +399,25 @@ class FilenClientAdapter extends CloudStorageClient
     }
     cache.invalidate(parentUuid);
     return listPath(path);
+  }
+
+  @override
+  Future<Map<String, int>?> getQuota() async {
+    final rust = _rust;
+    if (rust != null) return rust.quota();
+    final (_, _, _, checkCurrent) = _captureTransfer();
+    final response = await _client.api
+        .makeRequest('GET', Uri.parse('${FilenClient.apiUrl}/v3/user/info'))
+        .timeout(const Duration(seconds: 15));
+    checkCurrent();
+    final payload = jsonDecode(response.body);
+    final data = payload is Map && payload['status'] == true
+        ? payload['data']
+        : null;
+    if (data is! Map) {
+      throw StateError('Filen returned no account storage information.');
+    }
+    return storageQuota(used: data['storageUsed'], total: data['maxStorage']);
   }
 
   @override
