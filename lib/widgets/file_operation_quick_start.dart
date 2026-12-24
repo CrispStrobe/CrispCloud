@@ -278,13 +278,11 @@ class _QuickTransferDialogState extends State<_QuickTransferDialog> {
     final choices = widget.moveChoices;
     final destination =
         _selectedFolder ??
-        (choices == null
-            ? null
-            : choices.resolve(
-                target,
-                preferred: widget.targetSide,
-                relativeBase: choices.currentSide,
-              ));
+        (choices?.resolve(
+          target,
+          preferred: widget.targetSide,
+          relativeBase: choices.currentSide,
+        ));
     Navigator.pop(context, _QuickTransferResult(choice, target, destination));
   }
 

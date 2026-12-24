@@ -4,8 +4,8 @@ import 'package:xml/xml.dart';
 Map<String, int>? storageQuota({Object? used, Object? total, Object? free}) {
   int? bytes(Object? value) {
     final number = switch (value) {
-      int value => value,
-      String value => int.tryParse(value.trim()),
+      final int value => value,
+      final String value => int.tryParse(value.trim()),
       _ => null,
     };
     return number != null && number >= 0 ? number : null;

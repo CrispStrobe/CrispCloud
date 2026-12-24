@@ -56,12 +56,15 @@ String? localizedKnownProviderErrorForLanguage(String language, Object error) {
   if (workflow != null) return workflow;
   if (error is AuthSyncNotice) return localizedAuthSyncNotice(language, error);
   if (error is WindowsFolderFailure) return error.message(language);
-  if (error is WebFileFailure)
+  if (error is WebFileFailure) {
     return localizedWebFileErrorForLanguage(language, error);
-  if (error is TerminalMountFailure)
+  }
+  if (error is TerminalMountFailure) {
     return localizedTerminalMountErrorForLanguage(language, error);
-  if (error is AzureHetznerFailure)
+  }
+  if (error is AzureHetznerFailure) {
     return localizedAzureHetznerErrorForLanguage(language, error);
+  }
   final transport = localizedRemoteTransportErrorForLanguage(language, error);
   if (transport != null) return transport;
   if (error is SftpOperationFailure) {
@@ -91,8 +94,9 @@ String? localizedKnownProviderErrorForLanguage(String language, Object error) {
   if (error is OneDriveOperationFailure) {
     return localizedOneDriveErrorForLanguage(language, error);
   }
-  if (error is S3OperationFailure)
+  if (error is S3OperationFailure) {
     return localizedS3ErrorForLanguage(language, error);
+  }
   if (error is PCloudOperationFailure) {
     return localizedPCloudErrorForLanguage(language, error);
   }

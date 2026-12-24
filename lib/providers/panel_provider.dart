@@ -121,16 +121,13 @@ class PanelFileOrigin {
 class CollectionReplacementReview {
   CollectionReplacementReview._({
     required this.items,
-    required PanelNotifier owner,
+    required this._owner,
     required Map<String, FileCollectionEntry> replacements,
     required Map<StorageReference, PanelFileOrigin> origins,
-    required bool Function(bool checkRevision) isCurrent,
-    required String? revision,
-  }) : _owner = owner,
-       _replacements = Map.unmodifiable(replacements),
-       _origins = Map.unmodifiable(origins),
-       _isCurrent = isCurrent,
-       _revision = revision;
+    required this._isCurrent,
+    required this._revision,
+  }) : _replacements = Map.unmodifiable(replacements),
+       _origins = Map.unmodifiable(origins);
 
   final List<FileItem> items;
   final PanelNotifier _owner;
@@ -4387,8 +4384,9 @@ class PanelNotifier extends ChangeNotifier {
     if (tab == null ||
         tab.storage == null ||
         tab.collectionId != null ||
-        _isArchiveVirtualPath(tab.path))
+        _isArchiveVirtualPath(tab.path)) {
       return false;
+    }
     return id != _activeTabId ||
         (!_showingSearchResults && !isInArchive && !_isFlatView);
   }
@@ -5590,8 +5588,9 @@ class PanelNotifier extends ChangeNotifier {
         item.name == '..' ||
         item.path == null ||
         item.isSymlink == true ||
-        !scans.hasCachedMeasurements)
+        !scans.hasCachedMeasurements) {
       return item;
+    }
     final measurement = scans.lookup(_folderSizeKey(origin, item));
     if (measurement == null) return item;
     final restored = item.copyWith(calculatedSize: measurement.bytes);
@@ -5796,8 +5795,9 @@ class PanelNotifier extends ChangeNotifier {
                     ))
                 .withPhase(FolderSizePhase.cancelled);
       }
-      if (!request.completed.isCompleted)
+      if (!request.completed.isCompleted) {
         request.completed.complete(measurement);
+      }
     }
   }
 
@@ -5844,8 +5844,9 @@ class PanelNotifier extends ChangeNotifier {
     }
     _lastSelected = displayed[next].name == '..' ? null : displayed[next];
     _setCursorToItem(displayed[next]);
-    if (_isTypeahead)
+    if (_isTypeahead) {
       _scheduleTypeaheadReset(_ref.read(quickSearchSettingsProvider));
+    }
     notifyListeners();
   }
 
@@ -8185,8 +8186,9 @@ class PanelNotifier extends ChangeNotifier {
     }
     _requirePlainName(name);
     final origin = operationOrigin ?? captureCurrentOrigin();
-    if (!origin.isCurrent)
+    if (!origin.isCurrent) {
       throw StateError('The original storage disconnected.');
+    }
     final backend = fileOperationBackend(
       source: origin.source,
       local: _localFileService,
@@ -8234,8 +8236,9 @@ class PanelNotifier extends ChangeNotifier {
       throw StateError('Choose a different name for the copy.');
     }
     final origin = operationOrigin ?? captureOperationOrigin([file]);
-    if (!origin.isCurrent)
+    if (!origin.isCurrent) {
       throw StateError('The original storage disconnected.');
+    }
     final source = file.path;
     if (source == null) throw StateError('This item has no storage path.');
     final backend = fileOperationBackend(
@@ -8900,8 +8903,9 @@ class PanelNotifier extends ChangeNotifier {
         (canContinue?.call() ?? true) &&
         (capturedOrigin?.isCurrent ?? true);
     if (!stillSelected()) {
-      if (requireAvailable)
+      if (requireAvailable) {
         throw StateError('The tab request is no longer current.');
+      }
       return;
     }
     final target = tab!;
@@ -9124,8 +9128,9 @@ class PanelNotifier extends ChangeNotifier {
         (capturedOrigin?.isCurrent ?? true) &&
         (canContinue?.call() ?? true);
     if (!requestAvailable()) {
-      if (requireAvailable)
+      if (requireAvailable) {
         throw StateError('The tab request is no longer current.');
+      }
       return;
     }
     _rememberNavigationCursor();
@@ -9133,8 +9138,9 @@ class PanelNotifier extends ChangeNotifier {
     ++_listingGeneration;
     if (_collectionMarks != null) await flushCollectionMarks();
     if (!requestAvailable() || navigation != _navigationRevision) {
-      if (requireAvailable)
+      if (requireAvailable) {
         throw StateError('The tab request is no longer current.');
+      }
       return;
     }
     if (tabId != _activeTabId) {
@@ -9413,8 +9419,9 @@ class PanelNotifier extends ChangeNotifier {
         (capturedOrigin?.isCurrent ?? true) &&
         (canContinue?.call() ?? true);
     if (!requestAvailable()) {
-      if (requireAvailable)
+      if (requireAvailable) {
         throw StateError('The tab request is no longer current.');
+      }
       return;
     }
     final selected = incoming[activeIndex.clamp(0, incoming.length - 1)];
@@ -9433,8 +9440,9 @@ class PanelNotifier extends ChangeNotifier {
       if (!requestAvailable() ||
           navigation != _navigationRevision ||
           previousTab != _activeTabId) {
-        if (requireAvailable)
+        if (requireAvailable) {
           throw StateError('The tab request is no longer current.');
+        }
         return;
       }
     }
@@ -9459,8 +9467,9 @@ class PanelNotifier extends ChangeNotifier {
       requireAvailable: requireAvailable,
     );
     if (!requestAvailable()) {
-      if (requireAvailable)
+      if (requireAvailable) {
         throw StateError('The tab request is no longer current.');
+      }
       return;
     }
     await _saveTabs(force: true, rethrowErrors: true);
@@ -9500,8 +9509,9 @@ class PanelNotifier extends ChangeNotifier {
     await _restoreTabs();
     if (_isDisposed ||
         _ref.read(panelSourceProvider(side).notifier).sourceSelectionRevision !=
-            selectionRevision)
+            selectionRevision) {
       return;
+    }
     final tab = activeTab;
     if (tab == null) return;
     final legacy = tab.storage?.accountKey == 'legacy-unscoped-tab';
@@ -9539,8 +9549,9 @@ class PanelNotifier extends ChangeNotifier {
         selectionRevision !=
             _ref
                 .read(panelSourceProvider(side).notifier)
-                .sourceSelectionRevision)
+                .sourceSelectionRevision) {
       return;
+    }
     if (!p.isAbsolute(path)) return;
     final source = LocalPanelSource(path);
     final origin = resolveStorageReference(
@@ -10036,9 +10047,9 @@ class PanelNotifier extends ChangeNotifier {
       _log.debug(
         'Local listing metadata: ${entities.length} entries, '
         'enumeration ${enumerationMs}ms, first rows ${firstRowsMs}ms, '
-        'complete ${listingTime.elapsedMilliseconds}ms, ${batches} batches, '
-        '${nativeRows} single-lookups, ${fallbackRows} fallback rows, '
-        '${targetReads} link-target reads',
+        'complete ${listingTime.elapsedMilliseconds}ms, $batches batches, '
+        '$nativeRows single-lookups, $fallbackRows fallback rows, '
+        '$targetReads link-target reads',
       );
       // Fire-and-forget free space fetch (result stored in _freeBytes, shown in status bar)
       _updateFreeSpace(listingPath);
@@ -10866,8 +10877,9 @@ class _FolderSizeScans {
       );
       if (phase == FolderSizePhase.complete) {
         _completed[key] = (measurement, _age.elapsed + _cacheLifetime);
-        if (_completed.length > _cacheCapacity)
+        if (_completed.length > _cacheCapacity) {
           _completed.remove(_completed.keys.first);
+        }
       }
       return measurement;
     } finally {

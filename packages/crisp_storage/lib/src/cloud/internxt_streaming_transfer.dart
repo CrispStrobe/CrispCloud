@@ -55,8 +55,9 @@ class InternxtMoveHttpPool {
   bool _closed = false;
 
   http.Client get client {
-    if (_closed)
+    if (_closed) {
       throw StateError('The Internxt metadata connection is closed.');
+    }
     return _client ??= _createClient();
   }
 

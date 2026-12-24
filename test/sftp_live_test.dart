@@ -9,34 +9,54 @@ import 'package:crisp_cloud/services/sftp_config_service.dart';
 import 'package:crisp_cloud/services/secure_storage_service.dart';
 
 /// Live integration tests for SFTP adapter.
-/// Requires SFTP_HOST, SFTP_USER, and SFTP_PASSWORD environment variables.
-/// Optionally SFTP_PORT (default 22).
+/// Requires SFTP_HOST, SFTP_USER and either SFTP_PASSWORD or
+/// SFTP_PRIVATE_KEY_FILE (an unencrypted key). Optionally SFTP_PORT (default 22).
 ///
-/// Run with: flutter test --tags live test/sftp_live_test.dart
+/// Run with: flutter test --tags live --run-skipped test/sftp_live_test.dart
 void main() {
   final host = Platform.environment['SFTP_HOST'];
   final user = Platform.environment['SFTP_USER'];
   final password = Platform.environment['SFTP_PASSWORD'];
+  final keyFile = Platform.environment['SFTP_PRIVATE_KEY_FILE'];
   final port = Platform.environment['SFTP_PORT'] ?? '22';
 
-  if (host == null || user == null || password == null) {
-    test('SKIPPED: SFTP_HOST, SFTP_USER, and SFTP_PASSWORD not set', () {},
-        skip: 'Set SFTP env vars to run live tests');
+  if (host == null || user == null || (password == null && keyFile == null)) {
+    test(
+      'SKIPPED: SFTP_HOST, SFTP_USER, and SFTP_PASSWORD not set',
+      () {},
+      skip: 'Set SFTP env vars to run live tests',
+    );
     return;
   }
 
   late SFTPClientAdapter adapter;
   late String testDir;
+  late Directory configDir;
 
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
-    final config = SFTPConfigService(configPath: '/tmp/crispcloud_sftp_test', secureStorage: InMemorySecureStorage());
+    configDir = await Directory.systemTemp.createTemp('crispcloud_sftp_live_');
+    final config = SFTPConfigService(
+      configPath: configDir.path,
+      secureStorage: InMemorySecureStorage(),
+    );
     adapter = SFTPClientAdapter(config: config);
+    // The host is the operator's own test server, reached by address.
+    adapter.confirmHostKey = (_, _) async => true;
 
     final identity = '$user@$host:$port';
-    await adapter.login(identity, password);
+    if (keyFile != null) {
+      await adapter.loginWithPrivateKey(
+        identity,
+        await File(keyFile).readAsString(),
+        null,
+      );
+    } else {
+      await adapter.login(identity, password!);
+    }
 
-    testDir = '/tmp/crispcloud_sftp_test_${DateTime.now().millisecondsSinceEpoch}';
+    testDir =
+        '/tmp/crispcloud_sftp_test_${DateTime.now().millisecondsSinceEpoch}';
     await adapter.createFolderPath(testDir);
   });
 
@@ -45,6 +65,7 @@ void main() {
       await adapter.deletePath(testDir);
     } catch (_) {}
     await adapter.logout();
+    await configDir.delete(recursive: true);
   });
 
   test('login succeeds', () {
@@ -63,7 +84,9 @@ void main() {
 
     await adapter.uploadFile(testData, 'sftp_test.txt', testDir);
 
-    final downloaded = await adapter.downloadFileBytes('$testDir/sftp_test.txt');
+    final downloaded = await adapter.downloadFileBytes(
+      '$testDir/sftp_test.txt',
+    );
     expect(String.fromCharCodes(downloaded), equals('SFTP round-trip test'));
   });
 
