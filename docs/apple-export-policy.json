@@ -15,7 +15,7 @@
   },
   "inventory_sha256": "b144d7251c368017f8661ed8cb620c4679ca3b47e3445d911be36d2700a73edb",
   "pubspec_lock_sha256": "9f7b5bbe21d05d482b8d6697aa608e2ab2b55cd886b3346b64111823cf5f86e1",
-  "reviewed_source_sha256": "366a8842bf2846d78d22684793f40f3b3fd3db99433e16e25a2757786b2c2516",
+  "reviewed_source_sha256": "e3f1b2719bf1c11959f0a87afbf53df1dde6d96fe78fb8daddd864a028322069",
   "testflight": {
     "distribution_review": "no_france",
     "reference": "Reviewed external group b044f8c9-394b-47dd-a470-796fd052580a is invitation-only (publicLinkEnabled=false) and contains exactly the project owner (cstr+beta@mailbox.org), who is outside France. The previous public-link group 2649c41c-6c58-4dfd-b07a-03b2f537e73f had its public link disabled on 2026-11-08 and is not used for this release. On 2026-11-15 the existing internal group 66ef90c0-2fa6-4621-a976-c61f6573e1ca also contained exactly the same reviewed project owner. The internal tester resource ID is pinned below and membership is rechecked before assignment; this adds no recipients or public links.",
@@ -75,7 +75,8 @@
       "lib/services/sftp_client_adapter.dart: an omitted key passphrase (stored as an empty string) is passed to the SSH key parser as none, so unencrypted OpenSSH-format keys log in, as the SSH terminal already does; no change to cryptography or key handling beyond that.",
       "SFTP fixes #296-#298 (recorded afterwards): the vendored dartssh2 SFTP client and file (sftp_client.dart, sftp_file.dart; PATCHED.json, UPSTREAM.json and agent-channel.patch regenerated) keep the first transfer or READDIR error when the remote close also fails, close an SFTP session by destroying only its own channel, and fail cleanly when the server refuses the sftp subsystem (ssh_client.dart); crisp_storage exports SFTP listing helpers; the CLI uses the vendored dartssh2 and CI runs its SFTP loopback tests. Channel lifecycle and error handling only; key exchange, ciphers, MACs, host-key verification and authentication are unchanged.",
       "Analyzer cleanup of the file-manager work (#299): braces around single-statement ifs, final locals, initializing formals, a null-aware call, a const constructor, removal of two unused imports, and TickerMode.valuesOf in the status bar. No behaviour or cryptography change.",
-      "Release and CI build steps: the nightly, release and Play bundle Android builds drop --no-pub so pub regenerates the release-mode plugin registrant (without dev-only plugins), and the iOS CI and release jobs run pod install through tool/pod_install_with_retry.sh, which retries only on a CocoaPods CDN rate limit (HTTP 429), with a CocoaPods spec cache in CI. Build orchestration only: no change to dependencies, pubspec.lock, signing, entitlements or cryptography."
+      "Release and CI build steps: the nightly, release and Play bundle Android builds drop --no-pub so pub regenerates the release-mode plugin registrant (without dev-only plugins), and the iOS CI and release jobs run pod install through tool/pod_install_with_retry.sh, which retries only on a CocoaPods CDN rate limit (HTTP 429), with a CocoaPods spec cache in CI. Build orchestration only: no change to dependencies, pubspec.lock, signing, entitlements or cryptography.",
+      "Nightly Android build job: the time limit rises from 25 to 45 minutes, as in the release workflow, because a release APK build with a cold Gradle cache takes longer than 25 minutes. CI configuration only; no change to cryptography."
     ]
   }
 }
