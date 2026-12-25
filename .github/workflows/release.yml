@@ -574,7 +574,10 @@ jobs:
           # Gradle outputs now match Flutter's build/app layout. Never accept
           # files from a previous build or a failed Flutter invocation.
           rm -f build/app/outputs/flutter-apk/app-release.apk build/app/outputs/apk/release/app-release.apk
-          flutter build apk --release --no-pub --dart-define=APP_VERSION="${{ needs.create-release.outputs.app_version }}" --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
+          # No --no-pub: only a build that runs pub regenerates the Android plugin
+          # registrant for release mode, without dev-only plugins such as
+          # integration_test. The committed registrant is pub get's debug one.
+          flutter build apk --release --dart-define=APP_VERSION="${{ needs.create-release.outputs.app_version }}" --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
 
       - name: Find and rename APK
         run: |
