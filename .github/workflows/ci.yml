@@ -1124,6 +1124,24 @@ jobs:
 
       - run: flutter pub get
 
+      # Shared runners hit the CocoaPods CDN's rate limit (HTTP 429): keep the
+      # spec cache between runs and retry pod install only on that error.
+      - name: Cache CocoaPods specs
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cocoapods/repos
+            ~/Library/Caches/CocoaPods
+          key: cocoapods-ios-${{ hashFiles('ios/Podfile.lock') }}
+          restore-keys: |
+            cocoapods-ios-
+
+      - name: Install pods (retry on CDN rate limit)
+        run: |
+          flutter build ios --release --no-codesign --config-only \
+            --dart-define=APP_VERSION="$(sed -n 's/^version: *//p' pubspec.yaml)" --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
+          tool/pod_install_with_retry.sh ios
+
       # The Apple export preflight requires the compiled Dart runtime to embed
       # this checkout's version+build and commit, as the release workflows do.
       - name: Build iOS (no code sign)
