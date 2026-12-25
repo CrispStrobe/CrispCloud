@@ -46,7 +46,8 @@ class _StatusBarState extends ConsumerState<StatusBar> {
     // Phones have no room for a sentence here, and a covered page has no
     // visible status bar. Both keep ordinary snackbars.
     _canHostNotices =
-        MediaQuery.sizeOf(context).width > 800 && TickerMode.of(context);
+        MediaQuery.sizeOf(context).width > 800 &&
+        TickerMode.valuesOf(context).enabled;
   }
 
   @override
@@ -359,8 +360,8 @@ class _StatusBarState extends ConsumerState<StatusBar> {
     final available = storage != null && panel.directorySourceAvailable;
     final remote = source is RemotePanelSource ? source : null;
     final engine = switch (remote?.client) {
-      InternxtClientAdapter client => client.effectiveEngine,
-      FilenClientAdapter client => client.effectiveEngine,
+      final InternxtClientAdapter client => client.effectiveEngine,
+      final FilenClientAdapter client => client.effectiveEngine,
       _ => null,
     };
     final strings = StatusBarStrings(context);

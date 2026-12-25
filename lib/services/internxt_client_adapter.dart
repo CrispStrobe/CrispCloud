@@ -29,7 +29,6 @@ import '../utils/async_lock.dart';
 import 'cloud_storage_interface.dart';
 import 'connection_failure.dart';
 import 'internxt_client.dart' show InternxtUrls;
-import 'internxt_operation_failure.dart';
 import 'internxt_flutter/secure_config_storage.dart';
 import 'secure_storage_service.dart';
 import 'log_service.dart';
@@ -912,8 +911,9 @@ class InternxtClientAdapter extends CloudStorageClient
     int maxDepth = -1,
   }) async {
     final rust = _rust;
-    if (rust == null)
+    if (rust == null) {
       return _client.findFiles(path, pattern, maxDepth: maxDepth);
+    }
     final glob = Glob(pattern, caseSensitive: false);
     return [
       await for (final (row, isFolder) in _walkRust(

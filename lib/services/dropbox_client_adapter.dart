@@ -876,11 +876,12 @@ class DropboxClientAdapter extends CloudStorageClient
   // --- Internal ---
 
   Future<void> _ensureToken() async {
-    if (_accessToken == null)
+    if (_accessToken == null) {
       throw DropboxOperationFailure(
         DropboxOperationCode.unauthenticated,
         'Not authenticated',
       );
+    }
     if (_tokenExpiry != null && DateTime.now().isAfter(_tokenExpiry!)) {
       await _refreshAccessToken();
     }

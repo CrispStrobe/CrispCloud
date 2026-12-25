@@ -978,12 +978,13 @@ class GDriveClientAdapter extends CloudStorageClient
     await _ensureToken();
 
     final fileId = await _resolveFileId(remotePath);
-    if (fileId == null)
+    if (fileId == null) {
       throw GDriveOperationFailure(
         GDriveOperationCode.fileNotFound,
         'File not found: $remotePath',
         {'path': remotePath},
       );
+    }
 
     // Check if this is a Google Docs file that needs export
     final meta = await _apiGet(
@@ -1182,12 +1183,13 @@ class GDriveClientAdapter extends CloudStorageClient
   Future<void> copyPath(String sourcePath, String targetPath) async {
     await _ensureToken();
     final fileId = await _resolveFileId(sourcePath);
-    if (fileId == null)
+    if (fileId == null) {
       throw GDriveOperationFailure(
         GDriveOperationCode.fileNotFound,
         'File not found: $sourcePath',
         {'path': sourcePath},
       );
+    }
     final parentId = await _resolvePathToId(targetPath) ?? 'root';
     final fileName = p.posix.basename(sourcePath);
     _log.info('Server-side copy (GDrive): $sourcePath → $targetPath');
@@ -1310,12 +1312,13 @@ class GDriveClientAdapter extends CloudStorageClient
   Future<void> movePath(String sourcePath, String targetPath) async {
     await _ensureToken();
     final fileId = await _resolveFileId(sourcePath);
-    if (fileId == null)
+    if (fileId == null) {
       throw GDriveOperationFailure(
         GDriveOperationCode.pathNotFound,
         'Not found: $sourcePath',
         {'path': sourcePath},
       );
+    }
 
     // Get current parents
     final meta = await _apiGet(
@@ -1351,12 +1354,13 @@ class GDriveClientAdapter extends CloudStorageClient
   Future<void> renamePath(String path, String newName) async {
     await _ensureToken();
     final fileId = await _resolveFileId(path);
-    if (fileId == null)
+    if (fileId == null) {
       throw GDriveOperationFailure(
         GDriveOperationCode.pathNotFound,
         'Not found: $path',
         {'path': path},
       );
+    }
 
     final body = json.encode({'name': GDriveNameCodec.toDrive(newName)});
     final uri = Uri.parse('$_apiBase/files/$fileId');
@@ -1435,11 +1439,12 @@ class GDriveClientAdapter extends CloudStorageClient
   // --- Internal helpers ---
 
   Future<void> _ensureToken() async {
-    if (_accessToken == null)
+    if (_accessToken == null) {
       throw GDriveOperationFailure(
         GDriveOperationCode.unauthenticated,
         'Not authenticated',
       );
+    }
     if (_tokenExpiry != null && DateTime.now().isAfter(_tokenExpiry!)) {
       await _refreshAccessToken();
     }

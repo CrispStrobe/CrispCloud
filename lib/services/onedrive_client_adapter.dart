@@ -863,11 +863,12 @@ class OneDriveClientAdapter extends CloudStorageClient {
   };
 
   Future<void> _ensureToken() async {
-    if (_accessToken == null)
+    if (_accessToken == null) {
       throw OneDriveOperationFailure(
         OneDriveOperationCode.notAuthenticated,
         'Not authenticated',
       );
+    }
     if (_tokenExpiry != null && DateTime.now().isAfter(_tokenExpiry!)) {
       await _refreshAccessToken();
     }

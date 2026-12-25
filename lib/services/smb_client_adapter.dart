@@ -16,7 +16,7 @@ import 'smb_operation_failure.dart';
 class SmbClientAdapter extends CloudStorageClient
     with CloudTransferOperations
     implements CloudExactSourceReader, ProgressiveCloudDirectoryReader {
-  static final _log = Log('SMB');
+  static const _log = Log('SMB');
   @override
   StorageTransferCapabilities get transferCapabilities =>
       const StorageTransferCapabilities(
