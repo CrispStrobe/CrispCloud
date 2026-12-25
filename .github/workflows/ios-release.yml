@@ -229,8 +229,8 @@ jobs:
             --dart-define=CRISP_DISTRIBUTION=appstore --dart-define=CRISP_ENABLE_FUSE=false \
             --dart-define=APP_VERSION="$VER+$BUILD" \
             --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
-          PATH="/usr/bin:$PATH" env -u GEM_HOME -u GEM_PATH -u RUBYOPT \
-            pod install --project-directory=ios
+          # Retried only on the CocoaPods CDN's rate limit (HTTP 429).
+          tool/pod_install_with_retry.sh ios
           # Xcode 27 rejects (error, not warning) any target below iOS 15.0, and
           # several pods still declare 12.0/13.0. Raise only those pod targets
           # in the generated Pods project; app/extension targets are untouched.
