@@ -225,6 +225,20 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertIn("verify_android_signing.py --apksigner", stable)
         self.assertIn("        if: always()", step_named(stable, "Remove temporary Android signing material"))
 
+    def test_android_release_builds_regenerate_the_plugin_registrant(self):
+        # flutter build --no-pub skips the release-mode plugin regeneration and
+        # compiles the committed debug registrant, which names the dev-only
+        # integration_test plugin that release builds leave out.
+        for workflow, job, build_step in [
+            ("release", "build-android", "Build APK"),
+            ("nightly", "build-android", "Build APK"),
+            ("google-play-bundle", "build", "Build signed Android App Bundle"),
+        ]:
+            with self.subTest(workflow=workflow):
+                build = step_named(workflow_jobs(workflow)[job], build_step)
+                self.assertRegex(build, r"flutter build (apk|appbundle) --release")
+                self.assertNotIn("--no-pub", build.split("run: |", 1)[1].replace("No --no-pub", ""))
+
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("bash")
                          and shutil.which("truncate"), "requires Linux shell tools from Android CI")
     def test_android_build_script_rejects_failure_stale_and_unrelated_outputs(self):
