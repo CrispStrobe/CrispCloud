@@ -53,6 +53,8 @@ class WorkflowFakeClient extends CloudStorageClient {
       ? {'path': path}
       : null;
 
+  String listingHash(Uint8List bytes) => sha256.convert(bytes).toString();
+
   @override
   Future<Map<String, dynamic>> listPath(String path) async => {
     'files': [
@@ -63,7 +65,7 @@ class WorkflowFakeClient extends CloudStorageClient {
             'path': entry.key,
             'size': entry.value.length,
             'lastModified': modified[entry.key]!.toIso8601String(),
-            'content_hash': sha256.convert(entry.value).toString(),
+            'content_hash': listingHash(entry.value),
           },
     ],
     'folders': [

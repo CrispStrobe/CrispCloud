@@ -1,112 +1,156 @@
-// lib/services/sync_watcher.dart
-//
-// Watches local filesystem directories for changes and triggers
-// sync when modifications are detected. Uses package:watcher on
-// desktop; falls back to periodic polling on web/mobile.
-
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 import 'package:watcher/watcher.dart';
 
+import 'local_directory_watch.dart';
 import 'log_service.dart';
+import 'placeholder_service.dart';
 import 'sync_database.dart';
 
-/// Callback when a watched directory has changes.
 typedef SyncWatchCallback = Future<void> Function(int pairId);
 
-/// Manages filesystem watchers for all enabled sync pairs.
-/// On desktop, uses native directory watching (inotify/FSEvents/ReadDirectoryChanges).
-/// Debounces rapid changes to avoid syncing on every keystroke in an editor.
+/// Watch each folder independently but send changes through one sync engine.
+/// A pair can have at most one outstanding turn in addition to its active run.
 class SyncWatcherService {
+  SyncWatcherService({
+    this.debounceDelay = const Duration(seconds: 5),
+    this.pollInterval = const Duration(minutes: 5),
+    Stream<String> Function(String)? events,
+  }) : _events = events ?? _directoryEvents;
+
   static const _log = Log('SyncWatcher');
-
-  final Map<int, DirectoryWatcher> _watchers = {};
-  final Map<int, StreamSubscription> _subscriptions = {};
-  final Map<int, Timer?> _debounceTimers = {};
-
-  /// How long to wait after the last change before triggering sync.
   final Duration debounceDelay;
+  final Duration pollInterval;
+  final Stream<String> Function(String) _events;
+  static Stream<String> _directoryEvents(String path) =>
+      DirectoryWatcher(path).events.map((event) => event.path);
 
-  SyncWatcherService({this.debounceDelay = const Duration(seconds: 5)});
+  final _watchers =
+      <
+        int,
+        ({SyncPair pair, LocalDirectoryWatch watch, SyncWatchCallback callback})
+      >{};
+  final _pending = <int>{};
+  bool _draining = false;
+  bool _disposed = false;
 
-  /// Start watching a sync pair's local directory.
+  /// When the foreground engine or schedule prevents a run, the owner calls
+  /// [resume] once the restriction lifts. Events remain queued in the meantime.
+  bool Function()? canRun;
+
   void watchPair(SyncPair pair, SyncWatchCallback onChanged) {
-    if (kIsWeb) return; // No filesystem watching on web
-    if (_watchers.containsKey(pair.id)) return; // Already watching
+    if (kIsWeb || _disposed) return;
+    if (!pair.enabled) {
+      unwatchPair(pair.id);
+      return;
+    }
+    final previous = _watchers[pair.id];
+    if (previous != null && previous.pair.hasSameSyncSettings(pair)) return;
+    unwatchPair(pair.id);
 
+    final watch = LocalDirectoryWatch(
+      path: pair.localPath,
+      pollInterval: pollInterval,
+      quietInterval: debounceDelay,
+      batchInterval: debounceDelay * 6,
+      invalidate: (_) {},
+      check: () async {
+        _pending.add(pair.id);
+        resume();
+      },
+    );
+    _watchers[pair.id] = (pair: pair, watch: watch, callback: onChanged);
+    watch.start(
+      () => _events(pair.localPath).where((path) {
+        // Ignore the same private files as the local scan, especially temporary
+        // transfers and cloud-only stubs produced by sync itself.
+        final relative = p.relative(path, from: pair.localPath);
+        return !p
+            .split(relative)
+            .any(
+              (name) =>
+                  name.startsWith('.') ||
+                  PlaceholderService.isPlaceholder(name),
+            );
+      }),
+    );
+  }
+
+  void resume() {
+    if (_disposed || _draining || _pending.isEmpty) return;
+    _draining = true;
+    scheduleMicrotask(_drain);
+  }
+
+  Future<void> _drain() async {
     try {
-      final watcher = DirectoryWatcher(pair.localPath);
-      _watchers[pair.id] = watcher;
-
-      _subscriptions[pair.id] = watcher.events.listen((event) {
-        _log.debug('${event.type} ${event.path} (pair ${pair.id})');
-
-        // Debounce: reset timer on each event
-        _debounceTimers[pair.id]?.cancel();
-        _debounceTimers[pair.id] = Timer(debounceDelay, () {
-          _log.debug('Triggering sync for pair ${pair.id}');
-          onChanged(pair.id);
-        });
-      });
-
-      _log.info('Watching ${pair.localPath} for pair ${pair.id}');
-    } catch (e) {
-      _log.error('Failed to watch ${pair.localPath}', e);
+      while (_pending.isNotEmpty && (canRun?.call() ?? true)) {
+        final id = _pending.first;
+        _pending.remove(id);
+        final registration = _watchers[id];
+        if (registration == null) continue;
+        try {
+          await registration.callback(id);
+        } catch (error, stack) {
+          _log.error('Automatic sync failed for pair $id', error, stack);
+        }
+      }
+    } finally {
+      _draining = false;
     }
   }
 
-  /// Stop watching a specific pair.
   void unwatchPair(int pairId) {
-    _debounceTimers[pairId]?.cancel();
-    _debounceTimers.remove(pairId);
-    _subscriptions[pairId]?.cancel();
-    _subscriptions.remove(pairId);
-    _watchers.remove(pairId);
-    _log.info('Stopped watching pair $pairId');
+    _pending.remove(pairId);
+    _watchers.remove(pairId)?.watch.dispose();
   }
 
-  /// Stop watching all pairs.
   void unwatchAll() {
-    for (final id in _watchers.keys.toList()) {
+    for (final id in watchedPairIds) {
       unwatchPair(id);
     }
   }
 
-  /// Check if a pair is being watched.
   bool isWatching(int pairId) => _watchers.containsKey(pairId);
-
-  /// IDs of all currently watched pairs.
   Set<int> get watchedPairIds => _watchers.keys.toSet();
-
-  /// Number of active watchers.
   int get watcherCount => _watchers.length;
 
   void dispose() {
+    _disposed = true;
+    canRun = null;
     unwatchAll();
   }
 }
 
-/// Fallback polling watcher for platforms without native filesystem events.
-/// Periodically triggers a sync callback for all registered pairs.
+/// Explicit polling for callers that do not use directory notifications.
 class PollingWatcherService {
-  Timer? _timer;
-  final Duration interval;
-  final List<int> _pairIds = [];
-  SyncWatchCallback? _callback;
-
   PollingWatcherService({this.interval = const Duration(minutes: 5)});
 
-  void start(List<int> pairIds, SyncWatchCallback callback) {
-    _pairIds
-      ..clear()
-      ..addAll(pairIds);
-    _callback = callback;
+  static const _log = Log('PollingWatcher');
+  final Duration interval;
+  Timer? _timer;
+  bool _running = false;
 
-    _timer?.cancel();
-    _timer = Timer.periodic(interval, (_) {
-      for (final id in _pairIds) {
-        _callback?.call(id);
+  void start(List<int> pairIds, SyncWatchCallback callback) {
+    stop();
+    final ids = pairIds.toSet();
+    if (ids.isEmpty) return;
+    _timer = Timer.periodic(interval, (timer) async {
+      if (_running) return;
+      _running = true;
+      try {
+        for (final id in ids) {
+          if (!timer.isActive) break;
+          try {
+            await callback(id);
+          } catch (error, stack) {
+            _log.error('Polling sync failed for pair $id', error, stack);
+          }
+        }
+      } finally {
+        _running = false;
       }
     });
   }
@@ -114,10 +158,7 @@ class PollingWatcherService {
   void stop() {
     _timer?.cancel();
     _timer = null;
-    _pairIds.clear();
   }
 
-  void dispose() {
-    stop();
-  }
+  void dispose() => stop();
 }

@@ -63,7 +63,8 @@ REQUIRED_SERIES_BASELINES = {
     ('fidelity-bookmark-copy', 'editor.docx'): 'copied-expected.docx',
     ('fidelity-sheet-qualified-names', 'recalculated.xlsx'): 'expected-recalculated.xlsx',
     ('fidelity-sheet-qualified-names', 'renamed.xlsx'): 'expected-renamed.xlsx',
-    ('fidelity-sheet-rename', 'renamed.xlsx'): 'qualified-expected.xlsx',
+    # The save recalculates sums over whole rows and columns.
+    ('fidelity-sheet-rename', 'renamed.xlsx'): 'recalculated-expected.xlsx',
     # Flat grouping changes membership while retaining the source appearance.
     ('fidelity-slide-arrange', 'direct.pptx'): 'source.pptx',
     ('fidelity-slide-arrange', 'isolate.pptx'): 'source.pptx',

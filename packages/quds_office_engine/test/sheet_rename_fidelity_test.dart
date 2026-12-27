@@ -66,6 +66,9 @@ void main() {
     File(
       'test/fixtures/fidelity/sheet-rename-qualified-expected.xlsx',
     ).copySync('${output.path}/qualified-expected.xlsx');
+    File(
+      'test/fixtures/fidelity/sheet-rename-recalculated-expected.xlsx',
+    ).copySync('${output.path}/recalculated-expected.xlsx');
     final originalExternal = book.package!
         .getPart('/xl/externalLinks/externalLink1.xml')!
         .readBytes();

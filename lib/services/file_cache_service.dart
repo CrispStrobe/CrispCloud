@@ -23,6 +23,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../utils/async_lock.dart';
 import 'log_service.dart';
 
 /// Metadata for a cached file.
@@ -44,22 +45,22 @@ class CacheEntry {
   });
 
   Map<String, dynamic> toJson() => {
-        'remotePath': remotePath,
-        'provider': provider,
-        'sizeBytes': sizeBytes,
-        'cachedAt': cachedAt.toIso8601String(),
-        'lastAccessed': lastAccessed.toIso8601String(),
-        'localFileName': localFileName,
-      };
+    'remotePath': remotePath,
+    'provider': provider,
+    'sizeBytes': sizeBytes,
+    'cachedAt': cachedAt.toIso8601String(),
+    'lastAccessed': lastAccessed.toIso8601String(),
+    'localFileName': localFileName,
+  };
 
   factory CacheEntry.fromJson(Map<String, dynamic> json) => CacheEntry(
-        remotePath: json['remotePath'] as String,
-        provider: json['provider'] as String,
-        sizeBytes: json['sizeBytes'] as int,
-        cachedAt: DateTime.parse(json['cachedAt'] as String),
-        lastAccessed: DateTime.parse(json['lastAccessed'] as String),
-        localFileName: json['localFileName'] as String,
-      );
+    remotePath: json['remotePath'] as String,
+    provider: json['provider'] as String,
+    sizeBytes: json['sizeBytes'] as int,
+    cachedAt: DateTime.parse(json['cachedAt'] as String),
+    lastAccessed: DateTime.parse(json['lastAccessed'] as String),
+    localFileName: json['localFileName'] as String,
+  );
 }
 
 class FileCacheService {
@@ -67,6 +68,10 @@ class FileCacheService {
   static const _maxSizeKey = 'file_cache_max_size';
   static const _defaultMaxSize = 500 * 1024 * 1024; // 500 MB
 
+  // Payload, accounting and index updates form one mutation. Reads update
+  // recency too and must not race replacement or eviction of their payload.
+  final _lock = AsyncLock();
+  int _pendingAccesses = 0;
   String? _cacheDir;
   final Map<String, CacheEntry> _index = {}; // key = "provider:remotePath"
   int _maxSizeBytes = _defaultMaxSize;
@@ -98,18 +103,21 @@ class FileCacheService {
 
     // Load index
     await _loadIndex();
-    _log.info('File cache initialized: ${_index.length} entries, '
-        '${(_totalSize / 1024 / 1024).toStringAsFixed(1)} MB / '
-        '${(_maxSizeBytes / 1024 / 1024).toStringAsFixed(0)} MB');
+    _log.info(
+      'File cache initialized: ${_index.length} entries, '
+      '${(_totalSize / 1024 / 1024).toStringAsFixed(1)} MB / '
+      '${(_maxSizeBytes / 1024 / 1024).toStringAsFixed(0)} MB',
+    );
   }
 
   /// Set the maximum cache size in bytes.
-  Future<void> setMaxSize(int bytes) async {
+  Future<void> setMaxSize(int bytes) => _lock.synchronized(() async {
     _maxSizeBytes = bytes;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_maxSizeKey, bytes);
     await _evictIfNeeded();
-  }
+    await _saveIndex();
+  });
 
   /// Check if a file is cached.
   bool isCached(String remotePath, String provider) {
@@ -117,77 +125,73 @@ class FileCacheService {
   }
 
   /// Get cached file bytes, updating access time. Returns null on miss.
-  Future<List<int>?> get(String remotePath, String provider) async {
-    final key = _key(remotePath, provider);
-    final entry = _index[key];
-    if (entry == null) return null;
+  Future<List<int>?> get(String remotePath, String provider) =>
+      _lock.synchronized(() async {
+        final key = _key(remotePath, provider);
+        final entry = _index[key];
+        if (entry == null) return null;
 
-    final file = File(p.join(_cacheDir!, 'files', entry.localFileName));
-    if (!await file.exists()) {
-      // File missing — remove stale index entry
-      _index.remove(key);
-      _totalSize -= entry.sizeBytes;
-      await _saveIndex();
-      return null;
-    }
+        final file = File(p.join(_cacheDir!, 'files', entry.localFileName));
+        if (!await file.exists()) {
+          // File missing — remove stale index entry
+          _index.remove(key);
+          _totalSize -= entry.sizeBytes;
+          await _saveIndex();
+          return null;
+        }
 
-    // Update last accessed time
-    entry.lastAccessed = DateTime.now();
-    await _saveIndex();
-
-    return await file.readAsBytes();
-  }
+        final data = await file.readAsBytes();
+        entry.lastAccessed = DateTime.now();
+        // Only recency may lag a crash. Changes to membership always flush.
+        if (++_pendingAccesses >= 32) await _saveIndex();
+        return data;
+      });
 
   /// Store file bytes in cache, evicting old entries if needed.
-  Future<void> put(String remotePath, String provider, List<int> data) async {
-    if (_cacheDir == null) return;
+  Future<void> put(String remotePath, String provider, List<int> data) =>
+      _lock.synchronized(() async {
+        if (_cacheDir == null) return;
 
-    final key = _key(remotePath, provider);
-    final localName = _hashPath(key);
+        final key = _key(remotePath, provider);
+        final localName = _hashPath(key);
 
-    // Remove old entry if exists
-    final existing = _index[key];
-    if (existing != null) {
-      _totalSize -= existing.sizeBytes;
-      final oldFile = File(p.join(_cacheDir!, 'files', existing.localFileName));
-      if (await oldFile.exists()) await oldFile.delete();
-    }
+        final existing = _index[key];
+        final file = File(p.join(_cacheDir!, 'files', localName));
+        await _replace(file, data);
+        _totalSize -= existing?.sizeBytes ?? 0;
 
-    // Write file
-    final file = File(p.join(_cacheDir!, 'files', localName));
-    await file.writeAsBytes(data);
+        // Create entry
+        final now = DateTime.now();
+        _index[key] = CacheEntry(
+          remotePath: remotePath,
+          provider: provider,
+          sizeBytes: data.length,
+          cachedAt: now,
+          lastAccessed: now,
+          localFileName: localName,
+        );
+        _totalSize += data.length;
 
-    // Create entry
-    final now = DateTime.now();
-    _index[key] = CacheEntry(
-      remotePath: remotePath,
-      provider: provider,
-      sizeBytes: data.length,
-      cachedAt: now,
-      lastAccessed: now,
-      localFileName: localName,
-    );
-    _totalSize += data.length;
-
-    // Evict if over limit
-    await _evictIfNeeded();
-    await _saveIndex();
-  }
+        // Evict if over limit
+        await _evictIfNeeded();
+        await _saveIndex();
+      });
 
   /// Remove a specific file from cache.
-  Future<void> remove(String remotePath, String provider) async {
-    final key = _key(remotePath, provider);
-    final entry = _index.remove(key);
-    if (entry != null) {
-      _totalSize -= entry.sizeBytes;
-      final file = File(p.join(_cacheDir!, 'files', entry.localFileName));
-      if (await file.exists()) await file.delete();
-      await _saveIndex();
-    }
-  }
+  Future<void> remove(String remotePath, String provider) =>
+      _lock.synchronized(() async {
+        final key = _key(remotePath, provider);
+        final entry = _index.remove(key);
+        if (entry != null) {
+          _totalSize -= entry.sizeBytes;
+          final file = File(p.join(_cacheDir!, 'files', entry.localFileName));
+          if (await file.exists()) await file.delete();
+          await _saveIndex();
+        }
+      });
 
   /// Clear entire cache.
-  Future<void> clear() async {
+  Future<void> clear() => _lock.synchronized(() async {
     for (final entry in _index.values) {
       final file = File(p.join(_cacheDir!, 'files', entry.localFileName));
       if (await file.exists()) await file.delete();
@@ -196,7 +200,7 @@ class FileCacheService {
     _totalSize = 0;
     await _saveIndex();
     _log.info('File cache cleared');
-  }
+  });
 
   /// Get all cached entries sorted by last accessed (most recent first).
   List<CacheEntry> getEntries() {
@@ -227,7 +231,9 @@ class FileCacheService {
     }
 
     if (evicted > 0) {
-      _log.info('Evicted $evicted entries, cache now ${(_totalSize / 1024 / 1024).toStringAsFixed(1)} MB');
+      _log.info(
+        'Evicted $evicted entries, cache now ${(_totalSize / 1024 / 1024).toStringAsFixed(1)} MB',
+      );
     }
   }
 
@@ -258,12 +264,28 @@ class FileCacheService {
     if (_cacheDir == null) return;
     final file = File(p.join(_cacheDir!, 'index.json'));
     final list = _index.values.map((e) => e.toJson()).toList();
-    await file.writeAsString(jsonEncode(list));
+    await _replace(file, utf8.encode(jsonEncode(list)));
+    _pendingAccesses = 0;
+  }
+
+  Future<void> flushAccessTimes() => _lock.synchronized(() async {
+    if (_pendingAccesses > 0) await _saveIndex();
+  });
+
+  Future<void> _replace(File file, List<int> bytes) async {
+    final pending = File('${file.path}.pending');
+    try {
+      await pending.writeAsBytes(bytes);
+      await pending.rename(file.path);
+    } finally {
+      if (await pending.exists()) await pending.delete();
+    }
   }
 
   // --- Helpers ---
 
-  static String _key(String remotePath, String provider) => '$provider:$remotePath';
+  static String _key(String remotePath, String provider) =>
+      '$provider:$remotePath';
 
   static String _hashPath(String key) {
     return sha1.convert(utf8.encode(key)).toString();

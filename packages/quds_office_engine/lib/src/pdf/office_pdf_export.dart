@@ -7,6 +7,7 @@ import '../bidi/uax9_bidi.dart';
 import '../fonts/font_metrics.dart';
 import '../fonts/font_subsetter.dart';
 import '../fonts/gpos_mark_to_base.dart';
+import '../fonts/gsub_forms.dart';
 import '../fonts/office_font_set.dart';
 import '../fonts/office_typeface.dart';
 import '../fonts/sbix_bitmap_font.dart';
@@ -12642,6 +12643,10 @@ abstract final class OfficePdfExport {
             size,
             faceFor: sink.pack.fontFor,
           ),
+          glyphFormOf: GsubForms.fnFor(
+            faceOf: (glyph) => sink.pack.fontFor(glyph.codePoint),
+            sizeOf: (_) => size,
+          ),
         );
         for (var lineIndex = 0; lineIndex < lines.length; lineIndex++) {
           final line = lines[lineIndex];
@@ -13103,6 +13108,47 @@ class _FontPack {
     );
     faces.add(embedded);
     return (embedded: embedded, face: choice);
+  }
+
+  /// Embedded resource and code for a joining shape of [cp] that the font
+  /// reaches only through its own rules, or null when [glyphId] is not one.
+  ({PdfEmbeddedFace embedded, int cid})? shapeForGlyph(
+    SfntFont font,
+    int cp,
+    int glyphId,
+  ) {
+    if (glyphId <= 0 || !ArabicShaper.mayNeedShaping(cp)) return null;
+    final forms = GsubForms.of(font);
+    final nominal = font.glyphIdFor(cp);
+    if (glyphId == nominal || !forms.shapesOf(nominal).contains(glyphId)) {
+      return null;
+    }
+    for (final embedded in faces) {
+      if (!identical(embedded.source, font)) continue;
+      final cid = embedded.encoding?.shapeToCid[(cp, glyphId)];
+      if (cid != null) return (embedded: embedded, cid: cid);
+    }
+    final shapes = <(int, int)>[
+      for (final point in {cp, ...codePoints})
+        if (ArabicShaper.mayNeedShaping(point))
+          for (final shape in forms.shapesOf(font.glyphIdFor(point)))
+            (point, shape),
+    ];
+    final subset = FontSubsetter(font).subset(
+      const <int>[],
+      extraGlyphIds: [for (final (_, glyph) in shapes) glyph],
+    );
+    final encoding = PdfCidEncoding.forShapes(subset, shapes);
+    final cid = encoding.shapeToCid[(cp, glyphId)];
+    if (cid == null) return null;
+    final embedded = PdfEmbeddedFace(
+      subset: subset,
+      source: font,
+      encoding: encoding,
+      resourceName: faces.isEmpty ? 'F1' : 'F${faces.length + 2}',
+    );
+    faces.add(embedded);
+    return (embedded: embedded, cid: cid);
   }
 }
 
@@ -14035,6 +14081,7 @@ class _PageSink {
     // printable characters.
     if (codePoint < 0x20 ||
         (codePoint >= 0x7f && codePoint <= 0x9f) ||
+        codePoint == 0x034f ||
         _isWorksheetPresentationSelector(codePoint)) {
       return;
     }
@@ -14074,8 +14121,10 @@ class _PageSink {
       if (selected != null) drawable = nominal;
     }
     if (selected != null) {
-      final face = selected.embedded;
+      final shape = pack.shapeForGlyph(selected.face.font, drawable, oldGid);
+      final face = shape?.embedded ?? selected.embedded;
       final cid =
+          shape?.cid ??
           face.encoding?.unicodeToCid[drawable] ??
           face.subset.unicodeToNewGlyph[drawable] ??
           0;
@@ -14384,6 +14433,21 @@ class _PageSink {
       fitTrailingSpaces: fitTrailingSpaces,
       keepUnicodeHyphens: keepUnicodeHyphens,
       hardHyphenOverhang: hardHyphenOverhang,
+      glyphFormOf: GsubForms.fnFor(
+        faceOf: (glyph) {
+          final style = runStyles.isEmpty
+              ? null
+              : runStyles[glyph.logicalIndex];
+          return pack.fontFor(
+            glyph.codePoint,
+            family: style == null ? family : style.family,
+            weight: (style?.bold ?? bold) ? 700 : 400,
+            italic: style?.italic ?? italic,
+          );
+        },
+        sizeOf: (glyph) =>
+            runStyles.isEmpty ? size : runStyles[glyph.logicalIndex].size,
+      ),
       markAttachOf: layoutFont == null
           ? null
           : GposMarkToBase.fnFor(
@@ -14587,6 +14651,10 @@ class _PageSink {
       maxWidth: 1e9,
       widthOf: (cp) => pack.widthOf(cp, size),
       glyphIdOf: pack.glyphIdOf,
+      glyphFormOf: GsubForms.fnFor(
+        faceOf: (glyph) => pack.fontFor(glyph.codePoint),
+        sizeOf: (_) => size,
+      ),
       justify: false,
     );
     return lines.fold<double>(0, (width, line) => math.max(width, line.width));

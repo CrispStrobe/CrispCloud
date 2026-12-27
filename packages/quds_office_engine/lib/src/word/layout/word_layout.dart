@@ -7,6 +7,7 @@ import '../../bidi/office_hyphenator.dart';
 import '../../bidi/uax9_bidi.dart';
 import '../../fonts/font_metrics.dart';
 import '../../fonts/gpos_mark_to_base.dart';
+import '../../fonts/gsub_forms.dart';
 import '../../fonts/office_font_set.dart';
 import '../../fonts/office_typeface.dart';
 import '../../fonts/sfnt_parser.dart';
@@ -160,6 +161,8 @@ class LaidOutLine {
   /// LaidOutLine API.
   LaidOutLine({
     required this.glyphs,
+    this.trailingGlyphs = const <LaidOutGlyph>[],
+    this.trailsLeft = false,
     required this.x,
     required double y,
     required this.width,
@@ -198,6 +201,14 @@ class LaidOutLine {
        _boxX = boxX,
        // ignore: prefer_initializing_formals
        _boxWidth = boxWidth;
+
+  /// Shaped source spaces trimmed from the painted end of the line. They are
+  /// not painted, but give trailing-space carets their real advance.
+  final List<LaidOutGlyph> trailingGlyphs;
+
+  /// Whether the trimmed spaces stand left of the text. They take the
+  /// direction of the paragraph, whatever the last word is (UAX #9, L1).
+  final bool trailsLeft;
 
   /// Exact model paragraph for this layout story, independent of body indexes.
   final WmlParagraph? sourceParagraph;
@@ -1411,7 +1422,13 @@ class WordLayoutEngine {
     this.measureRun,
     this.measureFont,
     this.onProgress,
+    this.fitsNarrowPages = false,
   });
+
+  /// Keeps indents, text boxes and pictures inside pages narrower than those
+  /// the document was written for (see [WordWindowView]). Off, their authored
+  /// sizes and positions are kept, as printed pages need.
+  final bool fitsNarrowPages;
 
   /// Primary face used when [fonts] does not cover a code point.
   final SfntFont? font;
@@ -3655,6 +3672,23 @@ class WordLayoutEngine {
     );
   }
 
+  /// The indents of a paragraph in [width], which on a narrow page leave most
+  /// of it to the text.
+  WmlIndent _indentOf(WmlParagraphProps properties, double width) {
+    final indent = properties.indent;
+    if (!fitsNarrowPages) return indent;
+    final most = width * _narrowIndentShare;
+    final left = math.min(indent.left, most);
+    return WmlIndent(
+      left: left,
+      right: math.min(indent.right, most / 2),
+      firstLine: math.min(indent.firstLine, most),
+      hanging: math.min(indent.hanging, math.max(left, 0)),
+    );
+  }
+
+  static const double _narrowIndentShare = 0.3;
+
   double _measureContentWidth(
     WmlParagraph paragraph,
     WmlSection section,
@@ -3859,15 +3893,19 @@ class WordLayoutEngine {
       fontSize,
     );
     final String? listLabel = paragraph.properties.listLabel;
-    final double hanging = paragraph.properties.indent.hanging;
-    final double indentLeft = paragraph.properties.indent.left;
+    final indent = _indentOf(
+      paragraph.properties,
+      maxWidthOverride ?? section.contentWidth,
+    );
+    final double hanging = indent.hanging;
+    final double indentLeft = indent.left;
     final double firstLineShift = isContinuationMark
         ? 0
         : hanging > 0
         ? (listLabel == null && paragraph.properties.bidiBaseLevel != 1
               ? -hanging
               : 0)
-        : paragraph.properties.indent.firstLine;
+        : indent.firstLine;
     // Hanging indent: marker sits in [left-hanging, left); text wraps at left.
     final double markerSlot = listLabel == null
         ? 0
@@ -3881,11 +3919,10 @@ class WordLayoutEngine {
     // still consume that box ? otherwise wrapped text overflows the right edge.
     var contentBox = maxWidthOverride ?? section.contentWidth;
     final minimumWidth = fitText ? math.min(0.05, contentBox) : 12.0;
-    double usableWidth(double box) =>
-        (box - textLeft - paragraph.properties.indent.right).clamp(
-          minimumWidth,
-          section.pageSize.width,
-        );
+    double usableWidth(double box) => (box - textLeft - indent.right).clamp(
+      minimumWidth,
+      section.pageSize.width,
+    );
     var maxWidth = usableWidth(contentBox);
     double firstWidth(double width) =>
         (width - firstLineShift).clamp(minimumWidth, section.pageSize.width);
@@ -4175,8 +4212,20 @@ class WordLayoutEngine {
     late final pictureOffsets = inlinePictures?.keys.toSet() ?? const <int>{};
     final hasMeasuredTabs =
         text.contains('\t') && paragraph.properties.bidiBaseLevel != 1;
-    late final tabStops = [...paragraph.properties.tabs]
-      ..sort((a, b) => a.position.compareTo(b.position));
+    // On a narrow page, a stop beyond its edge that text ends at moves to the
+    // edge, and one that text begins at is left out.
+    late final tabStops = [
+      for (final stop in paragraph.properties.tabs)
+        if (!fitsNarrowPages || stop.position <= textLeft + maxWidth)
+          stop
+        else if (stop.alignment == WmlTabAlignment.right ||
+            stop.alignment == WmlTabAlignment.decimal)
+          WmlTabStop(
+            position: textLeft + maxWidth,
+            alignment: stop.alignment,
+            leader: stop.leader,
+          ),
+    ]..sort((a, b) => a.position.compareTo(b.position));
     List<ShapedGlyph> measureTabs(List<ShapedGlyph> glyphs) {
       if (!hasMeasuredTabs) return glyphs;
       final result = [...glyphs];
@@ -4221,7 +4270,9 @@ class WordLayoutEngine {
           WmlTabAlignment.right => fieldWidth,
           WmlTabAlignment.decimal => decimalWidth,
         };
-        final advance = math.max(0.0, target - inset - pen);
+        final advance = fitsNarrowPages && target > textLeft + maxWidth
+            ? math.min(glyph.advance, 12.0)
+            : math.max(0.0, target - inset - pen);
         result[i] = _withMeasuredAdvance(glyph, advance);
         pen += advance;
       }
@@ -4297,26 +4348,33 @@ class WordLayoutEngine {
     // Widths and glyph IDs are resolved before wrapping, using each run's
     // actual family, style and size. Scaling only after wrapping lets bold or
     // large runs overflow the line and produces incorrect PDF positioning.
-    ({double dx, double dy}) markAttach(ShapedGlyph base, ShapedGlyph mark) {
-      final baseProps = propsAt(base.logicalIndex);
-      final markProps = propsAt(mark.logicalIndex);
-      final baseFace = _faceFor(base.codePoint, baseProps);
-      final markFace = _faceFor(mark.codePoint, markProps);
-      final baseSize =
-          baseProps.fontSizePoints *
-          baseProps.vertAlign.fontScale *
-          (displayLabels?[base.logicalIndex]?.scale ?? 1);
-      final markSize =
-          markProps.fontSizePoints *
-          markProps.vertAlign.fontScale *
-          (displayLabels?[mark.logicalIndex]?.scale ?? 1);
-      if (baseFace == null ||
-          !identical(baseFace, markFace) ||
-          baseSize != markSize) {
-        return (dx: -base.advance / 2, dy: 0);
-      }
-      return GposMarkToBase.fnFor(baseFace, baseSize)(base, mark);
+    SfntFont? faceOf(ShapedGlyph glyph) =>
+        _faceFor(glyph.codePoint, propsAt(glyph.logicalIndex));
+    double sizeOf(ShapedGlyph glyph) {
+      final props = propsAt(glyph.logicalIndex);
+      return props.fontSizePoints *
+          props.vertAlign.fontScale *
+          (displayLabels?[glyph.logicalIndex]?.scale ?? 1);
     }
+
+    List<({double dx, double dy})> markAttach(
+      ShapedGlyph base,
+      List<ShapedGlyph> marks,
+    ) {
+      final unplaced = (dx: LineBreaker.unplacedMarkDx(base), dy: 0.0);
+      final baseFace = faceOf(base);
+      if (baseFace == null) return List.filled(marks.length, unplaced);
+      final baseSize = sizeOf(base);
+      bool fits(ShapedGlyph mark) =>
+          mark.codePoint == 0 ||
+          (identical(baseFace, faceOf(mark)) && baseSize == sizeOf(mark));
+      final own = marks.where(fits).toList();
+      final placed = GposMarkToBase.fnFor(baseFace, baseSize)(base, own);
+      var next = 0;
+      return [for (final mark in marks) fits(mark) ? placed[next++] : unplaced];
+    }
+
+    final glyphForm = GsubForms.fnFor(faceOf: faceOf, sizeOf: sizeOf);
 
     final anchoredPictures = paragraphPictures;
     bool wrapsText(OfficeVisual picture) =>
@@ -4394,6 +4452,7 @@ class WordLayoutEngine {
         widthAt: widthAt,
         glyphIdAt: glyphIdAt,
         markAttachOf: markAttach,
+        glyphFormOf: glyphForm,
         baseLevel: fragmentBaseLevel,
         justify: justify,
         measureLine: measureRun == null && !hasMeasuredTabs
@@ -4428,12 +4487,13 @@ class WordLayoutEngine {
                 widthAt: widthAt,
                 glyphIdAt: glyphIdAt,
                 markAttachOf: markAttach,
+                glyphFormOf: glyphForm,
                 baseLevel: paragraph.properties.bidiBaseLevel,
                 justify: wrapText && justify,
                 measureLine: measureRun == null && !hasMeasuredTabs
                     ? null
                     : measuredLine,
-                breakLongWords: !allowBreak && !measureBody,
+                breakLongWords: fitsNarrowPages || !allowBreak && !measureBody,
                 ligate:
                     displayLabels == null &&
                         measureRun == null &&
@@ -4443,7 +4503,7 @@ class WordLayoutEngine {
               );
     if (onIntrinsicWidth != null) {
       var width = 0.0;
-      final right = math.max(0.0, paragraph.properties.indent.right);
+      final right = math.max(0.0, indent.right);
       for (final (index, line) in broken.indexed) {
         final left = math.max(
           0.0,
@@ -4896,10 +4956,63 @@ class WordLayoutEngine {
       return glyphs;
     }
 
+    late final trailsLeft =
+        paragraph.properties.rightToLeft == true ||
+        (paragraph.properties.bidiBaseLevel ?? Uax9Bidi.paragraphLevel(text)) ==
+            1;
+
+    List<LaidOutGlyph> placeTrailingGlyphs(
+      BrokenLine line,
+      List<LaidOutGlyph> painted,
+      double x,
+      double scale,
+      double baseline,
+    ) {
+      if (line.trailingGlyphs.isEmpty) {
+        return const <LaidOutGlyph>[];
+      }
+      double startX = x;
+      if (trailsLeft) {
+        for (final glyph in painted) {
+          startX = math.min(startX, glyph.x);
+        }
+        for (final glyph in line.trailingGlyphs) {
+          startX -= glyph.advance * scale;
+        }
+      } else {
+        for (final glyph in painted) {
+          startX = math.max(startX, glyph.x + glyph.advance);
+        }
+      }
+      return placeGlyphs(
+        BrokenLine(
+          glyphs: trailsLeft
+              ? line.trailingGlyphs.reversed.toList()
+              : line.trailingGlyphs,
+          width: 0,
+          logicalStart: 0,
+          logicalEnd: 0,
+          justificationRatio: 0,
+        ),
+        startX,
+        scale,
+        baseline,
+      );
+    }
+
     LaidOutLine provisionalAnchorLine(BrokenLine line, _WrapBand band) {
       final geometry = horizontalLine(line, band.left, band.width);
+      final painted = placeGlyphs(line, geometry.x, geometry.scale, 0);
       return LaidOutLine(
-        glyphs: placeGlyphs(line, geometry.x, geometry.scale, 0),
+        glyphs: painted,
+        trailingGlyphs: placeTrailingGlyphs(
+          line,
+          painted,
+          geometry.x,
+          geometry.scale,
+          0,
+        ),
+        trailsLeft: trailsLeft,
         x: geometry.x,
         y: band.y,
         width: geometry.width,
@@ -5053,14 +5166,24 @@ class WordLayoutEngine {
         final band = proposal.band;
         final geometry = horizontalLine(line, band.left, band.width);
         final baseline = lineBaseline(line);
+        final replacementY = band.y + baseline.leading + baseline.ascent;
+        final painted = placeGlyphs(
+          line,
+          geometry.x,
+          geometry.scale,
+          replacementY,
+        );
         replacement.add(
           LaidOutLine(
-            glyphs: placeGlyphs(
+            glyphs: painted,
+            trailingGlyphs: placeTrailingGlyphs(
               line,
+              painted,
               geometry.x,
               geometry.scale,
-              band.y + baseline.leading + baseline.ascent,
+              replacementY,
             ),
+            trailsLeft: trailsLeft,
             x: geometry.x,
             y: band.y,
             width: geometry.width,
@@ -5196,7 +5319,7 @@ class WordLayoutEngine {
               flow!,
               line.y,
               paragraphY: paragraphAnchorY(line.y),
-              indent: paragraph.properties.indent,
+              indent: indent,
               characterX: box.pictureHorizontalOffsetOrigin! + dx,
             );
             if (checkPlacedText &&
@@ -5334,12 +5457,7 @@ class WordLayoutEngine {
             pictureColumn = column;
             tentativePictures = [
               for (final picture in anchoredPictures)
-                _paragraphPictureBox(
-                  picture,
-                  flow,
-                  cursorY,
-                  indent: paragraph.properties.indent,
-                ),
+                _paragraphPictureBox(picture, flow, cursorY, indent: indent),
             ];
           }
         }
@@ -5436,7 +5554,7 @@ class WordLayoutEngine {
                     flow,
                     placement.y,
                     paragraphY: paragraphAnchorY(placement.y),
-                    indent: paragraph.properties.indent,
+                    indent: indent,
                     characterX:
                         anchor.picture.picture.horizontalReference ==
                             PictureHorizontalReference.character
@@ -5633,6 +5751,13 @@ class WordLayoutEngine {
       );
       final baseline = cursorY + baselineLeading + baselineAscent;
       final glyphs = placeGlyphs(line, x, scale, baseline);
+      final placedTrailingGlyphs = placeTrailingGlyphs(
+        line,
+        glyphs,
+        x,
+        scale,
+        baseline,
+      );
       final double markerX = listLabel == null
           ? 0
           : (paraRtl ? lineLeft + lineWidth + 2 : lineLeft - markerSlot);
@@ -5645,6 +5770,8 @@ class WordLayoutEngine {
                 : null);
       final LaidOutLine laid = LaidOutLine(
         glyphs: glyphs,
+        trailingGlyphs: placedTrailingGlyphs,
+        trailsLeft: trailsLeft,
         x: x,
         y: cursorY,
         width: fittedWidth,
@@ -5739,7 +5866,7 @@ class WordLayoutEngine {
             flow!,
             cursorY,
             paragraphY: paragraphAnchorY(cursorY),
-            indent: paragraph.properties.indent,
+            indent: indent,
             characterX: fromCharacter
                 ? _pictureAnchorX(laid, anchor.offset)
                 : null,
@@ -7623,15 +7750,51 @@ class WordLayoutEngine {
     WmlSection section,
     _Flow flow,
     int paragraphIndex,
-  ) => _layoutFrameContents(
-    frame,
-    section,
-    flow.pages,
-    flow.current,
-    flow.currentFrames,
-    flow.pageIndex,
-    paragraphIndex,
-  );
+  ) => fitsNarrowPages && WordTree.paragraphs(frame.blocks).isNotEmpty
+      ? _layoutFrameInFlow(frame, section, flow, paragraphIndex)
+      : _layoutFrameContents(
+          frame,
+          section,
+          flow.pages,
+          flow.current,
+          flow.currentFrames,
+          flow.pageIndex,
+          paragraphIndex,
+        );
+
+  /// A text box between the paragraphs, as high as its text: at its authored
+  /// place it would cover them, where the lines are wrapped otherwise.
+  int _layoutFrameInFlow(
+    WmlFrame frame,
+    WmlSection section,
+    _Flow flow,
+    int paragraphIndex,
+  ) {
+    while (true) {
+      final firstLine = flow.current.length;
+      final firstBox = flow.currentFrames.length;
+      final top = flow.y + 4;
+      final next = _layoutFrameContents(
+        frame,
+        section,
+        flow.pages,
+        flow.current,
+        flow.currentFrames,
+        flow.pageIndex,
+        paragraphIndex,
+        top: top,
+      );
+      final bottom = top + flow.currentFrames[firstBox].height;
+      if (bottom > flow.bottom && (firstLine > 0 || firstBox > 0)) {
+        flow.current.length = firstLine;
+        flow.currentFrames.length = firstBox;
+        flow.nextColumn();
+        continue;
+      }
+      flow.y = bottom + 8;
+      return next;
+    }
+  }
 
   int _layoutFrameContents(
     WmlFrame frame,
@@ -7640,28 +7803,32 @@ class WordLayoutEngine {
     List<LaidOutLine> lines,
     List<LaidOutBox> frames,
     int pageIndex,
-    int paragraphIndex,
-  ) {
-    final double x = frame.pageX(section);
-    final double y = frame.pageY(section);
-    frames.add(
-      LaidOutBox(
-        x: x,
-        y: y,
-        width: frame.width,
-        height: frame.height,
-        fillColor: frame.fillColor,
-        strokeColor: frame.strokeColor ?? '00000000',
-        kind: LaidOutBoxKind.frame,
-        frame: frame,
-      ),
+    int paragraphIndex, {
+    double? top,
+  }) {
+    final width = fitsNarrowPages
+        ? math.min(frame.width, section.contentWidth)
+        : frame.width;
+    final double x = _insidePage(frame.pageX(section), width, section);
+    final double y = top ?? frame.pageY(section);
+    final boxAt = frames.length;
+    LaidOutBox box(double height) => LaidOutBox(
+      x: x,
+      y: y,
+      width: width,
+      height: height,
+      fillColor: frame.fillColor,
+      strokeColor: frame.strokeColor ?? '00000000',
+      kind: LaidOutBoxKind.frame,
+      frame: frame,
     );
+    frames.add(box(frame.height));
     var cursorY = y + frame.insetTop;
     var para = paragraphIndex;
     final double innerX = x + frame.insetLeft;
     final double innerW = math.max(
       1,
-      frame.width - frame.insetLeft - frame.insetRight,
+      width - frame.insetLeft - frame.insetRight,
     );
     for (final block in WordTree.visibleBlocks(frame.blocks)) {
       final laid = _layoutContainedBlock(
@@ -7680,6 +7847,7 @@ class WordLayoutEngine {
       cursorY = laid.y;
       para = laid.nextParagraphIndex;
     }
+    if (top != null) frames[boxAt] = box(cursorY + frame.insetBottom - y);
     return para;
   }
 
@@ -7742,12 +7910,16 @@ class WordLayoutEngine {
           ? section.pageSize.height
           : maxHeightOverride ?? section.contentHeight,
     );
-    final double height = visual.height.clamp(
-      math.min(24, heightLimit),
-      heightLimit,
-    );
+    final double height = _heightAt(
+      visual,
+      width,
+    ).clamp(math.min(24, heightLimit), heightLimit);
     if (absolute || visual.picture.hasFixedVerticalReference) {
-      final x = _pictureX(visual, referenceX, referenceWidth, width, pageIndex);
+      final x = _insidePage(
+        _pictureX(visual, referenceX, referenceWidth, width, pageIndex),
+        width,
+        section,
+      );
       currentFrames.add(
         _visualBox(
           visual,
@@ -7946,20 +8118,27 @@ class WordLayoutEngine {
     double fitExtent(double size, double limit) {
       // Small pictures keep their authored footprint, including for wrap.
       if (picture.isPicture && size > 0) {
-        return preserveExtent ? size : math.min(size, limit);
+        return preserveExtent && !fitsNarrowPages
+            ? size
+            : math.min(size, limit);
       }
       return size.clamp(math.min(24, limit), limit);
     }
 
     final width = fitExtent(picture.width, maxWidth);
-    final height = fitExtent(picture.height, maxHeight);
-    final x = _pictureX(
-      picture,
-      horizontalOrigin,
-      // Character alignment uses the anchor position as a zero-width reference.
-      characterX == null ? alignmentWidth : 0,
+    final height = fitExtent(_heightAt(picture, width), maxHeight);
+    final x = _insidePage(
+      _pictureX(
+        picture,
+        horizontalOrigin,
+        // Character alignment uses the anchor position as a zero-width
+        // reference.
+        characterX == null ? alignmentWidth : 0,
+        width,
+        flow.pageIndex,
+      ),
       width,
-      flow.pageIndex,
+      section,
     );
     final docxOrigin =
         characterX ??
@@ -8050,6 +8229,18 @@ class WordLayoutEngine {
           (null, _) => picture.offsetX,
         };
   }
+
+  /// The height that keeps the proportions of [visual] when a narrow page
+  /// leaves it only [width].
+  double _heightAt(OfficeVisual visual, double width) =>
+      fitsNarrowPages && visual.width > width
+      ? visual.height * width / visual.width
+      : visual.height;
+
+  double _insidePage(double x, double width, WmlSection section) =>
+      fitsNarrowPages
+      ? x.clamp(0, math.max(0, section.pageSize.width - width))
+      : x;
 
   static double _pictureY(
     OfficeVisual picture,

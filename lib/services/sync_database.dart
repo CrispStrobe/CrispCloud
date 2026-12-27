@@ -33,6 +33,23 @@ enum SyncStatus {
 /// Direction of sync.
 enum SyncDirection { twoWay, uploadOnly, downloadOnly }
 
+/// The saved configuration that authorizes a plan or a watched change.
+/// Renames and timestamp updates preserve the existing work.
+extension SyncPairSettings on SyncPair {
+  bool hasSameSyncSettings(SyncPair pair) =>
+      id == pair.id &&
+      sourceBinding == pair.sourceBinding &&
+      localPath == pair.localPath &&
+      remotePath == pair.remotePath &&
+      provider == pair.provider &&
+      enabled == pair.enabled &&
+      direction == pair.direction &&
+      conflictPolicy == pair.conflictPolicy &&
+      includePatterns == pair.includePatterns &&
+      excludePatterns == pair.excludePatterns &&
+      usePlaceholders == pair.usePlaceholders;
+}
+
 // --- Tables ---
 
 /// A sync pair defines a mapping between a local folder and a remote folder.
@@ -142,6 +159,36 @@ class SyncDatabase extends _$SyncDatabase {
   Future<SyncPair> getPair(int id) =>
       (select(syncPairs)..where((t) => t.id.equals(id))).getSingle();
 
+  /// Ignore display names and timestamps. Only settings that affect the
+  /// reviewed work, including a new binding to the same account, invalidate it.
+  Future<void> assertPairUnchanged(SyncPair pair) async {
+    if (!await _pairUnchanged(pair)) {
+      throw StateError('The sync pair was rebound or changed. Compare again.');
+    }
+  }
+
+  Future<bool> _pairUnchanged(SyncPair pair) async {
+    final saved = await (select(
+      syncPairs,
+    )..where((t) => t.id.equals(pair.id))).getSingleOrNull();
+    return saved?.hasSameSyncSettings(pair) ?? false;
+  }
+
+  /// Keep the check and metadata change in one SQLite transaction. A rebind
+  /// must not inherit a baseline or error from a previous run.
+  Future<T> writeForPair<T>(SyncPair pair, Future<T> Function() write) =>
+      transaction(() async {
+        await assertPairUnchanged(pair);
+        return write();
+      });
+
+  Future<int> upsertReviewedEntry(SyncPair pair, SyncEntriesCompanion entry) {
+    if (entry.pairId.value != pair.id) {
+      throw ArgumentError('The sync entry belongs to a different pair.');
+    }
+    return writeForPair(pair, () => upsertEntry(entry));
+  }
+
   Future<int> insertPair(SyncPairsCompanion pair) =>
       into(syncPairs).insert(pair);
 
@@ -223,12 +270,58 @@ class SyncDatabase extends _$SyncDatabase {
   Future<List<OfflineQueueEntry>> getPendingOfflineOps(int pairId) =>
       (select(offlineQueue)
             ..where((t) => t.pairId.equals(pairId) & t.completed.equals(false))
-            ..orderBy([(t) => OrderingTerm.asc(t.createdAt)]))
+            ..orderBy([
+              (t) => OrderingTerm.asc(t.createdAt),
+              (t) => OrderingTerm.asc(t.id),
+            ]))
           .get();
+
+  Future<bool> _isPending(SyncPair pair, OfflineQueueEntry op) async {
+    if (op.completed ||
+        op.pairId != pair.id ||
+        op.sourceBinding == null ||
+        op.sourceBinding != pair.sourceBinding) {
+      return false;
+    }
+    final saved = await (select(
+      offlineQueue,
+    )..where((t) => t.id.equals(op.id))).getSingleOrNull();
+    return saved == op;
+  }
+
+  Future<void> assertOfflinePending(SyncPair pair, OfflineQueueEntry op) async {
+    await assertPairUnchanged(pair);
+    if (!await _isPending(pair, op)) {
+      throw StateError('The queued operation changed or is no longer pending.');
+    }
+  }
+
+  /// Never let a late response replace a rebind warning or revive a completed
+  /// operation. Only the exact row read at the start of replay can be settled.
+  Future<void> completeOffline(
+    SyncPair pair,
+    OfflineQueueEntry op,
+    void Function() check,
+  ) => transaction(() async {
+    await assertOfflinePending(pair, op);
+    check();
+    await markOfflineCompleted(op.id);
+  });
+
+  Future<void> recordOfflineFailure(
+    SyncPair pair,
+    OfflineQueueEntry op,
+    Object error,
+  ) => transaction(() async {
+    if (!await _pairUnchanged(pair) || !await _isPending(pair, op)) return;
+    await (update(offlineQueue)..where((t) => t.id.equals(op.id))).write(
+      OfflineQueueCompanion(error: Value(error.toString())),
+    );
+  });
 
   Future<void> markOfflineCompleted(int id) =>
       (update(offlineQueue)..where((t) => t.id.equals(id))).write(
-        const OfflineQueueCompanion(completed: Value(true)),
+        const OfflineQueueCompanion(completed: Value(true), error: Value(null)),
       );
 
   Future<int> clearCompletedOffline() =>

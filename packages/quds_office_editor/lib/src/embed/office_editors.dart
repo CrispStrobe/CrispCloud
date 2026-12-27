@@ -11,6 +11,7 @@ import 'package:flutter/widgets.dart';
 import 'package:quds_office_engine/quds_office_engine.dart';
 import 'package:super_drag_and_drop/super_drag_and_drop.dart';
 
+import '../l10n/office_language.dart';
 import '../editor_sheet/render_sheet_grid.dart';
 import '../editor_slide/render_slide_stage.dart';
 import '../editor_word/paint_run_text.dart';
@@ -228,6 +229,7 @@ class QudsWordEditor extends StatefulWidget {
     this.fileDropBuilder,
     this.onViewportChanged,
     this.trimTrailingPageWhitespace = false,
+    this.wrapsToWindow = false,
     this.onImageDropRejected,
     this.onSelectionChanged,
     this.onCommentContextMenuRequested,
@@ -277,6 +279,11 @@ class QudsWordEditor extends StatefulWidget {
   /// files/images. This lets Mail turn Cmd/Ctrl+V into attachments without
   /// changing text paste for other editors.
   final Future<void> Function({required bool keepTextOnly})? onPasteOverride;
+
+  /// Wraps the text to the width of the editor instead of showing the pages of
+  /// the document, whose page setup it keeps. Headers and footers are shown on
+  /// pages again while they are edited.
+  final bool wrapsToWindow;
 
   /// Allows importing images dragged onto the editable document canvas.
   final bool enableImageDrop;
@@ -357,6 +364,32 @@ class _QudsWordEditorState extends State<QudsWordEditor>
   WordEditorController get _c => widget.controller;
 
   var _readingImageDrop = false;
+
+  Widget _wrapped(Widget Function() canvas) {
+    void wrap(double? width) {
+      final wrapped = _c.wrapsToWindow;
+      _c.wrapToWindow(
+        width,
+        letterSize: MediaQuery.textScalerOf(context).scale(1),
+      );
+      if (_c.wrapsToWindow == wrapped) return;
+      // The host shows the zoom and the pages, but is being built.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _c.refreshView();
+      });
+    }
+
+    if (!widget.wrapsToWindow) {
+      wrap(null);
+      return _withImageDrop(canvas());
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        wrap(_c.isEditingHeaderFooter ? null : constraints.maxWidth);
+        return _withImageDrop(canvas());
+      },
+    );
+  }
 
   Widget _withImageDrop(Widget canvas) {
     if (!widget.enableImageDrop || !_c.config.allowsMutation) return canvas;
@@ -845,6 +878,28 @@ class _QudsWordEditorState extends State<QudsWordEditor>
         .firstOrNull;
   }
 
+  String _s(String english, String arabic) =>
+      OfficeUiLanguage.of(_c.config).label(english, arabic);
+
+  String _revisionCaption(WmlRevision revision) {
+    final kind = switch (revision.kind) {
+      WmlRevisionKind.insert => _s('Inserted', 'إدراج'),
+      WmlRevisionKind.delete => _s('Deleted', 'حذف'),
+      WmlRevisionKind.moveFrom => _s('Moved from', 'منقول من هنا'),
+      WmlRevisionKind.moveTo => _s('Moved to', 'منقول إلى هنا'),
+      WmlRevisionKind.runFormat => _s('Text formatting', 'تنسيق النص'),
+      WmlRevisionKind.paragraphFormat => _s(
+        'Paragraph formatting',
+        'تنسيق الفقرة',
+      ),
+    };
+    return OfficeUiLanguage.of(_c.config).phrase(
+      '$kind by ${revision.author}',
+      '$kind von ${revision.author}',
+      '$kind بواسطة ${revision.author}',
+    );
+  }
+
   void _showWordContext(
     OfficeContextHit hit, {
     bool reviewOnly = false,
@@ -917,51 +972,54 @@ class _QudsWordEditorState extends State<QudsWordEditor>
           OfficeContextAction(
             id: 'proofing:replace:$i',
             label: issue.finding.replacements[i].isEmpty
-                ? 'Delete'
+                ? _s('Delete', 'حذف')
                 : issue.finding.replacements[i],
             enabled: _c.canApplyProofingIssue(issue),
           ),
-        const OfficeContextAction(id: 'proofing:ignore', label: 'Ignore once'),
+        OfficeContextAction(
+          id: 'proofing:ignore',
+          label: _s('Ignore once', 'تجاهل مرة واحدة'),
+        ),
         if (issue.finding.category == OfficeProofingCategory.spelling)
-          const OfficeContextAction(
+          OfficeContextAction(
             id: 'proofing:ignoreWord',
-            label: 'Ignore this word',
+            label: _s('Ignore this word', 'تجاهل هذه الكلمة'),
           ),
         if (issue.finding.category == OfficeProofingCategory.spelling)
-          const OfficeContextAction(
+          OfficeContextAction(
             id: 'proofing:add',
-            label: 'Add to personal words',
+            label: _s('Add to personal words', 'إضافة إلى الكلمات الشخصية'),
           ),
       ],
       if (revision != null) ...[
         OfficeContextAction.caption(
-          '${revision.kind.label} by ${revision.author}',
+          _revisionCaption(revision),
           separatorBefore: issue != null,
         ),
         OfficeContextAction(
           id: 'revision:accept',
-          label: 'Accept change',
+          label: _s('Accept change', 'قبول التغيير'),
           enabled: canResolveRevision,
         ),
         OfficeContextAction(
           id: 'revision:reject',
-          label: 'Reject change',
+          label: _s('Reject change', 'رفض التغيير'),
           enabled: canResolveRevision,
         ),
-        const OfficeContextAction(
+        OfficeContextAction(
           id: 'revision:review',
-          label: 'Open changes pane',
+          label: _s('Open changes pane', 'فتح لوحة التغييرات'),
         ),
       ],
-      const OfficeContextAction(
+      OfficeContextAction(
         id: 'proofing:review',
-        label: 'Open writing pane',
+        label: _s('Open writing pane', 'فتح لوحة الكتابة'),
         shortcut: 'F7',
         separatorBefore: true,
       ),
-      const OfficeContextAction(
+      OfficeContextAction(
         id: 'thesaurus',
-        label: 'Thesaurus…',
+        label: _s('Thesaurus…', 'المكنز…'),
         shortcut: 'Shift+F7',
       ),
       if (!reviewOnly) ...OfficeContextMenu.word(hit: hit, controller: _c),
@@ -1786,10 +1844,11 @@ class _QudsWordEditorState extends State<QudsWordEditor>
                               value: semanticsValue,
                               readOnly: !config.allowsMutation,
                               textField: config.allowsMutation,
-                              child: _withImageDrop(
-                                WordCanvas(
+                              child: _wrapped(
+                                () => WordCanvas(
                                   key: _canvasKey,
-                                  document: _c.document,
+                                  document: _c.laidOutDocument,
+                                  wrapsToWindow: _c.wrapsToWindow,
                                   proofingLookup:
                                       _c.proofing.paintFindingsLookup,
                                   laidOut: _c.documentLaidOut,

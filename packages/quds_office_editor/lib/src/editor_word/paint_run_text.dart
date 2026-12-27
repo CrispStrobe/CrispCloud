@@ -20,6 +20,10 @@ abstract final class PaintRunText {
     'Noto Naskh Arabic',
     'Noto Sans Arabic',
     'Tajawal',
+    'Liberation Sans',
+    'Noto Serif Hebrew',
+    'Noto Sans Syriac',
+    'Office Editorial Signs',
     'DejaVu Sans',
     'Segoe UI',
     'Tahoma',
@@ -38,6 +42,8 @@ abstract final class PaintRunText {
     'Noto Serif',
     'DejaVu Serif',
     'Georgia',
+    'Noto Sans Coptic',
+    'Office Editorial Signs',
     'serif',
   ];
 
@@ -55,20 +61,28 @@ abstract final class PaintRunText {
     // Unloaded names otherwise select different system fonts on each OS (or
     // Ahem in tests). Keep the document's requested face in its model, but
     // paint an explicit bundled fallback until the host registers real bytes.
-    if (OfficeHostFonts.registeredFamily(requested) != null ||
+    final rtl = OfficeTypeface.firstRtlCodePoint(text);
+    if ((OfficeHostFonts.registeredFamily(requested) != null &&
+            (rtl == null || OfficeHostFonts.covers(requested, rtl))) ||
         OfficeHostFonts.hasPlatformFamily(requested)) {
       return OfficeHostFonts.paintFamily(requested);
     }
-    return looksRtl(text)
-        ? 'Noto Naskh Arabic'
-        : OfficeTypeface.isSerifFamily(requested)
-        ? 'Liberation Serif'
-        : 'Liberation Sans';
+    final serif = OfficeTypeface.isSerifFamily(requested);
+    return (rtl == null
+            ? null
+            : OfficeTypeface.scriptFamily(rtl, serif: serif)) ??
+        (serif ? 'Liberation Serif' : 'Liberation Sans');
   }
 
   /// fallbacksFor API.
   static List<String> fallbacksFor(String text, {String? runFamily}) {
-    final List<String> base = looksRtl(text) ? fontFallbacks : latinFallbacks;
+    final rtl = OfficeTypeface.firstRtlCodePoint(text);
+    final script = rtl == null ? null : OfficeTypeface.scriptFamily(rtl);
+    final List<String> base = script == null
+        ? latinFallbacks
+        : script == fontFallbacks.first
+        ? fontFallbacks
+        : <String>[script, ...fontFallbacks.where((f) => f != script)];
     if (runFamily == null || runFamily.isEmpty) {
       return base;
     }
@@ -563,7 +577,13 @@ abstract final class PaintRunText {
       }
       return first.x - left * horizontalScale;
     }
-    return first.x - caretDx(painter, offset) * horizontalScale;
+    // A mark has no box of its own; take its left edge as [_placeRun] does. At
+    // the end of right-to-left text that is not where its caret stands.
+    final double left = math.min(
+      caretDx(painter, offset),
+      caretDx(painter, extent),
+    );
+    return first.x - left * horizontalScale;
   }
 
   static void _placeRun(
@@ -797,9 +817,8 @@ abstract final class PaintRunText {
     required String paragraph,
     String? themeFamily,
   }) {
-    if (line.glyphs.isEmpty) {
-      return 0;
-    }
+    if (line.glyphs.isEmpty) return CaretEngine.hitLogicalIndex(line, x);
+    if (CaretEngine.hitTrailingSpace(line, x) case final index?) return index;
     int? bestIndex;
     var bestDist = double.infinity;
     for (final List<LaidOutGlyph> run in paintSegments(line)) {

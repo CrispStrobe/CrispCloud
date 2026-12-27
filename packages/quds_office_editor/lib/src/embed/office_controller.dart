@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -40,6 +41,9 @@ enum WordHeaderFooterVariant { standard, firstPage, evenPage }
 
 /// Selection in a Notes pane, measured in [WordNotes.editableText] offsets.
 /// The automatic note marker and its hidden separator are not editable text.
+/// A line of the body and how far below the top edge of the view it is.
+typedef _TopOfView = ({int paragraph, int offset, double below});
+
 typedef WordNoteEditingTarget = ({
   WmlNote note,
   TextSelection selection,
@@ -211,6 +215,30 @@ final class WordThesaurusLookup {
   final int _generation;
 }
 
+/// One replacement inside a text, in UTF-16 offsets. An empty range inserts.
+typedef OfficeTextChange = ({int start, int end, String text});
+
+/// The paragraphs a whole-text conversion covers, as they were when captured.
+///
+/// [texts] holds each paragraph in full, so that a converter sees the words
+/// around a selection; [ranges] says which part of it may change.
+@immutable
+final class WordTextScope {
+  const WordTextScope._(
+    this._paragraphs,
+    this.texts,
+    this.ranges, {
+    required this.isSelection,
+  });
+
+  final List<WmlParagraph> _paragraphs;
+  final List<String> texts;
+  final List<({int start, int end})> ranges;
+
+  /// False when nothing was selected and the scope is the whole text.
+  final bool isSelection;
+}
+
 /// Live find/replace cursor shared by every host.
 class OfficeFindSession {
   /// OfficeFindSession API.
@@ -275,6 +303,18 @@ abstract class OfficeController extends ChangeNotifier {
   /// Only focused document surfaces call this hook; native text fields keep
   /// their own editing actions. Null preserves standalone editor shortcuts.
   bool Function(KeyEvent event)? onShortcutKeyEvent;
+
+  /// The text between the start of the edited paragraph or cell and the
+  /// caret. Empty when a selection would be replaced, or when typing starts a
+  /// new cell or shape text. Null when nothing takes typed text right now.
+  String? get textBeforeCaret => null;
+
+  /// Types [text] as a keyboard would, first deleting [delete] UTF-16 units
+  /// before the caret. A selection is replaced and [delete] is ignored.
+  ///
+  /// Keyboards drawn by the host use this. They must not rely on the platform
+  /// input method, which knows only its own layout.
+  void typeText(String text, {int delete = 0}) {}
 
   /// Fired after [find] / [findNext] updates [findSession].
   void Function(OfficeFindHit? hit)? onFindResult;
@@ -914,6 +954,7 @@ class WordEditorController extends OfficeController {
 
   @override
   void dispose() {
+    _windowWrapTimer?.cancel();
     _proofing?.removeListener(_onProofingChanged);
     _proofing?.dispose();
     _timedListeners.clear();
@@ -1076,6 +1117,179 @@ class WordEditorController extends OfficeController {
       !_documentReplaced &&
       identical(layout, _documentLaidOut);
 
+  /// The text is wrapped to the width of its window, not to the pages of the
+  /// document ([wrapToWindow]).
+  bool get wrapsToWindow => _windowPageWidth != null;
+
+  /// The document [documentLaidOut] was laid out from: [document], or while
+  /// [wrapsToWindow] one with the same content on other pages.
+  WmlDocument get laidOutDocument => switch (_windowPageWidth) {
+    final width? => _windowView.of(document, width),
+    null => document,
+  };
+
+  double? _windowPageWidth;
+  late final _windowView = WordWindowView();
+  late final WordLayoutEngine _windowEngine = _newPaintMetricsEngine(
+    fitsNarrowPages: true,
+  );
+  LaidOutDocument? _windowLaidOut;
+  Timer? _windowWrapTimer;
+  double? _windowScale;
+  var _windowViewWidth = 0.0;
+  ({double scale, ViewportFit fit})? _pagesZoom;
+  ({WmlDocument document, int revision, LaidOutDocument layout})? _pagesLaidOut;
+  int? _pagesCount;
+
+  /// The layout on the pages of the document, whichever way it is shown. What
+  /// is measured for the document itself belongs to this one.
+  LaidOutDocument get pagedLayout {
+    if (!wrapsToWindow) return documentLaidOut;
+    if (_pagesLaidOut case final last?
+        when identical(last.document, document) &&
+            last.revision == contentRevision) {
+      return last.layout;
+    }
+    return _layoutPages();
+  }
+
+  LaidOutDocument _layoutPages() {
+    final layout = _layoutWordDocument(document);
+    _applyContentFitGrids(layout);
+    _pagesLaidOut = (
+      document: document,
+      revision: contentRevision,
+      layout: layout,
+    );
+    return layout;
+  }
+
+  /// Wraps the text to a view of [viewWidth] pixels at its present zoom, or
+  /// lays it out on the pages of the document again when that is null.
+  ///
+  /// The editor calls this while it builds; nothing is notified. The line at
+  /// the top of the view stays there. The text first has the zoom [letterSize],
+  /// and later the one it had last.
+  void wrapToWindow(double? viewWidth, {double letterSize = 1}) {
+    if (viewWidth == null) {
+      _showPages();
+      return;
+    }
+    if (viewWidth <= 0 || documentLaidOut.isPreview) return;
+    final entering = !wrapsToWindow;
+    if (entering) {
+      _pagesZoom = (scale: viewport.scale, fit: viewport.fit);
+    }
+    double pageWidth() {
+      final room = viewWidth - 14 - VirtualViewport.pageGutter(viewWidth) * 2;
+      return math.max(120, room / (viewport.scale * 96 / 72));
+    }
+
+    final top = _topOfView();
+    if (entering) {
+      viewport.setScale(math.max(_windowScale ?? letterSize, 0.5));
+    }
+    final width = pageWidth();
+    final current = identical(_windowLaidOut, _documentLaidOut);
+    if (!entering && current && (width - _windowPageWidth!).abs() < 0.5) {
+      _windowViewWidth = viewWidth;
+      return;
+    }
+    if (!entering && current && _windowViewWidth == viewWidth) {
+      // Only the zoom changed: wait until it is chosen, as with a pinch.
+      _windowWrapTimer?.cancel();
+      _windowWrapTimer = Timer(const Duration(milliseconds: 200), () {
+        if (isDisposed || !wrapsToWindow) return;
+        _wrapTo(pageWidth(), _topOfView());
+        notifyListeners();
+      });
+      return;
+    }
+    _windowViewWidth = viewWidth;
+    _wrapTo(width, top);
+  }
+
+  void _wrapTo(double width, _TopOfView? top) {
+    _windowWrapTimer?.cancel();
+    _windowScale = viewport.scale;
+    _windowPageWidth = width;
+    _publishDocumentLayout(_layoutWindow(), onPages: false);
+    _restoreTopOfView(top);
+  }
+
+  LaidOutDocument _layoutWindow() =>
+      _windowEngine.layout(laidOutDocument, updateFields: false);
+
+  void _showPages() {
+    if (!wrapsToWindow) return;
+    _windowWrapTimer?.cancel();
+    final top = _topOfView();
+    final layout = pagedLayout;
+    _windowScale = viewport.scale;
+    _windowPageWidth = null;
+    _windowLaidOut = null;
+    _pagesLaidOut = null;
+    if (_pagesZoom case final zoom?) {
+      viewport
+        ..setScale(zoom.scale)
+        ..fit = zoom.fit;
+    }
+    _publishDocumentLayout(layout);
+    _restoreTopOfView(top);
+  }
+
+  /// The first line in view, by its place in the text.
+  _TopOfView? _topOfView() {
+    final layout = _documentLaidOut;
+    final scale = viewport.scale * (96 / 72);
+    if (layout.pages.isEmpty || viewport.origin.dy <= 0) return null;
+    for (
+      var index = layout.pageIndexAtContentY(viewport.origin.dy, scale);
+      index < layout.pages.length;
+      index++
+    ) {
+      final top = layout.pageStackTop(index, scale);
+      for (final line in layout.pages[index].lines) {
+        final y = top + line.y * scale;
+        if (y < viewport.origin.dy || line.isRepeatedTableHeader) continue;
+        return (
+          paragraph: line.paragraphIndex,
+          offset: _firstOffsetOf(line),
+          below: y - viewport.origin.dy,
+        );
+      }
+    }
+    return null;
+  }
+
+  static int _firstOffsetOf(LaidOutLine line) => line.glyphs.fold(
+    line.glyphs.isEmpty ? 0 : line.glyphs.first.glyph.logicalIndex,
+    (first, glyph) => math.min(first, glyph.glyph.logicalIndex),
+  );
+
+  void _restoreTopOfView(_TopOfView? top) {
+    if (top == null) {
+      viewport.origin = Offset.zero;
+      return;
+    }
+    final layout = _documentLaidOut;
+    final scale = viewport.scale * (96 / 72);
+    double? found;
+    search:
+    for (final (index, page) in layout.pages.indexed) {
+      for (final line in page.lines) {
+        if (line.isRepeatedTableHeader ||
+            line.paragraphIndex != top.paragraph) {
+          continue;
+        }
+        if (found != null && _firstOffsetOf(line) > top.offset) break search;
+        found = layout.pageStackTop(index, scale) + line.y * scale;
+      }
+    }
+    if (found == null) return;
+    viewport.origin = Offset(0, math.max(0, found - top.below));
+  }
+
   set documentLaidOut(LaidOutDocument value) {
     _publishDocumentLayout(value, sourceParagraphsAreLive: false);
   }
@@ -1083,21 +1297,31 @@ class WordEditorController extends OfficeController {
   void _publishDocumentLayout(
     LaidOutDocument value, {
     bool sourceParagraphsAreLive = true,
+    bool onPages = true,
   }) {
     documentCaret.preferVisualLine(null);
-    if (sourceParagraphsAreLive) {
-      for (final entry in value.contentFitGrids.entries) {
-        final table = entry.key;
-        if (table.properties.reflowsToContents &&
-            !listEquals(table.grid, entry.value)) {
-          WordTable.applyContentFitGrid(table, entry.value);
-        }
-      }
+    _pagesLaidOut = null;
+    if (onPages) {
+      if (sourceParagraphsAreLive) _applyContentFitGrids(value);
+      _pagesCount = value.pages.length;
+      _windowLaidOut = null;
+    } else {
+      _windowLaidOut = value;
     }
     _documentLaidOut = value;
     _layoutSourceParagraphsAreLive = sourceParagraphsAreLive;
     _bodyVisualNavigation = null;
     _caretDisplayParagraph = null;
+  }
+
+  static void _applyContentFitGrids(LaidOutDocument layout) {
+    for (final entry in layout.contentFitGrids.entries) {
+      final table = entry.key;
+      if (table.properties.reflowsToContents &&
+          !listEquals(table.grid, entry.value)) {
+        WordTable.applyContentFitGrid(table, entry.value);
+      }
+    }
   }
 
   late LaidOutDocument _documentLaidOut;
@@ -1120,9 +1344,11 @@ class WordEditorController extends OfficeController {
 
   WordLayoutEngine _newPaintMetricsEngine({
     void Function(WordLayoutProgress progress)? onProgress,
+    bool fitsNarrowPages = false,
   }) => WordLayoutEngine(
     font: null,
     onProgress: onProgress,
+    fitsNarrowPages: fitsNarrowPages,
     measureFont: (codePoint, sizePoints, props) => OfficeHostFonts.wordMetrics(
       codePoint,
       sizePoints,
@@ -1415,6 +1641,16 @@ class WordEditorController extends OfficeController {
     }
     clearNoteEditingTarget();
     endCommentEdit();
+    if (wrapsToWindow) {
+      // Pages as wide as the window have no headers and footers.
+      final section = pageIndex >= 0 && pageIndex < documentLaidOut.pages.length
+          ? documentLaidOut.pages[pageIndex].sectionIndex
+          : sectionIndexAtCaret;
+      _showPages();
+      pageIndex = documentLaidOut.pages.indexWhere(
+        (page) => page.sectionIndex == section,
+      );
+    }
     final int sectionIndex =
         pageIndex >= 0 && pageIndex < documentLaidOut.pages.length
         ? documentLaidOut.pages[pageIndex].sectionIndex
@@ -1494,6 +1730,19 @@ class WordEditorController extends OfficeController {
     final double nextY =
         nextPageTop + offset * (nextScale / oldScale) - viewH * 0.35;
     viewport.origin = Offset(viewport.origin.dx, nextY < 0 ? 0 : nextY);
+    notifyListeners();
+  }
+
+  /// Zooms so that the pages fill the width of the view, and keeps it so when
+  /// that changes, until another zoom is chosen.
+  void fitPageWidth() {
+    viewport.fit = ViewportFit.width;
+    final scale = viewport.fitScale(
+      pageWidth: documentLaidOut.maxPageWidth * 96 / 72,
+      available: viewport.extent.width - 14,
+    );
+    if (scale != null) setZoomPreservingPage(scale);
+    viewport.fit = ViewportFit.width;
     notifyListeners();
   }
 
@@ -1779,8 +2028,7 @@ class WordEditorController extends OfficeController {
     final Uint8List bytes = WordSerializer().writeBytes(
       document,
       password: password,
-      docxPictureHorizontalOffsets: documentLaidOut
-          .docxPictureHorizontalOffsets(),
+      docxPictureHorizontalOffsets: _savedPictureOffsets(),
     );
     markClean();
     return bytes;
@@ -1794,9 +2042,18 @@ class WordEditorController extends OfficeController {
     return OfficeIsolateSave.word(
       document,
       password: password,
-      docxPictureHorizontalOffsets: documentLaidOut
-          .docxPictureHorizontalOffsets(),
+      docxPictureHorizontalOffsets: _savedPictureOffsets(),
     );
+  }
+
+  /// The offsets that saving needs, and the widths of tables that fit their
+  /// contents. Without either, no pages have to be laid out for it.
+  Map<OfficeVisual, double> _savedPictureOffsets() {
+    final shown = documentLaidOut;
+    final offsets = shown.docxPictureHorizontalOffsets();
+    return !wrapsToWindow || offsets.isEmpty && shown.contentFitGrids.isEmpty
+        ? offsets
+        : pagedLayout.docxPictureHorizontalOffsets();
   }
 
   /// Host opens web / file targets. Internal anchors stay in the editor.
@@ -1821,6 +2078,7 @@ class WordEditorController extends OfficeController {
       // The previous layout belongs to another document: nothing in it can
       // be reused, so lay the new one out in full.
       _documentReplaced = false;
+      _pagesCount = null;
       localEdit = false;
     }
     try {
@@ -1872,11 +2130,14 @@ class WordEditorController extends OfficeController {
         _listLabelDirty.isEmpty;
     _listLabelDirty.clear();
     if (!incremental) {
-      _publishDocumentLayout(_layoutWordDocument(document));
+      wrapsToWindow
+          ? _publishDocumentLayout(_layoutWindowDocument(), onPages: false)
+          : _publishDocumentLayout(_layoutWordDocument(document));
       _layoutComment();
       return;
     }
-    final WordLayoutEngine engine = _engine;
+    final WordLayoutEngine engine = wrapsToWindow ? _windowEngine : _engine;
+    final model = laidOutDocument;
     final int fromSection = sectionIndexAtCaret;
     if (WordLayoutEngine.incrementalLayout) {
       final LaidOutDocument previous = documentLaidOut;
@@ -1887,17 +2148,18 @@ class WordEditorController extends OfficeController {
       _publishDocumentLayout(
         previous.supportsIncrementalReuse
             ? engine.layout(
-                document,
+                model,
                 updateFields: false,
                 fromSectionIndex: fromSection,
                 reuse: previous,
                 dirtyParagraphs: Set<WmlParagraph>.identity()
                   ..addAll(dirty ?? _localEditParagraphs()),
               )
-            : engine.layout(document, updateFields: false),
+            : engine.layout(model, updateFields: false),
         sourceParagraphsAreLive:
             !previous.supportsIncrementalReuse ||
             _layoutSourceParagraphsAreLive,
+        onPages: !wrapsToWindow,
       );
     } else {
       // The section-level path reuses earlier pages as they are (fitted),
@@ -1907,17 +2169,33 @@ class WordEditorController extends OfficeController {
       }
       _publishDocumentLayout(
         engine.layout(
-          document,
+          model,
           updateFields: false,
           fromSectionIndex: fromSection,
           reuse: documentLaidOut,
         ),
         sourceParagraphsAreLive: _layoutSourceParagraphsAreLive,
+        onPages: !wrapsToWindow,
       );
     }
     if (isEditingComment) {
       _layoutComment();
     }
+  }
+
+  /// What laying out the pages of the document would change in it, with the
+  /// number of pages that were counted last.
+  LaidOutDocument _layoutWindowDocument() {
+    WordLink.ensureHeadingBookmarks(document);
+    WordToc.refreshEmpty(document);
+    WordToc.rebindHeadings(document);
+    final pages = _pagesCount;
+    if (pages == null || _needsTocPageSync(document)) {
+      _pagesCount = _layoutPages().pages.length;
+    } else {
+      WordFields.update(document, pageCount: pages);
+    }
+    return _layoutWindow();
   }
 
   /// Paragraphs a local edit may have changed: the caret selection after it.
@@ -2088,6 +2366,12 @@ class WordEditorController extends OfficeController {
   }
 
   void _relayoutTocPages() {
+    if (wrapsToWindow) {
+      _pagesCount = _layoutPages().pages.length;
+      _publishDocumentLayout(_layoutWindow(), onPages: false);
+      _layoutComment();
+      return;
+    }
     _publishDocumentLayout(_engine.layout(document));
     if (WordToc.syncPageNumbers(document, documentLaidOut)) {
       _publishDocumentLayout(_engine.layout(document));
@@ -2641,7 +2925,10 @@ class WordEditorController extends OfficeController {
         current.line.y * scale;
     final bottom = top + current.line.height * scale;
     final origin = viewport.origin;
-    final margin = config.showRulers ? WordRuler.size + 8 : 8.0;
+    final rulers = config.effectiveShowRulers(
+      Size(viewport.extent.width, double.infinity),
+    );
+    final margin = rulers ? WordRuler.size + 8 : 8.0;
     final screenBottom = origin.dy + viewport.extent.height;
     if (top < origin.dy + margin) {
       viewport.origin = Offset(origin.dx, math.max(0.0, top - margin));
@@ -2897,12 +3184,15 @@ class WordEditorController extends OfficeController {
     if (line && !isEditingHeaderFooter && !isEditingComment) {
       final current = _contentLineOfCaret(laidOut);
       if (current != null) {
-        final stops = CaretEngine.visualStops(current.line);
-        if (stops.isNotEmpty) {
+        // Not the leftmost or rightmost place: an Arabic or Hebrew line begins
+        // on the right.
+        if (current.line.glyphs.isNotEmpty) {
           _moveTextCaret(
             paras,
             index,
-            end ? stops.last.index : stops.first.index,
+            end
+                ? CaretEngine.lineEnd(current.line)
+                : CaretEngine.logicalSpan(current.line).min,
             extend,
             visualLine: current.line,
           );
@@ -3152,7 +3442,7 @@ class WordEditorController extends OfficeController {
           _moveTextCaret(
             paragraphs,
             line.paragraphIndex,
-            CaretEngine.visualStops(line).firstOrNull?.index ?? 0,
+            CaretEngine.logicalSpan(line).min,
             extend,
           );
           viewport.origin = Offset(
@@ -3684,7 +3974,7 @@ class WordEditorController extends OfficeController {
         (total, column) => total + column,
       );
       if (width > position.section.contentWidth + 0.000001 ||
-          documentLaidOut.pages.any(
+          pagedLayout.pages.any(
             (page) => page.frames.any(
               (frame) =>
                   (identical(frame.table, table) ||
@@ -3984,7 +4274,7 @@ class WordEditorController extends OfficeController {
     if (target == null) return;
     var section = document.sections.firstOrNull;
     var available = _tableContentWidth;
-    for (final page in documentLaidOut.pages) {
+    for (final page in pagedLayout.pages) {
       final frame = page.frames
           .where(
             (box) =>
@@ -4430,7 +4720,7 @@ class WordEditorController extends OfficeController {
           18.0,
           (maxHeight, row) => math.max(maxHeight, row.height ?? 0),
         );
-        for (final page in documentLaidOut.pages) {
+        for (final page in pagedLayout.pages) {
           for (final frame in page.frames) {
             if (identical(frame.table, table)) {
               height = math.max(
@@ -4468,7 +4758,7 @@ class WordEditorController extends OfficeController {
     if (widths.isEmpty) {
       return widths;
     }
-    for (final page in documentLaidOut.pages) {
+    for (final page in pagedLayout.pages) {
       var left = double.infinity;
       var right = double.negativeInfinity;
       for (final frame in page.frames) {
@@ -6793,7 +7083,7 @@ class WordEditorController extends OfficeController {
   void insertText(String text) =>
       _coalescingNotifications(() => _insertText(text));
 
-  void _insertText(String text) {
+  void _insertText(String text, {WmlRunProps? properties}) {
     if (!config.allowsMutation || text.isEmpty) {
       return;
     }
@@ -6806,7 +7096,7 @@ class WordEditorController extends OfficeController {
     }
     _assertSelectionCanChange();
     final String previous = _activeParagraph.text;
-    final replacementProperties = _selectionTypingProperties();
+    final replacementProperties = properties ?? _selectionTypingProperties();
     commands.beginBatch();
     if (!caret.isCollapsed) {
       _deleteNormalizedSelection();
@@ -6847,6 +7137,249 @@ class WordEditorController extends OfficeController {
     _markLocalEdit(previousText: previous);
     _syncImeSelection();
     notifyListeners();
+  }
+
+  @override
+  String? get textBeforeCaret {
+    if (!config.allowsMutation ||
+        selectedVisual != null ||
+        (selectedFrame != null && !editingFrame) ||
+        selectedTableBand != null ||
+        selectedTable != null) {
+      return null;
+    }
+    if (selectedEquation != null || !caret.isCollapsed) return '';
+    final text = _paragraphForCaretDisplay.text;
+    return text.substring(0, caret.logicalIndex.clamp(0, text.length));
+  }
+
+  @override
+  void typeText(String text, {int delete = 0}) {
+    final before = textBeforeCaret;
+    if (before == null) return;
+    final count = math.min(delete, before.length);
+    if (count == 0) {
+      insertText(text);
+      _keepBodyCaretInView();
+      return;
+    }
+    _coalescingNotifications(() {
+      final properties = WmlRunEdit.propsAt(
+        _activeParagraph,
+        before.length - count,
+      ).copy();
+      commands.beginBatch();
+      try {
+        caret
+          ..selectionAnchorParagraph = caret.paragraphIndex
+          ..selectionAnchor = before.length - count;
+        if (text.isEmpty) {
+          _deleteSelectionOr(backward: true);
+        } else {
+          _insertText(text, properties: properties);
+        }
+      } finally {
+        commands.endBatch();
+      }
+      _keepBodyCaretInView();
+    });
+  }
+
+  /// The selected text, or all text of the document, header, footer or comment
+  /// being edited, for a conversion such as adding vowel points.
+  ///
+  /// Null when the text cannot be changed as a whole: in a read-only document,
+  /// or while changes are tracked, where every point would become a revision.
+  WordTextScope? captureTextScope() {
+    if (!config.allowsMutation || document.trackRevisions) return null;
+    if (selectedVisual != null || selectedEquation != null) return null;
+    final paragraphs = _paragraphs;
+    if (paragraphs.isEmpty) return null;
+    final range = caret.normalizedRange;
+    final selected =
+        !caret.isCollapsed &&
+        range.startPara >= 0 &&
+        range.endPara < paragraphs.length;
+    final own = <WmlParagraph>[];
+    final texts = <String>[];
+    final ranges = <({int start, int end})>[];
+    final from = selected ? range.startPara : 0;
+    final to = selected ? range.endPara : paragraphs.length - 1;
+    for (var index = from; index <= to; index++) {
+      final text = paragraphs[index].text;
+      final start = selected && index == from ? range.startIdx : 0;
+      final end = selected && index == to ? range.endIdx : text.length;
+      if (start >= end) continue;
+      own.add(paragraphs[index]);
+      texts.add(text);
+      ranges.add((
+        start: start.clamp(0, text.length),
+        end: end.clamp(0, text.length),
+      ));
+    }
+    return WordTextScope._(own, texts, ranges, isSelection: selected);
+  }
+
+  /// Applies [changes], one ordered list per paragraph of [scope], as a single
+  /// undo step. Each change takes the formatting of the letter it belongs to.
+  ///
+  /// Changes that would split a field, a note mark or a content control are
+  /// left out. Returns the number applied, or null when the text has changed
+  /// since [captureTextScope] and nothing was done.
+  int? applyTextChanges(
+    WordTextScope scope,
+    List<List<OfficeTextChange>> changes,
+  ) {
+    if (changes.length != scope.texts.length) {
+      throw ArgumentError.value(changes.length, 'changes', 'One list each');
+    }
+    if (!config.allowsMutation || document.trackRevisions) return null;
+    final live = Set<WmlParagraph>.identity()..addAll(_paragraphs);
+    for (final (index, paragraph) in scope._paragraphs.indexed) {
+      if (!live.contains(paragraph) || paragraph.text != scope.texts[index]) {
+        return null;
+      }
+    }
+    final edits = <(WmlParagraph, List<OfficeTextChange>)>[];
+    var count = 0;
+    for (final (index, paragraph) in scope._paragraphs.indexed) {
+      final usable = [
+        for (final change in changes[index])
+          if (_canChangeText(paragraph, change)) change,
+      ];
+      if (usable.isEmpty) continue;
+      count += usable.length;
+      edits.add((paragraph, usable));
+    }
+    if (count == 0) return 0;
+    final before = [
+      for (final (paragraph, _) in edits) _cloneInlines(paragraph),
+    ];
+    final revisions = WordRevisions.capture(document);
+    final previous = _activeParagraph.text;
+    void restore() {
+      for (final (index, (paragraph, _)) in edits.indexed) {
+        paragraph.inlines
+          ..clear()
+          ..addAll(_cloneInlinesFrom(before[index]));
+      }
+      revisions.restore(document);
+    }
+
+    int moved(WmlParagraph paragraph, int offset) {
+      for (final (edited, list) in edits) {
+        if (!identical(edited, paragraph)) continue;
+        var shift = 0;
+        for (final change in list) {
+          if (change.end > offset) break;
+          shift += change.text.length - (change.end - change.start);
+        }
+        return offset + shift;
+      }
+      return offset;
+    }
+
+    final paragraphs = _paragraphs;
+    final caretOffset = moved(
+      paragraphs[caret.paragraphIndex.clamp(0, paragraphs.length - 1)],
+      caret.logicalIndex,
+    );
+    final anchorOffset = moved(
+      paragraphs[caret.selectionAnchorParagraph.clamp(
+        0,
+        paragraphs.length - 1,
+      )],
+      caret.selectionAnchor,
+    );
+    commands.commit(
+      _CallbackCommand(
+        executeFn: () {
+          restore();
+          for (final (paragraph, list) in edits) {
+            if (document.revisions.isNotEmpty) {
+              for (final change in list.reversed) {
+                WordRevisions.rebaseEdit(
+                  document,
+                  paragraph,
+                  start: change.start,
+                  end: change.end,
+                  insertedLength: change.text.length,
+                );
+              }
+            }
+            _changeRunTexts(paragraph, list);
+          }
+        },
+        undoFn: restore,
+      ),
+    );
+    caret
+      ..logicalIndex = caretOffset
+      ..selectionAnchor = anchorOffset;
+    relayout();
+    _markLocalEdit(previousText: previous);
+    _syncImeSelection();
+    notifyListeners();
+    return count;
+  }
+
+  static bool _canChangeText(WmlParagraph paragraph, OfficeTextChange change) {
+    try {
+      final range = WmlRunEdit.normalizeRange(
+        paragraph,
+        change.start,
+        change.end,
+      );
+      if (range.start != change.start || range.end != change.end) return false;
+      WordContentControls.assertCanEdit(paragraph, change.start, change.end);
+      return true;
+    } on UnsupportedError {
+      return false;
+    }
+  }
+
+  /// Rewrites the runs of [paragraph] in place. A mark joins the run of the
+  /// letter before it, and a letter that is replaced keeps its own run.
+  static void _changeRunTexts(
+    WmlParagraph paragraph,
+    List<OfficeTextChange> changes,
+  ) {
+    var offset = 0;
+    var next = 0;
+    // Part of a change that reaches beyond the run it started in.
+    var deleteUntil = 0;
+    final runs = [
+      for (final run in paragraph.inlines.whereType<WmlRun>())
+        if (run.paragraphAnchoredPicture == null && run.text.isNotEmpty) run,
+    ];
+    for (final run in runs) {
+      final text = run.text;
+      final end = offset + text.length;
+      if (!run.isAtomic) {
+        final out = StringBuffer();
+        var at = math.min(math.max(offset, deleteUntil), end);
+        while (next < changes.length) {
+          final change = changes[next];
+          final inserts = change.start == change.end;
+          // An insertion at a run's end belongs to that run.
+          if (inserts ? change.start > end : change.start >= end) break;
+          if (change.start > at) {
+            out.write(text.substring(at - offset, change.start - offset));
+          }
+          out.write(change.text);
+          at = math.min(math.max(at, change.end), end);
+          deleteUntil = math.max(deleteUntil, change.end);
+          next++;
+        }
+        if (at < end) out.write(text.substring(at - offset));
+        run.text = out.toString();
+      }
+      offset = end;
+    }
+    paragraph.inlines.removeWhere(
+      (inline) =>
+          inline is WmlRun && inline.text.isEmpty && runs.contains(inline),
+    );
   }
 
   /// Deletes the selection, or the character next to the caret. With [byWord]
@@ -8249,7 +8782,7 @@ class WordEditorController extends OfficeController {
             adjustment.mirrorsHorizontalOffset);
     final moveAlignedY = dy != 0 && adjustment.verticalAlignment != null;
     if (resolveHorizontalPosition || moveAlignedY) {
-      final hit = documentLaidOut.pages
+      final hit = pagedLayout.pages
           .expand(
             (page) => page.frames
                 .where((box) => identical(box.visual, visual))
@@ -10060,7 +10593,7 @@ class WordEditorController extends OfficeController {
     final box =
         toPagePosition ||
             ((detachLine || detachCharacter) && wrap != PictureWrap.inline)
-        ? documentLaidOut.pages
+        ? pagedLayout.pages
               .expand((page) => page.frames)
               .where((item) => identical(item.visual, visual))
               .firstOrNull
@@ -10634,7 +11167,7 @@ class WordEditorController extends OfficeController {
   @override
   /// documentStats API.
   OfficeTextStats get documentStats =>
-      OfficeTextStats.ofWord(document, laidOut: documentLaidOut);
+      OfficeTextStats.ofWord(document, laidOut: pagedLayout);
 
   @override
   /// collectFindHits API.
@@ -11912,8 +12445,12 @@ class WordEditorController extends OfficeController {
     final fields = zoteroFields
         .where((field) => citations.containsKey(field.citation?.citationId))
         .toList();
+    // A duplicated ID can otherwise hide a missing citation after preview.
+    final seen = <String>{};
     if (fields.length != citations.length ||
-        fields.any((field) => !field.canEdit)) {
+        fields.any(
+          (field) => !field.canEdit || !seen.add(field.citation!.citationId),
+        )) {
       throw UnsupportedError(
         'Some citations changed or cannot be refreshed safely.',
       );
@@ -16738,6 +17275,23 @@ class SheetEditorController extends OfficeController {
     );
   }
 
+  @override
+  String? get textBeforeCaret {
+    if (!config.allowsMutation) return null;
+    if (!cellEditor.editing) return selectedDrawingIndex == null ? '' : null;
+    return cellEditor.textBeforeCaret;
+  }
+
+  @override
+  void typeText(String text, {int delete = 0}) {
+    if (textBeforeCaret == null) return;
+    if (cellEditor.editing) {
+      cellEditor.type(text, delete: delete);
+    } else if (text.isNotEmpty) {
+      beginCellEdit(initial: text, replace: true);
+    }
+  }
+
   void _replaceCellEditorSelection(String insert) {
     cellEditor.replaceRange(
       cellEditor.selectionStart,
@@ -18837,6 +19391,23 @@ class SlideEditorController extends OfficeController {
     );
   }
 
+  @override
+  String? get textBeforeCaret {
+    if (!config.allowsMutation) return null;
+    if (textEditor.editing) return textEditor.textBeforeCaret;
+    return selected == null || selected!.visual != null ? null : '';
+  }
+
+  @override
+  void typeText(String text, {int delete = 0}) {
+    if (textBeforeCaret == null) return;
+    if (textEditor.editing) {
+      textEditor.type(text, delete: delete);
+    } else if (text.isNotEmpty) {
+      beginTextEdit(initial: text, replace: true);
+    }
+  }
+
   void _replaceSlideEditorSelection(String insert) {
     textEditor.replaceRange(
       textEditor.selectionStart,
@@ -20074,7 +20645,7 @@ final class WordZoteroTransaction {
     if (layout.pages.isEmpty) return;
     // Match RenderWordCanvas's paged content and page-left geometry. A reveal
     // changes only the viewport; no layout pass is guaranteed to clamp it.
-    const sideGutter = 64.0;
+    final sideGutter = VirtualViewport.pageGutter(extent.width);
     const scrollBar = 14.0;
     const pageGap = 24.0;
     final pageWidth =

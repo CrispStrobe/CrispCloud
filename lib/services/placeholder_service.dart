@@ -14,7 +14,6 @@
 //
 // "Free Up Space" converts a synced local file back to a placeholder.
 
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -94,7 +93,7 @@ class PlaceholderService {
   final SyncDatabase _db;
 
   PlaceholderService(this._db, {TransferJournal? journal})
-    : _transfers = SyncTransferService(journal: journal);
+    : _transfers = SyncTransferService(_db, journal: journal);
   final SyncTransferService _transfers;
 
   /// Check if a local file path is a placeholder.
@@ -116,6 +115,7 @@ class PlaceholderService {
   /// downloading the full file.
   Future<void> createPlaceholder({
     required int pairId,
+    SyncPair? expectedPair,
     required String localBasePath,
     required String relativePath,
     required String remotePath,
@@ -124,10 +124,11 @@ class PlaceholderService {
     DateTime? remoteModified,
     String? contentHash,
   }) async {
-    final pair = await _db.getPair(pairId);
+    final pair = expectedPair ?? await _db.getPair(pairId);
     SyncSourceBinding.requireLocal(pair);
     validateSyncRelativePath(relativePath);
-    if (!p.equals(pair.localPath, localBasePath) ||
+    if (pair.id != pairId ||
+        !p.equals(pair.localPath, localBasePath) ||
         provider != pair.provider ||
         remotePath != p.posix.join(pair.remotePath, relativePath)) {
       throw StateError('The placeholder does not belong to this saved pair.');
@@ -156,11 +157,13 @@ class PlaceholderService {
         throw StateError('An unrelated file occupies the placeholder path.');
       }
     }
+    await _db.assertPairUnchanged(pair);
     await stubFile.parent.create(recursive: true);
     await stubFile.writeAsString(meta.encode());
 
     // Mark in DB as placeholder
-    await _db.upsertEntry(
+    await _db.upsertReviewedEntry(
+      pair,
       SyncEntriesCompanion.insert(
         pairId: pairId,
         relativePath: relativePath,
@@ -231,13 +234,11 @@ class PlaceholderService {
     if (file == null || file.isFolder || file.isSymlink == true) {
       throw StateError('The placeholder cloud file is unavailable.');
     }
-    final control = FileOperationControl();
-    final timer = Timer.periodic(const Duration(milliseconds: 50), (_) {
-      if (!current()) control.cancel();
-    });
+    final control = SyncOperationControl(check);
     try {
       final hash = await transferDigest(remote, file, control);
       final written = await _transfers.copy(
+        pair: pair,
         source: remote,
         file: file,
         destination: local,
@@ -245,14 +246,16 @@ class PlaceholderService {
         expectedDestination: null,
         expectedSourceHash: hash,
         control: control,
-        check: check,
+        check: control.check,
       );
-      check();
+      await _db.assertPairUnchanged(pair);
+      control.check();
       if (await stubFile.exists() &&
           await stubFile.readAsString() == stubContents) {
         await stubFile.delete();
       }
-      await _db.upsertEntry(
+      await _db.upsertReviewedEntry(
+        pair,
         SyncEntriesCompanion.insert(
           pairId: pairId,
           relativePath: relativePath,
@@ -273,8 +276,11 @@ class PlaceholderService {
       );
       _log.info('Hydrated $relativePath');
       return realLocalPath;
+    } on FileOperationCancelled {
+      control.check();
+      rethrow;
     } finally {
-      timer.cancel();
+      control.dispose();
     }
   }
 
@@ -283,6 +289,7 @@ class PlaceholderService {
   /// The real file is deleted and a stub is created in its place.
   Future<void> dehydrate({
     required int pairId,
+    SyncPair? expectedPair,
     required String localBasePath,
     required String relativePath,
     required String remotePath,
@@ -290,10 +297,11 @@ class PlaceholderService {
     required CloudStorageClient client,
     bool Function()? isCurrent,
   }) async {
-    final pair = await _db.getPair(pairId);
+    final pair = expectedPair ?? await _db.getPair(pairId);
     final binding = SyncSourceBinding.require(pair, client);
     validateSyncRelativePath(relativePath);
-    if (!p.equals(localBasePath, pair.localPath) ||
+    if (pair.id != pairId ||
+        !p.equals(localBasePath, pair.localPath) ||
         remotePath != p.posix.join(pair.remotePath, relativePath) ||
         provider != pair.provider) {
       throw StateError('The cloud-only file does not belong to this pair.');
@@ -302,9 +310,8 @@ class PlaceholderService {
         (isCurrent?.call() ?? true) && binding.matches(pair, client);
     final local = LocalOperationBackend(LocalFileService(), isCurrent: current);
     final remote = CloudOperationBackend(client, isCurrent: current);
-    final control = FileOperationControl();
-    final timer = Timer.periodic(const Duration(milliseconds: 50), (_) {
-      if (!current()) control.cancel();
+    final control = SyncOperationControl(() {
+      if (!current()) throw StateError('The placeholder account changed.');
     });
     try {
       final realLocalPath = p.join(localBasePath, relativePath);
@@ -332,6 +339,7 @@ class PlaceholderService {
         );
       }
       await createPlaceholder(
+        expectedPair: pair,
         pairId: pairId,
         localBasePath: localBasePath,
         relativePath: relativePath,
@@ -345,8 +353,7 @@ class PlaceholderService {
       );
       final latest = await local.stat(realLocalPath);
       final latestCloud = await remote.stat(remotePath);
-      if ((await _db.getPair(pairId)).sourceBinding != pair.sourceBinding ||
-          latest == null ||
+      if (latest == null ||
           !sameTransferVersion(file, latest) ||
           latestCloud == null ||
           !sameTransferVersion(cloud, latestCloud) ||
@@ -357,10 +364,15 @@ class PlaceholderService {
           'A file changed while freeing space; the local version was retained.',
         );
       }
+      await _db.assertPairUnchanged(pair);
+      control.check();
       await local.deleteFile(latest);
       _log.info('Dehydrated $relativePath (freed ${file.size} bytes)');
+    } on FileOperationCancelled {
+      control.check();
+      rethrow;
     } finally {
-      timer.cancel();
+      control.dispose();
     }
   }
 
@@ -395,7 +407,8 @@ class PlaceholderService {
     int evicted = 0;
 
     for (final pair in pairs) {
-      if (!pair.usePlaceholders ||
+      if (!pair.enabled ||
+          !pair.usePlaceholders ||
           !(SyncSourceBinding.decode(pair.sourceBinding)
                   ?.matches(pair, client) ??
               false)) {
@@ -420,9 +433,10 @@ class PlaceholderService {
           if (lastAccess.isBefore(cutoff)) {
             await dehydrate(
               pairId: pair.id,
+              expectedPair: pair,
               localBasePath: pair.localPath,
               relativePath: entry.relativePath,
-              remotePath: '${pair.remotePath}/${entry.relativePath}',
+              remotePath: p.posix.join(pair.remotePath, entry.relativePath),
               provider: pair.provider,
               client: client,
               isCurrent: isCurrent,

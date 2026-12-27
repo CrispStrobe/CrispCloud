@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../l10n/commander_strings.dart';
+import '../l10n/provider_operation_strings.dart';
+import '../services/sync_engine.dart';
 import '../providers/providers.dart';
 import '../services/background_sync_service.dart';
 import '../services/sync_database.dart';
@@ -22,12 +24,91 @@ void showSyncDialog(BuildContext context) {
   showDialog(context: context, builder: (_) => const _SyncManagerDialog());
 }
 
+String _replaySummary(BuildContext context, SyncResult result) {
+  if (result.cancelled) {
+    return context.commanderTr('Cancelled; completed actions are retained.');
+  }
+  if (result.replayed == 0 && result.errors == 0) {
+    return context.commanderTr('No offline operations to replay');
+  }
+  return context.commanderTr('Replayed: {0} ops, {1} errors', [
+    result.replayed,
+    result.errors,
+  ]);
+}
+
+class _SyncSummary extends StatelessWidget {
+  const _SyncSummary(this.result, {super.key});
+  final SyncResult result;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final failed = result.errors > 0;
+    final summary = result.isOfflineReplay
+        ? _replaySummary(context, result)
+        : result.cancelled
+        ? context.commanderTr('Cancelled; completed actions are retained.')
+        : context.commanderTr(
+            'Last sync: {0} up, {1} down, {2} conflicts, {3} errors',
+            [
+              result.uploaded,
+              result.downloaded,
+              result.conflicts,
+              result.errors,
+            ],
+          );
+    final text = Text(
+      summary,
+      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+        color: failed ? colors.onErrorContainer : colors.onSurface,
+      ),
+    );
+    final failures = result.failureDetails;
+    return Material(
+      color: failed ? colors.errorContainer : colors.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(8),
+      child: failures.isEmpty
+          ? Padding(padding: const EdgeInsets.all(8), child: text)
+          : ExpansionTile(
+              title: text,
+              dense: true,
+              iconColor: colors.onErrorContainer,
+              collapsedIconColor: colors.onErrorContainer,
+              children: [
+                SizedBox(
+                  height: failures.length > 1 ? 144 : 80,
+                  child: ListView.builder(
+                    primary: false,
+                    itemCount: failures.length,
+                    itemBuilder: (context, index) {
+                      final failure = failures[index];
+                      final cause = failure.cause;
+                      // An arbitrary provider exception can contain connection
+                      // details. Only render recognized messages in the dialog.
+                      final message = cause == null
+                          ? null
+                          : localizedKnownProviderError(context, cause);
+                      return ListTile(
+                        dense: true,
+                        textColor: colors.onErrorContainer,
+                        title: Text(failure.location),
+                        subtitle: message == null ? null : Text(message),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+}
+
 class _SyncManagerDialog extends ConsumerWidget {
   const _SyncManagerDialog();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final t = SyncDialogStrings(context);
     final sync = ref.watch(syncProvider);
 
     return AlertDialog(
@@ -76,28 +157,8 @@ class _SyncManagerDialog extends ConsumerWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (sync.lastResult != null) ...[
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: sync.lastResult!.errors > 0
-                      ? Colors.red.shade50
-                      : Colors.green.shade50,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  context.commanderTr(
-                    "Last sync: {0} up, {1} down, {2} conflicts, {3} errors",
-                    [
-                      sync.lastResult!.uploaded,
-                      sync.lastResult!.downloaded,
-                      sync.lastResult!.conflicts,
-                      sync.lastResult!.errors,
-                    ],
-                  ),
-                  style: const TextStyle(fontSize: 12),
-                ),
-              ),
+            if (sync.lastResult case final result?) ...[
+              _SyncSummary(result, key: ObjectKey(result)),
               const SizedBox(height: 12),
             ],
             // Background sync toggle (Android / iOS only)
@@ -160,18 +221,7 @@ class _SyncManagerDialog extends ConsumerWidget {
                       .replayOfflineQueue();
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          result.hasChanges || result.errors > 0
-                              ? context.commanderTr(
-                                  "Replayed: {0} ops, {1} errors",
-                                  [result.replayed, result.errors],
-                                )
-                              : context.commanderTr(
-                                  "No offline operations to replay",
-                                ),
-                        ),
-                      ),
+                      SnackBar(content: Text(_replaySummary(context, result))),
                     );
                   }
                 },
@@ -480,7 +530,6 @@ class _BackgroundSyncSettingsState
 
   @override
   Widget build(BuildContext context) {
-    final t = SyncDialogStrings(context);
     final sync = ref.watch(syncProvider);
     final enabled = sync.isBackgroundSyncEnabled;
 
@@ -571,7 +620,6 @@ class _SyncPairTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final t = SyncDialogStrings(context);
     final sync = ref.watch(syncProvider);
     final auth = ref.watch(authProvider);
     final bound = sync.isPairBound(pair);
@@ -765,7 +813,6 @@ class _AutoEvictTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final t = SyncDialogStrings(context);
     final days = ref.watch(syncProvider).autoEvictDays;
 
     return Column(

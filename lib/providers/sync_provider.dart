@@ -36,6 +36,8 @@ class SyncNotifier extends ChangeNotifier {
   late final SyncWatcherService _watcher;
   final TrayService _tray = TrayService();
   bool _watchEnabled = false;
+  Timer? _watchResume;
+  DateTime Function() _now = DateTime.now;
   bool _disposed = false;
   bool _trayInitialized = false;
 
@@ -70,10 +72,18 @@ class SyncNotifier extends ChangeNotifier {
   /// Testing constructor: injects a pre-built [SyncDatabase] (e.g. in-memory)
   /// and skips background loading so no disk / tray access occurs in tests.
   @visibleForTesting
-  SyncNotifier.forTesting(this._ref, SyncDatabase db) {
+  SyncNotifier.forTesting(
+    this._ref,
+    SyncDatabase db, {
+    SyncWatcherService? watcher,
+    SyncEngine? engine,
+    DateTime Function()? now,
+  }) {
+    _now = now ?? DateTime.now;
     _db = db;
-    _engine = SyncEngine(_db, journal: _ref.read(transferJournalProvider));
-    _watcher = SyncWatcherService();
+    _engine =
+        engine ?? SyncEngine(_db, journal: _ref.read(transferJournalProvider));
+    _watcher = watcher ?? SyncWatcherService();
     // Do NOT call _loadPairs / _loadBackgroundSyncState etc. in tests.
   }
 
@@ -95,7 +105,7 @@ class SyncNotifier extends ChangeNotifier {
   bool get isSyncAllowedNow {
     // Check time window
     if (_syncStartHour != 0 || _syncEndHour != 0) {
-      final hour = DateTime.now().hour;
+      final hour = _now().hour;
       if (_syncStartHour < _syncEndHour) {
         // e.g. 2-6: allowed between 2:00 and 5:59
         if (hour < _syncStartHour || hour >= _syncEndHour) return false;
@@ -153,6 +163,7 @@ class SyncNotifier extends ChangeNotifier {
       _syncOnlyOnWifi = prefs.getBool(_syncOnlyOnWifiKey) ?? false;
       _syncStartHour = prefs.getInt(_syncStartHourKey) ?? 0;
       _syncEndHour = prefs.getInt(_syncEndHourKey) ?? 0;
+      _rescheduleWatch();
     } catch (e) {
       _log.warn('operation failed', e);
     }
@@ -170,6 +181,7 @@ class SyncNotifier extends ChangeNotifier {
   Future<void> setSyncHours(int startHour, int endHour) async {
     _syncStartHour = startHour;
     _syncEndHour = endHour;
+    _rescheduleWatch();
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_syncStartHourKey, startHour);
@@ -263,25 +275,11 @@ class SyncNotifier extends ChangeNotifier {
   // --- Pair management ---
 
   Future<void> _loadPairs() async {
-    _pairs = await _db.getAllPairs();
-    // Auto-start watchers for enabled pairs if watching is on
-    if (_watchEnabled) {
-      for (final pair in _pairs) {
-        if (pair.enabled &&
-            isPairLocallyBound(pair) &&
-            !_watcher.isWatching(pair.id)) {
-          _watcher.watchPair(pair, (pairId) => syncOne(pairId));
-        }
-      }
-      // Stop watching disabled/removed pairs
-      for (final id in _watcher.watchedPairIds.toList()) {
-        if (!_pairs.any(
-          (p) => p.id == id && p.enabled && isPairLocallyBound(p),
-        )) {
-          _watcher.unwatchPair(id);
-        }
-      }
-    }
+    if (_disposed) return;
+    final pairs = await _db.getAllPairs();
+    if (_disposed) return;
+    _pairs = pairs;
+    if (_watchEnabled) _reconcileWatches();
     notifyListeners();
   }
 
@@ -373,7 +371,7 @@ class SyncNotifier extends ChangeNotifier {
 
   /// Sync all enabled pairs (respects bandwidth schedule).
   Future<SyncResult> syncAll() async {
-    if (_isSyncing) return const SyncResult();
+    if (_disposed || _isSyncing) return const SyncResult();
     if (!isSyncAllowedNow) {
       _log.info(
         'Sync skipped: outside allowed schedule ($_syncStartHour:00-$_syncEndHour:00)',
@@ -393,6 +391,7 @@ class SyncNotifier extends ChangeNotifier {
       final enabledPairs = await _db.getEnabledPairs();
 
       for (final pair in enabledPairs) {
+        if (_disposed) break;
         if (pair.provider != auth.currentProvider.name) continue;
         _currentPairName = pair.name;
         notifyListeners();
@@ -407,6 +406,7 @@ class SyncNotifier extends ChangeNotifier {
           );
           totalResult = totalResult + result;
         } catch (e) {
+          if (_disposed) break;
           _log.error('Error syncing "${pair.name}"', e);
           _ref
               .read(errorProvider)
@@ -417,29 +417,35 @@ class SyncNotifier extends ChangeNotifier {
         }
       }
     } finally {
-      _isSyncing = false;
-      _currentPairName = null;
       _lastResult = totalResult;
-      notifyListeners();
-      _updateTray();
-      await _loadPairs();
+      await _finishSync(reload: true);
     }
 
     // Run auto-eviction after sync completes (fire-and-forget)
-    unawaited(runAutoEviction());
+    if (!_disposed) unawaited(runAutoEviction());
 
     return totalResult;
   }
 
   /// Sync a single pair by ID.
-  Future<SyncResult> syncOne(int pairId) async {
-    if (_isSyncing) return const SyncResult();
+  Future<SyncResult> syncOne(int pairId) => _syncOne(pairId);
+
+  Future<SyncResult> _syncOne(int pairId, {SyncPair? watched}) async {
+    if (_disposed || _isSyncing) return const SyncResult();
 
     _isSyncing = true;
     notifyListeners();
 
     try {
       final pair = await _db.getPair(pairId);
+      if (_disposed) return const SyncResult(cancelled: true);
+      if (watched != null &&
+          (!_watchEnabled ||
+              !pair.enabled ||
+              !pair.hasSameSyncSettings(watched) ||
+              !isPairBound(pair))) {
+        return const SyncResult(cancelled: true);
+      }
       final auth = _ref.read(authProvider);
       _currentPairName = pair.name;
       notifyListeners();
@@ -459,6 +465,7 @@ class SyncNotifier extends ChangeNotifier {
       _lastResult = result;
       return result;
     } catch (e) {
+      if (_disposed) return const SyncResult(cancelled: true);
       _log.warn('operation failed', e);
       _ref
           .read(errorProvider)
@@ -466,12 +473,15 @@ class SyncNotifier extends ChangeNotifier {
             'Sync failed: $e',
             cause: AuthSyncNotice(AuthSyncNoticeCode.sync, cause: e),
           );
-      return SyncResult(errors: 1, errorMessages: [e.toString()]);
+      return _lastResult = SyncResult(
+        errors: 1,
+        errorMessages: [e.toString()],
+        failureDetails: [
+          SyncFailureDetail(location: _currentPairName ?? 'Sync', cause: e),
+        ],
+      );
     } finally {
-      _isSyncing = false;
-      _currentPairName = null;
-      notifyListeners();
-      await _loadPairs();
+      await _finishSync(reload: true);
     }
   }
 
@@ -511,8 +521,7 @@ class SyncNotifier extends ChangeNotifier {
             client.bucketId == bucket,
       );
     } finally {
-      _isSyncing = false;
-      if (!_disposed) notifyListeners();
+      await _finishSync();
     }
   }
 
@@ -536,33 +545,73 @@ class SyncNotifier extends ChangeNotifier {
       _lastResult = result;
       return result;
     } finally {
+      await _finishSync(reload: true);
+    }
+  }
+
+  Future<void> _finishSync({bool reload = false}) async {
+    try {
+      // Reconcile disabled or replaced pairs before admitting pending work.
+      if (reload) await _loadPairs();
+    } finally {
       _isSyncing = false;
       _currentPairName = null;
       if (!_disposed) {
-        await _loadPairs();
         notifyListeners();
+        _updateTray();
+        _watcher.resume();
       }
     }
   }
 
   // --- Filesystem watching ---
 
+  void _reconcileWatches() {
+    final active = <int>{};
+    for (final pair in _pairs) {
+      if (!pair.enabled || !isPairLocallyBound(pair)) continue;
+      active.add(pair.id);
+      _watcher.watchPair(pair, (id) async {
+        await _syncOne(id, watched: pair);
+      });
+    }
+    for (final id in _watcher.watchedPairIds.difference(active)) {
+      _watcher.unwatchPair(id);
+    }
+  }
+
+  bool _canRunWatch() {
+    if (_disposed || !_watchEnabled || _isSyncing) return false;
+    if (isSyncAllowedNow) return true;
+    final now = _now();
+    final next = DateTime(
+      now.year,
+      now.month,
+      now.day + (now.hour >= _syncStartHour ? 1 : 0),
+      _syncStartHour,
+    );
+    _watchResume ??= Timer(next.difference(now), _rescheduleWatch);
+    return false;
+  }
+
+  void _rescheduleWatch() {
+    _watchResume?.cancel();
+    _watchResume = null;
+    if (_watchEnabled && !_disposed) _watcher.resume();
+  }
+
   /// Enable real-time watching on all enabled pairs' local directories.
   void enableWatch() {
+    if (_disposed || _watchEnabled) return;
     _watchEnabled = true;
-    for (final pair in _pairs) {
-      if (pair.enabled &&
-          isPairLocallyBound(pair) &&
-          !_watcher.isWatching(pair.id)) {
-        _watcher.watchPair(pair, (pairId) => syncOne(pairId));
-      }
-    }
+    _watcher.canRun = _canRunWatch;
+    _reconcileWatches();
     notifyListeners();
   }
 
-  /// Disable all filesystem watchers.
   void disableWatch() {
     _watchEnabled = false;
+    _rescheduleWatch();
     _watcher.unwatchAll();
     notifyListeners();
   }
@@ -608,75 +657,53 @@ class SyncNotifier extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Replay all pending offline operations for all pairs.
-  ///
-  /// Call this when the app comes back online. Operations are replayed
-  /// in chronological order. Failed ops are marked with an error but not
-  /// retried (the user can trigger replay again).
+  /// Replay each pair in enqueue order for the initially connected account.
   Future<SyncResult> replayOfflineQueue() async {
-    if (_isSyncing) return const SyncResult();
+    if (_disposed || _isSyncing) return const SyncResult();
 
     _isSyncing = true;
     _currentPairName = 'Replaying offline queue';
     notifyListeners();
-
-    var result = const SyncResult();
-
+    var result = const SyncResult(isOfflineReplay: true);
     try {
       final auth = _ref.read(authProvider);
+      final provider = auth.currentProvider;
       final client = auth.client;
-      final allPairs = await _db.getAllPairs();
+      final account = storageReferenceForClient(client);
+      bool current() =>
+          !_disposed &&
+          _ref.read(authProvider).currentProvider == provider &&
+          identical(_ref.read(authProvider).client, client) &&
+          storageReferenceForClient(client) == account;
 
-      for (final pair in allPairs) {
-        if (pair.provider != auth.currentProvider.name) continue;
-        final pendingOps = await _db.getPendingOfflineOps(pair.id);
-        if (pendingOps.isEmpty) continue;
-
-        _log.info(
-          'Replaying ${pendingOps.length} offline ops for "${pair.name}"',
-        );
-
-        for (final op in pendingOps) {
-          try {
-            final step =
-                await SyncOfflineService(
-                  _db,
-                  journal: _ref.read(transferJournalProvider),
-                ).execute(
-                  op,
-                  pair,
-                  client,
-                  isCurrent: () =>
-                      !_disposed &&
-                      identical(_ref.read(authProvider).client, client),
-                );
-            await _db.markOfflineCompleted(op.id);
-            result += step;
-          } catch (e) {
-            _log.error(
-              'Offline replay failed for ${op.operation} ${op.path}',
-              e,
-            );
-            // Mark the op with an error but leave it in the queue
-            await (_db.update(_db.offlineQueue)
-                  ..where((t) => t.id.equals(op.id)))
-                .write(OfflineQueueCompanion(error: Value(e.toString())));
-            result =
-                result +
-                SyncResult(errors: 1, errorMessages: ['${op.path}: $e']);
-          }
+      final offline = SyncOfflineService(
+        _db,
+        journal: _ref.read(transferJournalProvider),
+      );
+      for (final pair in await _db.getAllPairs()) {
+        if (pair.provider != provider.name) continue;
+        if (!current()) {
+          result += const SyncResult(cancelled: true);
+          break;
         }
+        result += await offline.replayPair(pair, client, isCurrent: current);
+        if (result.cancelled) break;
       }
-
-      // Clean up completed ops
-      await _db.clearCompletedOffline();
+      if (!_disposed) await _db.clearCompletedOffline();
+    } catch (error, stack) {
+      if (_disposed) return result + const SyncResult(cancelled: true);
+      _log.error('Offline replay failed', error, stack);
+      result += SyncResult(
+        errors: 1,
+        errorMessages: [error.toString()],
+        failureDetails: [
+          SyncFailureDetail(location: 'Offline queue', cause: error),
+        ],
+      );
     } finally {
-      _isSyncing = false;
-      _currentPairName = null;
       _lastResult = result;
-      notifyListeners();
+      await _finishSync();
     }
-
     return result;
   }
 
@@ -788,6 +815,7 @@ class SyncNotifier extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _watchResume?.cancel();
     _watcher.dispose();
     _tray.dispose();
     _db.close();

@@ -328,6 +328,8 @@ class FileOperationEntry {
   FileItem? existing;
   FileOperationOutcome outcome = FileOperationOutcome.pending;
   String? message;
+  // Runtime-only cause for localized errors. Never written to the journal.
+  Object? errorCause;
   Map<String, dynamic>? recovery;
   bool get failed =>
       outcome == FileOperationOutcome.failed ||
@@ -600,6 +602,7 @@ class FileOperationService {
     final entries = <FileOperationEntry>[];
     final errors = <String>[];
     if (options.kind == FileOperationKind.copy) {
+      _checkSources(source, destination);
       final prepared = await source.prepareCopySource(
         files,
         destination,
@@ -1153,8 +1156,9 @@ class FileOperationService {
         final to = destination.paths.dirname(entry.destination);
         final sourceHint = sourceMetadata.folderHint(from);
         final targetHint = targetMetadata.folderHint(to);
-        if (sourceHint != null)
+        if (sourceHint != null) {
           plan._internxtMoveFolderHints[from] = sourceHint;
+        }
         if (targetHint != null) plan._internxtMoveFolderHints[to] = targetHint;
       }
     }
@@ -1190,8 +1194,9 @@ class FileOperationService {
           !plan.canMoveEntryIntoDirectory(entry) ||
           source.paths.dirname(entry.source.path!) != from ||
           target.paths.dirname(entry.destination) != to ||
-          byName.containsKey(entry.source.name))
+          byName.containsKey(entry.source.name)) {
         return false;
+      }
       plan.assertDestinationUnprotected(entry.destination);
       byName[entry.source.name] = entry;
     }
@@ -1835,6 +1840,11 @@ class FileOperationService {
                     sent += chunk.length;
                     hashSink.add(chunk);
                     onProgress?.call(entry, sent, expectedLength);
+                    // A progress observer can synchronously pause or cancel.
+                    // Keep the upstream subscription paused until it resumes.
+                    if (control.isPaused || control.isCancelled) {
+                      await control.checkpoint();
+                    }
                     yield chunk;
                   }
                 } finally {
@@ -2007,6 +2017,7 @@ class FileOperationService {
         await checkpoint?.call(entry, 'metadataFailed');
       } catch (error) {
         entry.outcome = FileOperationOutcome.failed;
+        entry.errorCause = error;
         entry.message = error is StateError ? error.message : error.toString();
         stopped = options.stopOnError;
         await checkpoint?.call(entry, 'failed');
@@ -2045,7 +2056,7 @@ class FileOperationService {
               target.paths.dirname(entry.destination),
               target.paths.dirname(next.destination),
             )) {
-          final release = tryBorrowCopySlot?.call();
+          final release = tryBorrowCopySlot();
           if (release != null) {
             try {
               // Directory rows and conflicts act as barriers. Wait for both
@@ -2605,8 +2616,9 @@ class _PlanningMetadata {
         !item.isFolder ||
         item.isSymlink == true ||
         item.uuid == null ||
-        item.path != path)
+        item.path != path) {
       return null;
+    }
     final observed =
         _directoryObservedAt[backend.destinationPathKey(
           backend.paths.dirname(path),

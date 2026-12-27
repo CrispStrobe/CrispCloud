@@ -445,6 +445,7 @@ class _WordReviewDialogState extends State<WordReviewDialog> {
                     children: <Widget>[
                       ChoiceChip(
                         key: const ValueKey('review-changes-tab'),
+                        showCheckmark: false,
                         label: Text(
                           _s('Tracked changes', 'التغييرات المتعقبة'),
                         ),
@@ -456,6 +457,7 @@ class _WordReviewDialogState extends State<WordReviewDialog> {
                       ),
                       ChoiceChip(
                         key: const ValueKey('review-compare-tab'),
+                        showCheckmark: false,
                         label: Text(
                           _s('Compare documents', 'مقارنة المستندات'),
                         ),
@@ -496,7 +498,13 @@ class _WordReviewDialogState extends State<WordReviewDialog> {
                             child: SizedBox(
                               height: math.max(
                                 constraints.maxHeight,
-                                _tab == WordReviewTab.compare ? 1120 : 900,
+                                switch (_tab) {
+                                  WordReviewTab.changes => 900,
+                                  // Nothing to list before the first comparison.
+                                  WordReviewTab.compare when _result == null =>
+                                    440,
+                                  WordReviewTab.compare => 1120,
+                                },
                               ),
                               child: body,
                             ),
@@ -1065,6 +1073,56 @@ class _WordReviewDialogState extends State<WordReviewDialog> {
     );
   }
 
+  /// What counts as a difference. The icon is filled if it is not the usual.
+  Widget _compareOptions() {
+    CheckboxMenuButton option(
+      String key,
+      String label,
+      bool value,
+      ValueChanged<bool> onChanged,
+    ) => CheckboxMenuButton(
+      key: ValueKey(key),
+      closeOnActivate: false,
+      value: value,
+      onChanged: _busy
+          ? null
+          : (value) => setState(() {
+              onChanged(value!);
+              _invalidateComparison();
+            }),
+      child: Text(label),
+    );
+    return MenuAnchor(
+      menuChildren: [
+        option(
+          'compare-ignore-case',
+          _s('Ignore case', 'تجاهل حالة الأحرف'),
+          _ignoreCase,
+          (value) => _ignoreCase = value,
+        ),
+        option(
+          'compare-ignore-whitespace',
+          _s('Ignore whitespace', 'تجاهل المسافات'),
+          _ignoreWhitespace,
+          (value) => _ignoreWhitespace = value,
+        ),
+        option(
+          'compare-formatting',
+          _s('Compare formatting', 'مقارنة التنسيق'),
+          _includeFormatting,
+          (value) => _includeFormatting = value,
+        ),
+      ],
+      builder: (context, menu, _) => IconButton(
+        key: const ValueKey('compare-options'),
+        tooltip: _s('Comparison options', 'خيارات المقارنة'),
+        isSelected: _ignoreCase || _ignoreWhitespace || !_includeFormatting,
+        icon: const Icon(Icons.tune),
+        onPressed: () => menu.isOpen ? menu.close() : menu.open(),
+      ),
+    );
+  }
+
   Widget _compareBody() {
     final result = _result;
     return Column(
@@ -1073,96 +1131,70 @@ class _WordReviewDialogState extends State<WordReviewDialog> {
         LayoutBuilder(
           builder: (context, constraints) {
             if (constraints.maxWidth < 600) {
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Expanded(child: _sourceCard(true)),
-                  Expanded(child: _sourceCard(false)),
-                ],
+              return IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Expanded(child: _sourceCard(true)),
+                    Expanded(child: _sourceCard(false)),
+                  ],
+                ),
               );
             }
-            return Row(
-              children: <Widget>[
-                Expanded(child: _sourceCard(true)),
-                IconButton(
-                  key: const ValueKey('compare-swap'),
-                  tooltip: _s('Swap documents', 'تبديل المستندين'),
-                  onPressed: _busy
-                      ? null
-                      : () => setState(() {
-                          final source = _original;
-                          _original = _revised;
-                          _revised = source;
-                          final current = _originalIsCurrent;
-                          _originalIsCurrent = _revisedIsCurrent;
-                          _revisedIsCurrent = current;
-                          _invalidateComparison();
-                        }),
-                  icon: const Icon(Icons.swap_horiz),
-                ),
-                Expanded(child: _sourceCard(false)),
-              ],
+            return IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Expanded(child: _sourceCard(true)),
+                  IconButton(
+                    key: const ValueKey('compare-swap'),
+                    tooltip: _s('Swap documents', 'تبديل المستندين'),
+                    onPressed: _busy
+                        ? null
+                        : () => setState(() {
+                            final source = _original;
+                            _original = _revised;
+                            _revised = source;
+                            final current = _originalIsCurrent;
+                            _originalIsCurrent = _revisedIsCurrent;
+                            _revisedIsCurrent = current;
+                            _invalidateComparison();
+                          }),
+                    icon: const Icon(Icons.swap_horiz),
+                  ),
+                  Expanded(child: _sourceCard(false)),
+                ],
+              ),
             );
           },
         ),
-        Wrap(
-          spacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
+        Row(
           children: <Widget>[
-            FilterChip(
-              key: const ValueKey('compare-ignore-case'),
-              label: Text(_s('Ignore case', 'تجاهل حالة الأحرف')),
-              selected: _ignoreCase,
-              onSelected: _busy
-                  ? null
-                  : (value) => setState(() {
-                      _ignoreCase = value;
-                      _invalidateComparison();
-                    }),
+            Flexible(
+              child: _reviewDropdown<WordComparisonRevisionView>(
+                key: const ValueKey('compare-revision-view'),
+                value: _revisionView,
+                items: [
+                  for (final value in WordComparisonRevisionView.values)
+                    DropdownMenuItem(
+                      value: value,
+                      child: Text(_viewLabel(value)),
+                    ),
+                ],
+                onChanged: _busy
+                    ? null
+                    : (value) {
+                        if (value != null) {
+                          setState(() {
+                            _revisionView = value;
+                            _invalidateComparison();
+                          });
+                        }
+                      },
+              ),
             ),
-            FilterChip(
-              key: const ValueKey('compare-ignore-whitespace'),
-              label: Text(_s('Ignore whitespace', 'تجاهل المسافات')),
-              selected: _ignoreWhitespace,
-              onSelected: _busy
-                  ? null
-                  : (value) => setState(() {
-                      _ignoreWhitespace = value;
-                      _invalidateComparison();
-                    }),
-            ),
-            FilterChip(
-              key: const ValueKey('compare-formatting'),
-              label: Text(_s('Compare formatting', 'مقارنة التنسيق')),
-              selected: _includeFormatting,
-              onSelected: _busy
-                  ? null
-                  : (value) => setState(() {
-                      _includeFormatting = value;
-                      _invalidateComparison();
-                    }),
-            ),
-            _reviewDropdown<WordComparisonRevisionView>(
-              key: const ValueKey('compare-revision-view'),
-              value: _revisionView,
-              items: [
-                for (final value in WordComparisonRevisionView.values)
-                  DropdownMenuItem(
-                    value: value,
-                    child: Text(_viewLabel(value)),
-                  ),
-              ],
-              onChanged: _busy
-                  ? null
-                  : (value) {
-                      if (value != null) {
-                        setState(() {
-                          _revisionView = value;
-                          _invalidateComparison();
-                        });
-                      }
-                    },
-            ),
+            _compareOptions(),
+            const SizedBox(width: 8),
             FilledButton.icon(
               key: const ValueKey('compare-run'),
               onPressed:
@@ -1282,12 +1314,14 @@ class _WordReviewDialogState extends State<WordReviewDialog> {
           children: <Widget>[
             ChoiceChip(
               key: const ValueKey('compare-side-by-side'),
+              showCheckmark: false,
               label: Text(_s('Side by side', 'جنباً إلى جنب')),
               selected: !_inline,
               onSelected: (_) => setState(() => _inline = false),
             ),
             ChoiceChip(
               key: const ValueKey('compare-inline'),
+              showCheckmark: false,
               label: Text(_s('Inline markup', 'علامات التغيير')),
               selected: _inline,
               onSelected: (_) => setState(() => _inline = true),

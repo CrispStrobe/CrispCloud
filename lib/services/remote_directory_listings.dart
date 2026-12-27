@@ -21,14 +21,26 @@ class RemoteDirectoryListings {
   final int _id = _nextId++;
   int _revision = 0;
   int get revision => _revision;
-  final _active = <String, _SharedDirectoryRead>{};
+  final _active = <_SharedDirectoryRead>{};
+  final _joinable = <String, _SharedDirectoryRead>{};
 
   String cacheKey(String path) => 'remote-listing:$_id:$_revision:$path';
 
   Stream<Map<String, dynamic>> read(String path) => Stream.multi((listener) {
-    final existing = _active[path];
-    final job = existing ?? _SharedDirectoryRead(() => _active.remove(path));
-    _active[path] = job;
+    final existing = _joinable[path];
+    late final _SharedDirectoryRead job;
+    void detach() {
+      if (identical(_joinable[path], job)) _joinable.remove(path);
+    }
+
+    job =
+        existing ??
+        _SharedDirectoryRead(detach, () {
+          detach();
+          _active.remove(job);
+        });
+    _active.add(job);
+    _joinable[path] = job;
     job.attach(listener);
     if (existing == null) {
       try {
@@ -45,14 +57,18 @@ class RemoteDirectoryListings {
 
   void invalidate() {
     _revision++;
-    for (final job in _active.values.toList()) {
+    for (final job in _active.toList()) {
       job.finish(const RemoteListingInvalidated(), StackTrace.empty);
     }
   }
 }
 
 class _SharedDirectoryRead {
-  _SharedDirectoryRead(this._remove);
+  _SharedDirectoryRead(this._stopReplay, this._remove);
+
+  final void Function() _stopReplay;
+  int _replayRows = 0;
+  bool _replaying = true;
 
   final void Function() _remove;
   final _history = <Map<String, dynamic>>[];
@@ -75,7 +91,21 @@ class _SharedDirectoryRead {
     final subscription = pages.listen(
       (page) {
         if (_closed) return;
-        _history.add(page);
+        // Subscribers already attached keep receiving the full stream.
+        // Late subscribers start a fresh read once replay would be excessive.
+        if (_replaying) {
+          for (final key in const ['files', 'folders']) {
+            final rows = page[key];
+            if (rows is List) _replayRows += rows.length;
+          }
+          if (_replayRows > 4096 || _history.length >= 128) {
+            _replaying = false;
+            _history.clear();
+            _stopReplay();
+          } else {
+            _history.add(page);
+          }
+        }
         for (final listener in _listeners) {
           listener.add(page);
         }
@@ -106,5 +136,50 @@ class _SharedDirectoryRead {
 
   void _cancel(StreamSubscription<Map<String, dynamic>> subscription) {
     unawaited(subscription.cancel().catchError((Object _) {}));
+  }
+}
+
+/// Accumulate only comparison fields from each page, independent of page order.
+/// This signature is for refresh decisions only, never for mutation checks.
+class RemoteListingFingerprint {
+  RemoteListingFingerprint({required this.showHidden});
+  final bool showHidden;
+  final _rows = <String>[];
+  int count = 0;
+
+  void addPage(Map<String, dynamic> result) {
+    void add(Map item, String kind, {bool file = false}) {
+      count++;
+      final name = item['name']?.toString() ?? '';
+      if (name.isEmpty || (!showHidden && name.startsWith('.'))) return;
+      final date = _remoteFingerprintDate(
+        item['modificationTime'] ?? item['lastModified'] ?? item['timestamp'],
+      );
+      final type = file
+          ? (item['fileType'] ?? item['type'] ?? '').toString()
+          : '';
+      final size = file ? (item['size']?.toString() ?? '') : '';
+      _rows.add('$kind:$name|${item['uuid'] ?? ''}|$date|$type|$size');
+    }
+
+    for (final item in (result['folders'] as List<dynamic>?) ?? const []) {
+      if (item is Map) add(item, 'd');
+    }
+    for (final item in (result['files'] as List<dynamic>?) ?? const []) {
+      if (item is Map) add(item, 'f', file: true);
+    }
+  }
+
+  String finish() {
+    _rows.sort();
+    return _rows.join('\u0001');
+  }
+
+  String _remoteFingerprintDate(dynamic value) {
+    if (value == null) return '';
+    if (value is int) return value.toString();
+    final text = value.toString();
+    final parsed = DateTime.tryParse(text);
+    return parsed?.microsecondsSinceEpoch.toString() ?? text;
   }
 }

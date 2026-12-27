@@ -5,13 +5,25 @@
 Open-source and privacy-first. Runs on macOS, Windows, Linux, Android, iOS and
 the web/PWA, with local, cloud, network and archive sources in one workspace.
 
+## CrispCloud 1.3.13 · build 62
+
+[Release notes](docs/releases/1.3.13.md) · [Published downloads](https://github.com/CrispStrobe/CrispCloud/releases)
+
+For **Windows x64**, download `crispcloud-windows-x64.zip` from the release,
+extract the entire folder and run `crispcloud.exe` alongside its DLLs and data.
+The ZIP contains an unsigned application.
+
+This update keeps queued transfers tied to the selected accounts, recovers
+interrupted work and picks up local edits in watched folders. See the
+[transfer guide](docs/transfer-queue.md) for recovery and scheduling details.
+
 ## Highlights
 
 - **Two independent panes** with tabs, history, favourites, filtering,
   commander-style selection and synchronised browsing.
 - **15 storage integrations**, including SMB, SFTP, WebDAV, S3, Google Drive,
   OneDrive/SharePoint, Dropbox, Nextcloud, pCloud, Azure Blob, B2 and Hetzner.
-- **Office and ODF** viewing/editing through the CrispStrobe Quds fork.
+- **Office and ODF** viewing/editing with the integrated CrispOffice editors.
 - **Encryption** with AES-256-GCM, Filen/Internxt E2EE, Cryptomator helpers and
   read-only VeraCrypt/TrueCrypt browsing.
 - **Files, archives and disk images**: ZIP, 7z, TAR, RAR, ISO, DMG, FAT, ext,
@@ -92,7 +104,7 @@ bash tool/build_macos_local.sh --debug --launch
 For a macOS release build with version and git revision embedded:
 
 ```bash
-bash tool/build_macos_release.sh
+bash tool/build_macos_local.sh --release
 ```
 
 ## Nightly builds
@@ -125,6 +137,35 @@ flutter analyze
 bash tool/check_office_fidelity.sh            # after shared Office changes
 ```
 
+### Focused checks
+
+```bash
+python3 tool/run_transfer_live_smoke.py
+flutter test --no-pub --platform chrome test/transfer_journal_storage_browser_test.dart
+flutter test --no-pub -j 1 --tags benchmark --run-skipped test/workspace_performance_benchmark_test.dart
+```
+
+The Python runner starts loopback OpenSSH and rclone WebDAV servers with
+disposable credentials and temporary files. It requires `sshd`, `ssh-keygen`
+and `rclone` on PATH. It exercises recursive transfers, empty directories,
+content verification, cancellation during replacement and recovery from an
+on-disk journal after reopening the queue. It verifies that a background
+download can be imported once after an interrupted journal write and a failed
+foreground import. On each server it rebinds a sync pair during replacement
+and checks that the original file is restored. It creates a file in a watched
+subfolder and verifies that the uploaded bytes reach each server without a
+manual sync. It also interrupts the SQLite
+update after an offline download and verifies that replay after reopening the
+database and journal avoids a second write. The runner copies a
+directory from SFTP to WebDAV and back. It checks that switching the WebDAV
+root during an upload leaves both roots untouched. The SFTP session runs as
+your local user. Use a test account when that boundary matters.
+
+The browser test uses Flutter's configured Chromium executable. The benchmark
+prints JSON for thumbnail initialization and maintenance, first and final rows
+of a 100,000-entry directory, and a 256 MiB staged write. RSS deltas are process
+samples. Compare repeated runs on the same machine with similar load.
+
 ## Architecture
 
 ```text
@@ -140,10 +181,10 @@ local filesystem, cloud APIs, SMB/SFTP/WebDAV/S3
 Key boundaries:
 
 - `CloudStorageClient` — provider interface
-- `TransferQueue` — resumable, journaled copy/move jobs
+- `TransferNotifier` and `TransferQueue` — journaled copy/move jobs and scheduling
 - `SyncEngine` — background synchronisation and conflicts
-- `PanelProvider` — dual-pane state
-- Quds Office packages — shared Word/sheet/slide/PDF surfaces
+- `PanelNotifier` — per-pane state and verified file origins
+- CrispOffice (Quds packages) — shared Word/sheet/slide/PDF surfaces
 
 See [architecture](docs/ARCHITECTURE.md),
 [security architecture](docs/SECURITY_ARCHITECTURE.md) and

@@ -696,6 +696,7 @@ final class WordZoteroTransferPlan {
             sourceFileName: _source.sourceFileName,
             sourceByteLength: _source.sourceByteLength,
           )
+          ..headerWatermark = _source.headerWatermark
           ..complexScriptLanguage = _source.complexScriptLanguage
           ..sourceBlankFootnoteSeparators =
               _source.sourceBlankFootnoteSeparators

@@ -63,7 +63,7 @@ void main() {
       'test/fixtures/fidelity/scripts/word-operations.json',
       output,
     ]);
-    await cli.execute(['roundtrip', output, root, '1']);
+    await cli.execute(['roundtrip', output, root, '3']);
     final document = WordDeserializer().readBytes(
       File(output).readAsBytesSync(),
     );
@@ -78,7 +78,7 @@ void main() {
       'test/fixtures/fidelity/scripts/word-operations-controls.json',
       controlsOut,
     ]);
-    await cli.execute(['roundtrip', controlsOut, controlsRoot, '1']);
+    await cli.execute(['roundtrip', controlsOut, controlsRoot, '3']);
     expect(File(controlsOut).lengthSync(), greaterThan(1000));
 
     final sheetOut = '$root/edited.xlsx';
@@ -88,7 +88,7 @@ void main() {
       'test/fixtures/fidelity/scripts/sheet-operations.json',
       sheetOut,
     ]);
-    await cli.execute(['roundtrip', sheetOut, root, '1']);
+    await cli.execute(['roundtrip', sheetOut, root, '3']);
     expect(File(sheetOut).lengthSync(), greaterThan(1000));
 
     final slideOut = '$root/edited.pptx';
@@ -98,7 +98,7 @@ void main() {
       'test/fixtures/fidelity/scripts/slide-operations.json',
       slideOut,
     ]);
-    await cli.execute(['roundtrip', slideOut, root, '1']);
+    await cli.execute(['roundtrip', slideOut, root, '3']);
     expect(File(slideOut).lengthSync(), greaterThan(1000));
   });
 

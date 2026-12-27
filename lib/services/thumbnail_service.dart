@@ -55,17 +55,30 @@ class ThumbnailService {
     return dot >= 0 && _supportedExts.contains(fileName.substring(dot + 1).toLowerCase());
   }
 
-  Future<void> init({String? cacheDirectory}) async {
+  Future<void> init({String? cacheDirectory, bool deferPruning = false}) async {
     if (kIsWeb) return;
     try {
       _cacheDir = cacheDirectory ??
           p.join((await getApplicationSupportDirectory()).path, 'thumbnails');
       await Directory(_cacheDir!).create(recursive: true);
-      await _pruneDisk();
+      if (!deferPruning) await _pruneDisk();
     } catch (error) {
       _cacheDir = null;
       _log.debug('Disk thumbnail cache unavailable: $error');
     }
+  }
+
+  /// Serialize the startup scan with writes so its counts cannot overwrite
+  /// updates made by thumbnails requested during the first frame.
+  Future<void> pruneDisk() {
+    if (_cacheDir == null) return Future<void>.value();
+    return _diskWrites = _diskWrites.then((_) async {
+      try {
+        await _pruneDisk();
+      } catch (error) {
+        _log.debug('Thumbnail cache maintenance failed: $error');
+      }
+    });
   }
 
   static String _sizeKey(String key, int size) =>

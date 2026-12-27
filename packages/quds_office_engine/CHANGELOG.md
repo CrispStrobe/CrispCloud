@@ -4,6 +4,33 @@ All notable changes to `quds_office_engine` are documented here.
 
 ## Unreleased
 
+- Word: a watermark stays one. Each time a document was saved and opened again,
+  its header got one more watermark and one more empty line, and removing the
+  watermark had no effect. Documents that already have several are repaired when
+  they are opened. A new watermark reaches the headers of all sections and of
+  the first page, and one made by Word keeps its font, color and place when its
+  text changes (`WmlDocument.headerWatermark`).
+- Add `WordWindowView`, which gives a document pages as wide as a window without
+  changing it, and `WordLayoutEngine.fitsNarrowPages`, which keeps indents, tab
+  stops, long words, pictures and text boxes inside them.
+- Place spaces at the end of a line on the side where the paragraph ends (rule
+  L1 of the bidi algorithm), not where the last word does. `LaidOutLine` tells
+  the side with `trailsLeft`.
+- Place vowel points, cantillation and accents by the font's own GPOS tables
+  (mark-to-base, mark-to-ligature and mark-to-mark, with GDEF filtering) for
+  Hebrew, Syriac, Arabic, Greek and Coptic, in PDF export and layout. A whole
+  letter with its marks is now placed at once, so `MarkAttachFn` takes the list
+  of marks and returns one offset for each. Hosts that pass their own function
+  to `LineBreaker` must adapt.
+- Join Syriac and all Arabic-script letters (Persian, Urdu, Ottoman) by the
+  Unicode joining types, with the glyph forms of the font (`GsubForms`).
+- Resolve text direction with the Unicode 18 bidi classes and the rule for
+  paired brackets. Greek, Cyrillic, Chinese, Japanese, Korean and Coptic are
+  left-to-right letters and Syriac is right-to-left, where they counted as
+  neutral before.
+- Add `arabicVowelSigns`, which finds the vowel signs of Arabic words with an
+  `ArabicMorphology` and leaves letters bare on which the readings differ.
+
 - Add immutable, bounded AI-origin declarations for exact Word body-text
   ranges, a shared `docx.recordAiOrigin` operation and inspection results that
   distinguish matching, changed/unbound, absent, malformed and unsupported

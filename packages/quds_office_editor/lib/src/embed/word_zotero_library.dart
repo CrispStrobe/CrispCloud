@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:quds_office_engine/quds_office_engine.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'word_zotero_strings.dart';
 import 'word_zotero_format.dart';
 import 'word_zotero_stored_details.dart';
 
@@ -37,16 +38,17 @@ class _ZoteroOpenItemButtonState extends State<_ZoteroOpenItemButton> {
     try {
       final success = widget.onOpen != null
           ? await widget.onOpen!(widget.uri)
-          : await launchUrl(
-              widget.uri,
-              mode: LaunchMode.externalApplication,
-            );
+          : await launchUrl(widget.uri, mode: LaunchMode.externalApplication);
       if (mounted && !success) {
-        setState(() => _failure = 'Zotero could not be opened on this device.');
+        setState(
+          () => _failure = zt('Zotero could not be opened on this device.'),
+        );
       }
     } on Exception {
       if (mounted) {
-        setState(() => _failure = 'Zotero could not be opened on this device.');
+        setState(
+          () => _failure = zt('Zotero could not be opened on this device.'),
+        );
       }
     } finally {
       if (mounted) setState(() => _opening = false);
@@ -61,7 +63,7 @@ class _ZoteroOpenItemButtonState extends State<_ZoteroOpenItemButton> {
         key: const ValueKey('zotero-open-in-desktop'),
         onPressed: _opening ? null : _open,
         icon: const Icon(Icons.open_in_new),
-        label: const Text('Open in Zotero'),
+        label: Text(zt('Open in Zotero')),
       ),
       if (_failure != null)
         Semantics(
@@ -79,10 +81,10 @@ class _ZoteroOpenItemButtonState extends State<_ZoteroOpenItemButton> {
   );
 }
 
-List<(String, String)> _detailFields(ZoteroItem item) => [
-  ('Title', zoteroHtmlToPlainText(item.title)),
+List<(String, String)> _detailFields(BuildContext context, ZoteroItem item) => [
+  (zoteroText(context, 'Title'), zoteroHtmlToPlainText(item.title)),
   (
-    'Creators',
+    zoteroText(context, 'Creators'),
     item.creators
         .map(
           (creator) =>
@@ -91,22 +93,29 @@ List<(String, String)> _detailFields(ZoteroItem item) => [
         .where((name) => name.isNotEmpty)
         .join('\n'),
   ),
-  ('Reference type', item.itemType),
-  ('Publication', zoteroHtmlToPlainText(item.publicationTitle)),
-  ('Date', item.date),
-  ('Publisher', zoteroHtmlToPlainText(item.publisher)),
-  ('DOI', item.doi),
-  ('URL', item.url),
-  ('Zotero item', item.citationUri?.toString() ?? 'Embedded source only'),
+  (zoteroText(context, 'Reference type'), zoteroText(context, item.itemType)),
+  (
+    zoteroText(context, 'Publication'),
+    zoteroHtmlToPlainText(item.publicationTitle),
+  ),
+  (zoteroText(context, 'Date'), item.date),
+  (zoteroText(context, 'Publisher'), zoteroHtmlToPlainText(item.publisher)),
+  (zoteroText(context, 'DOI'), item.doi),
+  (zoteroText(context, 'URL'), item.url),
+  (
+    zoteroText(context, 'Zotero item'),
+    item.citationUri?.toString() ?? zoteroText(context, 'Embedded source only'),
+  ),
 ];
 
 /// A plain-text metadata summary. URLs and tags remain inert, literal data.
-String zoteroItemDetailsText(ZoteroItem item) => [
-  for (final (label, value) in _detailFields(item))
+String zoteroItemDetailsText(BuildContext context, ZoteroItem item) => [
+  for (final (label, value) in _detailFields(context, item))
     if (value.isNotEmpty) '$label: $value',
   if (item.tags.isNotEmpty)
-    'Tags:\n${item.tags.map((tag) => '• $tag').join('\n')}',
-  if (item.abstractNote.isNotEmpty) 'Abstract:\n${item.abstractNote}',
+    '${zoteroText(context, 'Tags')}:\n${item.tags.map((tag) => '• $tag').join('\n')}',
+  if (item.abstractNote.isNotEmpty)
+    '${zoteroText(context, 'Abstract')}:\n${item.abstractNote}',
 ].join('\n\n');
 
 /// Inspects an already loaded item without fetching or selecting it. A returned
@@ -150,16 +159,18 @@ class _ZoteroItemDetailsDialogState extends State<ZoteroItemDetailsDialog> {
 
   String? _tagUnavailableReason(String tag) {
     if (widget.activeTags.contains(tag)) {
-      return 'This tag filter is already active.';
+      return zt('This tag filter is already active.');
     }
     try {
       if (normalizeZoteroTags([tag]).single != tag) {
-        return 'Tags with surrounding spaces cannot be filtered exactly here.';
+        return zt(
+          'Tags with surrounding spaces cannot be filtered exactly here.',
+        );
       }
       normalizeZoteroTags([...widget.activeTags, tag]);
       return null;
     } on FormatException catch (error) {
-      return error.message;
+      return zt(error.message);
     }
   }
 
@@ -167,14 +178,17 @@ class _ZoteroItemDetailsDialogState extends State<ZoteroItemDetailsDialog> {
     setState(() => _copying = true);
     try {
       await Clipboard.setData(
-        ClipboardData(text: zoteroItemDetailsText(widget.item)),
+        ClipboardData(text: zoteroItemDetailsText(context, widget.item)),
       );
-      if (mounted) setState(() => _copyStatus = 'Reference details copied.');
+      if (mounted) {
+        setState(() => _copyStatus = zt('Reference details copied.'));
+      }
     } on PlatformException {
       if (mounted) {
         setState(
-          () => _copyStatus =
-              'Could not copy. Select the text to copy it manually.',
+          () => _copyStatus = zt(
+            'Could not copy. Select the text to copy it manually.',
+          ),
         );
       }
     } finally {
@@ -190,7 +204,7 @@ class _ZoteroItemDetailsDialogState extends State<ZoteroItemDetailsDialog> {
       key: const ValueKey('zotero-item-details-dialog'),
       insetPadding: const EdgeInsets.all(16),
       scrollable: true,
-      title: const Text('Reference details'),
+      title: Text(zt('Reference details')),
       content: SizedBox(
         width: 620,
         height: max(120, min(520, MediaQuery.sizeOf(context).height - 240)),
@@ -198,9 +212,12 @@ class _ZoteroItemDetailsDialogState extends State<ZoteroItemDetailsDialog> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              for (final (label, value) in _detailFields(item))
+              for (final (label, value) in _detailFields(context, item))
                 if (value.isNotEmpty) ...[
-                  Text(label, style: Theme.of(context).textTheme.labelLarge),
+                  Text(
+                    zt(label),
+                    style: Theme.of(context).textTheme.labelLarge,
+                  ),
                   SelectableText(value),
                   const SizedBox(height: 12),
                 ],
@@ -213,7 +230,7 @@ class _ZoteroItemDetailsDialogState extends State<ZoteroItemDetailsDialog> {
                       ? null
                       : _browseChildren,
                   icon: const Icon(Icons.folder_open),
-                  label: const Text('Notes and attachments…'),
+                  label: Text(zt('Notes and attachments…')),
                 ),
                 if (widget.childrenUnavailableReason != null)
                   Text(widget.childrenUnavailableReason!),
@@ -221,10 +238,10 @@ class _ZoteroItemDetailsDialogState extends State<ZoteroItemDetailsDialog> {
               ],
               if (item.tags.isNotEmpty) ...[
                 Text(
-                  'Tags (${item.tags.length})',
+                  zt('Tags ({})', [item.tags.length]),
                   style: Theme.of(context).textTheme.labelLarge,
                 ),
-                const Text('Choose a tag to filter the current search.'),
+                Text(zt('Choose a tag to filter the current search.')),
                 const SizedBox(height: 4),
                 SizedBox(
                   height: min(176, item.tags.length * 44.0),
@@ -242,7 +259,7 @@ class _ZoteroItemDetailsDialogState extends State<ZoteroItemDetailsDialog> {
                               ? () => Navigator.pop(context, tag)
                               : null,
                           style: TextButton.styleFrom(
-                            alignment: Alignment.centerLeft,
+                            alignment: AlignmentDirectional.centerStart,
                           ),
                           icon: Icon(
                             widget.activeTags.contains(tag)
@@ -263,7 +280,10 @@ class _ZoteroItemDetailsDialogState extends State<ZoteroItemDetailsDialog> {
                 const SizedBox(height: 12),
               ],
               if (item.abstractNote.isNotEmpty) ...[
-                Text('Abstract', style: Theme.of(context).textTheme.labelLarge),
+                Text(
+                  zt('Abstract'),
+                  style: Theme.of(context).textTheme.labelLarge,
+                ),
                 SelectableText(item.abstractNote),
               ],
             ],
@@ -288,11 +308,11 @@ class _ZoteroItemDetailsDialogState extends State<ZoteroItemDetailsDialog> {
           key: const ValueKey('zotero-copy-item-details'),
           onPressed: _copying ? null : _copyDetails,
           icon: const Icon(Icons.copy),
-          label: const Text('Copy details'),
+          label: Text(zt('Copy details')),
         ),
         TextButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('Close'),
+          child: Text(zt('Close')),
         ),
       ],
     );
@@ -325,14 +345,17 @@ class _ZoteroStoredReferenceDetailsDialogState
     setState(() => _copying = true);
     try {
       await Clipboard.setData(
-        ClipboardData(text: zoteroStoredReferenceDetailsText(widget.item)),
+        ClipboardData(text: zoteroStoredReferenceDetailsText(widget.item, zt)),
       );
-      if (mounted) setState(() => _copyStatus = 'Reference details copied.');
+      if (mounted) {
+        setState(() => _copyStatus = zt('Reference details copied.'));
+      }
     } on PlatformException {
       if (mounted) {
         setState(
-          () => _copyStatus =
-              'Could not copy. Select the text to copy it manually.',
+          () => _copyStatus = zt(
+            'Could not copy. Select the text to copy it manually.',
+          ),
         );
       }
     } finally {
@@ -345,15 +368,15 @@ class _ZoteroStoredReferenceDetailsDialogState
     key: const ValueKey('zotero-stored-reference-details-dialog'),
     insetPadding: const EdgeInsets.all(16),
     scrollable: true,
-    title: const Text('Stored reference details'),
+    title: Text(zt('Stored reference details')),
     content: SizedBox(
       width: 620,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Metadata stored with this reference. No updates are fetched.',
+          Text(
+            zt('Metadata stored with this reference. No updates are fetched.'),
           ),
           const SizedBox(height: 12),
           if (_copyStatus != null) ...[
@@ -369,7 +392,7 @@ class _ZoteroStoredReferenceDetailsDialogState
           for (final (label, value) in zoteroStoredReferenceDetailFields(
             widget.item,
           )) ...[
-            Text(label, style: Theme.of(context).textTheme.labelLarge),
+            Text(zt(label), style: Theme.of(context).textTheme.labelLarge),
             SelectableText(value),
             const SizedBox(height: 12),
           ],
@@ -386,12 +409,12 @@ class _ZoteroStoredReferenceDetailsDialogState
         key: const ValueKey('zotero-copy-stored-reference-details'),
         onPressed: _copying ? null : _copyDetails,
         icon: const Icon(Icons.copy),
-        label: const Text('Copy details'),
+        label: Text(zt('Copy details')),
       ),
       TextButton(
         key: const ValueKey('zotero-stored-details-close'),
         onPressed: () => Navigator.pop(context),
-        child: const Text('Close'),
+        child: Text(zt('Close')),
       ),
     ],
   );
@@ -423,7 +446,7 @@ class _ZoteroSelectedReferencesDialogState
     key: const ValueKey('zotero-selected-references-dialog'),
     insetPadding: const EdgeInsets.all(16),
     scrollable: true,
-    title: const Text('Selected references'),
+    title: Text(zt('Selected references')),
     content: SizedBox(
       width: 620,
       height: max(120, min(440, MediaQuery.sizeOf(context).height - 260)),
@@ -435,16 +458,18 @@ class _ZoteroSelectedReferencesDialogState
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Review references from every page. Move them to change citation order, or remove individual sources. Zotero styles may apply their own order.',
+                Text(
+                  zt(
+                    'Review references from every page. Move them to change citation order, or remove individual sources. Zotero styles may apply their own order.',
+                  ),
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  '${_keys.length} selected',
+                  zt('{} selected', [_keys.length]),
                   key: const ValueKey('zotero-review-selected-count'),
                 ),
                 const SizedBox(height: 8),
-                if (_keys.isEmpty) const Text('No references selected.'),
+                if (_keys.isEmpty) Text(zt('No references selected.')),
               ],
             );
           }
@@ -457,7 +482,7 @@ class _ZoteroSelectedReferencesDialogState
           return Card(
             key: ValueKey('zotero-selected-$key'),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 4, 0),
+              padding: const EdgeInsetsDirectional.fromSTEB(12, 10, 4, 0),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -479,7 +504,7 @@ class _ZoteroSelectedReferencesDialogState
                       children: [
                         IconButton(
                           key: ValueKey('zotero-selection-details-$key'),
-                          tooltip: 'Stored reference details',
+                          tooltip: zt('Stored reference details'),
                           onPressed: () => showDialog<void>(
                             context: context,
                             builder: (_) =>
@@ -489,13 +514,13 @@ class _ZoteroSelectedReferencesDialogState
                         ),
                         IconButton(
                           key: ValueKey('zotero-selection-up-$key'),
-                          tooltip: 'Move reference up',
+                          tooltip: zt('Move reference up'),
                           onPressed: index == 0 ? null : () => _move(index, -1),
                           icon: const Icon(Icons.arrow_upward),
                         ),
                         IconButton(
                           key: ValueKey('zotero-selection-down-$key'),
-                          tooltip: 'Move reference down',
+                          tooltip: zt('Move reference down'),
                           onPressed: index == _keys.length - 1
                               ? null
                               : () => _move(index, 1),
@@ -503,7 +528,7 @@ class _ZoteroSelectedReferencesDialogState
                         ),
                         IconButton(
                           key: ValueKey('zotero-selection-remove-$key'),
-                          tooltip: 'Remove selected reference',
+                          tooltip: zt('Remove selected reference'),
                           onPressed: () =>
                               setState(() => _keys.removeAt(index)),
                           icon: const Icon(Icons.close),
@@ -522,12 +547,12 @@ class _ZoteroSelectedReferencesDialogState
       TextButton(
         key: const ValueKey('zotero-selection-cancel'),
         onPressed: () => Navigator.pop(context),
-        child: const Text('Cancel'),
+        child: Text(zt('Cancel')),
       ),
       FilledButton(
         key: const ValueKey('zotero-selection-apply'),
         onPressed: () => Navigator.pop(context, List<String>.of(_keys)),
-        child: const Text('Apply selection'),
+        child: Text(zt('Apply selection')),
       ),
     ],
   );

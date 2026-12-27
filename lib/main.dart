@@ -396,7 +396,7 @@ Future<void> _startCrispCloud() async {
     registerMediaVideoLicenses();
     LicenseRegistry.addLicense(
       () => Stream.value(
-        LicenseEntryWithLineBreaks(['Rust SMB transport'], smbLicense),
+        const LicenseEntryWithLineBreaks(['Rust SMB transport'], smbLicense),
       ),
     );
 
@@ -492,7 +492,7 @@ Future<void> _startCrispCloud() async {
     final fileCacheMs = serviceClock.elapsedMilliseconds;
 
     final thumbnailService = ThumbnailService();
-    await thumbnailService.init();
+    await thumbnailService.init(deferPruning: true);
     final thumbnailMs = serviceClock.elapsedMilliseconds - fileCacheMs;
 
     final auditService = AuditService();
@@ -561,6 +561,7 @@ Future<void> _startCrispCloud() async {
       applicationMounted = true;
       crashReporting!.reportBreadcrumb('Application UI mounted', 'startup');
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(thumbnailService.pruneDisk());
         _log.info(
           'Application shell rendered after '
           '${startupClock.elapsedMilliseconds}ms',
@@ -1175,6 +1176,9 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
       _lastInactive = DateTime.now();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
+      unawaited(ref.read(fileCacheProvider).flushAccessTimes().catchError(
+        (Object error) => _log.warn('Could not save cache access times', error),
+      ));
       _lastPaused = DateTime.now();
       _lastInactive = null;
     } else if (state == AppLifecycleState.resumed) {

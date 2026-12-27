@@ -7,7 +7,9 @@ import 'office_system_font_validation.dart';
 /// not depend on the host OS font directory.
 ///
 /// - Liberation Sans / Serif / Mono → PDF Standard 14 + Arial/Times/Courier
-/// - Noto Naskh Arabic → RTL / Arabic theme
+/// - Noto Naskh Arabic → Arabic theme
+/// - Noto Serif Hebrew, Noto Sans Syriac, Noto Sans Coptic → their scripts
+/// - Office Editorial Signs → brackets and critical signs of text editions
 ///
 /// Call [ensureRegistered] once before the first paint (e.g. in `main`).
 /// Embedded PDF `/FontFile*` bytes still win over these host faces.
@@ -48,18 +50,28 @@ abstract final class OfficeHostFonts {
       runFamily: OfficeTypeface.familyForRun(props, codePoint),
       themeFamily: themeFamily,
     );
+    final registered = registeredFamily(requested);
+    final serif = OfficeTypeface.isSerifFamily(requested);
+    final script = OfficeTypeface.scriptFamily(codePoint, serif: serif);
     return paintMetrics(
-      registeredFamily(requested) ??
-          (OfficeTypeface.isRtlCodePoint(codePoint)
-              ? 'Noto Naskh Arabic'
-              : OfficeTypeface.isSerifFamily(requested)
-              ? 'Liberation Serif'
-              : 'Liberation Sans'),
+      registered != null && (script == null || covers(registered, codePoint))
+          ? registered
+          : script ?? (serif ? 'Liberation Serif' : 'Liberation Sans'),
       sizePoints,
       codePoint: codePoint < 32 ? 0x20 : codePoint,
       weight: props.bold ? 700 : 400,
       italic: props.italic,
     );
+  }
+
+  /// Whether a registered family has a glyph for [codePoint]. True for faces
+  /// that cannot be read here, as Flutter may still paint them.
+  static bool covers(String family, int codePoint) {
+    final registered = registeredFamily(family) ?? family;
+    final faces = _metricFaces[registered.toLowerCase()];
+    return faces == null ||
+        faces.isEmpty ||
+        faces.any((face) => face.font.glyphIdFor(codePoint) != 0);
   }
 
   /// Metrics for a font family already selected by the canvas painter.
@@ -426,6 +438,26 @@ abstract final class OfficeHostFonts {
         name,
         <ByteData>[naskhR, naskhB],
         resolvedFamily: 'Noto Naskh Arabic',
+        hasItalic: false,
+      );
+    }
+
+    for (final (family, files) in const <(String, List<String>)>[
+      (
+        'Noto Serif Hebrew',
+        ['NotoSerifHebrew-Regular.ttf', 'NotoSerifHebrew-Bold.ttf'],
+      ),
+      (
+        'Noto Sans Syriac',
+        ['NotoSansSyriac-Regular.ttf', 'NotoSansSyriac-Bold.ttf'],
+      ),
+      ('Noto Sans Coptic', ['NotoSansCoptic-Regular.ttf']),
+      ('Office Editorial Signs', ['OfficeEditorialSigns-Regular.ttf']),
+    ]) {
+      await _face(
+        family,
+        <ByteData>[for (final file in files) await _asset(file)],
+        resolvedFamily: family,
         hasItalic: false,
       );
     }

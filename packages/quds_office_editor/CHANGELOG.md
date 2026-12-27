@@ -4,6 +4,48 @@ All notable changes to `quds_office_editor` are documented here.
 
 ## Unreleased
 
+- Everything about Zotero is there in German and Arabic: citations, the
+  bibliography, search, notes, tags, and what Zotero answers. The language is
+  that of `Localizations`; English is shown for the others. Citations begin in
+  that language too, until another one is chosen.
+- The thesaurus, the dialog for spelling and grammar, and the state of a check
+  are there in German and Arabic. Add `WordProofingSummary.messageFor` and
+  `WordProofingStatus.messageFor`; `statusMessage` and `message` stay English.
+- `ReportDesignerStrings.diagnostic` and `message` translate the problems of a report with values in them.
+- The menu of the text is translated for spelling, changes and the thesaurus.
+- Add `ReportDesignerStrings.german`. `forLocale` returns it for German, which
+  was English before. Names of bands, the preview and messages with values follow
+  the language as well; `ReportPreviewSurface` has a new `strings`.
+- The status bar for spelling and changes shows icons only where it has less
+  than 340 pixels.
+- Add `QudsWordEditor.wrapsToWindow`: the text is wrapped to the width of the
+  editor instead of being shown on the pages of the document. The caret, search
+  and editing work there; rulers and the handles of objects are left out, and a
+  header or footer is edited on its pages. `WordEditorController.pagedLayout` is
+  the layout on the pages in both views, and `documentLaidOut` the one shown.
+  The text starts at the size of letters set in the system.
+- Add `WordEditorController.fitPageWidth` and `VirtualViewport.fit`: the zoom
+  follows the width of the view until the user chooses another one, always or
+  only in a view as narrow as a phone's. There, `adaptiveChrome` now leaves out
+  the rulers, as it says, and the pages have a narrower margin around them.
+- The document review keeps its comparison options in one menu, and it and the
+  thesaurus are no taller than what they show.
+- Bundle Noto Serif Hebrew, Noto Sans Syriac and Noto Sans Coptic. Text in
+  these scripts uses them on the screen, and Studio's PDF export embeds them
+  when the document's own faces lack a character.
+- Bundle Office Editorial Signs, a small font with the brackets ⟦ ⟧ ⟨ ⟩, the
+  tricolon, the paragraphos and the critical signs of New Testament editions.
+- Add `textBeforeCaret` and `typeText` to `OfficeController` for keyboards that
+  the host draws: they type into Word text, cells and shapes, and can replace
+  the letter before the caret. Add `captureTextScope` and `applyTextChanges` to
+  `WordEditorController`, which change many places in a text as one undo step
+  and keep its formatting.
+- Paint right-to-left text that ends in a combining mark where its line begins.
+  It stood one letter too far to the left of its caret and underlines.
+- Move the caret with Home and End to the start and end of the line in reading
+  order, also where the text runs from right to left, and keep End on its own
+  line when the line wraps after a space.
+
 - Keep assistant inference payloads free of filenames and local edit guards.
   Capture the actual endpoint, requested/reported models and an unsigned text
   hash per response. Add English/German/Arabic response and document AI

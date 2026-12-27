@@ -1619,6 +1619,10 @@ class WmlDocument {
   /// Diagonal / stamp watermark text painted by hosts.
   String watermark;
 
+  /// Text of the watermark that an imported header still has in its own
+  /// markup. Saving changes that shape instead of adding another one.
+  String headerWatermark = '';
+
   /// Form / read-only protection (not file encryption).
   bool restrictEditing;
 

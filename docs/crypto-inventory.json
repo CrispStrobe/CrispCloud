@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "review_date": "2026-11-18",
+  "review_date": "2026-12-27",
   "repository": "https://github.com/CrispStrobe/CrispCloud",
   "scope": "Source-level inventory of the finished application, including portable helpers. Runtime reachability and platform behavior are described in crypto-audit.md. This inventory is not an export classification or a binary scan. System printing reuses the existing PDF/Office document engines and adds no encryption implementation. Notification history is bounded and session-only.",
   "required_providers": [
@@ -1458,7 +1458,40 @@
     "packages/quds_proofing_spacy/lib/quds_proofing_spacy_install.dart",
     "packages/quds_proofing_spacy/lib/src/distribution.dart",
     "packages/quds_proofing_spacy/lib/src/installer_io.dart",
-    "tool/ci_smb_fixture_bridge.py"
+    "tool/ci_smb_fixture_bridge.py",
+    "lib/providers/panel_archive_listing.dart",
+    "lib/providers/panel_collection_paging.dart",
+    "lib/providers/panel_folder_size_scans.dart",
+    "lib/providers/panel_listing_projection.dart",
+    "lib/providers/panel_local_listing.dart",
+    "lib/providers/panel_remote_listing.dart",
+    "lib/providers/panel_sorting.dart",
+    "lib/providers/panel_tab_persistence.dart",
+    "lib/providers/transfer_archive_execution.dart",
+    "lib/providers/transfer_file_execution.dart",
+    "lib/providers/transfer_saved_progress.dart",
+    "lib/screens/file_browser_commands.dart",
+    "lib/screens/file_browser_layout.dart",
+    "lib/screens/file_browser_office_menus.dart",
+    "lib/screens/file_browser_platform_menus.dart",
+    "lib/services/local_directory_watch.dart",
+    "lib/widgets/internal_viewer_archive.dart",
+    "lib/widgets/internal_viewer_office.dart",
+    "lib/widgets/internal_viewer_pdf.dart",
+    "lib/widgets/internal_viewer_search.dart",
+    "lib/widgets/internal_viewer_text.dart",
+    "lib/widgets/internal_viewer_toolbar.dart",
+    "lib/widgets/office_sheet_tabs.dart",
+    "lib/widgets/office_slide_commands.dart",
+    "lib/widgets/office_slide_tabs.dart",
+    "lib/widgets/office_word_tabs.dart",
+    "packages/quds_office_editor/lib/src/embed/word_zotero_archive.dart",
+    "packages/quds_office_editor/lib/src/embed/word_zotero_host.dart",
+    "packages/quds_office_editor/lib/src/embed/word_zotero_host_io.dart",
+    "packages/quds_office_editor/lib/src/embed/word_zotero_strings.dart",
+    "packages/quds_office_editor/lib/src/embed/word_zotero_transfer.dart",
+    "packages/quds_office_engine/lib/src/word/serial/word_watermark_io.dart",
+    "packages/quds_office_engine/lib/src/zotero/portable_library.dart"
   ],
   "technical_review_notes": [
     "CrisperBooks is consumed from a single immutable Git revision with its complete tracked tree and the exact package roots independently verified after Pub resolution. It includes the compressed browser Kindle converter, memory-only WASI source and local platform speech controls. Browser source/tests and native parity controls remain separate from binary distribution approval. The WASI shim has crypto.getRandomValues and a Math.random fallback, which is not treated as a secure RNG. Archive integration and syntax/UI changes add no cipher or credential store.",
@@ -1479,7 +1512,8 @@
     "Dependency cleanup removes the bundled libsmb2 implementation and enables the already reviewed Rust SMB graph by default. Signing/encryption requirements remain in force; real platform/NAS qualification is separate. Optional macFUSE/FUSE-T integration now requires CRISP_ENABLE_FUSE=true at compile time, and is absent from default artifacts. The iOS signal generator and three Automake helper adapters are independently authored MIT code; the AWK Bison exception is preserved completely. These licensing changes do not establish patent clearance or change Apple distribution declarations.",
     "The 15 November VeraCrypt extension reuses MIT PointyCastle for AES-XTS with native Argon2id, PBKDF2 PIMs, keyfiles and native TrueCrypt headers. The bundled read-only FAT/NTFS/ext path keeps captured byte-source ownership, explicit header selection, bounded reads and non-persisted keys. Native derivation uses a serialized cancellable isolate queue; browser Argon2 is refused and PBKDF2 is capped. No new dependency, credential store, network destination or distribution decision is introduced. Independent Python/OpenSSL fixtures and compiled-JavaScript probes qualify the documented profile, not arbitrary upstream containers or native device packaging.",
     "2026-11-18 incremental W7 source/dependency review: lock adds only local quds_proofing_spacy; existing locked versions/hashes are unchanged. Existing credential/encryption paths and policy decision fields are unchanged. Added source fingerprint coverage includes the SHA-256 identity backends, local settings/worker entrypoint and signed CI driver; no submission, release or distribution action.",
-    "2026-11-18 Linux build compatibility: an authenticated flutter_secure_storage_linux1.2.3 JSON header overlay removes exactly four deprecated literal-operator separators. Existing warning strictness, dependency versions, function bodies and crypto implementations are unchanged. Mutation is restricted to owned Linux CI/package cache and rejects unknown source bytes."
+    "2026-11-18 Linux build compatibility: an authenticated flutter_secure_storage_linux1.2.3 JSON header overlay removes exactly four deprecated literal-operator separators. Existing warning strictness, dependency versions, function bodies and crypto implementations are unchanged. Mutation is restricted to owned Linux CI/package cache and rejects unknown source bytes.",
+    "Build 62 removes the unused AppState encryption wrapper entry point and the provider and nested dependencies. File and panel code moves into Dart parts. The active storage encryption and credential services are unchanged. The portable Zotero reader checks stored attachments with SHA-256 from the existing crypto dependency."
   ],
   "external_source_manifests": [
     "docs/ebook-source-manifest.json"

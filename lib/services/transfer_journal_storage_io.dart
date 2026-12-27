@@ -17,6 +17,9 @@ class NativeTransferJournalStorage implements TransferJournalStorage {
   NativeTransferJournalStorage({Future<File> Function()? file})
     : _file = file ?? _defaultFile;
   final Future<File> Function() _file;
+  bool _unterminated = false;
+  @override
+  bool get hasUnterminatedTail => _unterminated;
   static Future<File> _defaultFile() async => File(
     p.join(
       (await getApplicationSupportDirectory()).path,
@@ -25,11 +28,49 @@ class NativeTransferJournalStorage implements TransferJournalStorage {
     ),
   );
 
+  Future<bool> _regularFileExists(File file) async {
+    final type = await FileSystemEntity.type(file.path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) return false;
+    if (type != FileSystemEntityType.file) {
+      throw FileSystemException('Expected a regular journal file', file.path);
+    }
+    return true;
+  }
+
+  // Keep the old file in place until the entire replacement is flushed.
+  // A crash during backup recovery must never expose a partial primary log.
+  Future<void> _install(
+    File destination,
+    Future<void> Function(RandomAccessFile) write,
+  ) async {
+    final staging = await destination.parent.createTemp('.journal-');
+    try {
+      final pending = File(p.join(staging.path, 'pending'));
+      final handle = await pending.open(mode: FileMode.write);
+      try {
+        await write(handle);
+        await handle.flush();
+      } finally {
+        await handle.close();
+      }
+      await pending.rename(destination.path);
+    } finally {
+      await staging.delete(recursive: true);
+    }
+  }
+
+  Future<void> _copy(File source, File destination) =>
+      _install(destination, (handle) async {
+        await for (final bytes in source.openRead()) {
+          await handle.writeFrom(bytes);
+        }
+      });
+
   Future<File> _recoverFile() async {
     final file = await _file();
     final previous = File('${file.path}.previous');
-    if (!await file.exists() && await previous.exists()) {
-      await previous.copy(file.path);
+    if (!await _regularFileExists(file) && await _regularFileExists(previous)) {
+      await _copy(previous, file);
     }
     return file;
   }
@@ -37,9 +78,16 @@ class NativeTransferJournalStorage implements TransferJournalStorage {
   @override
   Future<List<String>> readLines() async {
     final file = await _recoverFile();
+    _unterminated = false;
     if (!await file.exists()) return [];
     return file
         .openRead()
+        .map((bytes) {
+          if (bytes.isNotEmpty) {
+            _unterminated = bytes.last != 10 && bytes.last != 13;
+          }
+          return bytes;
+        })
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
         .toList();
@@ -71,19 +119,15 @@ class NativeTransferJournalStorage implements TransferJournalStorage {
   Future<void> rewrite(List<String> lines) async {
     final file = await _recoverFile();
     await file.parent.create(recursive: true);
-    final replacement = File('${file.path}.pending');
-    final handle = await replacement.open(mode: FileMode.write);
-    try {
+    if (await file.exists()) {
+      final previous = File('${file.path}.previous');
+      await _regularFileExists(previous);
+      await _copy(file, previous);
+    }
+    await _install(file, (handle) async {
       for (final line in lines) {
         await handle.writeString('$line\n');
       }
-      await handle.flush();
-    } finally {
-      await handle.close();
-    }
-    if (await file.exists()) {
-      await file.copy('${file.path}.previous');
-    }
-    await replacement.rename(file.path);
+    });
   }
 }

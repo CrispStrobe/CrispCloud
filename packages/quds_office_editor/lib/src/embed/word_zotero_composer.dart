@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:quds_office_engine/quds_office_engine.dart';
 
+import 'word_zotero_strings.dart';
 import 'word_zotero_format.dart';
 import 'word_zotero_import.dart';
 import 'word_zotero_library.dart';
@@ -233,11 +234,12 @@ class _ZoteroCitationComposerState extends State<ZoteroCitationComposer> {
       if (mounted) {
         setState(
           () => _error = switch (error) {
-            ZoteroApiException e => e.message,
-            FormatException e => e.message,
-            StateError e => e.message,
-            _ =>
+            ZoteroApiException e => zt(e.message),
+            FormatException e => zt(e.message),
+            StateError e => zt(e.message),
+            _ => zt(
               'The style preview could not be loaded. Your current text was kept.',
+            ),
           },
         );
       }
@@ -284,7 +286,7 @@ class _ZoteroCitationComposerState extends State<ZoteroCitationComposer> {
     } on FormatException catch (error) {
       // Individual source snapshots can fit their limits while the complete
       // citation exceeds the size or nesting bound. Keep the draft editable.
-      setState(() => _error = error.message);
+      setState(() => _error = zt(error.message));
     }
   }
 
@@ -295,8 +297,8 @@ class _ZoteroCitationComposerState extends State<ZoteroCitationComposer> {
     scrollable: true,
     title: Text(
       widget.existing == null
-          ? 'Insert Zotero citation'
-          : 'Edit Zotero citation',
+          ? zt('Insert Zotero citation')
+          : zt('Edit Zotero citation'),
     ),
     content: SizedBox(
       width: 650,
@@ -304,16 +306,18 @@ class _ZoteroCitationComposerState extends State<ZoteroCitationComposer> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Text(
-            'Source metadata stays linked. Review the visible text before inserting.',
+          Text(
+            zt(
+              'Source metadata stays linked. Review the visible text before inserting.',
+            ),
           ),
           const SizedBox(height: 8),
           Text(
-            '${_sources.length} source(s)',
+            zt('{} source(s)', [_sources.length]),
             key: const ValueKey('zotero-composer-source-count'),
           ),
           if (_sources.isEmpty)
-            const Text('Add at least one source to continue.'),
+            Text(zt('Add at least one source to continue.')),
           for (var index = 0; index < _sources.length; index++)
             _sourceOptions(index),
           const SizedBox(height: 8),
@@ -332,7 +336,7 @@ class _ZoteroCitationComposerState extends State<ZoteroCitationComposer> {
                       ? null
                       : _addSources,
                   icon: const Icon(Icons.add),
-                  label: const Text('Add stored sources'),
+                  label: Text(zt('Add stored sources')),
                 ),
                 if (widget.searchZoteroSources != null)
                   OutlinedButton.icon(
@@ -341,40 +345,42 @@ class _ZoteroCitationComposerState extends State<ZoteroCitationComposer> {
                         ? null
                         : _searchZoteroSources,
                     icon: const Icon(Icons.search),
-                    label: const Text('Search Zotero…'),
+                    label: Text(zt('Search Zotero…')),
                   ),
               ],
             ),
           ),
           if (_sources.length >= 20)
-            const Text(
-              'Adding sources is limited to 20 per citation. Existing sources stay available to edit, reorder or remove.',
+            Text(
+              zt(
+                'Adding sources is limited to 20 per citation. Existing sources stay available to edit, reorder or remove.',
+              ),
             )
           else if (_availableSources.isEmpty &&
               widget.searchZoteroSources == null)
-            const Text(
-              'To add sources, select library references or load CSL JSON in the workspace first.',
+            Text(
+              zt(
+                'To add sources, select library references or load CSL JSON in the workspace first.',
+              ),
             ),
           const SizedBox(height: 12),
           DropdownButtonFormField<bool>(
             key: ValueKey(_basic),
             initialValue: _basic,
             isExpanded: true,
-            decoration: const InputDecoration(
-              labelText: 'Citation text format',
-            ),
-            items: const [
+            decoration: InputDecoration(labelText: zt('Citation text format')),
+            items: [
               DropdownMenuItem(
                 value: true,
                 child: Text(
-                  'Basic author–year',
+                  zt('Basic author–year'),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
               DropdownMenuItem(
                 value: false,
                 child: Text(
-                  'Custom text / preserve current format',
+                  zt('Custom text / preserve current format'),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
@@ -398,12 +404,14 @@ class _ZoteroCitationComposerState extends State<ZoteroCitationComposer> {
               onPressed: _loading ? null : _loadStyle,
               child: Text(
                 _loading
-                    ? 'Loading style preview…'
-                    : 'Use ${widget.style} single-source preview',
+                    ? zt('Loading style preview…')
+                    : zt('Use {} single-source preview', [widget.style]),
               ),
             ),
-            const Text(
-              'Individual preview only. Review locators and document numbering before inserting.',
+            Text(
+              zt(
+                'Individual preview only. Review locators and document numbering before inserting.',
+              ),
               style: TextStyle(fontSize: 12),
             ),
           ],
@@ -420,23 +428,23 @@ class _ZoteroCitationComposerState extends State<ZoteroCitationComposer> {
             maxLines: 5,
             readOnly: _basic || _loading,
             onChanged: (_) => setState(() => _customTextReviewed = true),
-            decoration: const InputDecoration(
-              labelText: 'Visible citation text',
+            decoration: InputDecoration(
+              labelText: zt('Visible citation text'),
               border: OutlineInputBorder(),
             ),
           ),
           if (!_basic && _citationChanged) ...[
             const SizedBox(height: 8),
-            const Text(
-              'Sources, order or citation options changed. Edit the visible text or confirm that it matches the current sources and options before applying. Previous formatted styling will be discarded.',
+            Text(
+              zt(
+                'Sources, order or citation options changed. Edit the visible text or confirm that it matches the current sources and options before applying. Previous formatted styling will be discarded.',
+              ),
               key: ValueKey('zotero-composer-text-review-message'),
             ),
             CheckboxListTile(
               key: const ValueKey('zotero-composer-confirm-text'),
               contentPadding: EdgeInsets.zero,
-              title: const Text(
-                'I reviewed this text for the current sources.',
-              ),
+              title: Text(zt('I reviewed this text for the current sources.')),
               value: _customTextReviewed,
               onChanged: _loading
                   ? null
@@ -445,8 +453,10 @@ class _ZoteroCitationComposerState extends State<ZoteroCitationComposer> {
             ),
           ],
           const SizedBox(height: 8),
-          const Text(
-            'Basic format is a portable fallback, not a full CSL style. Imported citations keep their current text until you choose a replacement.',
+          Text(
+            zt(
+              'Basic format is a portable fallback, not a full CSL style. Imported citations keep their current text until you choose a replacement.',
+            ),
             style: TextStyle(fontSize: 12),
           ),
         ],
@@ -456,13 +466,15 @@ class _ZoteroCitationComposerState extends State<ZoteroCitationComposer> {
       TextButton(
         key: const ValueKey('zotero-composer-cancel'),
         onPressed: () => Navigator.pop(context),
-        child: const Text('Cancel'),
+        child: Text(zt('Cancel')),
       ),
       FilledButton(
         key: const ValueKey('zotero-composer-apply'),
         onPressed: _canApply ? _apply : null,
         child: Text(
-          widget.existing == null ? 'Insert citation' : 'Update citation',
+          widget.existing == null
+              ? zt('Insert citation')
+              : zt('Update citation'),
         ),
       ),
     ],
@@ -495,8 +507,8 @@ class _ZoteroCitationComposerState extends State<ZoteroCitationComposer> {
           ),
           subtitle: Text(
             item.uris.isEmpty
-                ? 'Offline embedded source'
-                : 'Linked Zotero source',
+                ? zt('Offline embedded source')
+                : zt('Linked Zotero source'),
             style: const TextStyle(fontSize: 12),
           ),
           children: [
@@ -510,8 +522,8 @@ class _ZoteroCitationComposerState extends State<ZoteroCitationComposer> {
                     key: ValueKey('zotero-composer-locator-${source.key}'),
                     initialValue: item.locator,
                     enabled: !_loading,
-                    decoration: const InputDecoration(
-                      labelText: 'Locator (e.g. 12–15)',
+                    decoration: InputDecoration(
+                      labelText: zt('Locator (e.g. 12–15)'),
                       isDense: true,
                     ),
                     onChanged: (value) => _update(source, {'locator': value}),
@@ -523,8 +535,8 @@ class _ZoteroCitationComposerState extends State<ZoteroCitationComposer> {
                     key: ValueKey('zotero-composer-label-${source.key}'),
                     isExpanded: true,
                     initialValue: item.label,
-                    decoration: const InputDecoration(
-                      labelText: 'Locator label',
+                    decoration: InputDecoration(
+                      labelText: zt('Locator label'),
                       isDense: true,
                     ),
                     items: [
@@ -532,7 +544,7 @@ class _ZoteroCitationComposerState extends State<ZoteroCitationComposer> {
                         DropdownMenuItem(
                           value: label,
                           child: Text(
-                            label.isEmpty ? 'Page (default)' : label,
+                            label.isEmpty ? zt('Page (default)') : zt(label),
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
@@ -548,8 +560,8 @@ class _ZoteroCitationComposerState extends State<ZoteroCitationComposer> {
                     key: ValueKey('zotero-composer-prefix-${source.key}'),
                     initialValue: item.prefix,
                     enabled: !_loading,
-                    decoration: const InputDecoration(
-                      labelText: 'Prefix',
+                    decoration: InputDecoration(
+                      labelText: zt('Prefix'),
                       isDense: true,
                     ),
                     onChanged: (value) => _update(source, {'prefix': value}),
@@ -561,8 +573,8 @@ class _ZoteroCitationComposerState extends State<ZoteroCitationComposer> {
                     key: ValueKey('zotero-composer-suffix-${source.key}'),
                     initialValue: item.suffix,
                     enabled: !_loading,
-                    decoration: const InputDecoration(
-                      labelText: 'Suffix',
+                    decoration: InputDecoration(
+                      labelText: zt('Suffix'),
                       isDense: true,
                     ),
                     onChanged: (value) => _update(source, {'suffix': value}),
@@ -573,7 +585,7 @@ class _ZoteroCitationComposerState extends State<ZoteroCitationComposer> {
             CheckboxListTile(
               key: ValueKey('zotero-composer-suppress-author-${source.key}'),
               dense: true,
-              title: const Text('Suppress author'),
+              title: Text(zt('Suppress author')),
               value: item.suppressAuthor,
               onChanged: _loading
                   ? null
@@ -585,7 +597,7 @@ class _ZoteroCitationComposerState extends State<ZoteroCitationComposer> {
             CheckboxListTile(
               key: ValueKey('zotero-composer-author-only-${source.key}'),
               dense: true,
-              title: const Text('Author only'),
+              title: Text(zt('Author only')),
               value: item.authorOnly,
               onChanged: _loading
                   ? null
@@ -602,13 +614,13 @@ class _ZoteroCitationComposerState extends State<ZoteroCitationComposer> {
             IconButton(
               key: ValueKey('zotero-composer-details-${source.key}'),
               onPressed: _loading ? null : () => _showDetails(item),
-              tooltip: 'Stored reference details',
+              tooltip: zt('Stored reference details'),
               icon: const Icon(Icons.info_outline),
             ),
             IconButton(
               key: ValueKey('zotero-composer-up-${source.key}'),
               onPressed: _loading || index == 0 ? null : () => _move(index, -1),
-              tooltip: 'Move source up',
+              tooltip: zt('Move source up'),
               icon: const Icon(Icons.arrow_upward),
             ),
             IconButton(
@@ -616,13 +628,13 @@ class _ZoteroCitationComposerState extends State<ZoteroCitationComposer> {
               onPressed: _loading || index == _sources.length - 1
                   ? null
                   : () => _move(index, 1),
-              tooltip: 'Move source down',
+              tooltip: zt('Move source down'),
               icon: const Icon(Icons.arrow_downward),
             ),
             IconButton(
               key: ValueKey('zotero-composer-remove-${source.key}'),
               onPressed: _loading ? null : () => _remove(source),
-              tooltip: 'Remove source from citation',
+              tooltip: zt('Remove source from citation'),
               icon: const Icon(Icons.remove_circle_outline),
             ),
           ],
@@ -665,7 +677,9 @@ class _CitationSourceChooserState extends State<_CitationSourceChooser> {
       _selected.remove(index);
       _notice = null;
     } else if (_selected.length >= widget.capacity) {
-      _notice = 'Select at most ${widget.capacity} additional source(s).';
+      _notice = zt('Select at most {} additional source(s).', [
+        widget.capacity,
+      ]);
     } else {
       _selected.add(index);
       _notice = null;
@@ -681,15 +695,17 @@ class _CitationSourceChooserState extends State<_CitationSourceChooser> {
       key: const ValueKey('zotero-composer-source-chooser'),
       insetPadding: const EdgeInsets.all(16),
       scrollable: true,
-      title: const Text('Add citation sources'),
+      title: Text(zt('Add citation sources')),
       content: SizedBox(
         width: 620,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-              'Choose stored references from the document, your selection or loaded CSL JSON. New sources start without earlier citation options.',
+            Text(
+              zt(
+                'Choose stored references from the document, your selection or loaded CSL JSON. New sources start without earlier citation options.',
+              ),
             ),
             const SizedBox(height: 8),
             TextField(
@@ -698,20 +714,24 @@ class _CitationSourceChooserState extends State<_CitationSourceChooser> {
               onChanged: (_) => setState(() {
                 if (_scroll.hasClients) _scroll.jumpTo(0);
               }),
-              decoration: const InputDecoration(
-                labelText: 'Search available sources',
-                hintText: 'Title, creator, year or DOI',
+              decoration: InputDecoration(
+                labelText: zt('Search available sources'),
+                hintText: zt('Title, creator, year or DOI'),
                 prefixIcon: Icon(Icons.search),
               ),
             ),
             const SizedBox(height: 8),
             Text(
-              '${visible.length} of ${_references.length} references · ${_selected.length} selected',
+              zt('{} of {} references · {} selected', [
+                visible.length,
+                _references.length,
+                _selected.length,
+              ]),
               key: const ValueKey('zotero-composer-candidate-count'),
             ),
             if (hidden.isNotEmpty)
               Text(
-                '${hidden.length} selected outside these results',
+                zt('{} selected outside these results', [hidden.length]),
                 key: const ValueKey('zotero-composer-hidden-selection'),
               ),
             if (_notice != null)
@@ -729,7 +749,7 @@ class _CitationSourceChooserState extends State<_CitationSourceChooser> {
                 min(360, MediaQuery.sizeOf(context).height * .4),
               ),
               child: visible.isEmpty
-                  ? const Center(child: Text('No matching references.'))
+                  ? Center(child: Text(zt('No matching references.')))
                   : ListView.builder(
                       key: const ValueKey('zotero-composer-candidate-list'),
                       controller: _scroll,
@@ -766,7 +786,7 @@ class _CitationSourceChooserState extends State<_CitationSourceChooser> {
                               key: ValueKey(
                                 'zotero-composer-candidate-details-${reference.index}',
                               ),
-                              tooltip: 'Stored reference details',
+                              tooltip: zt('Stored reference details'),
                               onPressed: () => showDialog<void>(
                                 context: context,
                                 builder: (_) =>
@@ -788,7 +808,7 @@ class _CitationSourceChooserState extends State<_CitationSourceChooser> {
         TextButton(
           key: const ValueKey('zotero-composer-source-cancel'),
           onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
+          child: Text(zt('Cancel')),
         ),
         FilledButton(
           key: const ValueKey('zotero-composer-source-add'),
@@ -797,7 +817,7 @@ class _CitationSourceChooserState extends State<_CitationSourceChooser> {
               : () => Navigator.pop(context, [
                   for (final index in _selected) widget.sources[index],
                 ]),
-          child: Text('Add ${_selected.length} source(s)'),
+          child: Text(zt('Add {} source(s)', [_selected.length])),
         ),
       ],
     );
@@ -948,15 +968,16 @@ class _ConnectedZoteroSourceChooserState
       });
       if (!more && _scroll.hasClients) _scroll.jumpTo(0);
     } on ZoteroApiException catch (error) {
-      if (mounted) setState(() => _error = error.message);
+      if (mounted) setState(() => _error = zt(error.message));
     } on FormatException catch (error) {
-      if (mounted) setState(() => _error = error.message);
+      if (mounted) setState(() => _error = zt(error.message));
     } catch (_) {
       if (mounted) {
         setState(
-          () => _error =
-              'Could not search Zotero. Check the connection and try again. '
-              'Your selections are kept.',
+          () => _error = zt(
+            'Could not search Zotero. Check the connection and try again. '
+            'Your selections are kept.',
+          ),
         );
       }
     } finally {
@@ -976,7 +997,9 @@ class _ConnectedZoteroSourceChooserState
         _selected.remove(key);
         _error = null;
       } else if (_selected.length >= widget.capacity) {
-        _error = 'Select at most ${widget.capacity} additional source(s).';
+        _error = zt('Select at most {} additional source(s).', [
+          widget.capacity,
+        ]);
       } else {
         _selected[key] = item;
         _error = null;
@@ -1009,17 +1032,19 @@ class _ConnectedZoteroSourceChooserState
       key: const ValueKey('zotero-connected-source-chooser'),
       insetPadding: const EdgeInsets.all(16),
       scrollable: true,
-      title: const Text('Search Zotero library'),
+      title: Text(zt('Search Zotero library')),
       content: SizedBox(
         width: 620,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-              'Search the connected library without leaving this citation. '
-              'Results are staged until you add them; the document stays '
-              'unchanged until you update the citation.',
+            Text(
+              zt(
+                'Search the connected library without leaving this citation. '
+                'Results are staged until you add them; the document stays '
+                'unchanged until you update the citation.',
+              ),
             ),
             const SizedBox(height: 8),
             CallbackShortcuts(
@@ -1038,8 +1063,8 @@ class _ConnectedZoteroSourceChooserState
                 textInputAction: TextInputAction.search,
                 onChanged: (_) => setState(() {}),
                 onSubmitted: (_) => _search(),
-                decoration: const InputDecoration(
-                  labelText: 'Search titles, creators or years',
+                decoration: InputDecoration(
+                  labelText: zt('Search titles, creators or years'),
                   prefixIcon: Icon(Icons.search),
                 ),
               ),
@@ -1051,7 +1076,7 @@ class _ConnectedZoteroSourceChooserState
                 onPressed: _loading || _query.text.trim().isEmpty
                     ? null
                     : _search,
-                child: Text(_loading ? 'Searching…' : 'Search'),
+                child: Text(_loading ? zt('Searching…') : zt('Search')),
               ),
             ),
             if (_error != null)
@@ -1065,8 +1090,11 @@ class _ConnectedZoteroSourceChooserState
               ),
             const SizedBox(height: 8),
             Text(
-              '${_results.length} results loaded · ${_selected.length} selected'
-              '${hiddenCount == 0 ? '' : ' · $hiddenCount hidden'}',
+              [
+                zt('{} results loaded', [_results.length]),
+                zt('{} selected', [_selected.length]),
+                if (hiddenCount > 0) zt('{} hidden', [hiddenCount]),
+              ].join(' · '),
               key: const ValueKey('zotero-connected-source-count'),
             ),
             Align(
@@ -1077,12 +1105,14 @@ class _ConnectedZoteroSourceChooserState
                     ? null
                     : _reviewSelection,
                 icon: const Icon(Icons.checklist),
-                label: const Text('Review selected'),
+                label: Text(zt('Review selected')),
               ),
             ),
             if (_results.isNotEmpty)
               Text(
-                'Use the arrow keys to browse results and Enter or Space to select.',
+                zt(
+                  'Use the arrow keys to browse results and Enter or Space to select.',
+                ),
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             const SizedBox(height: 6),
@@ -1095,8 +1125,12 @@ class _ConnectedZoteroSourceChooserState
                   ? Center(
                       child: Text(
                         !_searched
-                            ? 'Enter a query to search your connected library.'
-                            : 'No citable sources with CSL data were returned.',
+                            ? zt(
+                                'Enter a query to search your connected library.',
+                              )
+                            : zt(
+                                'No citable sources with CSL data were returned.',
+                              ),
                       ),
                     )
                   : ListView.builder(
@@ -1157,7 +1191,7 @@ class _ConnectedZoteroSourceChooserState
                                 key: ValueKey(
                                   'zotero-connected-source-details-$index',
                                 ),
-                                tooltip: 'Stored reference details',
+                                tooltip: zt('Stored reference details'),
                                 onPressed: () => showDialog<void>(
                                   context: context,
                                   builder: (_) =>
@@ -1180,7 +1214,7 @@ class _ConnectedZoteroSourceChooserState
                   key: const ValueKey('zotero-connected-source-more'),
                   onPressed: _loading ? null : () => _search(more: true),
                   icon: const Icon(Icons.more_horiz),
-                  label: const Text('Load more'),
+                  label: Text(zt('Load more')),
                 ),
               ),
           ],
@@ -1190,14 +1224,14 @@ class _ConnectedZoteroSourceChooserState
         TextButton(
           key: const ValueKey('zotero-connected-source-cancel'),
           onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
+          child: Text(zt('Cancel')),
         ),
         FilledButton(
           key: const ValueKey('zotero-connected-source-add'),
           onPressed: _loading || _selected.isEmpty
               ? null
               : () => Navigator.pop(context, _selected.values.toList()),
-          child: Text('Add ${_selected.length} source(s)'),
+          child: Text(zt('Add {} source(s)', [_selected.length])),
         ),
       ],
     );

@@ -236,7 +236,8 @@ void main() {
           WordMeasuredCluster(start: 1, end: 2, advance: 2),
         ],
       ).layout(_doc([WmlRun(text: text)])).pages.single.lines.single;
-      expect(line.width, text.runes.length * 10);
+      // One letter wide: an accent takes no room of its own.
+      expect(line.width, 10);
     }
   });
 }

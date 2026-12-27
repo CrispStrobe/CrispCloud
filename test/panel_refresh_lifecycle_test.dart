@@ -48,7 +48,7 @@ class _Local extends Fake implements LocalFileService {
   }
 }
 
-class _RealLocal extends _Local {
+class _RealLocal extends _Local implements LocalDirectorySnapshotReader {
   _RealLocal(this.root) {
     currentPath = root;
   }
@@ -76,13 +76,29 @@ class _RealLocal extends _Local {
 
   @override
   Future<List<FileSystemEntity>?> listDirectory(String path) async {
+    interactiveReads++;
     final directory = Directory(path);
     if (!await directory.exists()) return <FileSystemEntity>[];
     return directory.list().toList();
   }
 
-  Future<List<FileSystemEntity>?> listDirectorySnapshot(String path) =>
-      listDirectory(path);
+  _ListingGate? nextSnapshot;
+  bool denySnapshot = false;
+  int interactiveReads = 0;
+
+  @override
+  Future<List<FileSystemEntity>?> listDirectorySnapshot(String path) async {
+    if (denySnapshot) {
+      throw PathAccessException(path, const OSError('Access denied', 13));
+    }
+    final gate = nextSnapshot;
+    nextSnapshot = null;
+    if (gate != null) {
+      gate.entered.complete();
+      await gate.release.future;
+    }
+    return Directory(path).list(followLinks: false).toList();
+  }
 }
 
 class _Cloud extends Fake implements CloudStorageClient {
@@ -205,6 +221,64 @@ void main() {
     expect(local.refreshCalls, refreshesBeforeDisposal);
   });
 
+  group('noninteractive change checks', () {
+    late Directory root;
+    late _RealLocal service;
+    late PanelNotifier pane;
+
+    setUp(() async {
+      root = await Directory.systemTemp.createTemp('crisp-snapshot-');
+      addTearDown(() => root.delete(recursive: true));
+      service = _RealLocal(root.path);
+      final scope = ProviderContainer(
+        overrides: [
+          authProvider.overrideWith((_) => _Auth()),
+          localFileServiceProvider.overrideWithValue(service),
+        ],
+      );
+      addTearDown(scope.dispose);
+      pane = scope.read(panelProvider(PanelSide.local));
+      await File('${root.path}/existing').writeAsString('a');
+      await pane.navigateToPath(root.path);
+    });
+
+    test(
+      'denied snapshot does not fall back to interactive enumeration',
+      () async {
+        final reads = service.interactiveReads;
+        service.denySnapshot = true;
+        expect(await pane.refreshIfChanged(), isFalse);
+        expect(service.interactiveReads, reads);
+        expect(pane.hasVerifiedDirectoryListing, isTrue);
+      },
+    );
+
+    test('metadata change refreshes from the captured snapshot', () async {
+      final reads = service.interactiveReads;
+      await File('${root.path}/existing').writeAsString('updated');
+      expect(await pane.refreshIfChanged(), isTrue);
+      expect(pane.files!.singleWhere((e) => e.name == 'existing').size, 7);
+      expect(service.interactiveReads, reads);
+      expect(await pane.refreshIfChanged(), isFalse);
+    });
+
+    test('late snapshot cannot refresh the newly opened folder', () async {
+      final other = await Directory('${root.path}/next').create();
+      final gate = _ListingGate();
+      service.nextSnapshot = gate;
+      final checking = pane.refreshIfChanged();
+      await gate.entered.future;
+      await pane.navigateToPath(other.path);
+      final reads = service.interactiveReads;
+      final origin = pane.captureCurrentOrigin();
+      gate.release.complete();
+      expect(await checking, isFalse);
+      expect(pane.currentPath, other.path);
+      expect(pane.captureCurrentOrigin(), same(origin));
+      expect(service.interactiveReads, reads);
+    });
+  });
+
   test(
     'refreshIfChanged ignores unchanged files and follows disk changes',
     () async {
@@ -292,9 +366,7 @@ void main() {
       PanelNotifier.debugLocalPollInterval = oldInterval;
     });
 
-    final directory = await Directory.systemTemp.createTemp(
-      'crispcloud-poll-',
-    );
+    final directory = await Directory.systemTemp.createTemp('crispcloud-poll-');
     addTearDown(() => directory.delete(recursive: true));
     await File('${directory.path}/one.txt').writeAsString('one');
 

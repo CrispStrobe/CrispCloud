@@ -186,6 +186,7 @@ class _NoteStory {
       measureRun: owner.measureRun,
       measureFont: owner.measureFont,
       fallbackWidthFactor: owner.fallbackWidthFactor,
+      fitsNarrowPages: owner.fitsNarrowPages,
     ).._containedPhysicalSection = section;
     final LaidOutDocument laid = storyEngine._layoutTransient(story);
     owner._noteLaidOut();

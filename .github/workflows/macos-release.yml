@@ -431,8 +431,9 @@ jobs:
           ASC_PLATFORM: MAC_OS
           TESTFLIGHT_INCLUDE_INTERNAL: '1'
           TESTFLIGHT_WHAT_TO_TEST: >-
-            Test browsing, transfers, previews and editing, SSH jump hosts,
-            terminal pane layouts and reconnect, and Zotero references in Word.
+            Check folder browsing, interrupted transfers and offline replay.
+            Try a watched folder, switch accounts and verify the sync summary.
+            Open Word documents with watermarks and check spreadsheet editing.
         run: |
           set -euo pipefail
           export ASC_BUILD_NUMBER="$(sed -n 's/^version: .*+//p' pubspec.yaml)"

@@ -304,8 +304,9 @@ void main() {
         );
       final output = File('${directory.path}/preserved.docx')
         ..writeAsStringSync('existing output stays');
+      final packageConfig = Platform.packageConfig;
       final result = await Process.run(Platform.resolvedExecutable, [
-        'run',
+        if (packageConfig != null) '--packages=$packageConfig',
         'tool/fidelity/office_steps.dart',
         'modify',
         'test/fixtures/fidelity/content-controls.docx',
@@ -316,5 +317,7 @@ void main() {
       expect('${result.stderr}', contains('inline content control'));
       expect(output.readAsStringSync(), 'existing output stays');
     },
+    // The child VM loads the Office engine from source on a shared runner.
+    timeout: const Timeout(Duration(minutes: 2)),
   );
 }

@@ -70,6 +70,8 @@ class _LeasedStorage implements TransferJournalStorage {
   _LeasedStorage(this.storage, this.isOpen);
   final TransferJournalStorage storage;
   final bool Function() isOpen;
+  @override
+  bool get hasUnterminatedTail => storage.hasUnterminatedTail;
   void _check() {
     if (!isOpen()) throw StateError('The background journal lease has closed.');
   }
@@ -91,6 +93,42 @@ class _LeasedStorage implements TransferJournalStorage {
     _check();
     return storage.rewrite(lines);
   }
+}
+
+Future<bool> _needsReview(File marker) async {
+  final type = await FileSystemEntity.type(marker.path, followLinks: false);
+  if (type == FileSystemEntityType.notFound) return false;
+  if (type != FileSystemEntityType.file) {
+    throw FileSystemException('Invalid background review marker', marker.path);
+  }
+  return true;
+}
+
+Future<void> _retainForReview(File marker, String reason) async {
+  if (await _needsReview(marker)) return;
+  // Even an empty marker left by interruption prevents automatic cleanup.
+  await marker.create(exclusive: true);
+  await marker.writeAsString(reason, flush: true);
+}
+
+/// Delete only the known journal files while the lease still excludes other
+/// importers. Remove the fallback first, so a failed cleanup cannot cause an
+/// older log to be replayed instead of the imported one.
+Future<void> _removeImportedLogs(Directory directory) async {
+  const owned = {'journal.jsonl', 'journal.jsonl.previous', 'owner.lock'};
+  final files = <String, File>{};
+  await for (final entry in directory.list(followLinks: false)) {
+    final name = p.basename(entry.path);
+    if (entry is! File || !owned.contains(name)) {
+      throw FileSystemException(
+        'Unexpected background journal entry',
+        entry.path,
+      );
+    }
+    files[name] = entry;
+  }
+  await files['journal.jsonl.previous']?.delete();
+  await files['journal.jsonl']?.delete();
 }
 
 /// Import only runs whose OS lease can be acquired. Completion markers are
@@ -143,40 +181,42 @@ Future<BackgroundJournalImport> importBackgroundTransferJournals(
         continue;
       }
     }
+    final lock = File(p.join(entity.path, 'owner.lock'));
     NativeJournalLease? lease;
     var complete = false;
     try {
-      lease = await tryAcquireNativeJournalLease(
-        p.join(entity.path, 'owner.lock'),
-      );
+      lease = await tryAcquireNativeJournalLease(lock.path);
       if (lease == null) {
         active++;
         continue;
       }
+      final reviewMarker = File(p.join(entity.path, 'needs-review.txt'));
       final source = TransferJournal(
         NativeTransferJournalStorage(file: () async => journalFile),
+        beforeTailRepair: () => _retainForReview(
+          reviewMarker,
+          'Incomplete background checkpoint. Review journal.jsonl.previous.',
+        ),
       );
       await source.initialize();
+      if (source.warnings.isNotEmpty) {
+        await _retainForReview(reviewMarker, source.warnings.join('\n'));
+        warnings.addAll(
+          source.warnings.map((warning) => '${entity.path}: $warning'),
+        );
+      }
       for (final job in source.jobs) {
         final id =
             'bg_${sha256.convert(utf8.encode('${p.basename(entity.path)}\u0000${job.id}'))}';
         if (await destination.importRecord(job, importedId: id)) imported++;
       }
-      warnings.addAll(
-        source.warnings.map((warning) => '${entity.path}: $warning'),
-      );
-      final reviewMarker = File(p.join(entity.path, 'needs-review.txt'));
-      if (source.warnings.isNotEmpty) {
-        await reviewMarker.writeAsString(
-          source.warnings.join('\n'),
-          flush: true,
-        );
-      }
-      complete = !await reviewMarker.exists();
-      if (!complete) {
+      if (await _needsReview(reviewMarker)) {
         warnings.add(
           'Background journal diagnostics retained for review: ${entity.path}',
         );
+      } else {
+        await _removeImportedLogs(entity);
+        complete = true;
       }
     } catch (error) {
       warnings.add(
@@ -186,10 +226,11 @@ Future<BackgroundJournalImport> importBackgroundTransferJournals(
       lease?.close();
     }
     if (complete) {
-      // A run is never reopened by its writer after releasing its lease. An
-      // importer racing this cleanup only sees durable, idempotent imports.
+      // Windows requires the lease handle to close before deleting its file.
+      // A new or unrecognized file must never be removed with the directory.
       try {
-        await entity.delete(recursive: true);
+        await lock.delete();
+        await entity.delete();
       } on FileSystemException catch (error) {
         if (await entity.exists()) {
           warnings.add('Imported journal retained for cleanup: $error');

@@ -167,6 +167,11 @@ List<ZoteroCitationItem> zoteroImportCslJson(String input) {
   } on FormatException {
     throw const FormatException('Paste a valid CSL JSON object or array.');
   }
+  if (decoded is Map<String, dynamic> &&
+      decoded['format'] is String &&
+      (decoded['format'] as String).startsWith('CrispZotLib/')) {
+    decoded = PortableZoteroLibrary.fromManifest(decoded).citations();
+  }
   final records = decoded is List
       ? decoded
       : decoded is Map && decoded['items'] is List
@@ -308,4 +313,46 @@ Uri? zoteroStoredItemSelectionUri(ZoteroCitationItem item) {
   return identities.length == 1 && selections.length == 1
       ? Uri.parse(selections.single)
       : null;
+}
+
+/// Only complete matching basic clusters can move between local profiles.
+/// Keep per-occurrence settings and citation IDs, including unknown fields.
+ZoteroCitation? zoteroRestoredCitation(
+  ZoteroCitation citation,
+  Map<String, Map<String, dynamic>> links,
+) {
+  if (citation.properties['qudsFormat'] != 'basic-author-year') return null;
+  final items = <ZoteroCitationItem>[];
+  for (final item in citation.items) {
+    if (item.uris.length != 1) return null;
+    final uri = item.uris.single;
+    final target = links[uri];
+    if (target == null) return null;
+    final data = item.itemData;
+    for (final id in [
+      item.id,
+      data?['id'],
+      item.toJson()['uri'],
+      data?['uri'],
+    ]) {
+      if (id is String && ZoteroSourceAddress.parse(id) != null && id != uri) {
+        return null;
+      }
+    }
+    final aliases = data?['uris'];
+    if (aliases != null &&
+        (aliases is! List || aliases.length != 1 || aliases.single != uri)) {
+      return null;
+    }
+    items.add(
+      ZoteroCitationItem.fromJson({
+        ...item.toJson(),
+        'id': target['id'],
+        if (item.toJson().containsKey('uri')) 'uri': target['id'],
+        'uris': target['uris'],
+        'itemData': target,
+      }),
+    );
+  }
+  return citation.withItems(items, plainCitation: zoteroBasicCitation(items));
 }

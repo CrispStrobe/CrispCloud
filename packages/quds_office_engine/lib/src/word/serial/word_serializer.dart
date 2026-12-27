@@ -40,6 +40,7 @@ import 'word_property_io.dart';
 import 'word_section_io.dart';
 import 'word_settings_io.dart';
 import 'word_table_property_io.dart';
+import 'word_watermark_io.dart';
 
 /// Writes a [WmlDocument] back to a `.docx` OPC package.
 class WordSerializer {
@@ -2312,7 +2313,8 @@ class WordSerializer {
     _hfPart = 1;
     final Map<WmlSection, _HeaderFooterIds> map =
         <WmlSection, _HeaderFooterIds>{};
-    final String watermark = document.watermark;
+    bool needed(int section, String story) =>
+        WordWatermarkIo.needsStory(document, section, story);
     for (int i = 0; i < document.sections.length; i++) {
       final WmlSection section = document.sections[i];
       map[section] = _HeaderFooterIds(
@@ -2321,7 +2323,7 @@ class WordSerializer {
           section.header,
           visuals: section.headerVisuals,
           header: true,
-          watermark: i == 0 ? watermark : '',
+          evenIfEmpty: needed(i, 'header'),
           preserved: section.preservedStories['header'],
         ),
         footer: _writeHfPart(
@@ -2336,6 +2338,7 @@ class WordSerializer {
           section.firstHeader,
           visuals: section.firstHeaderVisuals,
           header: true,
+          evenIfEmpty: needed(i, 'firstHeader'),
           preserved: section.preservedStories['firstHeader'],
         ),
         firstFooter: _writeHfPart(
@@ -2350,6 +2353,7 @@ class WordSerializer {
           section.evenHeader,
           visuals: section.evenHeaderVisuals,
           header: true,
+          evenIfEmpty: needed(i, 'evenHeader'),
           preserved: section.preservedStories['evenHeader'],
         ),
         evenFooter: _writeHfPart(
@@ -2362,6 +2366,16 @@ class WordSerializer {
       );
     }
     _dropStaleHeadersFooters(package, map.values);
+    final RelationshipCollection rels = package.relationshipsFor(_mainPartUri);
+    WordWatermarkIo.sync(document, package, <String>[
+      for (final _HeaderFooterIds ids in map.values)
+        for (final String? id in <String?>[
+          ids.header,
+          ids.firstHeader,
+          ids.evenHeader,
+        ])
+          if (id != null) rels.resolve(rels.byId(id)!),
+    ]);
     return map;
   }
 
@@ -2424,7 +2438,7 @@ class WordSerializer {
     List<WmlParagraph> story, {
     required List<WmlVisual> visuals,
     required bool header,
-    String watermark = '',
+    bool evenIfEmpty = false,
     WmlOpaqueBlock? preserved,
   }) {
     if (preserved != null && story.isEmpty && visuals.isEmpty) {
@@ -2447,7 +2461,7 @@ class WordSerializer {
         header ? RelationshipTypes.header : RelationshipTypes.footer,
       );
     }
-    if (story.isEmpty && visuals.isEmpty && watermark.isEmpty) {
+    if (story.isEmpty && visuals.isEmpty && !evenIfEmpty) {
       return null;
     }
     final int n = _hfPart++;
@@ -2475,18 +2489,11 @@ class WordSerializer {
     w.writeNamespace('a', OfficeNamespaces.a);
     w.writeNamespace('pic', OfficeNamespaces.pic);
     w.writeNamespace('c', OfficeNamespaces.c);
-    if (watermark.isNotEmpty) {
-      w.writeNamespace('v', OfficeNamespaces.v);
-      w.writeNamespace('o', OfficeNamespaces.o);
-    }
     for (final WmlParagraph paragraph in story) {
       _writeParagraph(w, paragraph);
     }
     for (final WmlVisual visual in visuals) {
       _writeBlock(w, visual, imageIds);
-    }
-    if (watermark.isNotEmpty) {
-      _writeVmlWatermark(w, watermark);
     }
     w.writeEndElement();
     _activePartUri = previousPart;
@@ -2555,29 +2562,6 @@ class WordSerializer {
 
   void _syncWatermark(WmlDocument document, OpcPackage package) {
     package.deletePart('/word/watermark.xml');
-  }
-
-  void _writeVmlWatermark(XmlWriter w, String text) {
-    w.writeStartElement('p', prefix: 'w');
-    w.writeStartElement('r', prefix: 'w');
-    w.writeStartElement('pict', prefix: 'w');
-    w.writeStartElement('shape', prefix: 'v');
-    w.writeAttribute('id', 'PowerPlusWaterMarkObject');
-    w.writeAttribute(
-      'style',
-      'position:absolute;margin-left:0;margin-top:0;width:528pt;height:132pt;rotation:315;z-index:-251658752;mso-position-horizontal:center;mso-position-vertical:center',
-    );
-    w.writeAttribute('fillcolor', 'silver');
-    w.writeAttribute('stroked', 'f');
-    w.writeStartElement('textpath', prefix: 'v');
-    w.writeAttribute('on', 't');
-    w.writeAttribute('string', text);
-    w.writeAttribute('style', 'font-family:Calibri;font-size:1pt');
-    w.writeEndElement();
-    w.writeEndElement();
-    w.writeEndElement();
-    w.writeEndElement();
-    w.writeEndElement();
   }
 
   void _syncNumbering(OpcPackage package) {

@@ -68,10 +68,16 @@ void main() {
       caret.logicalIndex = offset;
       expect(caret.isOnLine(lines.first, lastOfParagraph: false), isTrue);
       expect(caret.isOnLine(lines.last, lastOfParagraph: true), isFalse);
+      final paintedEnd =
+          lines.first.glyphs.last.x + lines.first.glyphs.last.advance;
+      final advance = lines.first.trailingGlyphs.fold<double>(
+        0,
+        (sum, glyph) => sum + glyph.advance,
+      );
       expect(
         CaretEngine.caretX(lines.first, offset),
         closeTo(
-          lines.first.glyphs.last.x + lines.first.glyphs.last.advance,
+          offset == breakOffset ? paintedEnd + advance : paintedEnd,
           0.01,
         ),
       );
@@ -79,6 +85,28 @@ void main() {
     caret.logicalIndex = breakOffset + 1;
     expect(caret.isOnLine(lines.first, lastOfParagraph: false), isFalse);
     expect(caret.isOnLine(lines.last, lastOfParagraph: true), isTrue);
+  });
+
+  test('caret advances visibly through trailing spaces at paragraph end', () {
+    const text = 'Heading  ';
+    final line = _lines(_document(text, width: 140)).single;
+    expect(line.trailingGlyphs, hasLength(2));
+    final start = line.glyphs.last.x + line.glyphs.last.advance;
+    final first = line.trailingGlyphs.first.advance;
+    final second = line.trailingGlyphs.last.advance;
+    expect(CaretEngine.caretX(line, text.length - 2), closeTo(start, 0.01));
+    expect(
+      CaretEngine.caretX(line, text.length - 1),
+      closeTo(start + first, 0.01),
+    );
+    expect(
+      CaretEngine.caretX(line, text.length),
+      closeTo(start + first + second, 0.01),
+    );
+    expect(
+      PaintRunText.caretXOnLine(line, text.length, paragraph: text),
+      closeTo(start + first + second, 0.01),
+    );
   });
 
   for (final rtl in [false, true]) {

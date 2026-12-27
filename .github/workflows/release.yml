@@ -153,8 +153,16 @@ jobs:
           echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
 
       - name: Generate changelog
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
         run: |
-          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${APP_VERSION%%+*}"
+          if [[ "$TAG" == "v$VERSION" && -s "docs/releases/$VERSION.md" ]]; then
+            cp "docs/releases/$VERSION.md" changelog.md
+            printf '\nBinary source revision `%s`.\n' "$(git rev-parse HEAD)" >> changelog.md
+            exit 0
+          fi
           PREV_TAG=$(git tag --sort=-version:refname | grep '^v' | head -2 | tail -1 || true)
           if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "$TAG" ]; then
             RANGE="${PREV_TAG}..HEAD"
@@ -384,9 +392,12 @@ jobs:
         run: gh release upload "${{ needs.create-release.outputs.tag }}" crispcloud-macos.zip crispcloud-macos.dmg macos-app-notarization.json macos-dmg-notarization.json --clobber
 
   # ---------- Windows ----------
-  build-windows:
+  # Start Windows packaging alongside validation. The draft upload below
+  # still requires the test gate and uses this exact run's artifact.
+  windows-package:
     name: Build Windows
-    needs: [test, create-release]
+    permissions:
+      contents: read
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -437,7 +448,11 @@ jobs:
           done
 
       - name: Build Windows
-        run: flutter build windows --release --dart-define=APP_VERSION="${{ needs.create-release.outputs.app_version }}" --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
+        shell: pwsh
+        run: |
+          $version = ((Get-Content pubspec.yaml | Where-Object { $_ -match '^version: ' } | Select-Object -First 1) -replace '^version: ', '').Trim()
+          if (-not $version) { throw "Missing application version" }
+          flutter build windows --release --dart-define=APP_VERSION="$version" --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
         env:
           CL: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
 
@@ -479,13 +494,22 @@ jobs:
         with:
           name: crispcloud-windows-x64
           path: crispcloud-windows-x64.zip
+          if-no-files-found: error
 
+  build-windows:
+    name: Upload verified Windows package
+    needs: [test, create-release, windows-package]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: crispcloud-windows-x64
       - name: Upload to Release
-        if: success()
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ needs.create-release.outputs.tag }}" crispcloud-windows-x64.zip --clobber
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.create-release.outputs.tag }}
+        run: gh release upload "$RELEASE_TAG" crispcloud-windows-x64.zip --clobber
 
   # ---------- Android APK ----------
   build-android:

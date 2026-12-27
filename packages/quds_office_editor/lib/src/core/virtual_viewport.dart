@@ -1,6 +1,18 @@
 import 'dart:math' as math;
 import 'dart:ui';
 
+/// When a document of pages takes the zoom that shows their whole width.
+enum ViewportFit {
+  /// Only the zoom the user chose.
+  none,
+
+  /// In a view as narrow as a phone's, until the user chooses another zoom.
+  narrow,
+
+  /// In every view, until the user chooses another zoom.
+  width,
+}
+
 /// 2D axis-aligned virtualization with an overscan buffer.
 class VirtualViewport {
   /// VirtualViewport API.
@@ -9,6 +21,7 @@ class VirtualViewport {
     this.origin = Offset.zero,
     this.extent = Size.zero,
     this.scale = 1,
+    this.fit = ViewportFit.none,
     this.clampMin = minScale,
     this.clampMax = maxScale,
   });
@@ -24,6 +37,28 @@ class VirtualViewport {
 
   /// scale API.
   double scale;
+
+  /// Whether the zoom follows the width of the view. [setScale] ends that.
+  ViewportFit fit;
+
+  /// Below this width a view is as narrow as a phone's.
+  static const double narrowWidth = 600;
+
+  /// Room on either side of the pages in a view of [width].
+  static double pageGutter(double width) => width < narrowWidth ? 8 : 64;
+
+  /// The zoom that [fit] asks for, or null to keep the present one.
+  /// [pageWidth] and [available], the width without the scroll bar, are both in
+  /// pixels, the former at a scale of 1.
+  double? fitScale({required double pageWidth, required double available}) {
+    if (fit == ViewportFit.none ||
+        fit == ViewportFit.narrow && extent.width >= narrowWidth ||
+        pageWidth <= 0) {
+      return null;
+    }
+    final room = available - pageGutter(extent.width) * 2;
+    return room <= 0 ? null : (room / pageWidth).clamp(clampMin, clampMax);
+  }
 
   /// Per-viewport lower zoom bound.
   double clampMin;
@@ -44,6 +79,7 @@ class VirtualViewport {
   /// explicit focal point the view centre is used, matching ordinary editor
   /// zoom gestures.
   void setScale(double value, {Offset? focal}) {
+    fit = ViewportFit.none;
     final double next = value.clamp(clampMin, clampMax);
     final double previous = scale;
     if (previous <= 0 || previous == next) {

@@ -5,7 +5,9 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:quds_office_engine/quds_office_engine.dart';
 
-import '../l10n/office_plural.dart';
+import '../embed/office_theme.dart' show OfficeSurfaceConfig;
+import '../l10n/office_language.dart';
+import '../l10n/office_proofing_text.dart';
 import 'background_proofing.dart';
 import 'word_proofing_findings.dart';
 
@@ -124,47 +126,15 @@ final class WordProofingSummary {
       // snapshot cannot borrow coverage from another paragraph's success.
       reports.every((report) => report.complete);
 
-  late final String statusMessage = _buildStatusMessage();
+  /// What was covered and found, in English. See [messageFor].
+  late final String statusMessage = officeProofingSummary(
+    this,
+    OfficeUiLanguage.english,
+  );
 
-  String _buildStatusMessage() {
-    if (checking) return 'Checking document…';
-    if (scheduled) return 'Waiting for a pause in typing…';
-    if (!hasResults) return 'Document has not been checked.';
-    var hasSupportedResults = false;
-    Set<String>? problems;
-    for (final report in reports) {
-      for (final result in report.results) {
-        if (result.status == OfficeProofingStatus.unsupported) continue;
-        hasSupportedResults = true;
-        if (result.status != OfficeProofingStatus.success) {
-          (problems ??= {}).add(
-            result.message ?? '${result.providerId}: ${result.status.name}',
-          );
-        }
-      }
-    }
-    final coverage =
-        '$checkedParagraphCount of ${officeParagraphs(paragraphCount)} checked';
-    final excluded = skippedContentCount == 0
-        ? ''
-        : '; ${officeCount(skippedContentCount, 'excluded or unsupported content range')}';
-    if (reports.isEmpty) return '$coverage$excluded. No checkable text.';
-    if (!hasSupportedResults) {
-      final language = reports.first.request.language;
-      return '$coverage$excluded. No configured checker supports $language.';
-    }
-    if (problems != null) return '$coverage$excluded. ${problems.join(' ')}';
-    if (manualProvidersSkipped) {
-      return '$coverage$excluded. ${officeFindings(issues.length)}; '
-          'choose Check document to include the manual grammar check.';
-    }
-    if (!complete) {
-      return '$coverage$excluded. ${officeFindings(issues.length)}; coverage is incomplete.';
-    }
-    return issues.isEmpty
-        ? '$coverage. No issues found by the configured providers.'
-        : '$coverage. ${officeCount(issues.length, 'finding')} to review.';
-  }
+  /// What was covered and found, in the language of [config].
+  String messageFor(OfficeSurfaceConfig config) =>
+      officeProofingSummary(this, OfficeUiLanguage.of(config));
 }
 
 /// Default intervals of as-you-type proofing. The rationale and the
@@ -335,7 +305,24 @@ final class WordProofingStatus {
     required this.phase,
     this.issueCount = 0,
     this.message = '',
+    this.summary,
   });
+
+  /// What [message] tells about. Not part of the equality.
+  final WordProofingSummary? summary;
+
+  /// [message] in the language of [config].
+  String messageFor(OfficeSurfaceConfig config) =>
+      summary?.messageFor(config) ??
+      switch (phase) {
+        WordProofingPhase.checking => WordProofingSummary(
+          checking: true,
+        ).messageFor(config),
+        WordProofingPhase.waiting => WordProofingSummary(
+          scheduled: true,
+        ).messageFor(config),
+        _ => message,
+      };
 
   final WordProofingPhase phase;
   final int issueCount;
@@ -1382,11 +1369,13 @@ final class WordProofingSession extends ChangeNotifier {
           ? WordProofingStatus(
               phase: WordProofingPhase.paused,
               message: message,
+              summary: summary,
             )
           : !summary.hasResults
           ? WordProofingStatus(
               phase: WordProofingPhase.notChecked,
               message: message,
+              summary: summary,
             )
           : WordProofingStatus(
               phase: summary.complete
@@ -1394,6 +1383,7 @@ final class WordProofingSession extends ChangeNotifier {
                   : WordProofingPhase.partial,
               issueCount: count,
               message: message,
+              summary: summary,
             );
     }
     _status.value = next;
@@ -2634,11 +2624,7 @@ final class WordProofingSession extends ChangeNotifier {
           // an open suggestion menu remains usable while other text is checked.
           WordProofingIssue? existing;
           if (range != null && sameSnapshot) {
-            existing = previousIssue(
-              finding,
-              range,
-              paragraphFindings.length,
-            );
+            existing = previousIssue(finding, range, paragraphFindings.length);
             if (existing?.language != segment.language) existing = null;
             if (existing == null &&
                 first!.finding.revision == revision &&

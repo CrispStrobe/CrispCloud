@@ -3,6 +3,8 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:quds_office_engine/quds_office_engine.dart';
 
+import 'word_zotero_strings.dart';
+
 /// Browses a fixed catalog scope without changing its active tag filters.
 /// The caller rechecks the connection and catalog before applying the result.
 class ZoteroTagBrowserDialog extends StatefulWidget {
@@ -89,12 +91,14 @@ class _ZoteroTagBrowserDialogState extends State<ZoteroTagBrowserDialog> {
       if (!mounted || generation != _generation) return;
       setState(() {
         _error = switch (error) {
-          ZoteroApiException value => value.message,
-          FormatException value => value.message,
-          ArgumentError _ =>
+          ZoteroApiException value => zt(value.message),
+          FormatException value => zt(value.message),
+          ArgumentError _ => zt(
             'Use a shorter tag search without control characters.',
-          _ =>
+          ),
+          _ => zt(
             'Could not load tags. Try searching again when Zotero is available.',
+          ),
         };
       });
     } finally {
@@ -108,12 +112,14 @@ class _ZoteroTagBrowserDialogState extends State<ZoteroTagBrowserDialog> {
     if (_selected.contains(name)) return null;
     try {
       if (normalizeZoteroTags([name]).single != name) {
-        return 'Tags with surrounding spaces cannot be filtered exactly here.';
+        return zt(
+          'Tags with surrounding spaces cannot be filtered exactly here.',
+        );
       }
       normalizeZoteroTags([..._selected, name]);
       return null;
     } on FormatException catch (error) {
-      return error.message;
+      return zt(error.message);
     }
   }
 
@@ -137,7 +143,7 @@ class _ZoteroTagBrowserDialogState extends State<ZoteroTagBrowserDialog> {
       key: const ValueKey('zotero-tag-browser'),
       insetPadding: const EdgeInsets.all(16),
       scrollable: true,
-      title: const Text('Browse tags'),
+      title: Text(zt('Browse tags')),
       content: SizedBox(
         width: 620,
         child: Column(
@@ -146,9 +152,11 @@ class _ZoteroTagBrowserDialogState extends State<ZoteroTagBrowserDialog> {
           children: [
             Text(widget.scopeLabel),
             const SizedBox(height: 4),
-            const Text(
-              'Choose tags to require every selected name. Zotero usage counts '
-              'may cover the whole library, including notes and attachments.',
+            Text(
+              zt(
+                'Choose tags to require every selected name. Zotero usage counts '
+                'may cover the whole library, including notes and attachments.',
+              ),
             ),
             const SizedBox(height: 12),
             Row(
@@ -160,8 +168,8 @@ class _ZoteroTagBrowserDialogState extends State<ZoteroTagBrowserDialog> {
                     controller: _query,
                     enabled: !_busy,
                     textInputAction: TextInputAction.search,
-                    decoration: const InputDecoration(
-                      labelText: 'Search tag names',
+                    decoration: InputDecoration(
+                      labelText: zt('Search tag names'),
                       isDense: true,
                     ),
                     onSubmitted: (_) => _load(submit: true),
@@ -169,7 +177,7 @@ class _ZoteroTagBrowserDialogState extends State<ZoteroTagBrowserDialog> {
                 ),
                 IconButton(
                   key: const ValueKey('zotero-tag-browser-search'),
-                  tooltip: 'Search tags',
+                  tooltip: zt('Search tags'),
                   onPressed: _busy ? null : () => _load(submit: true),
                   icon: const Icon(Icons.search),
                 ),
@@ -180,18 +188,18 @@ class _ZoteroTagBrowserDialogState extends State<ZoteroTagBrowserDialog> {
               key: const ValueKey('zotero-tag-browser-mode'),
               initialValue: _mode,
               isExpanded: true,
-              decoration: const InputDecoration(
-                labelText: 'Match tag names',
+              decoration: InputDecoration(
+                labelText: zt('Match tag names'),
                 isDense: true,
               ),
-              items: const [
+              items: [
                 DropdownMenuItem(
                   value: ZoteroTagSearchMode.contains,
-                  child: Text('Containing the search'),
+                  child: Text(zt('Containing the search')),
                 ),
                 DropdownMenuItem(
                   value: ZoteroTagSearchMode.startsWith,
-                  child: Text('Starting with the search'),
+                  child: Text(zt('Starting with the search')),
                 ),
               ],
               onChanged: _busy
@@ -204,7 +212,7 @@ class _ZoteroTagBrowserDialogState extends State<ZoteroTagBrowserDialog> {
             ),
             const SizedBox(height: 12),
             Text(
-              '${_selected.length} tag filters selected',
+              zt('{} tag filters selected', [_selected.length]),
               key: const ValueKey('zotero-tag-browser-selection-count'),
             ),
             if (_selected.isNotEmpty)
@@ -233,8 +241,10 @@ class _ZoteroTagBrowserDialogState extends State<ZoteroTagBrowserDialog> {
                               ),
                             ),
                             tooltip: name,
-                            deleteButtonTooltipMessage:
-                                'Remove selected tag $name',
+                            deleteButtonTooltipMessage: zt(
+                              'Remove selected tag {}',
+                              [name],
+                            ),
                             onDeleted: _busy ? null : () => _toggle(name),
                           ),
                       ],
@@ -253,7 +263,7 @@ class _ZoteroTagBrowserDialogState extends State<ZoteroTagBrowserDialog> {
                           _selected.clear();
                           _selectionError = null;
                         }),
-                  child: const Text('Clear selection'),
+                  child: Text(zt('Clear selection')),
                 ),
               ),
             if (_selectionError != null)
@@ -270,7 +280,7 @@ class _ZoteroTagBrowserDialogState extends State<ZoteroTagBrowserDialog> {
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               )
             else if (!_busy && _tags.isEmpty)
-              const Text('No tags match this search.')
+              Text(zt('No tags match this search.'))
             else
               SizedBox(
                 height: max(
@@ -302,7 +312,11 @@ class _ZoteroTagBrowserDialogState extends State<ZoteroTagBrowserDialog> {
                             ? Text(reason)
                             : tag.numItems == null
                             ? null
-                            : Text('${tag.numItems} items reported by Zotero'),
+                            : Text(
+                                zt('{} items reported by Zotero', [
+                                  tag.numItems!,
+                                ]),
+                              ),
                         onChanged: _busy || reason != null
                             ? null
                             : (_) => _toggle(tag.name),
@@ -316,13 +330,13 @@ class _ZoteroTagBrowserDialogState extends State<ZoteroTagBrowserDialog> {
                 alignment: WrapAlignment.spaceBetween,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Text('Page ${page.start ~/ page.limit + 1}'),
+                  Text(zt('Page {}', [page.start ~/ page.limit + 1])),
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       IconButton(
                         key: const ValueKey('zotero-tag-browser-previous'),
-                        tooltip: 'Previous tags',
+                        tooltip: zt('Previous tags'),
                         onPressed: _busy || page.start == 0
                             ? null
                             : () =>
@@ -331,7 +345,7 @@ class _ZoteroTagBrowserDialogState extends State<ZoteroTagBrowserDialog> {
                       ),
                       IconButton(
                         key: const ValueKey('zotero-tag-browser-next'),
-                        tooltip: 'Next tags',
+                        tooltip: zt('Next tags'),
                         onPressed: _busy || page.nextStart == null
                             ? null
                             : () => _load(start: page.nextStart!),
@@ -348,7 +362,7 @@ class _ZoteroTagBrowserDialogState extends State<ZoteroTagBrowserDialog> {
         TextButton(
           key: const ValueKey('zotero-tag-browser-cancel'),
           onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
+          child: Text(zt('Cancel')),
         ),
         FilledButton(
           key: const ValueKey('zotero-tag-browser-apply'),
@@ -358,7 +372,7 @@ class _ZoteroTagBrowserDialogState extends State<ZoteroTagBrowserDialog> {
                   context,
                   List<String>.unmodifiable(_selected),
                 ),
-          child: const Text('Apply tags'),
+          child: Text(zt('Apply tags')),
         ),
       ],
     );

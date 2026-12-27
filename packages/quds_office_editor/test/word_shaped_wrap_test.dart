@@ -81,6 +81,31 @@ void main() {
     });
   }
 
+  for (final text in [
+    'ذَهَبَ إِلَى الْمَدْرَسَةِ',
+    'שָׁלוֹם לְךָ',
+    'السلام',
+    'Cafe\u0301',
+  ]) {
+    test('$text is painted where its line begins', () {
+      final rtl = !text.startsWith('C');
+      final controller = _controller(
+        _document(text, size: 24, width: 450, rtl: rtl),
+      );
+      controller.fitPaintMetrics();
+      final line = _lines(controller).single;
+      final painter = PaintRunText.painterFor(
+        text: text,
+        first: line.glyphs.first,
+      )..layout();
+      addTearDown(painter.dispose);
+      expect(
+        PaintRunText.runPaintOrigin(line.glyphs, painter, text, text),
+        closeTo(line.x, 0.01),
+      );
+    });
+  }
+
   // The narrow case needs a 73.2 pt line box, where 'AV To AV' (73.45 pt
   // shaped) no longer fits. Derive the cell width from the layout's actual
   // default cell margin, also used by the table model, instead of a width

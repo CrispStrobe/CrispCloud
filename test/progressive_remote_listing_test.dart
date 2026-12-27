@@ -151,6 +151,42 @@ void main() {
     },
   );
 
+  test('interleaved pages merge in the current sort order', () async {
+    final read = cloud.hold('/work');
+    final navigation = right.navigateToPath('/work');
+    await read.opened.future;
+    read.add(['e', 'b', 'h']);
+    await _until(() => right.hasPartialDirectoryListing);
+    final original = right.files!.firstWhere((item) => item.name == 'b');
+    read.add(['g', 'c', 'a', 'e']);
+    await _until(() => right.files?.length == 7);
+    expect(right.files!.map((item) => item.name), [
+      '..',
+      'a',
+      'b',
+      'c',
+      'e',
+      'g',
+      'h',
+    ]);
+    right.toggleSortOrder();
+    read.add(['d', 'f']);
+    await read.pages.close();
+    await navigation;
+    expect(right.files!.map((item) => item.name), [
+      '..',
+      'h',
+      'g',
+      'f',
+      'e',
+      'd',
+      'c',
+      'b',
+      'a',
+    ]);
+    expect(right.originForOperation(original), isNotNull);
+  });
+
   test(
     'refresh keeps its complete previous view until the replacement finishes',
     () async {
@@ -208,6 +244,74 @@ void main() {
       expect(listing.cacheKey('/work'), isNot(before));
       expect(await listing.read('/work').single, contains('files'));
       await read.pages.close();
+    },
+  );
+
+  test(
+    'large replay starts a fresh read and invalidation still reaches both',
+    () async {
+      final pool = RemoteDirectoryListings.forClient(cloud);
+      final first = cloud.hold('/large');
+      final second = cloud.hold('/large');
+      final rows = <String>[];
+      final errors = <Object>[];
+      final a = pool.read('/large').listen((page) {
+        rows.add((page['files'] as List).first['name'] as String);
+      }, onError: errors.add);
+      await first.opened.future;
+      first.add(List.generate(4097, (i) => 'row$i'));
+      await _until(() => rows.isNotEmpty);
+      final b = pool.read('/large').listen((page) {
+        rows.add((page['files'] as List).first['name'] as String);
+      }, onError: errors.add);
+      await second.opened.future.timeout(const Duration(seconds: 3));
+      second.add(['fresh']);
+      await _until(() => rows.length == 2);
+      expect(rows, ['row0', 'fresh']);
+      pool.invalidate();
+      await _until(() => errors.length == 2);
+      expect(errors, everyElement(isA<RemoteListingInvalidated>()));
+      await Future.wait([
+        a.cancel(),
+        b.cancel(),
+        first.pages.close(),
+        second.pages.close(),
+      ]);
+    },
+  );
+  test(
+    'paged fingerprints ignore order and hidden rows and detect changes',
+    () {
+      String signature(List<List<String>> pages) {
+        final result = RemoteListingFingerprint(showHidden: false);
+        for (final names in pages) {
+          result.addPage({
+            'files': [
+              for (final name in names) {'name': name, 'size': 5},
+            ],
+          });
+        }
+        return result.finish();
+      }
+
+      final first = signature([
+        ['a', '.hidden'],
+        ['b'],
+      ]);
+      expect(
+        first,
+        signature([
+          ['b', 'a'],
+        ]),
+      );
+      expect(
+        first,
+        isNot(
+          signature([
+            ['c', 'a'],
+          ]),
+        ),
+      );
     },
   );
 }

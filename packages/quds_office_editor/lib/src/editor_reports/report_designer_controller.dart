@@ -7322,8 +7322,8 @@ class ReportDesignerController extends ChangeNotifier {
           label: 'Size',
           kind: ReportPropertyKind.note,
           value:
-              '${t.rows.length} row${t.rows.length == 1 ? '' : 's'} · '
-              '${t.columns.length} column${t.columns.length == 1 ? '' : 's'}',
+              '${_strings.count(t.rows.length, 'row')} · '
+              '${_strings.count(t.columns.length, 'column')}',
           group: g,
         ),
         ReportProperty(

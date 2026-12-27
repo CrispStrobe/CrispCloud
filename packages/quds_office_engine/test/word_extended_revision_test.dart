@@ -4,8 +4,8 @@ import 'package:quds_office_engine/quds_office_engine.dart';
 import 'package:test/test.dart';
 
 const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-const meta =
-    'w:id="13" w:author="Original reviewer" w:date="2026-11-19T10:00:00Z"';
+const signed = 'w:author="Original reviewer" w:date="2026-11-19T10:00:00Z"';
+const meta = 'w:id="13" $signed';
 String run(String text, [String properties = '']) =>
     '<w:r><w:rPr>$properties</w:rPr><w:t xml:space="preserve">$text</w:t></w:r>';
 String changedRun(String text) =>
@@ -35,8 +35,7 @@ WmlRun firstRun(WmlDocument d) =>
 WmlDocument reopen(WmlDocument d) =>
     WordDeserializer().readBytes(WordSerializer().writeBytes(d));
 String move(String kind, String name, int id, String content) =>
-    '<w:${kind}RangeStart w:id="$id" w:name="$name" '
-    'w:author="Original reviewer" w:date="2026-11-19T10:00:00Z"/>'
+    '<w:${kind}RangeStart w:id="$id" w:name="$name" $signed/>'
     '<w:$kind $meta>$content</w:$kind><w:${kind}RangeEnd w:id="$id"/>';
 void main() {
   test(

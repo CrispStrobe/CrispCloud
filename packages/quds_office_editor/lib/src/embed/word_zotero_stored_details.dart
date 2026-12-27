@@ -98,10 +98,12 @@ List<(String, String)> zoteroStoredReferenceDetailFields(
 }
 
 /// The same stored fields shown in the details view, ready for plain-text copy.
-String zoteroStoredReferenceDetailsText(ZoteroCitationItem item) =>
-    zoteroStoredReferenceDetailFields(
-      item,
-    ).map((field) => '${field.$1}: ${field.$2}').join('\n\n');
+String zoteroStoredReferenceDetailsText(
+  ZoteroCitationItem item, [
+  String Function(String label)? translate,
+]) => zoteroStoredReferenceDetailFields(item)
+    .map((field) => '${translate?.call(field.$1) ?? field.$1}: ${field.$2}')
+    .join('\n\n');
 
 String _text(Object? value) => value is String ? value : '';
 

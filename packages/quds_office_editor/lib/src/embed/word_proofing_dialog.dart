@@ -6,7 +6,8 @@ import 'package:quds_office_engine/quds_office_engine.dart';
 
 import '../proofing/word_proofing.dart';
 import 'office_controller.dart';
-import '../l10n/office_plural.dart';
+import '../l10n/office_language.dart';
+import '../l10n/office_proofing_text.dart';
 
 /// Commits active editor drafts before starting a document-wide review.
 Future<void> showWordProofingDialog(
@@ -44,31 +45,89 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
     'en-IN': 'English (India)',
   };
 
-  static const Map<String, String> _ruleLabels = <String, String>{
-    'de.spacing.repeated': 'Repeated spaces',
-    'de.spacing.before-punctuation': 'Spaces before punctuation',
-    'de.spacing.after-punctuation': 'Spaces after punctuation',
-    'de.repetition.conjunction': 'Repeated conjunctions',
-    'de.grammar.pronoun-verb': 'Pronoun and verb agreement',
-    'de.grammar.seit-seid': 'Seit and seid usage',
-    'de.grammar.preposition-pronoun': 'Pronoun case after prepositions',
-    'de.grammar.preposition-case': 'Article case after prepositions',
-    'de.grammar.dative-plural': 'Dative plural endings',
-    'de.grammar.noun-case': 'Noun case endings',
-    'de.grammar.noun-verb': 'Noun and verb agreement',
-    'de.grammar.verb-case': 'Noun case after verbs',
-    'de.grammar.copula-agreement': 'Agreement with sein',
-    'de.grammar.word-order': 'Main clause word order',
-    'de.grammar.participle': 'Irregular past participles',
-    'de.grammar.adjective-ending': 'Adjective agreement',
-    'de.grammar.das-dass': 'Das and dass usage',
-    'de.grammar.subordinate-comma': 'Commas before subordinate clauses',
-    'de.grammar.comparison': 'Als and wie in comparisons',
-    'de.delimiter.balance': 'Matching brackets',
-    'de.quote.balance': 'Matching quotation marks',
-    'aot.de.subject-verb-agreement': 'AOT subject and verb agreement',
-    'aot.de.preposition-case': 'AOT case after prepositions',
-    'aot.de.adjective-agreement': 'AOT adjective agreement',
+  OfficeUiLanguage get _language => OfficeUiLanguage.of(_controller.config);
+  String _s(String english, String arabic) => _language.label(english, arabic);
+
+  String _ruleLabel(String rule) => switch (rule) {
+    'de.spacing.repeated' => _s('Repeated spaces', 'مسافات متكررة'),
+    'de.spacing.before-punctuation' => _s(
+      'Spaces before punctuation',
+      'مسافات قبل علامات الترقيم',
+    ),
+    'de.spacing.after-punctuation' => _s(
+      'Spaces after punctuation',
+      'مسافات بعد علامات الترقيم',
+    ),
+    'de.repetition.conjunction' => _s(
+      'Repeated conjunctions',
+      'أدوات ربط متكررة',
+    ),
+    'de.grammar.pronoun-verb' => _s(
+      'Pronoun and verb agreement',
+      'توافق الضمير والفعل',
+    ),
+    'de.grammar.seit-seid' => _s('Seit and seid usage', 'استعمال Seit وseid'),
+    'de.grammar.preposition-pronoun' => _s(
+      'Pronoun case after prepositions',
+      'حالة الضمير بعد حروف الجر',
+    ),
+    'de.grammar.preposition-case' => _s(
+      'Article case after prepositions',
+      'حالة الأداة بعد حروف الجر',
+    ),
+    'de.grammar.dative-plural' => _s(
+      'Dative plural endings',
+      'نهايات الجمع في حالة الداتيف',
+    ),
+    'de.grammar.noun-case' => _s('Noun case endings', 'نهايات حالات الأسماء'),
+    'de.grammar.noun-verb' => _s(
+      'Noun and verb agreement',
+      'توافق الاسم والفعل',
+    ),
+    'de.grammar.verb-case' => _s(
+      'Noun case after verbs',
+      'حالة الاسم بعد الأفعال',
+    ),
+    'de.grammar.copula-agreement' => _s(
+      'Agreement with sein',
+      'التوافق مع sein',
+    ),
+    'de.grammar.word-order' => _s(
+      'Main clause word order',
+      'ترتيب الكلمات في الجملة الرئيسية',
+    ),
+    'de.grammar.participle' => _s(
+      'Irregular past participles',
+      'أسماء المفعول غير القياسية',
+    ),
+    'de.grammar.adjective-ending' => _s('Adjective agreement', 'توافق الصفات'),
+    'de.grammar.das-dass' => _s('Das and dass usage', 'استعمال das وdass'),
+    'de.grammar.subordinate-comma' => _s(
+      'Commas before subordinate clauses',
+      'فواصل قبل الجمل التابعة',
+    ),
+    'de.grammar.comparison' => _s(
+      'Als and wie in comparisons',
+      'Als وwie في المقارنات',
+    ),
+    'de.delimiter.balance' => _s('Matching brackets', 'تطابق الأقواس'),
+    'de.quote.balance' => _s(
+      'Matching quotation marks',
+      'تطابق علامات الاقتباس',
+    ),
+    'aot.de.subject-verb-agreement' => _s(
+      'AOT subject and verb agreement',
+      'AOT: توافق الفاعل والفعل',
+    ),
+    'aot.de.preposition-case' => _s(
+      'AOT case after prepositions',
+      'AOT: الحالة بعد حروف الجر',
+    ),
+    'aot.de.adjective-agreement' => _s(
+      'AOT adjective agreement',
+      'AOT: توافق الصفات',
+    ),
+    _ => rule,
   };
 
   String? _notice;
@@ -106,7 +165,10 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
     } catch (_) {
       if (mounted && identical(controller, _controller)) {
         setState(
-          () => _notice = 'The document check could not finish. Try again.',
+          () => _notice = _s(
+            'The document check could not finish. Try again.',
+            'تعذّر إكمال تدقيق المستند. حاول مرة أخرى.',
+          ),
         );
       }
     }
@@ -119,8 +181,14 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
     );
     setState(() {
       _notice = applied
-          ? 'Correction applied. You can undo this change.'
-          : 'This result can no longer be changed. Check the document again.';
+          ? _s(
+              'Correction applied. You can undo this change.',
+              'طُبّق التصحيح. يمكنك التراجع عن هذا التغيير.',
+            )
+          : _s(
+              'This result can no longer be changed. Check the document again.',
+              'لم يعد تغيير هذه النتيجة ممكنًا. دقّق المستند مرة أخرى.',
+            );
     });
     unawaited(_check());
   }
@@ -130,8 +198,10 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
       Navigator.of(context).pop();
     } else {
       setState(() {
-        _notice =
-            'This result cannot be selected in the current document view.';
+        _notice = _s(
+          'This result cannot be selected in the current document view.',
+          'لا يمكن تحديد هذه النتيجة في عرض المستند الحالي.',
+        );
       });
     }
   }
@@ -143,7 +213,12 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
 
   void _addWord(WordProofingIssue issue) {
     _controller.proofing.addWord(issue);
-    setState(() => _notice = 'Word added to your personal dictionary.');
+    setState(
+      () => _notice = _s(
+        'Word added to your personal dictionary.',
+        'أُضيفت الكلمة إلى قاموسك الشخصي.',
+      ),
+    );
     unawaited(_check());
   }
 
@@ -181,17 +256,17 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
             child: Column(
               children: <Widget>[
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 16, 12, 8),
+                  padding: const EdgeInsetsDirectional.fromSTEB(24, 16, 12, 8),
                   child: Row(
                     children: <Widget>[
                       Expanded(
                         child: Text(
-                          'Spelling and grammar',
+                          _s('Spelling and grammar', 'الإملاء والنحو'),
                           style: Theme.of(context).textTheme.titleLarge,
                         ),
                       ),
                       IconButton(
-                        tooltip: 'Close proofing',
+                        tooltip: _s('Close proofing', 'إغلاق التدقيق'),
                         onPressed: () => Navigator.of(context).pop(),
                         icon: const Icon(Icons.close),
                       ),
@@ -199,9 +274,12 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
                   ),
                 ),
                 if (session.checking)
-                  const LinearProgressIndicator(
-                    key: ValueKey<String>('proofing-progress'),
-                    semanticsLabel: 'Checking the document',
+                  LinearProgressIndicator(
+                    key: const ValueKey<String>('proofing-progress'),
+                    semanticsLabel: _s(
+                      'Checking the document',
+                      'جارٍ تدقيق المستند',
+                    ),
                   )
                 else
                   const Divider(height: 4),
@@ -219,21 +297,13 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
                               Semantics(
                                 liveRegion: true,
                                 child: Text(
-                                  summary.statusMessage,
+                                  summary.messageFor(_controller.config),
                                   key: const ValueKey<String>(
                                     'proofing-status',
                                   ),
                                   style: Theme.of(context).textTheme.titleSmall,
                                 ),
                               ),
-                              if (summary.hasResults) ...<Widget>[
-                                const SizedBox(height: 4),
-                                Text(
-                                  '${summary.checkedParagraphCount} of '
-                                  '${officeParagraphs(summary.paragraphCount)} checked'
-                                  '${summary.skippedContentCount == 0 ? '' : ' · ${officeCount(summary.skippedContentCount, 'content item')} skipped'}',
-                                ),
-                              ],
                               _providerStatus(summary),
                               if (_notice != null) ...<Widget>[
                                 const SizedBox(height: 8),
@@ -245,21 +315,35 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
                               if (!_controller
                                   .canApplyProofingSuggestions) ...<Widget>[
                                 const SizedBox(height: 8),
-                                const Text(
-                                  'Suggestions can be applied when the document is '
-                                  'editable and text composition has finished.',
+                                Text(
+                                  _s(
+                                    'Suggestions can be applied when the document is editable and text composition has finished.',
+                                    'يمكن تطبيق الاقتراحات عندما يكون المستند قابلًا للتحرير وينتهي إدخال النص.',
+                                  ),
                                 ),
                               ],
                               if (summary.issues.isEmpty) ...<Widget>[
                                 const SizedBox(height: 16),
                                 Text(
                                   session.checking
-                                      ? 'Checking the document…'
+                                      ? _s(
+                                          'Checking the document…',
+                                          'جارٍ تدقيق المستند…',
+                                        )
                                       : summary.complete && summary.hasResults
-                                      ? 'No issues found in the checked text.'
+                                      ? _s(
+                                          'No issues found in the checked text.',
+                                          'لا ملاحظات في النص المدقَّق.',
+                                        )
                                       : summary.hasResults
-                                      ? 'Results are incomplete. Review the checker status above.'
-                                      : 'Run a check to review this document.',
+                                      ? _s(
+                                          'Results are incomplete. Review the checker status above.',
+                                          'النتائج غير مكتملة. راجع حالة المدقق أعلاه.',
+                                        )
+                                      : _s(
+                                          'Run a check to review this document.',
+                                          'ابدأ التدقيق لمراجعة هذا المستند.',
+                                        ),
                                   key: const ValueKey<String>('proofing-empty'),
                                 ),
                               ],
@@ -290,7 +374,7 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
                     children: <Widget>[
                       TextButton(
                         onPressed: () => Navigator.of(context).pop(),
-                        child: const Text('Close'),
+                        child: Text(_s('Close', 'إغلاق')),
                       ),
                       FilledButton.icon(
                         key: const ValueKey<String>('proofing-check-document'),
@@ -298,7 +382,9 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
                             ? null
                             : () => unawaited(_check()),
                         icon: const Icon(Icons.spellcheck),
-                        label: const Text('Check entire document'),
+                        label: Text(
+                          _s('Check entire document', 'تدقيق المستند كله'),
+                        ),
                       ),
                     ],
                   ),
@@ -327,7 +413,7 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
     return ExpansionTile(
       key: const ValueKey<String>('proofing-provider-status'),
       tilePadding: EdgeInsets.zero,
-      title: const Text('Checker status'),
+      title: Text(_s('Checker status', 'حالة المدققات')),
       initiallyExpanded: !summary.complete,
       children: <Widget>[
         for (final OfficeProofingResult result in statuses.values)
@@ -341,12 +427,7 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
             ),
             title: Text(
               '${result.providerId} · ${result.request.language} · '
-              '${switch (result.status) {
-                OfficeProofingStatus.success => 'Checked',
-                OfficeProofingStatus.unsupported => 'Unsupported language',
-                OfficeProofingStatus.unavailable => 'Unavailable',
-                OfficeProofingStatus.failed => 'Check failed',
-              }}',
+              '${officeProofingOutcome(result.status, _language)}',
             ),
             subtitle: result.message == null ? null : Text(result.message!),
           ),
@@ -360,10 +441,13 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         InputDecorator(
-          decoration: const InputDecoration(
-            labelText: 'Document language',
-            border: OutlineInputBorder(),
-            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          decoration: InputDecoration(
+            labelText: _s('Document language', 'لغة المستند'),
+            border: const OutlineInputBorder(),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 4,
+            ),
           ),
           child: DropdownButtonHideUnderline(
             child: DropdownButton<String>(
@@ -397,18 +481,19 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
         SwitchListTile.adaptive(
           key: const ValueKey<String>('proofing-background'),
           contentPadding: EdgeInsets.zero,
-          title: const Text('Check while typing'),
+          title: Text(_s('Check while typing', 'التدقيق أثناء الكتابة')),
           value: session.enabled,
           onChanged: (bool value) => session.enabled = value,
         ),
         SwitchListTile.adaptive(
           key: const ValueKey<String>('proofing-hyphenation'),
           contentPadding: EdgeInsets.zero,
-          title: const Text('Automatic hyphenation'),
-          subtitle: const Text(
-            'Automatic breaks use German or US/UK English patterns. '
-            'Soft hyphens stay available in every language; '
-            'the original text is unchanged.',
+          title: Text(_s('Automatic hyphenation', 'الواصلة التلقائية')),
+          subtitle: Text(
+            _s(
+              'Automatic breaks use German or US/UK English patterns. Soft hyphens stay available in every language; the original text is unchanged.',
+              'يتبع التقسيم التلقائي أنماط الألمانية أو الإنجليزية الأمريكية/البريطانية. تبقى الواصلات اللينة متاحة في كل اللغات؛ ولا يتغير النص الأصلي.',
+            ),
           ),
           value: _controller.document.autoHyphenation,
           onChanged: editable ? _controller.setAutomaticHyphenation : null,
@@ -431,7 +516,7 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
           children: <Widget>[
             Text(
               finding.originalText.isEmpty
-                  ? 'Suggested insertion'
+                  ? _s('Suggested insertion', 'إدراج مقترح')
                   : finding.originalText,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
@@ -442,10 +527,10 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
             const SizedBox(height: 4),
             Text(
               '${switch (finding.category) {
-                OfficeProofingCategory.spelling => 'Spelling',
-                OfficeProofingCategory.grammar => 'Grammar',
-                OfficeProofingCategory.style => 'Writing style',
-              }} · ${issue.story} · ${issue.language}',
+                OfficeProofingCategory.spelling => _s('Spelling', 'إملاء'),
+                OfficeProofingCategory.grammar => _s('Grammar', 'نحو'),
+                OfficeProofingCategory.style => _s('Writing style', 'أسلوب الكتابة'),
+              }} · ${officeStory(issue.story, _language)} · ${issue.language}',
             ),
             const SizedBox(height: 4),
             _contextExcerpt(issue),
@@ -463,25 +548,25 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
                   ),
                 TextButton(
                   onPressed: checking ? null : () => _show(issue),
-                  child: const Text('Show in document'),
+                  child: Text(_s('Show in document', 'عرض في المستند')),
                 ),
                 TextButton(
                   onPressed: checking ? null : () => _ignoreOnce(issue),
-                  child: const Text('Ignore once'),
+                  child: Text(_s('Ignore once', 'تجاهل مرة واحدة')),
                 ),
                 if (spelling) ...<Widget>[
                   TextButton(
                     onPressed: checking ? null : () => _ignoreWord(issue),
-                    child: const Text('Ignore word'),
+                    child: Text(_s('Ignore word', 'تجاهل الكلمة')),
                   ),
                   TextButton(
                     onPressed: checking ? null : () => _addWord(issue),
-                    child: const Text('Add to dictionary'),
+                    child: Text(_s('Add to dictionary', 'إضافة إلى القاموس')),
                   ),
                 ] else
                   TextButton(
                     onPressed: checking ? null : () => _ignoreRule(issue),
-                    child: const Text('Ignore rule'),
+                    child: Text(_s('Ignore rule', 'تجاهل القاعدة')),
                   ),
               ],
             ),
@@ -529,7 +614,9 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
           TextSpan(text: '${excerptFirst == 0 ? '' : '…'}$before'),
           TextSpan(
             text: highlighted,
-            semanticsLabel: first == last ? 'insertion point' : null,
+            semanticsLabel: first == last
+                ? _s('insertion point', 'موضع الإدراج')
+                : null,
             style: TextStyle(
               fontWeight: FontWeight.bold,
               decoration: TextDecoration.underline,
@@ -546,16 +633,33 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
   }
 
   String _replacementLabel(OfficeProofingFinding finding, String replacement) {
-    if (replacement.isEmpty) return 'Delete';
-    final String? whitespace = switch (replacement) {
-      ' ' => 'space',
-      '\u00a0' => 'nonbreaking space',
-      '\u202f' => 'narrow nonbreaking space',
-      '\t' => 'tab',
-      _ => null,
+    if (replacement.isEmpty) return _s('Delete', 'حذف');
+    final insert = finding.originalText.isEmpty;
+    return switch (replacement) {
+      ' ' =>
+        insert
+            ? _s('Insert space', 'إدراج مسافة')
+            : _s('Use space', 'استخدام مسافة'),
+      '\u00a0' =>
+        insert
+            ? _s('Insert nonbreaking space', 'إدراج مسافة غير منقسمة')
+            : _s('Use nonbreaking space', 'استخدام مسافة غير منقسمة'),
+      '\u202f' =>
+        insert
+            ? _s(
+                'Insert narrow nonbreaking space',
+                'إدراج مسافة ضيقة غير منقسمة',
+              )
+            : _s(
+                'Use narrow nonbreaking space',
+                'استخدام مسافة ضيقة غير منقسمة',
+              ),
+      '\t' =>
+        insert
+            ? _s('Insert tab', 'إدراج علامة جدولة')
+            : _s('Use tab', 'استخدام علامة جدولة'),
+      _ => replacement,
     };
-    if (whitespace == null) return replacement;
-    return '${finding.originalText.isEmpty ? 'Insert' : 'Use'} $whitespace';
   }
 
   Widget _ignoredChecks(WordProofingSession session) {
@@ -575,18 +679,20 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       child: ExpansionTile(
         key: const ValueKey<String>('proofing-ignored-checks'),
-        title: const Text('Ignored checks'),
+        title: Text(_s('Ignored checks', 'التدقيقات المتجاهلة')),
         childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         expandedCrossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          const Text(
-            'Restore a word, rule or skipped occurrence to review it again. '
-            'Personal dictionary entries stay unchanged.',
+          Text(
+            _s(
+              'Restore a word, rule or skipped occurrence to review it again. Personal dictionary entries stay unchanged.',
+              'استعد كلمة أو قاعدة أو موضعًا متجاهلًا لمراجعته مجددًا. تبقى مدخلات القاموس الشخصي كما هي.',
+            ),
           ),
           if (words.isEmpty && rules.isEmpty && !session.hasIgnoredOccurrences)
-            const Padding(
-              padding: EdgeInsets.only(top: 8),
-              child: Text('No ignored checks.'),
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(_s('No ignored checks.', 'لا تدقيقات متجاهلة.')),
             ),
           for (final entry in words)
             ListTile(
@@ -594,7 +700,11 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
               title: Text(entry.word),
               subtitle: Text(_languages[entry.language] ?? entry.language),
               trailing: IconButton(
-                tooltip: 'Check ${entry.word} again (${entry.language})',
+                tooltip: _language.phrase(
+                  'Check ${entry.word} again (${entry.language})',
+                  '${entry.word} wieder prüfen (${entry.language})',
+                  'تدقيق ${entry.word} مجددًا (${entry.language})',
+                ),
                 onPressed: () {
                   session.unignoreWord(entry.word, language: entry.language);
                   unawaited(_check());
@@ -605,10 +715,14 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
           for (final String rule in rules)
             ListTile(
               contentPadding: EdgeInsets.zero,
-              title: Text(_ruleLabels[rule] ?? rule),
-              subtitle: const Text('Ignored rule'),
+              title: Text(_ruleLabel(rule)),
+              subtitle: Text(_s('Ignored rule', 'قاعدة متجاهلة')),
               trailing: IconButton(
-                tooltip: 'Restore ${_ruleLabels[rule] ?? rule}',
+                tooltip: _language.phrase(
+                  'Restore ${_ruleLabel(rule)}',
+                  '${_ruleLabel(rule)}: wiederherstellen',
+                  'استعادة ${_ruleLabel(rule)}',
+                ),
                 onPressed: () {
                   session.restoreRule(rule);
                   unawaited(_check());
@@ -623,7 +737,12 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
                 unawaited(_check());
               },
               icon: const Icon(Icons.restore),
-              label: const Text('Review ignored occurrences again'),
+              label: Text(
+                _s(
+                  'Review ignored occurrences again',
+                  'مراجعة المواضع المتجاهلة مجددًا',
+                ),
+              ),
             ),
         ],
       ),
@@ -637,25 +756,42 @@ class _WordProofingDialogState extends State<WordProofingDialog> {
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
       child: ExpansionTile(
         key: const ValueKey<String>('proofing-personal-words'),
-        title: Text('Personal dictionary (${words.length})'),
+        title: Text(
+          _language.phrase(
+            'Personal dictionary (${words.length})',
+            'Eigenes Wörterbuch (${words.length})',
+            'القاموس الشخصي (${words.length})',
+          ),
+        ),
         childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         expandedCrossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          const Text(
-            'Added words belong to your current app profile. Keeping them '
-            'between sessions depends on whether the app saves your dictionary.',
+          Text(
+            _s(
+              'Added words belong to your current app profile. Keeping them between sessions depends on whether the app saves your dictionary.',
+              'تنتمي الكلمات المضافة إلى ملفك الحالي في التطبيق. ويتوقف بقاؤها بين الجلسات على حفظ التطبيق لقاموسك.',
+            ),
           ),
           if (words.isEmpty)
-            const Padding(
-              padding: EdgeInsets.only(top: 8),
-              child: Text('No personal words for this language.'),
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                _s(
+                  'No personal words for this language.',
+                  'لا كلمات شخصية لهذه اللغة.',
+                ),
+              ),
             ),
           for (final String word in words)
             ListTile(
               contentPadding: EdgeInsets.zero,
               title: Text(word),
               trailing: IconButton(
-                tooltip: 'Remove $word from dictionary',
+                tooltip: _language.phrase(
+                  'Remove $word from dictionary',
+                  '$word aus dem Wörterbuch entfernen',
+                  'إزالة $word من القاموس',
+                ),
                 onPressed: () {
                   session.vocabulary.removeWord(
                     word,

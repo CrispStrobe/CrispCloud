@@ -57,6 +57,36 @@ ZoteroCitationItem _citation({
 
 void main() {
   group('CSL JSON import', () {
+    test('a portable manifest retains the source library identity', () {
+      const uri = 'http://zotero.org/users/local/abcDEFGH/items/BBBBBBBB';
+      final item = zoteroImportCslJson(
+        jsonEncode({
+          'format': 'CrispZotLib/1',
+          'collections': <Object>[],
+          'records': [
+            {
+              'key': 'BBBBBBBB',
+              'title': 'Notes',
+              'itemType': 'book',
+              'collections': <String>[],
+            },
+          ],
+          'attachments': <Object>[],
+          'unresolved': <Object>[],
+          'sha256': <String, String>{},
+          'csl': {
+            'BBBBBBBB': {
+              'id': uri,
+              'uris': [uri],
+              'type': 'book',
+              'title': 'Native title',
+            },
+          },
+        }),
+      ).single;
+      expect(item.uris, [uri]);
+      expect(item.itemData?['title'], 'Native title');
+    });
     test(
       'accepts single object, normal array and Zotero Web API v3 envelope',
       () {
