@@ -218,7 +218,11 @@ void _expectLookup(WidgetTester tester, String language) {
 }
 
 Future<void> _closeLookup(WidgetTester tester) async {
-  final close = find.byTooltip('Close thesaurus');
+  final close = find.byWidgetPredicate(
+    (widget) =>
+        widget is IconButton &&
+        const {'Close thesaurus', 'إغلاق المكنز'}.contains(widget.tooltip),
+  );
   expect(close.hitTestable(), findsOneWidget);
   await tester.tap(close);
   await _flush(tester);

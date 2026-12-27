@@ -7,7 +7,6 @@
 // The engine is provider-agnostic — it takes a CloudStorageClient and works
 // with any provider that implements the interface.
 
-import 'dart:async';
 import 'dart:io';
 
 import 'package:drift/drift.dart';
@@ -98,6 +97,8 @@ class SyncResult {
 
   /// Offline actions successfully completed, including rename/move/delete.
   final int replayed;
+  // A replay can fail or be interrupted before its first successful operation.
+  final bool isOfflineReplay;
   final List<String> errorMessages;
   final bool cancelled;
   final List<SyncFailureDetail> failureDetails;
@@ -110,6 +111,7 @@ class SyncResult {
     this.conflicts = 0,
     this.errors = 0,
     this.replayed = 0,
+    this.isOfflineReplay = false,
     this.errorMessages = const [],
     this.cancelled = false,
     this.failureDetails = const [],
@@ -123,6 +125,7 @@ class SyncResult {
     conflicts: conflicts + other.conflicts,
     errors: errors + other.errors,
     replayed: replayed + other.replayed,
+    isOfflineReplay: isOfflineReplay || other.isOfflineReplay,
     errorMessages: [...errorMessages, ...other.errorMessages],
     cancelled: cancelled || other.cancelled,
     failureDetails: [...failureDetails, ...other.failureDetails],
@@ -207,7 +210,7 @@ class SyncEngine {
 
   SyncEngine(this.db, {LocalFileService? local, TransferJournal? journal})
     : _localService = local ?? LocalFileService(),
-      _transfers = SyncTransferService(journal: journal);
+      _transfers = SyncTransferService(db, journal: journal);
   final LocalFileService _localService;
   final SyncTransferService _transfers;
 
@@ -281,7 +284,7 @@ class SyncEngine {
     void Function(int completed, int total, String path)? onCompareProgress,
   }) async {
     final binding = SyncSourceBinding.require(pair, client);
-    await _assertSavedPair(pair);
+    await db.assertPairUnchanged(pair);
     final account = storageReferenceForClient(client);
     bool current() =>
         (isCurrent?.call() ?? true) &&
@@ -303,14 +306,10 @@ class SyncEngine {
       throw const FormatException('Sync roots must be absolute paths.');
     }
     _log.info('Starting sync for "${pair.name}"');
-    final policy = ConflictPolicy.values.firstWhere(
-      (p) => p.name == pair.conflictPolicy,
-      orElse: () => ConflictPolicy.newestWins,
-    );
-    final direction = SyncDirection.values.firstWhere(
-      (d) => d.name == pair.direction,
-      orElse: () => SyncDirection.twoWay,
-    );
+    // An unsupported setting must never broaden a one-way sync or silently
+    // choose a winner for a conflict.
+    final policy = ConflictPolicy.values.byName(pair.conflictPolicy);
+    final direction = SyncDirection.values.byName(pair.direction);
 
     // 1. Scan local
     final localFiles = await _scan(
@@ -452,7 +451,7 @@ class SyncEngine {
       actions.removeWhere((action) => equalPaths.contains(action.relativePath));
     }
     check();
-    await _assertSavedPair(pair);
+    await db.assertPairUnchanged(pair);
     return SyncPlan._(
       pair,
       client,
@@ -477,23 +476,17 @@ class SyncEngine {
     bool Function()? isCancelled,
     void Function(int completed, int total, String path)? onProgress,
   }) async {
-    void check() {
+    final control = SyncOperationControl(() {
       if (isCancelled?.call() ?? false) throw const SyncCancelledException();
       if (!plan.isCurrent) {
         throw StateError('The synchronization source changed. Compare again.');
       }
-    }
-
-    final control = _SyncOperationControl(check);
-    // Also wake a stream stalled between chunks. Merely inspecting the next
-    // chunk would leave a stopped sync waiting for a provider indefinitely.
-    final cancellation = Timer.periodic(const Duration(milliseconds: 50), (_) {
-      if ((isCancelled?.call() ?? false) || !plan.isCurrent) control.cancel();
     });
+    final check = control.check;
     var result = const SyncResult();
     try {
       check();
-      await _assertSavedPair(plan.pair);
+      await db.assertPairUnchanged(plan.pair);
       final local = await _scan(
         plan.localSource,
         plan.pair.localPath,
@@ -572,7 +565,8 @@ class SyncEngine {
         check();
         await _validateRow(plan, action.relativePath, control, check);
         if (action.type == SyncActionType.conflict) {
-          await db.upsertEntry(
+          await db.upsertReviewedEntry(
+            plan.pair,
             SyncEntriesCompanion.insert(
               pairId: plan.pair.id,
               relativePath: action.relativePath,
@@ -601,7 +595,7 @@ class SyncEngine {
           check();
           await _validateRow(plan, path, control, check);
           await _updateEntryAfterSync(
-            plan.pair.id,
+            plan.pair,
             path,
             (await plan.localSource.stat(p.join(plan.pair.localPath, path)))!,
             local[path]!.size,
@@ -609,18 +603,29 @@ class SyncEngine {
             remote: remote[path],
           );
         }
-        await (db.update(db.syncPairs)
-              ..where((table) => table.id.equals(plan.pair.id)))
-            .write(SyncPairsCompanion(lastSyncAt: Value(DateTime.now())));
+        check();
+        await db.writeForPair(plan.pair, () {
+          check();
+          return (db.update(db.syncPairs)
+                ..where((table) => table.id.equals(plan.pair.id)))
+              .write(SyncPairsCompanion(lastSyncAt: Value(DateTime.now())));
+        });
       }
     } on SyncCancelledException {
       return result + const SyncResult(cancelled: true);
     } on FileOperationCancelled {
       return result + const SyncResult(cancelled: true);
     } catch (error) {
-      return result + SyncResult(errors: 1, errorMessages: [error.toString()]);
+      return result +
+          SyncResult(
+            errors: 1,
+            errorMessages: [error.toString()],
+            failureDetails: [
+              SyncFailureDetail(location: plan.pair.name, cause: error),
+            ],
+          );
     } finally {
-      cancellation.cancel();
+      control.dispose();
     }
     return result;
   }
@@ -647,7 +652,7 @@ class SyncEngine {
     FileOperationControl control,
     void Function() check,
   ) async {
-    await _assertSavedPair(plan.pair);
+    await db.assertPairUnchanged(plan.pair);
     for (final (label, source, root, expected) in [
       ('local', plan.localSource, plan.pair.localPath, plan._local[path]),
       ('remote', plan.remoteSource, plan.pair.remotePath, plan._remote[path]),
@@ -670,6 +675,8 @@ class SyncEngine {
         );
       }
     }
+    // Hashing a large row can outlive a settings change or a rebind.
+    await db.assertPairUnchanged(plan.pair);
     check();
   }
 
@@ -681,20 +688,11 @@ class SyncEngine {
     Map<String, _FileInfo> remote,
     Iterable<String> paths,
     void Function() check, {
-    FileOperationControl? operationControl,
+    SyncOperationControl? operationControl,
     void Function(int completed, int total, String path)? onProgress,
   }) async {
     final result = <String, String>{};
-    final control = operationControl ?? _SyncOperationControl(check);
-    final cancellation = operationControl == null
-        ? Timer.periodic(const Duration(milliseconds: 50), (_) {
-            try {
-              check();
-            } catch (_) {
-              control.cancel();
-            }
-          })
-        : null;
+    final control = operationControl ?? SyncOperationControl(check);
     try {
       final uniquePaths = paths.toSet();
       final total = uniquePaths.fold<int>(
@@ -725,19 +723,10 @@ class SyncEngine {
       check();
       return result;
     } on FileOperationCancelled {
-      check();
+      control.check();
       rethrow;
     } finally {
-      cancellation?.cancel();
-    }
-  }
-
-  Future<void> _assertSavedPair(SyncPair pair) async {
-    final saved = await db.getPair(pair.id);
-    if (saved.sourceBinding != pair.sourceBinding ||
-        saved.localPath != pair.localPath ||
-        saved.remotePath != pair.remotePath) {
-      throw StateError('The sync pair was rebound or changed. Compare again.');
+      if (operationControl == null) control.dispose();
     }
   }
 
@@ -1175,6 +1164,7 @@ class SyncEngine {
           return await _keepBoth(action, plan, control: control, check: check);
         case SyncActionType.upload:
           final written = await _transfers.copy(
+            pair: pair,
             source: plan.localSource,
             file: plan._local[action.relativePath]!.file!,
             destination: plan.remoteSource,
@@ -1189,7 +1179,7 @@ class SyncEngine {
           );
           check();
           await _updateEntryAfterSync(
-            pair.id,
+            pair,
             action.relativePath,
             (await plan.localSource.stat(localPath))!,
             written.size ?? plan._local[action.relativePath]!.size,
@@ -1203,6 +1193,7 @@ class SyncEngine {
               plan._local[action.relativePath] == null) {
             final placeholder = PlaceholderService(db);
             await placeholder.createPlaceholder(
+              expectedPair: pair,
               pairId: pair.id,
               localBasePath: pair.localPath,
               relativePath: action.relativePath,
@@ -1215,6 +1206,7 @@ class SyncEngine {
             return const SyncResult(downloaded: 1);
           }
           final written = await _transfers.copy(
+            pair: pair,
             source: plan.remoteSource,
             file: plan._remote[action.relativePath]!.file!,
             destination: plan.localSource,
@@ -1229,7 +1221,7 @@ class SyncEngine {
           );
           check();
           await _updateEntryAfterSync(
-            pair.id,
+            pair,
             action.relativePath,
             written,
             written.size ?? plan._remote[action.relativePath]!.size,
@@ -1257,12 +1249,16 @@ class SyncEngine {
               await source.deleteFile(item);
             }
           }
-          final existing = await db.getEntry(pair.id, action.relativePath);
-          if (existing != null) {
-            await (db.delete(
-              db.syncEntries,
-            )..where((table) => table.id.equals(existing.id))).go();
-          }
+          await db.writeForPair(
+            pair,
+            () =>
+                (db.delete(db.syncEntries)..where(
+                      (table) =>
+                          table.pairId.equals(pair.id) &
+                          table.relativePath.equals(action.relativePath),
+                    ))
+                    .go(),
+          );
           return action.type == SyncActionType.deleteLocal
               ? const SyncResult(deletedLocal: 1)
               : const SyncResult(deletedRemote: 1);
@@ -1276,7 +1272,8 @@ class SyncEngine {
               : remotePath;
           await source.createDirectory(path);
           check();
-          await db.upsertEntry(
+          await db.upsertReviewedEntry(
+            pair,
             SyncEntriesCompanion.insert(
               pairId: pair.id,
               relativePath: action.relativePath,
@@ -1295,10 +1292,12 @@ class SyncEngine {
     } on SyncCancelledException {
       return const SyncResult(cancelled: true);
     } on FileOperationCancelled {
+      check();
       return const SyncResult(cancelled: true);
     } catch (error) {
       _log.error('Error executing $action', error);
-      await db.upsertEntry(
+      await db.upsertReviewedEntry(
+        pair,
         SyncEntriesCompanion.insert(
           pairId: pair.id,
           relativePath: action.relativePath,
@@ -1317,7 +1316,7 @@ class SyncEngine {
   }
 
   Future<void> _updateEntryAfterSync(
-    int pairId,
+    SyncPair pair,
     String relativePath,
     FileItem local,
     int size, {
@@ -1326,9 +1325,10 @@ class SyncEngine {
     DateTime? remoteModified,
     _FileInfo? remote,
   }) async {
-    await db.upsertEntry(
+    await db.upsertReviewedEntry(
+      pair,
       SyncEntriesCompanion.insert(
-        pairId: pairId,
+        pairId: pair.id,
         relativePath: relativePath,
         localModified: Value(local.updatedAt),
         localHash: Value(localHash),
@@ -1383,6 +1383,7 @@ class SyncEngine {
     // This verified recovery copy remains if a later cloud step fails. Neither
     // original is replaced until both conflict versions have been preserved.
     final copy = await _transfers.copy(
+      pair: pair,
       source: local,
       file: original,
       destination: local,
@@ -1394,6 +1395,7 @@ class SyncEngine {
     );
     await _validateRow(plan, action.relativePath, control, check);
     final remoteCopy = await _transfers.copy(
+      pair: pair,
       source: local,
       file: copy,
       destination: remote,
@@ -1404,7 +1406,7 @@ class SyncEngine {
       check: check,
     );
     await _updateEntryAfterSync(
-      pair.id,
+      pair,
       copyRelative,
       copy,
       copy.size!,
@@ -1413,6 +1415,7 @@ class SyncEngine {
     );
     await _validateRow(plan, action.relativePath, control, check);
     final written = await _transfers.copy(
+      pair: pair,
       source: remote,
       file: remoteOriginal,
       destination: local,
@@ -1425,7 +1428,7 @@ class SyncEngine {
       check: check,
     );
     await _updateEntryAfterSync(
-      pair.id,
+      pair,
       action.relativePath,
       written,
       written.size!,
@@ -1535,20 +1538,4 @@ class SyncCancelledException implements Exception {
   const SyncCancelledException();
   @override
   String toString() => 'Synchronization cancelled.';
-}
-
-class _SyncOperationControl extends FileOperationControl {
-  _SyncOperationControl(this.check);
-  final void Function() check;
-  @override
-  Future<void> checkpoint() async {
-    try {
-      check();
-      await super.checkpoint();
-      check();
-    } catch (_) {
-      cancel();
-      rethrow;
-    }
-  }
 }

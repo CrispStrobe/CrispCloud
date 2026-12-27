@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import '../bidi/arabic_shaping.dart';
 import '../bidi/line_breaker.dart';
 import '../io/byte_source.dart';
+import 'gpos_mark_cluster.dart';
 import 'sfnt_parser.dart';
 
 /// OpenType `GPOS` LookupType 4 (MarkToBase). Other lookups are ignored.
@@ -81,23 +82,221 @@ class GposMarkToBase {
     double fontSize, {
     SfntFont? Function(int codePoint)? faceFor,
   }) {
-    return (ShapedGlyph base, ShapedGlyph mark) {
+    return (ShapedGlyph base, List<ShapedGlyph> marks) {
       final SfntFont face = faceFor?.call(base.codePoint) ?? font;
-      final GposMarkToBase table = of(face);
-      for (final int baseGid in _glyphIds(face, base)) {
-        for (final int markGid in _glyphIds(face, mark)) {
-          final ({int x, int y})? units = table.offset(baseGid, markGid);
-          if (units == null) {
-            continue;
-          }
-          return (
-            dx: face.unitsToPoints(units.x, fontSize) - base.advance,
-            dy: face.unitsToPoints(units.y, fontSize),
-          );
-        }
+      final cluster = GposMarkCluster.of(face);
+      if (!cluster.isEmpty) {
+        final placed = _placeCluster(cluster, face, fontSize, base, marks);
+        if (placed != null) return placed;
       }
-      return (dx: -base.advance / 2, dy: 0);
+      return [for (final mark in marks) _placeOne(face, fontSize, base, mark)];
     };
+  }
+
+  static List<({double dx, double dy})>? _placeCluster(
+    GposMarkCluster cluster,
+    SfntFont face,
+    double fontSize,
+    ShapedGlyph base,
+    List<ShapedGlyph> marks,
+  ) {
+    final own = <ShapedGlyph>[];
+    final components = <int>[];
+    var component = 0;
+    for (final mark in marks) {
+      if (mark.codePoint == 0) {
+        component++;
+      } else {
+        own.add(mark);
+        components.add(component);
+      }
+    }
+    int glyphOf(ShapedGlyph glyph) =>
+        glyph.glyphId > 0 ? glyph.glyphId : face.glyphIdFor(glyph.codePoint);
+    List<({int x, int y})?> placeOn(int baseGlyph) => cluster.place(
+      baseGlyph,
+      [for (final mark in own) glyphOf(mark)],
+      codePoints: [for (final mark in own) mark.codePoint],
+      components: components,
+    );
+    var placed = placeOn(glyphOf(base));
+    if (ArabicShaper.mayNeedShaping(base.codePoint) &&
+        placed.every((offset) => offset == null)) {
+      // Some fonts give anchors to the nominal letter only.
+      final nominal = ArabicShaper.nominalOf(base.codePoint);
+      if (nominal != null) {
+        placed = placeOn(face.glyphIdFor(nominal));
+      } else if (base.codePoint >= 0xfef5 && base.codePoint <= 0xfefc) {
+        // Lam-alef without anchors of its own: the lam is its right part and
+        // the alef its left part.
+        final lam = face.glyphIdFor(0xfedf);
+        final onLam = placeOn(lam);
+        final onAlef = placeOn(face.glyphIdFor(0xfe8e));
+        final lamShift =
+            face.advanceWidth(glyphOf(base)) - face.advanceWidth(lam);
+        placed = [
+          for (final (index, component) in components.indexed)
+            if (component > 0)
+              onAlef[index]
+            else if (onLam[index] case final offset?)
+              (x: offset.x + lamShift, y: offset.y)
+            else
+              null,
+        ];
+      }
+      if (placed.every((offset) => offset == null)) return null;
+    }
+    var next = 0;
+    return [
+      for (final mark in marks)
+        if (mark.codePoint == 0)
+          (dx: 0.0, dy: 0.0)
+        else
+          switch (placed[next++]) {
+            final offset? => (
+              dx: face.unitsToPoints(offset.x, fontSize) - base.advance,
+              dy: face.unitsToPoints(offset.y, fontSize),
+            ),
+            null => _withoutAnchor(face, fontSize, base, mark),
+          },
+    ];
+  }
+
+  /// A mark the rules leave alone. The precomposed letter of the same font
+  /// shows where it belongs, as for the dagesh and the dot of shin. Without
+  /// one, a mark drawn around its origin is centered on the letter and any
+  /// other is already drawn in place.
+  static ({double dx, double dy}) _withoutAnchor(
+    SfntFont face,
+    double fontSize,
+    ShapedGlyph base,
+    ShapedGlyph mark,
+  ) {
+    if (!base.level.isOdd) return (dx: 0, dy: 0);
+    final drawn = _bounds(face, face.glyphIdFor(mark.codePoint));
+    final composed = _composedHebrew[(base.codePoint, mark.codePoint)];
+    if (drawn != null && composed != null) {
+      final part = _lastComponent(face, face.glyphIdFor(composed));
+      final shape = part == null ? null : _bounds(face, part.glyph);
+      if (part != null && shape != null) {
+        return (
+          dx:
+              face.unitsToPoints(part.x + shape.x - drawn.x, fontSize) -
+              base.advance,
+          dy: face.unitsToPoints(part.y + shape.y - drawn.y, fontSize),
+        );
+      }
+    }
+    return (
+      dx: drawn != null && drawn.x < 0 ? -base.advance / 2 : -base.advance,
+      dy: 0,
+    );
+  }
+
+  /// Unicode's precomposed Hebrew letters, by letter and point.
+  static const Map<(int, int), int> _composedHebrew = <(int, int), int>{
+    (0x05E9, 0x05C1): 0xFB2A,
+    (0x05E9, 0x05C2): 0xFB2B,
+    (0x05D0, 0x05B7): 0xFB2E,
+    (0x05D0, 0x05B8): 0xFB2F,
+    (0x05D0, 0x05BC): 0xFB30,
+    (0x05D1, 0x05BC): 0xFB31,
+    (0x05D2, 0x05BC): 0xFB32,
+    (0x05D3, 0x05BC): 0xFB33,
+    (0x05D4, 0x05BC): 0xFB34,
+    (0x05D5, 0x05BC): 0xFB35,
+    (0x05D6, 0x05BC): 0xFB36,
+    (0x05D8, 0x05BC): 0xFB38,
+    (0x05D9, 0x05BC): 0xFB39,
+    (0x05DA, 0x05BC): 0xFB3A,
+    (0x05DB, 0x05BC): 0xFB3B,
+    (0x05DC, 0x05BC): 0xFB3C,
+    (0x05DE, 0x05BC): 0xFB3E,
+    (0x05E0, 0x05BC): 0xFB40,
+    (0x05E1, 0x05BC): 0xFB41,
+    (0x05E3, 0x05BC): 0xFB43,
+    (0x05E4, 0x05BC): 0xFB44,
+    (0x05E6, 0x05BC): 0xFB46,
+    (0x05E7, 0x05BC): 0xFB47,
+    (0x05E8, 0x05BC): 0xFB48,
+    (0x05E9, 0x05BC): 0xFB49,
+    (0x05EA, 0x05BC): 0xFB4A,
+    (0x05D5, 0x05B9): 0xFB4B,
+    (0x05D1, 0x05BF): 0xFB4C,
+    (0x05DB, 0x05BF): 0xFB4D,
+    (0x05E4, 0x05BF): 0xFB4E,
+  };
+
+  static ByteData? _glyphData(SfntFont face, int glyph) {
+    if (glyph <= 0 ||
+        glyph + 1 >= face.glyphOffsets.length ||
+        !face.hasTable('glyf')) {
+      return null;
+    }
+    final glyf = face.tableBytes('glyf');
+    final start = face.glyphOffsets[glyph];
+    final end = face.glyphOffsets[glyph + 1];
+    if (start < 0 || end - start < 10 || end > glyf.length) return null;
+    return ByteData.sublistView(glyf, start, end);
+  }
+
+  /// Lower left corner of a glyph's outline.
+  static ({int x, int y})? _bounds(SfntFont face, int glyph) {
+    final data = _glyphData(face, glyph);
+    return data == null ? null : (x: data.getInt16(2), y: data.getInt16(4));
+  }
+
+  /// The last part of a composite glyph and its shift, if the shift is plain.
+  static ({int glyph, int x, int y})? _lastComponent(SfntFont face, int glyph) {
+    final data = _glyphData(face, glyph);
+    if (data == null || data.getInt16(0) >= 0) return null;
+    var at = 10;
+    for (var count = 0; count < 16 && at + 6 <= data.lengthInBytes; count++) {
+      final flags = data.getUint16(at);
+      final words = flags & 0x0001 != 0;
+      if (words && at + 8 > data.lengthInBytes) return null;
+      final next = at + (words ? 8 : 6);
+      if (flags & 0x0020 == 0) {
+        if (count == 0 || flags & 0x0002 == 0) return null;
+        return (
+          glyph: data.getUint16(at + 2),
+          x: words ? data.getInt16(at + 4) : data.getInt8(at + 4),
+          y: words ? data.getInt16(at + 6) : data.getInt8(at + 5),
+        );
+      }
+      at =
+          next +
+          (flags & 0x0008 != 0
+              ? 2
+              : flags & 0x0040 != 0
+              ? 4
+              : flags & 0x0080 != 0
+              ? 8
+              : 0);
+    }
+    return null;
+  }
+
+  static ({double dx, double dy}) _placeOne(
+    SfntFont face,
+    double fontSize,
+    ShapedGlyph base,
+    ShapedGlyph mark,
+  ) {
+    final GposMarkToBase table = of(face);
+    for (final int baseGid in _glyphIds(face, base)) {
+      for (final int markGid in _glyphIds(face, mark)) {
+        final ({int x, int y})? units = table.offset(baseGid, markGid);
+        if (units == null) {
+          continue;
+        }
+        return (
+          dx: face.unitsToPoints(units.x, fontSize) - base.advance,
+          dy: face.unitsToPoints(units.y, fontSize),
+        );
+      }
+    }
+    return (dx: LineBreaker.unplacedMarkDx(base), dy: 0);
   }
 
   /// True when at least one MarkToBase subtable was parsed.

@@ -13,10 +13,16 @@ class BrokenLine {
     required this.logicalStart,
     required this.logicalEnd,
     required this.justificationRatio,
+    this.trailingGlyphs = const <ShapedGlyph>[],
   });
 
   /// glyphs API.
   final List<ShapedGlyph> glyphs;
+
+  /// Source whitespace trimmed from the painted end of this line. The glyphs
+  /// carry shaped advances and source offsets so the caret can still advance
+  /// visibly through trailing spaces without painting them.
+  final List<ShapedGlyph> trailingGlyphs;
 
   /// width API.
   final double width;
@@ -92,9 +98,21 @@ class ShapedGlyph {
   );
 }
 
-/// Offset applied after the base advance so a combining mark sits on it.
+/// Offsets applied after the base advance so the combining marks sit on it.
+/// One result per mark: marks that share a letter can move each other.
 typedef MarkAttachFn =
-    ({double dx, double dy}) Function(ShapedGlyph base, ShapedGlyph mark);
+    List<({double dx, double dy})> Function(
+      ShapedGlyph base,
+      List<ShapedGlyph> marks,
+    );
+
+/// Contextual glyph for a letter whose joining form has no Unicode character
+/// of its own, with its advance. Null keeps the glyph that was looked up.
+typedef GlyphFormFn =
+    ({int glyphId, double advance})? Function(
+      ShapedGlyph glyph,
+      ArabicJoinForm form,
+    );
 
 /// Width provider used by the breaker (typically [FontMetrics.characterWidth]).
 typedef GlyphWidthFn = double Function(int codePoint);
@@ -130,6 +148,7 @@ abstract final class LineBreaker {
     // retains balanced paragraph breaking for PDF/report consumers.
     bool balanceLines = true,
     MarkAttachFn? markAttachOf,
+    GlyphFormFn? glyphFormOf,
     List<ShapedGlyph> Function(List<ShapedGlyph> glyphs)? ligate,
 
     /// Remeasure an actual logical line after trimming spaces and selecting a
@@ -164,7 +183,16 @@ abstract final class LineBreaker {
       ];
     }
 
-    final logical = _logicalGlyphs(text, baseLevel, localWidth, localGlyphId);
+    final logical = _logicalGlyphs(
+      text,
+      baseLevel,
+      localWidth,
+      localGlyphId,
+      sourceOffset == 0 || glyphFormOf == null
+          ? glyphFormOf
+          : (glyph, form) =>
+                glyphFormOf(glyph._shiftSource(sourceOffset), form),
+    );
     final shape = localMeasure(ligate);
     final shaped = shape == null ? logical : shape(logical);
     final clusterStarts = GraphemeBoundaries(text);
@@ -184,10 +212,9 @@ abstract final class LineBreaker {
       justify,
       sourceOffset == 0 || markAttachOf == null
           ? markAttachOf
-          : (base, mark) => markAttachOf(
-              base._shiftSource(sourceOffset),
-              mark._shiftSource(sourceOffset),
-            ),
+          : (base, marks) => markAttachOf(base._shiftSource(sourceOffset), [
+              for (final mark in marks) mark._shiftSource(sourceOffset),
+            ]),
       hyphens,
       _BreakControls.fromText(text, shaped),
       clusterStarts,
@@ -222,6 +249,7 @@ abstract final class LineBreaker {
     // retains balanced paragraph breaking for PDF/report consumers.
     bool balanceLines = true,
     MarkAttachFn? markAttachOf,
+    GlyphFormFn? glyphFormOf,
     List<ShapedGlyph> Function(List<ShapedGlyph> glyphs)? ligate,
 
     /// Remeasure an actual logical line after trimming spaces and selecting a
@@ -266,6 +294,7 @@ abstract final class LineBreaker {
       baseLevel,
       widthAt ?? (cp, _) => widthOf(cp),
       glyphIdAt ?? (cp, _) => glyphIdOf(cp),
+      glyphFormOf,
     );
     final List<ShapedGlyph> logical = ligate == null ? shaped : ligate(shaped);
     if (logical.isEmpty) {
@@ -467,6 +496,9 @@ abstract final class LineBreaker {
           logicalStart: logStart,
           logicalEnd: logEnd,
           justificationRatio: ratio,
+          trailingGlyphs: <ShapedGlyph>[
+            for (var index = to; index < breaks[i + 1]; index++) logical[index],
+          ],
         ),
       );
     }
@@ -743,17 +775,26 @@ abstract final class LineBreaker {
         i++;
         continue;
       }
+      // The alef of a lam-alef ligature is kept as an empty glyph. Marks
+      // after it still belong to the ligature.
+      bool belongs(ShapedGlyph next) =>
+          isCombiningMark(next.codePoint) ||
+          (next.codePoint == 0 && next.advance == 0);
       var j = i + 1;
-      while (j < visual.length && isCombiningMark(visual[j].codePoint)) {
+      while (glyph.codePoint != 0 && j < visual.length && belongs(visual[j])) {
         j++;
       }
       out.add(glyph);
       if (j > i + 1) {
-        for (int k = i + 1; k < j; k++) {
-          final ShapedGlyph mark = visual[k];
-          final ({double dx, double dy}) attach = markAttachOf == null
-              ? (dx: -glyph.advance / 2, dy: 0)
-              : markAttachOf(glyph, mark);
+        final marks = visual.sublist(i + 1, j);
+        final placed = markAttachOf?.call(glyph, marks);
+        for (final (index, mark) in marks.indexed) {
+          if (mark.codePoint == 0) {
+            out.add(mark);
+            continue;
+          }
+          final ({double dx, double dy}) attach =
+              placed?[index] ?? (dx: unplacedMarkDx(glyph), dy: 0);
           out.add(
             ShapedGlyph(
               codePoint: mark.codePoint,
@@ -772,8 +813,30 @@ abstract final class LineBreaker {
     return out;
   }
 
-  /// Arabic / Syriac combining marks (tashkeel) that must stay on the base.
+  /// Shift for a mark the font does not place: centered on a right-to-left
+  /// letter. Left-to-right fonts draw such marks back over the letter already.
+  static double unplacedMarkDx(ShapedGlyph base) =>
+      base.level.isOdd ? -base.advance / 2 : 0;
+
+  /// Combining marks that must stay on their base letter: Arabic, Hebrew and
+  /// Syriac signs, and the marks shared by Greek, Latin and Coptic.
   static bool isCombiningMark(int cp) =>
+      (cp >= 0x0300 && cp <= 0x036F) ||
+      (cp >= 0x0591 && cp <= 0x05BD) ||
+      cp == 0x05BF ||
+      cp == 0x05C1 ||
+      cp == 0x05C2 ||
+      cp == 0x05C4 ||
+      cp == 0x05C5 ||
+      cp == 0x05C7 ||
+      cp == 0x0711 ||
+      (cp >= 0x0730 && cp <= 0x074A) ||
+      (cp >= 0x1AB0 && cp <= 0x1AFF) ||
+      (cp >= 0x1DC0 && cp <= 0x1DFF) ||
+      (cp >= 0x20D0 && cp <= 0x20F0) ||
+      (cp >= 0x2CEF && cp <= 0x2CF1) ||
+      cp == 0xFB1E ||
+      (cp >= 0xFE20 && cp <= 0xFE2F) ||
       (cp >= 0x0610 && cp <= 0x061A) ||
       (cp >= 0x064B && cp <= 0x065F) ||
       cp == 0x0670 ||
@@ -789,6 +852,7 @@ abstract final class LineBreaker {
     int? baseLevel,
     GlyphWidthAtFn widthOf,
     GlyphIdAtFn glyphIdOf,
+    GlyphFormFn? glyphFormOf,
   ) {
     final codePoints = text.runes.toList();
     final levels = Uax9Bidi.embeddingLevels(codePoints, baseLevel: baseLevel);
@@ -835,6 +899,26 @@ abstract final class LineBreaker {
       if (hasAdvance && advance <= 0 && gid != 0) {
         final space = widthOf(0x0020, index);
         advance = space > 0 ? space : 1;
+      }
+      if (glyphFormOf != null &&
+          char != null &&
+          cp == source &&
+          gid != 0 &&
+          char.form != ArabicJoinForm.isolated) {
+        final shaped = glyphFormOf(
+          ShapedGlyph(
+            codePoint: cp,
+            glyphId: gid,
+            advance: advance,
+            logicalIndex: index,
+            level: level,
+          ),
+          char.form,
+        );
+        if (shaped != null) {
+          gid = shaped.glyphId;
+          advance = shaped.advance;
+        }
       }
       glyphs.add(
         _l4Mirror(
@@ -1618,6 +1702,13 @@ class PreparedLineBreaker {
         logicalStart: (painted == 0 ? start : logicalStart) + _sourceOffset,
         logicalEnd: logicalEnd + _sourceOffset,
         justificationRatio: ratio,
+        trailingGlyphs: <ShapedGlyph>[
+          for (var index = measured.paintedTo; index < from + consumed; index++)
+            if (_sourceOffset == 0)
+              _logical[index]
+            else
+              _logical[index]._shiftSource(_sourceOffset),
+        ],
       ),
       nextOffset:
           (consumed < chunkLength

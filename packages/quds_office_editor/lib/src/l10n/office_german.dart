@@ -26,8 +26,7 @@ const Map<String, String> officeGerman = <String, String>{
   'Writing style': 'Schreibstil',
   'All shown findings': 'Alle angezeigten Hinweise',
   'New results will appear here.': 'Neue Ergebnisse werden hier angezeigt.',
-  'No findings match this filter.':
-      'Keine Hinweise entsprechen diesem Filter.',
+  'No findings match this filter.': 'Keine Hinweise entsprechen diesem Filter.',
   'No issues found by the configured providers.':
       'Die eingerichteten Prüfwerkzeuge haben keine Hinweise gefunden.',
   'No findings to display. Check coverage above.':
@@ -55,8 +54,7 @@ const Map<String, String> officeGerman = <String, String>{
   'Delete': 'Löschen',
   'Use space': 'Leerzeichen verwenden',
   'Use nonbreaking space': 'Geschütztes Leerzeichen verwenden',
-  'Use narrow nonbreaking space':
-      'Schmales geschütztes Leerzeichen verwenden',
+  'Use narrow nonbreaking space': 'Schmales geschütztes Leerzeichen verwenden',
   'Use tab': 'Tabulator verwenden',
 
   // Language and checking settings of the selected text.
@@ -182,8 +180,7 @@ const Map<String, String> officeGerman = <String, String>{
       'Das aktuelle Dokument wurde während des Vergleichs geändert. Vergleichen Sie erneut.',
   'Comparison could not finish':
       'Der Vergleich konnte nicht abgeschlossen werden',
-  'Comparison report copied as JSON.':
-      'Vergleichsbericht als JSON kopiert.',
+  'Comparison report copied as JSON.': 'Vergleichsbericht als JSON kopiert.',
   'Comparison report exported.': 'Vergleichsbericht exportiert.',
   'Original': 'Original',
   'Revised': 'Überarbeitet',
@@ -195,6 +192,7 @@ const Map<String, String> officeGerman = <String, String>{
   'Ignore case': 'Groß-/Kleinschreibung ignorieren',
   'Ignore whitespace': 'Leerraum ignorieren',
   'Compare formatting': 'Formatierung vergleichen',
+  'Comparison options': 'Vergleichsoptionen',
   'Compare': 'Vergleichen',
   'This report is out of date. Compare again before exporting.':
       'Dieser Bericht ist veraltet. Vergleichen Sie vor dem Exportieren erneut.',
@@ -251,4 +249,153 @@ const Map<String, String> officeGerman = <String, String>{
   'Live checking paused': 'Prüfung während der Eingabe angehalten',
   'Not checked yet': 'Noch nicht geprüft',
   'No writing issues': 'Keine Schreibhinweise',
+
+  // Thesaurus, and the dialog for spelling and grammar.
+  'Also matched': 'Auch gefunden',
+  'Meaning': 'Bedeutung',
+  'Thesaurus sources and licenses': 'Quellen und Lizenzen des Thesaurus',
+  'The lookup could not finish. Try again.':
+      'Das Nachschlagen ging nicht zu Ende. Versuchen Sie es noch einmal.',
+  'The bundled notices could not be verified. Reinstall the thesaurus pack.':
+      'Die mitgelieferten Hinweise ließen sich nicht prüfen. Installieren Sie den Thesaurus neu.',
+  'Loading source notices': 'Hinweise zu den Quellen werden geladen',
+  'Close sources': 'Quellen schließen',
+  'Thesaurus': 'Thesaurus',
+  'Close thesaurus': 'Thesaurus schließen',
+  'Looking up alternatives': 'Alternativen werden gesucht',
+  'Look up in': 'Nachschlagen in',
+  'Select a word or a short phrase in one paragraph.':
+      'Markieren Sie ein Wort oder eine kurze Wendung in einem Absatz.',
+  'The selection or thesaurus has changed. Close this dialog and look up the text again.':
+      'Die Auswahl oder der Thesaurus hat sich geändert. Schließen Sie den Dialog und schlagen Sie noch einmal nach.',
+  'Looking up alternatives…': 'Alternativen werden gesucht …',
+  'No entry found.': 'Kein Eintrag gefunden.',
+  'This language is not supported.': 'Diese Sprache wird nicht unterstützt.',
+  'The thesaurus pack is not installed.':
+      'Der Thesaurus ist nicht installiert.',
+  'The thesaurus pack could not be verified.':
+      'Der Thesaurus ließ sich nicht prüfen.',
+  'Choose an alternative, then Replace. Check its meaning, register and grammar in your sentence; word endings are not adjusted automatically.':
+      'Wählen Sie eine Alternative und dann „Ersetzen“. Prüfen Sie Bedeutung, Stil und Grammatik in Ihrem Satz; Endungen werden nicht angepasst.',
+  'Sources and licenses': 'Quellen und Lizenzen',
+  'Try again': 'Noch einmal',
+  'Replace': 'Ersetzen',
+  'This meaning has no other lexical alternative.':
+      'Zu dieser Bedeutung gibt es kein anderes Wort.',
+  'Related concepts (not replacements)': 'Verwandte Begriffe (kein Ersatz)',
+  'noun': 'Substantiv',
+  'verb': 'Verb',
+  'adjective': 'Adjektiv',
+  'adverb': 'Adverb',
+  'English word form': 'englische Wortform',
+  'German noun form': 'deutsche Substantivform',
+  'Unicode spelling': 'Unicode-Schreibweise',
+  'source word form': 'Wortform der Quelle',
+  'Select text in a supported Word paragraph.':
+      'Markieren Sie Text in einem Absatz.',
+  'Finish the current text composition before using Thesaurus.':
+      'Beenden Sie erst die laufende Texteingabe, bevor Sie den Thesaurus verwenden.',
+  'Select a word or phrase within one paragraph.':
+      'Markieren Sie ein Wort oder eine Wendung in einem einzigen Absatz.',
+  'The text selection is no longer valid. Select it again.':
+      'Die Markierung gilt nicht mehr. Markieren Sie den Text noch einmal.',
+  'Select a word or phrase, or place the caret inside a word.':
+      'Markieren Sie ein Wort oder eine Wendung, oder setzen Sie die Schreibmarke in ein Wort.',
+  'Select a word or phrase containing text.':
+      'Markieren Sie ein Wort oder eine Wendung mit Text.',
+  'The selection contains more than one language. Select a single-language word or phrase.':
+      'Die Markierung enthält mehrere Sprachen. Markieren Sie ein Wort oder eine Wendung in einer Sprache.',
+  'This range contains protected, generated, or pending tracked content. Select ordinary text.':
+      'Dieser Bereich enthält geschützten, erzeugten oder noch offenen geänderten Text. Markieren Sie normalen Text.',
+  'Select complete characters within a single paragraph.':
+      'Markieren Sie ganze Zeichen in einem einzigen Absatz.',
+  'Thesaurus packs are available for English and German.':
+      'Den Thesaurus gibt es für Englisch und Deutsch.',
+  'Select a word or a short phrase to look up.':
+      'Markieren Sie ein Wort oder eine kurze Wendung zum Nachschlagen.',
+  'No entry was found in this pack or its supported word forms.':
+      'Kein Eintrag gefunden, auch nicht zu anderen Wortformen.',
+  'The thesaurus pack could not be read or verified. Reinstall it and try again.':
+      'Der Thesaurus ließ sich nicht lesen oder prüfen. Installieren Sie ihn neu und versuchen Sie es noch einmal.',
+  'The thesaurus pack changed. Look up the selection again.':
+      'Der Thesaurus hat sich geändert. Schlagen Sie noch einmal nach.',
+  'Repeated spaces': 'Doppelte Leerzeichen',
+  'Spaces before punctuation': 'Leerzeichen vor Satzzeichen',
+  'Spaces after punctuation': 'Leerzeichen nach Satzzeichen',
+  'Repeated conjunctions': 'Doppelte Konjunktionen',
+  'Pronoun and verb agreement': 'Pronomen und Verb',
+  'Seit and seid usage': 'Seit und seid',
+  'Pronoun case after prepositions': 'Fall des Pronomens nach Präpositionen',
+  'Article case after prepositions': 'Fall des Artikels nach Präpositionen',
+  'Dative plural endings': 'Endungen im Dativ Plural',
+  'Noun case endings': 'Kasusendungen von Substantiven',
+  'Noun and verb agreement': 'Substantiv und Verb',
+  'Noun case after verbs': 'Fall des Substantivs nach Verben',
+  'Agreement with sein': 'Übereinstimmung bei „sein“',
+  'Main clause word order': 'Wortstellung im Hauptsatz',
+  'Irregular past participles': 'Unregelmäßige Partizipien',
+  'Adjective agreement': 'Endungen von Adjektiven',
+  'Das and dass usage': 'Das und dass',
+  'Commas before subordinate clauses': 'Kommas vor Nebensätzen',
+  'Als and wie in comparisons': 'Als und wie in Vergleichen',
+  'Matching brackets': 'Klammern in Paaren',
+  'Matching quotation marks': 'Anführungszeichen in Paaren',
+  'AOT subject and verb agreement': 'AOT: Subjekt und Verb',
+  'AOT case after prepositions': 'AOT: Fall nach Präpositionen',
+  'AOT adjective agreement': 'AOT: Adjektive',
+  'Insert space': 'Leerzeichen einfügen',
+  'Insert nonbreaking space': 'Geschütztes Leerzeichen einfügen',
+  'Insert narrow nonbreaking space':
+      'Schmales geschütztes Leerzeichen einfügen',
+  'Insert tab': 'Tabulator einfügen',
+  'The document check could not finish. Try again.':
+      'Die Prüfung ging nicht zu Ende. Versuchen Sie es noch einmal.',
+  'Correction applied. You can undo this change.':
+      'Korrektur übernommen. Sie können sie rückgängig machen.',
+  'This result can no longer be changed. Check the document again.':
+      'Dieser Hinweis gilt nicht mehr. Prüfen Sie das Dokument noch einmal.',
+  'This result cannot be selected in the current document view.':
+      'Diese Stelle lässt sich in der jetzigen Ansicht nicht auswählen.',
+  'Word added to your personal dictionary.':
+      'Das Wort steht jetzt in Ihrem Wörterbuch.',
+  'Spelling and grammar': 'Rechtschreibung und Grammatik',
+  'Close proofing': 'Prüfung schließen',
+  'Checking the document': 'Dokument wird geprüft',
+  'Suggestions can be applied when the document is editable and text composition has finished.':
+      'Vorschläge lassen sich übernehmen, wenn das Dokument bearbeitbar und die Texteingabe beendet ist.',
+  'Checking the document…': 'Dokument wird geprüft …',
+  'No issues found in the checked text.':
+      'Im geprüften Text gibt es keine Hinweise.',
+  'Results are incomplete. Review the checker status above.':
+      'Es ist nicht alles geprüft. Oben steht, woran es liegt.',
+  'Run a check to review this document.':
+      'Starten Sie die Prüfung für dieses Dokument.',
+  'Check entire document': 'Ganzes Dokument prüfen',
+  'Checker status': 'Zustand der Prüfwerkzeuge',
+  'Check while typing': 'Während der Eingabe prüfen',
+  'Automatic hyphenation': 'Automatische Silbentrennung',
+  'Automatic breaks use German or US/UK English patterns. Soft hyphens stay available in every language; the original text is unchanged.':
+      'Getrennt wird nach den Regeln für Deutsch und Englisch (USA, Großbritannien). Weiche Trennzeichen gehen in jeder Sprache; der Text selbst ändert sich nicht.',
+  'Suggested insertion': 'Vorgeschlagene Einfügung',
+  'Ignored checks': 'Ignorierte Hinweise',
+  'Restore a word, rule or skipped occurrence to review it again. Personal dictionary entries stay unchanged.':
+      'Stellen Sie ein Wort, eine Regel oder eine übergangene Stelle wieder her, um sie neu zu prüfen. Ihr Wörterbuch bleibt, wie es ist.',
+  'No ignored checks.': 'Es wird nichts ignoriert.',
+  'Ignored rule': 'Ignorierte Regel',
+  'Review ignored occurrences again': 'Ignorierte Stellen neu prüfen',
+  'Added words belong to your current app profile. Keeping them between sessions depends on whether the app saves your dictionary.':
+      'Hinzugefügte Wörter gehören zu Ihrem Profil in dieser App. Ob sie nach dem Schließen bleiben, hängt davon ab, ob die App das Wörterbuch speichert.',
+  'No personal words for this language.':
+      'Keine eigenen Wörter für diese Sprache.',
+
+  // Menu of the text.
+  'Ignore this word': 'Dieses Wort ignorieren',
+  'Add to personal words': 'Zu eigenen Wörtern hinzufügen',
+  'Open changes pane': 'Bereich „Änderungen“ öffnen',
+  'Open writing pane': 'Schreibbereich öffnen',
+  'Thesaurus…': 'Thesaurus …',
+  'Moved from': 'Von hier verschoben',
+  'Moved to': 'Hierher verschoben',
+  'Text formatting': 'Textformat',
+  'Paragraph formatting': 'Absatzformat',
 };

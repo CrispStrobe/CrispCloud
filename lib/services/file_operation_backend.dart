@@ -617,9 +617,8 @@ class LocalOperationBackend extends FileOperationBackend {
           path,
         );
       }
-      final staging = await Directory(
-        paths.dirname(path),
-      ).createTemp('.crisp-transfer-');
+      final staging = await Directory(paths.dirname(path))
+          .createTemp('.crisp-transfer-');
       final staged = File(paths.join(staging.path, 'payload'));
       var journalOwnsStage = false;
       var committed = false;
@@ -1266,17 +1265,21 @@ class CloudOperationBackend extends FileOperationBackend {
   CloudOperationBackend(this.client, {required bool Function() isCurrent})
     // Keep the public named callback while storing it privately.
     // ignore: prefer_initializing_formals
-    : _isCurrent = isCurrent;
+    : _isCurrent = isCurrent,
+      storageReference = storageReferenceForClient(client);
   final CloudStorageClient client;
   final bool Function() _isCurrent;
+
+  // Keep the journal bound to the reviewed account even if the same client
+  // signs in elsewhere while admission or a checkpoint is waiting on disk.
+  @override
+  final StorageReference storageReference;
   @override
   Object get identity => storageReferenceForClient(client).id;
   @override
-  String get persistentStorageId => storageReferenceForClient(client).id;
+  String get persistentStorageId => storageReference.id;
   @override
-  StorageReference get storageReference => storageReferenceForClient(client);
-  @override
-  bool get canRecover => storageReferenceForClient(client).persistent;
+  bool get canRecover => storageReference.persistent;
   @override
   bool get supportsStagedVerification => true;
   @override
@@ -1299,7 +1302,10 @@ class CloudOperationBackend extends FileOperationBackend {
       ? paths.normalize(path)
       : paths.normalize(path).toLowerCase();
   @override
-  bool get isCurrent => _isCurrent() && client.isAuthenticated;
+  bool get isCurrent =>
+      _isCurrent() &&
+      client.isAuthenticated &&
+      storageReferenceForClient(client) == storageReference;
   void _check() {
     if (!isCurrent) {
       throw StateError('The cloud account changed. Reopen the operation.');
@@ -1442,16 +1448,40 @@ class CloudOperationBackend extends FileOperationBackend {
   Future<void> createDirectory(String path) async {
     _check();
     await client.createFolderPath(path);
+    _check();
   }
 
   @override
   Stream<List<int>> readFile(FileItem file) async* {
     _check();
-    await for (final chunk in client.downloadStream(file.path!)) {
-      _check();
-      yield chunk;
-    }
+    yield* _guardDownload(client.downloadStream(file.path!));
   }
+
+  // Forward cancellation immediately, including while a provider is waiting
+  // for its first reply. An await-for loop can wait for the next chunk first.
+  Stream<List<int>> _guardDownload(Stream<List<int>> chunks) =>
+      chunks.transform(
+        StreamTransformer<List<int>, List<int>>.fromHandlers(
+          handleData: (chunk, sink) {
+            try {
+              _check();
+            } catch (error, stack) {
+              sink.addError(error, stack);
+              sink.close();
+              return;
+            }
+            sink.add(chunk);
+          },
+          handleDone: (sink) {
+            try {
+              _check();
+            } catch (error, stack) {
+              sink.addError(error, stack);
+            }
+            sink.close();
+          },
+        ),
+      );
 
   @override
   bool supportsVerifiedBlockCopyTo(FileOperationBackend destination) {
@@ -1647,10 +1677,11 @@ class CloudOperationBackend extends FileOperationBackend {
       });
       final provider = client;
       final localSpool = spool?.localPath;
+      // Uploads can create a remote object before consuming the first chunk.
+      _check();
       if (localSpool != null &&
           provider is CloudNativeSpoolUploader &&
           (provider as CloudNativeSpoolUploader).supportsNativeSpoolUpload) {
-        _check();
         await (provider as CloudNativeSpoolUploader).uploadNativeSpool(
           localSpool,
           length,
@@ -1697,7 +1728,8 @@ class CloudOperationBackend extends FileOperationBackend {
       // already lists both names together and rejects a concurrent occupant.
       if (initialDestination != null) {
         final existing = await stat(path);
-        if (existing == null || !_sameCapturedFile(initialDestination, existing)) {
+        if (existing == null ||
+            !_sameCapturedFile(initialDestination, existing)) {
           throw StateError('Destination changed while uploading: $path');
         }
         if (!replace || existing.isFolder || existing.isSymlink == true) {
@@ -2084,6 +2116,7 @@ class CloudOperationBackend extends FileOperationBackend {
     } else {
       await client.deletePath(file.path!);
     }
+    _check();
   }
 
   @override
@@ -2096,6 +2129,7 @@ class CloudOperationBackend extends FileOperationBackend {
       );
     }
     await (client as CloudTransferOperations).deleteDirectoryIfEmpty(path);
+    _check();
   }
 
   @override
@@ -2116,8 +2150,9 @@ class CloudOperationBackend extends FileOperationBackend {
   InternxtMoveBatch? internxtMoveBatchTo(FileOperationBackend destination) {
     final provider = client;
     if (provider is! InternxtClientAdapter ||
-        !supportsMoveIntoDirectoryTo(destination))
+        !supportsMoveIntoDirectoryTo(destination)) {
       return null;
+    }
     _check();
     return provider.captureMoveBatch().guarded(_check);
   }
@@ -2134,6 +2169,7 @@ class CloudOperationBackend extends FileOperationBackend {
     final result = await (client as CloudTransferOperations).moveToExact(
       file.path!,
       destination,
+      checkpoint: () async => _check(),
       expectedSourceVersion: capabilities.conditionalMove
           ? _fileVersion(file)
           : null,
@@ -2171,7 +2207,11 @@ class CloudOperationBackend extends FileOperationBackend {
         expectedSourceVersion: capabilities.conditionalCopy
             ? _fileVersion(file)
             : null,
-        checkpoint: checkpoint,
+        checkpoint: () async {
+          _check();
+          await checkpoint?.call();
+          _check();
+        },
       );
     } on UnsupportedError {
       // Adapters may decline a large object or an unsupported conditional
@@ -2191,7 +2231,10 @@ class CloudOperationBackend extends FileOperationBackend {
   Future<TransferMetadata> readMetadata(String path) async {
     _check();
     if (client is! CloudTransferOperations) return super.readMetadata(path);
-    return (client as CloudTransferOperations).readTransferMetadata(path);
+    final metadata = await (client as CloudTransferOperations)
+        .readTransferMetadata(path);
+    _check();
+    return metadata;
   }
 
   @override
@@ -2204,6 +2247,7 @@ class CloudOperationBackend extends FileOperationBackend {
       path,
       metadata,
     );
+    _check();
   }
 
   @override
@@ -2211,18 +2255,20 @@ class CloudOperationBackend extends FileOperationBackend {
       writeMetadata(path, TransferMetadata(modified: modified));
 
   @override
-  Stream<List<int>> readRange(FileItem file, int offset) {
+  Stream<List<int>> readRange(FileItem file, int offset) async* {
     _check();
     if (!capabilities.readRanges || client is! CloudTransferOperations) {
-      return super.readRange(file, offset);
+      yield* super.readRange(file, offset);
+      return;
     }
-    return (client as CloudTransferOperations).readTransferRange(
+    final chunks = (client as CloudTransferOperations).readTransferRange(
       file.path!,
       offset,
       expectedVersion: file.metadata?['rangeReadSnapshot'] is String
           ? file.metadata!['rangeReadSnapshot'] as String
           : _fileVersion(file),
     );
+    yield* _guardDownload(chunks);
   }
 
   String? _fileVersion(FileItem file) {

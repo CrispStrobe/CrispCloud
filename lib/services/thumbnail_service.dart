@@ -52,20 +52,35 @@ class ThumbnailService {
 
   static bool isSupported(String fileName) {
     final dot = fileName.lastIndexOf('.');
-    return dot >= 0 && _supportedExts.contains(fileName.substring(dot + 1).toLowerCase());
+    return dot >= 0 &&
+        _supportedExts.contains(fileName.substring(dot + 1).toLowerCase());
   }
 
-  Future<void> init({String? cacheDirectory}) async {
+  Future<void> init({String? cacheDirectory, bool deferPruning = false}) async {
     if (kIsWeb) return;
     try {
-      _cacheDir = cacheDirectory ??
+      _cacheDir =
+          cacheDirectory ??
           p.join((await getApplicationSupportDirectory()).path, 'thumbnails');
       await Directory(_cacheDir!).create(recursive: true);
-      await _pruneDisk();
+      if (!deferPruning) await _pruneDisk();
     } catch (error) {
       _cacheDir = null;
       _log.debug('Disk thumbnail cache unavailable: $error');
     }
+  }
+
+  /// Serialize the startup scan with writes so its counts cannot overwrite
+  /// updates made by thumbnails requested during the first frame.
+  Future<void> pruneDisk() {
+    if (_cacheDir == null) return Future<void>.value();
+    return _diskWrites = _diskWrites.then((_) async {
+      try {
+        await _pruneDisk();
+      } catch (error) {
+        _log.debug('Thumbnail cache maintenance failed: $error');
+      }
+    });
   }
 
   static String _sizeKey(String key, int size) =>
@@ -144,8 +159,11 @@ class ThumbnailService {
     return future;
   }
 
-  Future<void> cacheProviderThumbnail(String key, Uint8List bytes,
-      {int size = defaultSize}) async {
+  Future<void> cacheProviderThumbnail(
+    String key,
+    Uint8List bytes, {
+    int size = defaultSize,
+  }) async {
     final cacheKey = _sizeKey(key, size);
     _addToMemoryCache(cacheKey, bytes);
     await _queueDiskWrite(cacheKey, bytes, _cacheEpoch);
@@ -230,8 +248,10 @@ class ThumbnailService {
     _memoryBytes += snapshot.length;
   }
 
-  String _diskPath(String key) => p.join(_cacheDir!,
-      '${sha256.convert(utf8.encode('gallery-v2:$key'))}.thumb');
+  String _diskPath(String key) => p.join(
+    _cacheDir!,
+    '${sha256.convert(utf8.encode('gallery-v2:$key'))}.thumb',
+  );
 
   Future<void> _queueDiskWrite(String key, Uint8List bytes, int epoch) {
     if (_cacheDir == null || bytes.length > maxDiskCacheBytes) {
@@ -243,12 +263,14 @@ class ThumbnailService {
         final file = File(_diskPath(key));
         final previous = await file.stat();
         await file.writeAsBytes(bytes, flush: true);
-        _diskBytes += bytes.length -
+        _diskBytes +=
+            bytes.length -
             (previous.type == FileSystemEntityType.file ? previous.size : 0);
         if (previous.type != FileSystemEntityType.file) _diskCount++;
         // Keep ordinary cache hits cheap; rescan on budget overflow and
         // occasionally to reconcile external cache cleanup.
-        if (_diskBytes > maxDiskCacheBytes || _diskCount > maxDiskCacheEntries ||
+        if (_diskBytes > maxDiskCacheBytes ||
+            _diskCount > maxDiskCacheEntries ||
             ++_writesSincePrune >= 128) {
           _writesSincePrune = 0;
           await _pruneDisk();
@@ -282,7 +304,9 @@ class ThumbnailService {
   }
 
   static Future<Uint8List?> _generateWithPlatformCodec(
-      Uint8List bytes, int size) async {
+    Uint8List bytes,
+    int size,
+  ) async {
     ui.ImmutableBuffer? buffer;
     ui.ImageDescriptor? descriptor;
     ui.Codec? codec;
@@ -292,7 +316,8 @@ class ThumbnailService {
       descriptor = await ui.ImageDescriptor.encoded(buffer);
       final width = descriptor.width;
       final height = descriptor.height;
-      if (width < 1 || height < 1 || width * height > kGalleryMaxPixels) return null;
+      if (width < 1 || height < 1 || width * height > kGalleryMaxPixels)
+        return null;
       final scale = math.min(1.0, size / math.max(width, height));
       codec = await descriptor.instantiateCodec(
         targetWidth: math.max(1, (width * scale).round()),

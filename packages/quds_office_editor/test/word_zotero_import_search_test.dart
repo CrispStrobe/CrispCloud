@@ -498,7 +498,7 @@ void main() {
         isNull,
       );
       await _tap(tester, find.text('Library'));
-      await _tap(tester, find.text('Export selected ▾'));
+      await _tap(tester, find.text('Export selected'));
       await _tap(tester, find.text('Copy stored CSL JSON'));
       expect(clipboard.lastRecords.map((record) => record['title']), [
         'Offline paper',

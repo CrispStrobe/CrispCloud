@@ -380,6 +380,7 @@ void main() {
     );
   });
 
+  // Each test starts a new VM and loads the Office engine from source.
   group('stdio bridge', () {
     test(
       'real stdio handshake, JSON errors, and mutation persist valid output',
@@ -523,5 +524,5 @@ void main() {
         }
       },
     );
-  });
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }

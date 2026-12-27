@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:quds_office_engine/quds_office_engine.dart';
 
+import 'word_zotero_strings.dart';
 import 'word_zotero_import.dart';
 import 'word_zotero_library.dart';
 import 'word_zotero_sources.dart';
@@ -69,7 +70,7 @@ class _ZoteroDocumentSourcesDialogState
         _selected.remove(key);
         _error = null;
       } else if (_selected.length + widget.otherSelectionCount >= 20) {
-        _error = 'Select at most 20 sources per citation across all tabs.';
+        _error = zt('Select at most 20 sources per citation across all tabs.');
       } else {
         _selected.add(key);
         _error = null;
@@ -113,7 +114,7 @@ class _ZoteroDocumentSourcesDialogState
       key: const ValueKey('zotero-document-sources-dialog'),
       insetPadding: const EdgeInsets.all(16),
       scrollable: true,
-      title: const Text('Cited references'),
+      title: Text(zt('Cited references')),
       content: SizedBox(
         width: 650,
         height: max(160, min(500, MediaQuery.sizeOf(context).height - 240)),
@@ -126,8 +127,10 @@ class _ZoteroDocumentSourcesDialogState
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Text(
-                    'Reuse references already cited in this document. Stored metadata works offline; page numbers and other citation options start fresh.',
+                  Text(
+                    zt(
+                      'Reuse references already cited in this document. Stored metadata works offline; page numbers and other citation options start fresh.',
+                    ),
                   ),
                   const SizedBox(height: 10),
                   TextField(
@@ -135,13 +138,13 @@ class _ZoteroDocumentSourcesDialogState
                     controller: _search,
                     onChanged: (_) => _filter(),
                     decoration: InputDecoration(
-                      labelText: 'Search cited references',
-                      hintText: 'Title, creator, year or DOI',
+                      labelText: zt('Search cited references'),
+                      hintText: zt('Title, creator, year or DOI'),
                       border: const OutlineInputBorder(),
                       suffixIcon: _search.text.isEmpty
                           ? null
                           : IconButton(
-                              tooltip: 'Clear cited reference search',
+                              tooltip: zt('Clear cited reference search'),
                               onPressed: () => _filter(clear: true),
                               icon: const Icon(Icons.clear),
                             ),
@@ -149,13 +152,24 @@ class _ZoteroDocumentSourcesDialogState
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    '${visible.length} of ${widget.references.length} shown · ${_selected.length} selected here'
-                    '${widget.otherSelectionCount == 0 ? '' : ' · ${widget.otherSelectionCount} selected in other tabs'}',
+                    [
+                      zt('{} of {} shown', [
+                        visible.length,
+                        widget.references.length,
+                      ]),
+                      zt('{} selected here', [_selected.length]),
+                      if (widget.otherSelectionCount > 0)
+                        zt('{} selected in other tabs', [
+                          widget.otherSelectionCount,
+                        ]),
+                    ].join(' · '),
                     key: const ValueKey('zotero-document-source-count'),
                   ),
                   if (hidden > 0)
                     Text(
-                      '$hidden selected reference(s) outside these results.',
+                      zt('{} selected reference(s) outside these results.', [
+                        hidden,
+                      ]),
                     ),
                   if (_error != null)
                     Text(
@@ -170,8 +184,8 @@ class _ZoteroDocumentSourcesDialogState
                       padding: const EdgeInsets.symmetric(vertical: 16),
                       child: Text(
                         widget.references.isEmpty
-                            ? 'No cited references in this document.'
-                            : 'No cited references match this search.',
+                            ? zt('No cited references in this document.')
+                            : zt('No cited references match this search.'),
                       ),
                     ),
                 ],
@@ -197,10 +211,14 @@ class _ZoteroDocumentSourcesDialogState
                     subtitle: Text(
                       [
                         if (display.subtitle.isNotEmpty) display.subtitle,
-                        '${reference.occurrences} citation occurrence(s)',
+                        zt('{} citation occurrence(s)', [
+                          reference.occurrences,
+                        ]),
                         if (reference.item.itemData == null ||
                             reference.item.itemData!.isEmpty)
-                          'No stored bibliographic details; retained source identity only',
+                          zt(
+                            'No stored bibliographic details; retained source identity only',
+                          ),
                       ].join('\n'),
                     ),
                   ),
@@ -218,7 +236,7 @@ class _ZoteroDocumentSourcesDialogState
                           onPressed: () =>
                               _showOccurrences(reference, display.title),
                           icon: const Icon(Icons.find_in_page_outlined),
-                          label: const Text('Show citations'),
+                          label: Text(zt('Show citations')),
                         ),
                       TextButton.icon(
                         key: ValueKey(
@@ -231,7 +249,7 @@ class _ZoteroDocumentSourcesDialogState
                           ),
                         ),
                         icon: const Icon(Icons.info_outline),
-                        label: const Text('Stored reference details'),
+                        label: Text(zt('Stored reference details')),
                       ),
                     ],
                   ),
@@ -245,12 +263,12 @@ class _ZoteroDocumentSourcesDialogState
         TextButton(
           key: const ValueKey('zotero-document-sources-cancel'),
           onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
+          child: Text(zt('Cancel')),
         ),
         FilledButton(
           key: const ValueKey('zotero-document-sources-apply'),
           onPressed: () => Navigator.pop(context, _selected.toList()),
-          child: const Text('Use selected sources'),
+          child: Text(zt('Use selected sources')),
         ),
       ],
     );
@@ -285,8 +303,9 @@ class _ZoteroSourceOccurrencesDialogState
     // full handle/content validation after all dialogs have closed.
     if (widget.canReveal?.call(field) != true) {
       setState(() {
-        _error =
-            'This citation is no longer available. Close this list and open cited references again.';
+        _error = zt(
+          'This citation is no longer available. Close this list and open cited references again.',
+        );
       });
       return;
     }
@@ -298,7 +317,7 @@ class _ZoteroSourceOccurrencesDialogState
     key: const ValueKey('zotero-source-occurrences-dialog'),
     insetPadding: const EdgeInsets.all(16),
     scrollable: true,
-    title: const Text('Citation occurrences'),
+    title: Text(zt('Citation occurrences')),
     content: SizedBox(
       width: 650,
       height: max(160, min(480, MediaQuery.sizeOf(context).height - 260)),
@@ -318,11 +337,16 @@ class _ZoteroSourceOccurrencesDialogState
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  '${widget.occurrences.length} distinct citation field(s). A source repeated inside one citation appears once here.',
+                  zt(
+                    '{} distinct citation field(s). A source repeated inside one citation appears once here.',
+                    [widget.occurrences.length],
+                  ),
                 ),
                 const SizedBox(height: 8),
-                const Text(
-                  'Going to a citation closes the workspace without applying changes to selected sources.',
+                Text(
+                  zt(
+                    'Going to a citation closes the workspace without applying changes to selected sources.',
+                  ),
                 ),
                 if (_error != null) ...[
                   const SizedBox(height: 8),
@@ -342,7 +366,7 @@ class _ZoteroSourceOccurrencesDialogState
           final occurrence = widget.occurrences[index];
           final available = widget.canReveal?.call(occurrence.field) == true;
           final preview = occurrence.field.cachedText.isEmpty
-              ? '(Empty citation text)'
+              ? zt('(Empty citation text)')
               : occurrence.field.cachedText;
           return Card(
             key: ValueKey('zotero-source-occurrence-$index'),
@@ -352,7 +376,7 @@ class _ZoteroSourceOccurrencesDialogState
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(
-                    occurrence.location,
+                    zoteroLocationText(context, occurrence.location),
                     style: Theme.of(context).textTheme.labelLarge,
                   ),
                   const SizedBox(height: 6),
@@ -366,8 +390,10 @@ class _ZoteroSourceOccurrencesDialogState
                   ),
                   if (!available) ...[
                     const SizedBox(height: 6),
-                    const Text(
-                      'Navigation is unavailable for this citation or document mode.',
+                    Text(
+                      zt(
+                        'Navigation is unavailable for this citation or document mode.',
+                      ),
                     ),
                   ],
                   Align(
@@ -376,7 +402,7 @@ class _ZoteroSourceOccurrencesDialogState
                       key: ValueKey('zotero-source-occurrence-go-$index'),
                       onPressed: available ? () => _go(occurrence.field) : null,
                       icon: const Icon(Icons.arrow_forward),
-                      label: const Text('Go to citation'),
+                      label: Text(zt('Go to citation')),
                     ),
                   ),
                 ],
@@ -390,7 +416,7 @@ class _ZoteroSourceOccurrencesDialogState
       TextButton(
         key: const ValueKey('zotero-source-occurrences-back'),
         onPressed: () => Navigator.pop(context),
-        child: const Text('Back to cited references'),
+        child: Text(zt('Back to cited references')),
       ),
     ],
   );

@@ -21,6 +21,20 @@ import 'support/sync_test_binding.dart';
 /// Whole-file compatibility calls deliberately fail: these tests exercise the
 /// actual sync workflow rather than a copy helper disconnected from the UI.
 class _StreamOnlyClient extends WorkflowFakeClient {
+  // Model provider metadata once per immutable file version. Repeated stats
+  // still list every item and the engine still verifies the actual streams.
+  final _listingHashes = Expando<String>();
+
+  @override
+  void put(String path, List<int> bytes, {DateTime? date}) {
+    super.put(path, bytes, date: date);
+    files[path] = files[path]!.asUnmodifiableView();
+  }
+
+  @override
+  String listingHash(Uint8List bytes) =>
+      _listingHashes[bytes] ??= super.listingHash(bytes);
+
   Future<void> Function(String path)? beforeUpload;
   Future<void> Function(String path, int read)? beforeRead;
   final reads = <String, int>{};

@@ -9,6 +9,7 @@ import '../proofing/word_proofing.dart';
 import 'office_controller.dart';
 import 'word_review_labels.dart';
 import '../l10n/office_language.dart';
+import '../l10n/office_proofing_text.dart';
 import '../l10n/office_plural.dart';
 
 /// Non-modal writing and tracked-change review beside the document canvas.
@@ -472,7 +473,7 @@ class _WordReviewPaneState extends State<WordReviewPane> {
         for (final result in report.results)
           if (result.status != OfficeProofingStatus.success &&
               result.status != OfficeProofingStatus.unsupported)
-            '${result.providerId}: ${result.message ?? result.status.name}',
+            '${result.providerId}: ${result.message ?? officeProofingOutcome(result.status, _language)}',
     };
     return <Widget>[
       if (_c.reviewTextProofingOptionsVisible) _textProofingOptions(),
@@ -498,7 +499,7 @@ class _WordReviewPaneState extends State<WordReviewPane> {
       Semantics(
         liveRegion: true,
         child: Text(
-          summary.statusMessage,
+          summary.messageFor(_c.config),
           key: const ValueKey<String>('live-proofing-status'),
           style: Theme.of(context).textTheme.bodySmall,
         ),
@@ -615,7 +616,7 @@ class _WordReviewPaneState extends State<WordReviewPane> {
                     overflow: TextOverflow.ellipsis,
                   ),
                   subtitle: Text(
-                    '${_categoryLabel(issue.finding.category)} · ${issue.story}',
+                    '${_categoryLabel(issue.finding.category)} · ${officeStory(issue.story, _language)}',
                   ),
                   onTap: () => _selectIssue(issue),
                 ),
@@ -930,7 +931,7 @@ class _WordReviewPaneState extends State<WordReviewPane> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Text(
-          '${_categoryLabel(finding.category)} · ${issue.story} · ${issue.language}',
+          '${_categoryLabel(finding.category)} · ${officeStory(issue.story, _language)} · ${issue.language}',
           style: Theme.of(context).textTheme.labelMedium,
         ),
         const SizedBox(height: 6),

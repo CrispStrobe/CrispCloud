@@ -13,7 +13,40 @@ import '../fonts/sfnt_parser.dart';
 /// Content streams using this encoding must emit [unicodeToCid] values, not
 /// subset glyph IDs. Existing identity-encoded writer APIs remain available.
 class PdfCidEncoding {
-  PdfCidEncoding._(this.unicodeToCid, this.glyphIds, this.cidToUnicode);
+  PdfCidEncoding._(this.unicodeToCid, this.glyphIds, this.cidToUnicode)
+    : shapeToCid = const <(int, int), int>{};
+
+  PdfCidEncoding._shapes(this.shapeToCid, this.glyphIds, this.cidToUnicode)
+    : unicodeToCid = const <int, int>{};
+
+  /// Codes for contextual glyphs that no character of the font maps to.
+  ///
+  /// [shapes] pairs a character with the source-font glyph drawn for it. The
+  /// [subset] must contain those glyphs. Extracted text gets the character.
+  factory PdfCidEncoding.forShapes(
+    FontSubset subset,
+    Iterable<(int codePoint, int glyphId)> shapes,
+  ) {
+    final shapeToCid = <(int, int), int>{};
+    final glyphIds = <int>[0];
+    final cidToUnicode = <int, int>{};
+    for (final shape in shapes) {
+      final glyph = subset.oldToNewGlyph[shape.$2];
+      if (glyph == null || glyph == 0 || shapeToCid.containsKey(shape)) {
+        continue;
+      }
+      if (glyphIds.length > maxCharacters) break;
+      final cid = glyphIds.length;
+      shapeToCid[shape] = cid;
+      glyphIds.add(glyph);
+      cidToUnicode[cid] = shape.$1;
+    }
+    return PdfCidEncoding._shapes(
+      Map<(int, int), int>.unmodifiable(shapeToCid),
+      List<int>.unmodifiable(glyphIds),
+      Map<int, int>.unmodifiable(cidToUnicode),
+    );
+  }
 
   /// The maximum number of mapped characters in one Identity-H resource.
   static const int maxCharacters = 0xffff;
@@ -62,6 +95,9 @@ class PdfCidEncoding {
 
   /// PDF character code for each mapped Unicode scalar.
   final Map<int, int> unicodeToCid;
+
+  /// PDF character code for each character and source glyph of [forShapes].
+  final Map<(int codePoint, int glyphId), int> shapeToCid;
 
   /// Subset glyph ID indexed by CID, including .notdef at CID zero.
   final List<int> glyphIds;
@@ -148,7 +184,9 @@ class PdfCidFont {
     if (encoding != null) {
       for (final entry in encoding.cidToUnicode.entries) {
         final gid = encoding.glyphIds[entry.key];
-        if (gid >= parsed.numGlyphs || parsed.glyphIdFor(entry.value) != gid) {
+        if (gid >= parsed.numGlyphs ||
+            (encoding.shapeToCid.isEmpty &&
+                parsed.glyphIdFor(entry.value) != gid)) {
           throw ArgumentError.value(
             encoding,
             'encoding',

@@ -1,5 +1,6 @@
 import 'package:quds_office_engine/quds_office_engine.dart';
 
+import '../../word/serial/word_watermark_io.dart';
 import 'word_page_setup_steps.dart';
 
 // Keep this order aligned with WordSerializer._syncHeadersFooters: the native
@@ -498,7 +499,7 @@ void _validateDestinations(
   for (final (index, section) in document.sections.indexed) {
     for (final story in _stories) {
       if (!_hasStory(section, story) &&
-          !(index == 0 && story == 'header' && document.watermark.isNotEmpty)) {
+          !WordWatermarkIo.needsStory(document, index, story)) {
         continue;
       }
       final header = _header(story);

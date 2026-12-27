@@ -361,6 +361,20 @@ void main() {
         ),
         isTrue,
       );
+      // The options are in a menu, and changing one clears the report.
+      await _tap(tester, _key('compare-options'));
+      await _tap(tester, _key('compare-ignore-case').first);
+      expect(
+        tester
+            .widget<CheckboxMenuButton>(_key('compare-ignore-case').first)
+            .value,
+        isTrue,
+      );
+      expect(_key('compare-summary'), findsNothing);
+      await _tap(tester, _key('compare-ignore-case').first);
+      await _tap(tester, _key('compare-options'));
+      await _compare(tester);
+
       await _tap(tester, _key('compare-inline'));
       expect(
         tester.widget<ChoiceChip>(_key('compare-inline')).selected,

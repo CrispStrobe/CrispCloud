@@ -29,6 +29,7 @@ enum OfficeUiLanguage {
       ? OfficeUiLanguage.german
       : english;
 
+  bool get isEnglish => this == english;
   bool get isArabic => this == arabic;
   bool get isGerman => this == german;
 

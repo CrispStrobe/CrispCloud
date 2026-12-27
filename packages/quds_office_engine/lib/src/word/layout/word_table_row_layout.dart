@@ -134,6 +134,7 @@ _ShapedSplitRow _shapeSplitTableRow(
           measureRun: owner.measureRun,
           measureFont: owner.measureFont,
           fallbackWidthFactor: owner.fallbackWidthFactor,
+          fitsNarrowPages: owner.fitsNarrowPages,
         )
         .._deferredContainedFrames = deferredFrames
         .._deferredContainedVisuals = deferredVisuals

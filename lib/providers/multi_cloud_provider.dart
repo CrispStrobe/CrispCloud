@@ -4,15 +4,15 @@
 // Exposes connection management, cloud-to-cloud transfer, comparison,
 // and unified search to the UI layer.
 
-import 'dart:async';
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../models/file_item.dart';
 import '../models/operation_progress.dart';
 import '../services/cloud_storage_interface.dart';
 import '../services/log_service.dart';
+import '../services/file_operation_backend.dart';
+import '../services/file_operation_service.dart';
+import 'transfer_provider.dart';
 import '../services/multi_cloud_service.dart';
 import 'error_provider.dart';
 
@@ -45,7 +45,8 @@ class MultiCloudNotifier extends ChangeNotifier {
   bool get isSearching => _isSearching;
   bool get isTransferring => _isTransferring;
   List<FileDiff> get lastDiffs => List.unmodifiable(_lastDiffs);
-  List<MultiCloudSearchResult> get lastSearchResults => List.unmodifiable(_lastSearchResults);
+  List<MultiCloudSearchResult> get lastSearchResults =>
+      List.unmodifiable(_lastSearchResults);
   OperationProgress? get activeTransfer => _activeTransfer;
 
   // ---------------------------------------------------------------------------
@@ -58,7 +59,12 @@ class MultiCloudNotifier extends ChangeNotifier {
     required CloudProvider provider,
     required CloudStorageClient client,
   }) {
-    _service.addConnection(id: id, label: label, provider: provider, client: client);
+    _service.addConnection(
+      id: id,
+      label: label,
+      provider: provider,
+      client: client,
+    );
     _log.info('Connection added: $id');
     notifyListeners();
   }
@@ -75,43 +81,91 @@ class MultiCloudNotifier extends ChangeNotifier {
   // Cloud-to-cloud transfer
   // ---------------------------------------------------------------------------
 
+  /// Capture both connections and paths before listing. A disconnect or
+  /// replacement invalidates the plan even if the new account has the same path.
   Future<void> transferBetweenClouds({
-    required CloudStorageClient sourceClient,
+    required CloudConnection source,
     required String sourcePath,
-    required CloudStorageClient targetClient,
+    required CloudConnection target,
     required String targetPath,
-    required List<FileItem> files,
+    VoidCallback? onEmpty,
+    void Function(Object error)? onFailure,
+    DetailedFileConflictResolver Function(FileOperationPlan)? conflicts,
   }) async {
     if (_isTransferring) return;
-
-    _log.info('Starting cloud-to-cloud transfer of ${files.length} files');
     _isTransferring = true;
     _activeTransfer = null;
-    notifyListeners();
+    CloudOperationBackend capture(CloudConnection connection) =>
+        CloudOperationBackend(
+          connection.client,
+          isCurrent: () =>
+              !_disposed && identical(getConnection(connection.id), connection),
+        );
+
+    void update() {
+      if (!_disposed) notifyListeners();
+    }
 
     try {
-      final settled = Completer<void>();
-      final operation = await _service.transferBetweenClouds(
-        sourceClient: sourceClient,
-        sourcePath: sourcePath,
-        targetClient: targetClient,
-        targetPath: targetPath,
+      final from = capture(source);
+      final to = capture(target);
+      final transfers = _ref.read(transferProvider);
+      final control = FileOperationControl();
+      update();
+      if (!from.isCurrent || !to.isCurrent) {
+        throw StateError('The original cloud connection is unavailable.');
+      }
+      if (!from.paths.isAbsolute(sourcePath) ||
+          !to.paths.isAbsolute(targetPath)) {
+        throw StateError('Choose absolute source and destination directories.');
+      }
+      final files = await from.list(sourcePath);
+      if (!from.isCurrent || !to.isCurrent) {
+        throw StateError('The original cloud connection is unavailable.');
+      }
+      if (files.isEmpty) {
+        onEmpty?.call();
+        return;
+      }
+      final plan = await const FileOperationService().prepare(
         files: files,
-        onFileProgress: (fileName, current, total) {
-          if (!_disposed) notifyListeners();
-        },
-        onCompleted: (_) => settled.complete(),
+        source: from,
+        destination: to,
+        targetDirectory: targetPath,
+        options: const FileOperationOptions(stopOnError: false),
+        control: control,
       );
-      if (_disposed) return;
-      _activeTransfer = operation;
-      notifyListeners();
-      await settled.future;
+      if (!plan.canExecute) throw StateError(plan.errors.join('\n'));
+      if (!from.isCurrent || !to.isCurrent) {
+        throw StateError('The original cloud connection is unavailable.');
+      }
+      await transfers.runFileOperation(
+        plan,
+        control: control,
+        resolveDetailedConflict: conflicts?.call(plan),
+        onAdmitted: (operation) {
+          _activeTransfer = operation;
+          update();
+        },
+        onProgress: (_, __, ___) => update(),
+        onEntryComplete: (_) => update(),
+      );
+      if (!_disposed) await transfers.refreshExistingPanels();
     } catch (e, st) {
       _log.error('Cloud-to-cloud transfer failed', e, st);
-      if (!_disposed) _ref.read(errorProvider).addError('Transfer failed: $e', code: PanelErrorCode.cloudTransferFailed, arguments: {'error': e});
+      if (!_disposed) {
+        onFailure?.call(e);
+        _ref
+            .read(errorProvider)
+            .addError(
+              'Transfer failed: $e',
+              code: PanelErrorCode.cloudTransferFailed,
+              arguments: {'error': e},
+            );
+      }
     } finally {
       _isTransferring = false;
-      if (!_disposed) notifyListeners();
+      update();
     }
   }
 
@@ -141,7 +195,13 @@ class MultiCloudNotifier extends ChangeNotifier {
       );
     } catch (e, st) {
       _log.error('Comparison failed', e, st);
-      _ref.read(errorProvider).addError('Comparison failed: $e', code: PanelErrorCode.cloudCompareFailed, arguments: {'error': e});
+      _ref
+          .read(errorProvider)
+          .addError(
+            'Comparison failed: $e',
+            code: PanelErrorCode.cloudCompareFailed,
+            arguments: {'error': e},
+          );
     } finally {
       _isComparing = false;
       notifyListeners();
@@ -172,7 +232,13 @@ class MultiCloudNotifier extends ChangeNotifier {
       );
     } catch (e, st) {
       _log.error('Unified search failed', e, st);
-      _ref.read(errorProvider).addError('Search failed: $e', code: PanelErrorCode.cloudSearchFailed, arguments: {'error': e});
+      _ref
+          .read(errorProvider)
+          .addError(
+            'Search failed: $e',
+            code: PanelErrorCode.cloudSearchFailed,
+            arguments: {'error': e},
+          );
     } finally {
       _isSearching = false;
       notifyListeners();

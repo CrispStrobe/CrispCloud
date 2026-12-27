@@ -1,18 +1,63 @@
+import 'dart:async';
+
 import 'package:uuid/uuid.dart';
 
 import '../models/file_item.dart';
 import '../models/transfer_job.dart';
 import 'file_operation_service.dart';
+import 'sync_database.dart';
 import 'transfer_journal.dart';
 import 'transfer_recovery_service.dart';
+
+/// Interrupt stalled provider reads and retain the original reason, even if
+/// an account reconnects before the stream delivers its cancellation.
+class SyncOperationControl extends FileOperationControl {
+  SyncOperationControl(this._validate) {
+    _timer = Timer.periodic(const Duration(milliseconds: 50), (timer) {
+      try {
+        check();
+      } catch (_) {
+        // check() already cancelled the stream. Report the error to the
+        // operation that owns it, never to the timer's zone.
+        timer.cancel();
+      }
+    });
+  }
+
+  final void Function() _validate;
+  late final Timer _timer;
+  Object? _stoppedBy;
+
+  void check() {
+    if (_stoppedBy != null) throw _stoppedBy!;
+    try {
+      _validate();
+    } catch (error) {
+      _stoppedBy = error;
+      cancel();
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> checkpoint() async {
+    check();
+    await super.checkpoint();
+    check();
+  }
+
+  void dispose() => _timer.cancel();
+}
 
 /// A sync copy uses the same bounded, staged backend writes as F5/F6, while
 /// retaining the contents reviewed by the sync plan until the commit boundary.
 class SyncTransferService {
-  const SyncTransferService({this.journal});
+  const SyncTransferService(this.db, {this.journal});
+  final SyncDatabase db;
   final TransferJournal? journal;
 
   Future<FileItem> copy({
+    required SyncPair pair,
     required FileOperationBackend source,
     required FileItem file,
     required FileOperationBackend destination,
@@ -20,9 +65,14 @@ class SyncTransferService {
     required FileItem? expectedDestination,
     required FileOperationControl control,
     required void Function() check,
+    OfflineQueueEntry? queuedOperation,
     String? expectedSourceHash,
     String? expectedDestinationHash,
   }) async {
+    Future<void> checkSavedWork() => queuedOperation == null
+        ? db.assertPairUnchanged(pair)
+        : db.assertOfflinePending(pair, queuedOperation);
+
     check();
     await _validateVersion(source, file.path!, file);
     await _validateVersion(destination, destinationPath, expectedDestination);
@@ -79,6 +129,8 @@ class SyncTransferService {
       if (destinationHash != null) 'backupSha256': destinationHash,
     };
     final id = const Uuid().v4();
+    await checkSavedWork();
+    check();
     if (journal != null) {
       await journal!.create(id, plan);
       await journal!.setStatus(id, TransferJobStatus.running);
@@ -137,34 +189,40 @@ class SyncTransferService {
             };
           }
           await journal?.checkpoint(id, 0, item, phase);
+          // A staged upload, digest or journal flush may outlive the reviewed
+          // settings. Recheck before any forward change to a public path.
+          if (const [
+            'creatingParent',
+            'writing',
+            'uploading',
+            'backingUp',
+            'backupCopied',
+            'committing',
+          ].contains(phase)) {
+            await checkSavedWork();
+            check();
+          }
         },
       );
-      if (journal != null) {
-        await journal!.saveEntries(id, plan.entries);
-        await journal!.setStatus(
-          id,
-          entry.completed
-              ? TransferJobStatus.completed
-              : control.isCancelled ||
-                    entry.outcome == FileOperationOutcome.cancelled
-              ? TransferJobStatus.cancelled
-              : TransferJobStatus.failed,
-          message: entry.message,
-        );
-      }
+      await journal?.saveEntries(id, plan.entries);
       if (!entry.completed) {
-        if (control.isCancelled) throw const FileOperationCancelled();
+        if (control.isCancelled ||
+            entry.outcome == FileOperationOutcome.cancelled) {
+          throw const FileOperationCancelled();
+        }
+        if (entry.errorCause != null) throw entry.errorCause!;
         throw StateError(entry.message ?? 'The sync copy did not complete.');
       }
       final written = await destination.stat(destinationPath);
       if (written == null || written.isFolder) {
         throw StateError('The completed sync copy is unavailable.');
       }
+      await journal?.setStatus(id, TransferJobStatus.completed);
       return written;
     } catch (error) {
       await journal?.setStatus(
         id,
-        control.isCancelled
+        control.isCancelled || error is FileOperationCancelled
             ? TransferJobStatus.cancelled
             : TransferJobStatus.failed,
         message: error.toString(),

@@ -10,6 +10,9 @@ abstract final class OfficeTypeface {
     'Times New Roman',
     'Noto Naskh Arabic',
     'Noto Sans Arabic',
+    'Noto Serif Hebrew',
+    'Noto Sans Syriac',
+    'Noto Sans Coptic',
     'Tajawal',
     'Cairo',
     'Tahoma',
@@ -101,7 +104,41 @@ abstract final class OfficeTypeface {
         (cp >= 0xFE70 && cp <= 0xFEFF);
   }
 
+  /// Hebrew letters, points, accents, and presentation forms.
+  static bool isHebrewCodePoint(int cp) =>
+      (cp >= 0x0590 && cp <= 0x05FF) || (cp >= 0xFB1D && cp <= 0xFB4F);
+
+  /// Syriac letters and vowel marks, with the letters for Suriyani Malayalam.
+  static bool isSyriacCodePoint(int cp) =>
+      (cp >= 0x0700 && cp <= 0x074F) || (cp >= 0x0860 && cp <= 0x086F);
+
+  /// Coptic letters, including those in the Greek block.
+  static bool isCopticCodePoint(int cp) =>
+      (cp >= 0x2C80 && cp <= 0x2CFF) || (cp >= 0x03E2 && cp <= 0x03EF);
+
+  /// The bundled face for the script of [codePoint] when the requested one has
+  /// no glyph for it, or null for scripts of the Latin faces.
+  static String? scriptFamily(int codePoint, {bool serif = false}) {
+    if (isHebrewCodePoint(codePoint)) {
+      return serif ? 'Noto Serif Hebrew' : 'Liberation Sans';
+    }
+    if (isSyriacCodePoint(codePoint)) return 'Noto Sans Syriac';
+    if (isCopticCodePoint(codePoint)) return 'Noto Sans Coptic';
+    return isRtlCodePoint(codePoint) ? arabicTheme : null;
+  }
+
+  /// The first right-to-left character of [text], which decides its face.
+  static int? firstRtlCodePoint(String text) {
+    for (final int cp in text.runes) {
+      if (isRtlCodePoint(cp)) return cp;
+    }
+    return null;
+  }
+
   /// paintFamily API.
+  ///
+  /// The Arabic theme face applies to Arabic only. Hebrew keeps a placeholder
+  /// such as Arial, whose bundled equivalent has Hebrew letters and points.
   static String paintFamily({
     required String text,
     String? runFamily,
@@ -112,7 +149,12 @@ abstract final class OfficeTypeface {
         !(isRtlText(text) && isThemePlaceholder(runFamily))) {
       return runFamily;
     }
-    if (isRtlText(text)) {
+    if (firstRtlCodePoint(text) case final int cp) {
+      if (isHebrewCodePoint(cp) || isSyriacCodePoint(cp)) {
+        return themeFamily != null && !isArabicFamily(themeFamily)
+            ? themeFamily
+            : scriptFamily(cp)!;
+      }
       return themeFamily ?? arabicTheme;
     }
     if (runFamily != null && runFamily.isNotEmpty) {

@@ -1,3 +1,5 @@
+import 'bidi_class_data.dart';
+
 /// Unicode bidirectional classes (UAX #9).
 enum BidiClass {
   l,
@@ -154,6 +156,7 @@ abstract final class Uax9Bidi {
     final List<BidiClass> working = List<BidiClass>.from(types);
     _resolveExplicit(working, levels, paragraphLevel);
     _resolveWeak(working, paragraphLevel);
+    _resolveBrackets(codePoints, types, working, levels);
     _resolveNeutrals(working, levels, paragraphLevel);
     _resolveImplicit(working, levels);
     _resetWhitespace(types, levels, paragraphLevel);
@@ -371,12 +374,89 @@ abstract final class Uax9Bidi {
     return BidiClass.on;
   }
 
+  /// N0: both brackets of a pair take one direction. The embedding direction
+  /// wins when the pair holds any text of it. Otherwise the text before the
+  /// pair decides whether the brackets go with their opposite content.
+  static void _resolveBrackets(
+    List<int> codePoints,
+    List<BidiClass> original,
+    List<BidiClass> types,
+    List<int> levels,
+  ) {
+    BidiClass? strong(int i) => switch (types[i]) {
+      BidiClass.l => BidiClass.l,
+      BidiClass.r || BidiClass.an || BidiClass.en => BidiClass.r,
+      _ => null,
+    };
+    var start = 0;
+    while (start < types.length) {
+      var end = start + 1;
+      while (end < types.length && levels[end] == levels[start]) {
+        end++;
+      }
+      final embedding = levels[start].isOdd ? BidiClass.r : BidiClass.l;
+      final open = <(int closing, int index)>[];
+      final pairs = <(int, int)>[];
+      for (var i = start; i < end; i++) {
+        if (types[i] != BidiClass.on) continue;
+        // The angle brackets U+2329/232A equal U+3008/3009.
+        final cp = switch (codePoints[i]) {
+          0x2329 => 0x3008,
+          0x232a => 0x3009,
+          final other => other,
+        };
+        final closing = bidiBrackets[cp];
+        if (closing != null) {
+          if (open.length == 63) break;
+          open.add((closing, i));
+          continue;
+        }
+        final match = open.lastIndexWhere((entry) => entry.$1 == cp);
+        if (match >= 0) {
+          pairs.add((open[match].$2, i));
+          open.length = match;
+        }
+      }
+      pairs.sort((a, b) => a.$1.compareTo(b.$1));
+      for (final (from, to) in pairs) {
+        BidiClass? direction;
+        for (var i = from + 1; i < to; i++) {
+          final found = strong(i);
+          if (found == null) continue;
+          direction = found;
+          if (found == embedding) break;
+        }
+        if (direction == null) continue;
+        if (direction != embedding) {
+          var before = from - 1;
+          while (before >= start && strong(before) == null) {
+            before--;
+          }
+          if (before < start || strong(before) != direction) {
+            direction = embedding;
+          }
+        }
+        for (final bracket in [from, to]) {
+          types[bracket] = direction;
+          for (
+            var i = bracket + 1;
+            i < end &&
+                (original[i] == BidiClass.nsm || types[i] == BidiClass.bn);
+            i++
+          ) {
+            if (original[i] == BidiClass.nsm) types[i] = direction;
+          }
+        }
+      }
+      start = end;
+    }
+  }
+
   static void _resolveNeutrals(
     List<BidiClass> types,
     List<int> levels,
     int paragraphLevel,
   ) {
-    // N0 simplified: paired brackets inherit embedding direction if both sides match.
     for (int i = 0; i < types.length; i++) {
       if (!_isNeutral(types[i])) {
         continue;
@@ -568,85 +648,17 @@ abstract final class Uax9Bidi {
   }
 
   static BidiClass _classify(int cp) {
-    if (cp == 0x000A ||
-        cp == 0x000D ||
-        cp == 0x001C ||
-        cp == 0x001D ||
-        cp == 0x001E ||
-        cp == 0x0085 ||
-        cp == 0x2029) {
-      return BidiClass.b;
-    }
-    if (cp == 0x0009 || cp == 0x000B || cp == 0x001F) {
-      return BidiClass.s;
-    }
-    if (cp == 0x0020 ||
-        cp == 0x00A0 ||
-        cp == 0x1680 ||
-        (cp >= 0x2000 && cp <= 0x200A) ||
-        cp == 0x2028 ||
-        cp == 0x202F ||
-        cp == 0x205F ||
-        cp == 0x3000) {
-      return BidiClass.ws;
-    }
-    if (cp == 0x202A) return BidiClass.lre;
-    if (cp == 0x202B) return BidiClass.rle;
-    if (cp == 0x202C) return BidiClass.pdf;
-    if (cp == 0x202D) return BidiClass.lro;
-    if (cp == 0x202E) return BidiClass.rlo;
-    if (cp == 0x2066) return BidiClass.lri;
-    if (cp == 0x2067) return BidiClass.rli;
-    if (cp == 0x2068) return BidiClass.fsi;
-    if (cp == 0x2069) return BidiClass.pdi;
-    if ((cp >= 0x0300 && cp <= 0x036F) ||
-        (cp >= 0x064B && cp <= 0x065F) ||
-        cp == 0x0670 ||
-        (cp >= 0x06D6 && cp <= 0x06ED) ||
-        (cp >= 0x08D3 && cp <= 0x08FF) ||
-        (cp >= 0x1AB0 && cp <= 0x1AFF) ||
-        (cp >= 0x20D0 && cp <= 0x20FF) ||
-        (cp >= 0xFE20 && cp <= 0xFE2F)) {
-      return BidiClass.nsm;
-    }
-    if (cp >= 0x0600 && cp <= 0x06FF) {
-      if (cp >= 0x0660 && cp <= 0x0669) {
-        return BidiClass.an;
+    var low = 0;
+    var high = bidiClassRuns.length - 1;
+    while (low < high) {
+      final middle = (low + high + 1) >> 1;
+      if (bidiClassRuns[middle] >> 5 <= cp) {
+        low = middle;
+      } else {
+        high = middle - 1;
       }
-      if (cp >= 0x06F0 && cp <= 0x06F9) {
-        return BidiClass.en;
-      }
-      if (cp == 0x060C || cp == 0x066B || cp == 0x066C) {
-        return BidiClass.cs;
-      }
-      return BidiClass.al;
     }
-    if (cp >= 0x0750 && cp <= 0x077F) return BidiClass.al;
-    if (cp >= 0x08A0 && cp <= 0x08FF) return BidiClass.al;
-    if (cp >= 0xFB50 && cp <= 0xFDFF) return BidiClass.al;
-    if (cp >= 0xFE70 && cp <= 0xFEFF) return BidiClass.al;
-    if (cp >= 0x0590 && cp <= 0x05FF) return BidiClass.r;
-    if (cp >= 0x07C0 && cp <= 0x07FF) return BidiClass.r;
-    if (cp >= 0x0030 && cp <= 0x0039) return BidiClass.en;
-    if (cp == 0x002B || cp == 0x002D) return BidiClass.es;
-    if (cp == 0x0023 ||
-        cp == 0x0024 ||
-        cp == 0x0025 ||
-        (cp >= 0x00A2 && cp <= 0x00A5) ||
-        cp == 0x20AC) {
-      return BidiClass.et;
-    }
-    if (cp == 0x002C || cp == 0x002E || cp == 0x003A || cp == 0x002F) {
-      return BidiClass.cs;
-    }
-    if ((cp >= 0x0041 && cp <= 0x005A) ||
-        (cp >= 0x0061 && cp <= 0x007A) ||
-        (cp >= 0x00C0 && cp <= 0x00D6) ||
-        (cp >= 0x00D8 && cp <= 0x00F6) ||
-        (cp >= 0x00F8 && cp <= 0x02B8)) {
-      return BidiClass.l;
-    }
-    return BidiClass.on;
+    return BidiClass.values[bidiClassRuns[low] & 0x1f];
   }
 }
 

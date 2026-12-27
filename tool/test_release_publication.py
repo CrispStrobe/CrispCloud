@@ -182,6 +182,35 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertIn("release_publication.py prepare", jobs["create-release"])
         self.assertNotIn("gh release delete", jobs["create-release"])
 
+    def test_windows_starts_immediately_but_upload_waits_for_checks(self):
+        jobs = workflow_jobs("release")
+        package = jobs["windows-package"]
+        self.assertNotIn("needs:", package)
+        self.assertNotIn("gh release upload", package)
+        self.assertIn("contents: read", package)
+        build = step_named(package, "Build Windows")
+        self.assertIn("pubspec.yaml", build)
+        self.assertIn("APP_VERSION=", build)
+        self.assertIn("GIT_HASH=", build)
+        self.assertIn("crisp_file_drag_data_test.exe", package)
+        self.assertIn("check_distribution_components.py", package)
+        bundle = step_named(package, "Package Windows build")
+        name = re.search(r'set\(BINARY_NAME "([^"]+)"', (ROOT / "windows/CMakeLists.txt").read_text())[1]
+        for file in (name + ".exe", "flutter_windows.dll", "data/app.so", "data/icudtl.dat"):
+            self.assertIn(file, bundle)
+        upload = jobs["build-windows"]
+        self.assertIn("needs: [test, create-release, windows-package]", upload)
+        self.assertIn("actions/download-artifact@", upload)
+        for job in (package, upload):
+            self.assertIn("name: crispcloud-windows-x64\n", job)
+        self.assertIn('gh release upload "$RELEASE_TAG" crispcloud-windows-x64.zip', upload)
+
+    def test_stable_release_uses_versioned_notes_and_binary_revision(self):
+        changelog = script(step_named(workflow_jobs("release")["create-release"], "Generate changelog"))
+        self.assertIn('"$TAG" == "v$VERSION"', changelog)
+        self.assertIn('cp "docs/releases/$VERSION.md" changelog.md', changelog)
+        self.assertIn('git rev-parse HEAD', changelog)
+
     def test_unsigned_ios_zip_required_and_staged_before_optional_signing(self):
         ios = workflow_jobs("release")["build-ios"]
         steps = job_steps(ios)

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:quds_office_engine/quds_office_engine.dart';
 
+import 'word_zotero_strings.dart';
 import 'office_controller.dart';
 
 /// Read-only source context for a native Zotero prompt. The editor's writing
@@ -27,9 +28,15 @@ class WordZoteroFieldContextView extends StatelessWidget {
       final selection = transaction.presentedFieldContext;
       if (selection == null) return const SizedBox.shrink();
       final title = switch (selection.kind) {
-        ZoteroFieldKind.citation => 'Citation selected by Zotero',
-        ZoteroFieldKind.bibliography => 'Bibliography selected by Zotero',
-        null => 'Reference selected by Zotero',
+        ZoteroFieldKind.citation => zoteroText(
+          context,
+          'Citation selected by Zotero',
+        ),
+        ZoteroFieldKind.bibliography => zoteroText(
+          context,
+          'Bibliography selected by Zotero',
+        ),
+        null => zoteroText(context, 'Reference selected by Zotero'),
       };
       final source = selection.sourceField;
       final note = selection.sourceNote;
@@ -41,13 +48,13 @@ class WordZoteroFieldContextView extends StatelessWidget {
           ? -1
           : paragraphs.indexOf(source.paragraph);
       final story = note == null
-          ? 'Document body'
+          ? zoteroText(context, 'Document body')
           : note.endnote
-          ? 'Endnote'
-          : 'Footnote';
+          ? zoteroText(context, 'Endnote')
+          : zoteroText(context, 'Footnote');
       final location = paragraph < 0
           ? story
-          : '$story · paragraph ${paragraph + 1}';
+          : zoteroText(context, '{} · paragraph {}', [story, paragraph + 1]);
       final ranges = selection.sourceRanges;
       final before = ranges.isEmpty
           ? ''
@@ -85,16 +92,22 @@ class WordZoteroFieldContextView extends StatelessWidget {
                     WordZoteroFieldSelectionSource.document) ...[
                   Text(
                     ranges.length > 1
-                        ? '$location · ${ranges.length} paragraphs'
+                        ? zoteroText(context, '{} · {} paragraphs', [
+                            location,
+                            ranges.length,
+                          ])
                         : location,
                     key: const ValueKey('zotero-selected-field-location'),
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                   if (source?.isValid == false)
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.only(top: 6),
                       child: Text(
-                        'The stored reference metadata is damaged. The original text below is kept until this Zotero operation finishes.',
+                        zoteroText(
+                          context,
+                          'The stored reference metadata is damaged. The original text below is kept until this Zotero operation finishes.',
+                        ),
                         key: ValueKey('zotero-selected-field-damaged'),
                       ),
                     ),
@@ -108,7 +121,7 @@ class WordZoteroFieldContextView extends StatelessWidget {
                             TextSpan(text: before),
                             TextSpan(
                               text: sourceText == null || sourceText.isEmpty
-                                  ? '(Empty reference)'
+                                  ? zoteroText(context, '(Empty reference)')
                                   : _leading(sourceText, 1800),
                               style: TextStyle(
                                 backgroundColor: colors.tertiaryContainer,
@@ -123,16 +136,27 @@ class WordZoteroFieldContextView extends StatelessWidget {
                     ),
                   ),
                   if ((sourceText?.length ?? 0) > 1800)
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.only(top: 6),
-                      child: Text('Excerpt of the current document reference.'),
+                      child: Text(
+                        zoteroText(
+                          context,
+                          'Excerpt of the current document reference.',
+                        ),
+                      ),
                     ),
                 ] else
                   Text(
                     selection.source ==
                             WordZoteroFieldSelectionSource.importedDocument
-                        ? 'Zotero is preparing this transferred reference. Its document position will be available when the import finishes.'
-                        : 'Zotero is preparing a new reference. Its document position will be available when insertion finishes.',
+                        ? zoteroText(
+                            context,
+                            'Zotero is preparing this transferred reference. Its document position will be available when the import finishes.',
+                          )
+                        : zoteroText(
+                            context,
+                            'Zotero is preparing a new reference. Its document position will be available when insertion finishes.',
+                          ),
                     key: const ValueKey('zotero-selected-field-pending'),
                   ),
               ],

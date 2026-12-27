@@ -21,7 +21,6 @@ import 'package:crisp_cloud/services/secure_storage_service.dart';
 import 'package:crisp_cloud/services/sync_database.dart';
 import 'package:crisp_cloud/services/sync_engine.dart';
 import 'package:crisp_cloud/services/terminal_menu.dart';
-import 'package:crisp_cloud/services/theme_service.dart';
 import 'package:crisp_cloud/services/transfer_journal.dart';
 import 'package:crisp_cloud/services/transfer_journal_storage.dart';
 import 'package:crisp_cloud/providers/status_notice_provider.dart';
@@ -38,7 +37,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:provider/provider.dart' as legacy;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../support/browser_menu_storage.dart';
@@ -85,7 +83,6 @@ void main() {
   late ProviderContainer container;
   late BrowserMenuStore menus;
   late SyncDatabase database;
-  late ThemeService theme;
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     menus = BrowserMenuStore(storage: MemoryBrowserMenuStorage());
@@ -93,7 +90,6 @@ void main() {
     final commands = CustomToolbarCommandService();
     await commands.load();
     database = SyncDatabase.forTesting(NativeDatabase.memory());
-    theme = ThemeService();
     container = ProviderContainer(
       overrides: [
         authProvider.overrideWith((_) => _Auth()),
@@ -123,7 +119,6 @@ void main() {
   });
   tearDown(() {
     container.dispose();
-    theme.dispose();
   });
 
   Future<void> mount(
@@ -138,14 +133,11 @@ void main() {
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
-        child: legacy.ChangeNotifierProvider<ThemeService>.value(
-          value: theme,
-          child: MaterialApp(
-            builder: builder,
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: const FileBrowserScreen(),
-          ),
+        child: MaterialApp(
+          builder: builder,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const FileBrowserScreen(),
         ),
       ),
     );

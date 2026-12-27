@@ -526,9 +526,163 @@ void main() {
     expect(await Directory(run.directoryPath).exists(), isTrue);
     expect(target.jobs, hasLength(1));
   });
+
+  test(
+    'a failed foreground append cannot lose a repaired background log',
+    () async {
+      final run = await createBackgroundTransferJournalRun(rootPath: root.path);
+      await _save(run, 'interrupted');
+      await run.close();
+      final log = File(p.join(run.directoryPath, 'journal.jsonl'));
+      await log.writeAsString(
+        '{"payload":',
+        mode: FileMode.append,
+        flush: true,
+      );
+      final original = await log.readAsBytes();
+      final previous = File('${log.path}.previous');
+      final marker = File(p.join(run.directoryPath, 'needs-review.txt'));
+      final storage = _FailingStorage()..failAt = 1;
+      final first = await importBackgroundTransferJournals(
+        TransferJournal(storage),
+        rootPath: root.path,
+      );
+      expect(first.importedJobs, 0);
+      expect(first.warnings, isNotEmpty);
+      expect(await marker.exists(), isTrue);
+      expect(await previous.readAsBytes(), original);
+
+      storage.failAt = null;
+      final recovered = TransferJournal(storage);
+      final retry = await importBackgroundTransferJournals(
+        recovered,
+        rootPath: root.path,
+      );
+      expect(retry.importedJobs, 1);
+      expect(retry.warnings.single, contains('retained for review'));
+      expect(recovered.jobs.single.status, TransferJobStatus.interrupted);
+      expect(await previous.readAsBytes(), original);
+      expect(await log.exists(), isTrue);
+    },
+  );
+
+  test(
+    'a substituted review marker cannot redirect a diagnostic write',
+    () async {
+      final run = await createBackgroundTransferJournalRun(rootPath: root.path);
+      await _save(run, 'marker');
+      await run.close();
+      final log = File(p.join(run.directoryPath, 'journal.jsonl'));
+      await log.writeAsString('{unfinished', mode: FileMode.append);
+      final original = await log.readAsBytes();
+      final external = await File(p.join(root.path, 'external'))
+          .writeAsString('keep');
+      await Link(p.join(run.directoryPath, 'needs-review.txt'))
+          .create(external.path);
+      final result = await importBackgroundTransferJournals(
+        TransferJournal(MemoryTransferJournalStorage()),
+        rootPath: root.path,
+      );
+      expect(result.warnings.single, contains('review marker'));
+      expect(result.importedJobs, 0);
+      expect(await external.readAsString(), 'keep');
+      expect(await log.readAsBytes(), original);
+    },
+    skip: Platform.isWindows,
+  );
+
+  test('cleanup leaves unexpected files and the journal together', () async {
+    final run = await createBackgroundTransferJournalRun(rootPath: root.path);
+    await _save(run, 'extra');
+    await run.close();
+    final extra = await File(p.join(run.directoryPath, 'notes'))
+        .writeAsString('keep');
+    final target = TransferJournal(MemoryTransferJournalStorage());
+    final result = await importBackgroundTransferJournals(
+      target,
+      rootPath: root.path,
+    );
+    expect(result.importedJobs, 1);
+    expect(
+      result.warnings.single,
+      contains('Unexpected background journal entry'),
+    );
+    expect(await extra.readAsString(), 'keep');
+    expect(
+      await File(p.join(run.directoryPath, 'journal.jsonl')).exists(),
+      isTrue,
+    );
+    await extra.delete();
+    final retry = await importBackgroundTransferJournals(
+      target,
+      rootPath: root.path,
+    );
+    expect(retry.importedJobs, 0);
+    expect(retry.warnings, isEmpty);
+    expect(await Directory(run.directoryPath).exists(), isFalse);
+    expect(target.jobs, hasLength(1));
+  });
+
+  test(
+    'a partial import checks saved rows and appends only the missing batch',
+    () async {
+      final run = await createBackgroundTransferJournalRun(rootPath: root.path);
+      await _save(run, 'large', count: 130);
+      await run.close();
+      final store = _FailingStorage()..failAt = 3;
+      final failed = await importBackgroundTransferJournals(
+        TransferJournal(store),
+        rootPath: root.path,
+      );
+      expect(failed.warnings, isNotEmpty);
+      expect(store.lines, hasLength(2));
+      final prefix = List.of(store.lines);
+      store.failAt = null;
+      final log = File(p.join(run.directoryPath, 'journal.jsonl'));
+      final original = await log.readAsString();
+      final lines = await log.readAsLines();
+      final batch = decodeTransferEvent(lines[1]);
+      ((batch['entries'] as List).first as Map)['destination'] =
+          '/target/changed';
+      lines[1] = encodeTransferEvent(batch);
+      await log.writeAsString('${lines.join('\n')}\n', flush: true);
+      final target = TransferJournal(store);
+      final changed = await importBackgroundTransferJournals(
+        target,
+        rootPath: root.path,
+      );
+      expect(changed.warnings.single, contains('changed during import'));
+      expect(changed.importedJobs, 0);
+      expect(await log.exists(), isTrue);
+      expect(store.lines, prefix);
+      expect(target.jobs.single.entries, hasLength(128));
+      expect(target.jobs.single.ready, isFalse);
+
+      await log.writeAsString(original, flush: true);
+      final retry = await importBackgroundTransferJournals(
+        target,
+        rootPath: root.path,
+      );
+      expect(retry.warnings, isEmpty);
+      expect(retry.importedJobs, 1);
+      expect(store.lines, hasLength(5));
+      final remaining = decodeTransferEvent(store.lines[2])['entries'] as List;
+      expect(remaining.map((row) => row['index']), [128, 129]);
+      final reopened = TransferJournal(store);
+      await reopened.initialize();
+      expect(reopened.jobs.single.ready, isTrue);
+      expect(reopened.jobs.single.entries, hasLength(130));
+      expect(reopened.jobs.single.entries.first.destination, '/target/source');
+      expect(await Directory(run.directoryPath).exists(), isFalse);
+    },
+  );
 }
 
-Future<void> _save(BackgroundTransferJournalRun run, String account) async {
+Future<void> _save(
+  BackgroundTransferJournalRun run,
+  String account, {
+  int count = 1,
+}) async {
   final backend = _Backend(account);
   final entry =
       FileOperationEntry(
@@ -550,7 +704,14 @@ Future<void> _save(BackgroundTransferJournalRun run, String account) async {
     destination: backend,
     targetDirectory: '/target',
     options: const FileOperationOptions(),
-    entries: [entry],
+    entries: [
+      entry,
+      for (var i = 1; i < count; i++)
+        FileOperationEntry(
+          FileItem(name: 'source-$i', path: '/source-$i', isFolder: false),
+          '/target/source-$i',
+        ),
+    ],
     errors: const [],
   );
   await run.journal.create('sync-job', plan);

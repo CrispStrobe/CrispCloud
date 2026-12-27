@@ -53,11 +53,23 @@ automatic destructive recovery. Mobile background execution and browser tab
 suspension retain their platform restrictions. This is a one-time start, not a
 cron rule, operating-system wake alarm or recurring synchronization policy.
 
-The concurrency setting bounds scheduler tasks. A reviewed copy/move plan uses
-one task and executes its entries serially; existing upload/download batches
-can use a task per file. The panel counts distinct jobs rather than displaying
-a 100-file upload as 100 jobs. Increasing the setting does not turn a copy/move
-plan into unbounded per-file parallelism.
+The concurrency setting bounds scheduler tasks. Each plan is one visible job.
+Eligible independent copies can borrow available slots within the same budget.
+Conflicts and directory creation remain ordering barriers.
+
+### Selection bar and multi-cloud transfers
+
+Upload and Download follow the storage currently displayed in each pane, even
+after a pane swap. They use the saved Copy defaults. Searches and flat views
+open the full review dialog. Missing source paths block admission of the plan.
+If a transfer stops during a staged download, the previous destination remains
+intact. Files already published before cancellation stay in place.
+
+A multi-cloud copy captures the two registered connections and paths before
+listing. It recursively plans directory contents, including empty folders.
+Replacing either connection invalidates its captured session. An individual
+file failure is recorded while independent entries can continue. The job still
+reports failure, with the reason available on each affected row.
 
 ## Archive jobs
 
@@ -91,6 +103,12 @@ The journal admits one owner for each stable job ID before any asynchronous
 job mutation. Ownership remains live through execution and completion
 persistence. A second recovery, history removal or backup restore cannot take
 over that job during admission or finalization.
+
+Cloud operations capture the provider, account, bucket, namespace and root
+when the backend is created. The queue checks both endpoints before admission.
+If a client switches accounts while a job waits, the job fails on execution
+and its saved plan keeps the original account references. Uploads recheck the
+destination after journal writes, before sending even an empty file.
 
 Each copy/move job declares reservations before execution:
 
@@ -126,8 +144,8 @@ These are in-process queue reservations, not filesystem locks or distributed
 transactions. Other applications, independently configured aliases for the
 same remote storage, and other CrispCloud processes can still change files.
 Existing execution-time source and destination checks remain necessary.
-Legacy upload/download and unrelated editor/sync paths are not automatically
-covered by a copy/move plan's reservations unless they declare the same claims.
+Editor and sync paths share these reservations only when they declare the
+same claims.
 
 ## Progress that reflects current work
 
@@ -150,6 +168,36 @@ reviewed plan before storage mutation and checkpoints individual entries.
 Recovery validates captured storage identity, source changes, existing outputs,
 partial copies and committed destinations before choosing remaining actions.
 
+The journal validates changes before appending them. Replay publishes jobs
+only after checking the entire log. On native storage, a malformed final JSON
+record without a line ending can indicate an interrupted write. Recovery saves
+the original bytes in `journal.jsonl.previous` before installing the verified
+prefix. It keeps a valid final record even if the line ending is missing.
+Complete records with a checksum error, sequence gap or unsupported version
+block recovery and leave the log intact. IndexedDB records are transactional,
+so replay never trims a malformed browser record.
+
+Each native background run keeps a private journal and holds an OS lease until
+its writes finish. On import, CrispCloud checks any previously saved rows against
+the stopped run before appending the remaining rows. A mismatch stops the import
+and preserves both copies. The import receipt survives compaction and dismissal.
+
+Before repairing a torn background checkpoint, CrispCloud creates
+`needs-review.txt` in the run directory. The marker keeps the original log
+available across failed imports and subsequent retries. Cleanup removes only
+the known journal files and lease from a successfully imported run. If it finds
+unexpected files, it leaves the directory intact and reports the path.
+
+The browser journal uses IndexedDB. Each append writes one event and advances
+a generation counter in the same transaction. The first open imports the
+previous preferences log and removes it only after the commit. Unreadable
+legacy data stops the initial migration and remains available for repair.
+After migration the browser reads history directly from IndexedDB even if
+obsolete preferences are unreadable. Compaction
+retains a generation marker even for empty history. A tab with an outdated
+generation must reload before writing, which prevents it from overwriting
+newer history. This does not coordinate remote operations between tabs.
+
 Journaled copy/move tasks explicitly disable the scheduler's whole-task retry
 loop. Retrying a partially executed destructive plan without reconciliation
 could repeat publication or source deletion. Request-level adapter behavior and
@@ -163,8 +211,7 @@ operation option; a size check is not presented as a cryptographic verification.
 
 Restoring a saved backup requires running transfers to finish first. Restoration
 holds new queue dispatch until verification, rename and completion persistence
-settle, then restores the user's dispatch policy. This deliberately serializes
-rare backup restores and also protects them from legacy upload/download workers.
+settle, then restores the user's dispatch policy.
 Queued and scheduled plans can remain in the queue during restoration.
 
 ## Reference feature mapping
@@ -222,7 +269,10 @@ flutter test test/transfer_job_scheduler_test.dart \
   test/widget/transfer_history_dialog_test.dart test/commander_strings_test.dart \
   test/file_operation_phase_guard_test.dart test/file_operation_service_test.dart \
   test/file_operation_backend_test.dart test/file_operation_metadata_test.dart \
-  test/transfer_stream_control_test.dart test/background_transfer_journal_test.dart
+  test/cloud_transfer_identity_test.dart test/multi_cloud_transfer_regression_test.dart \
+  test/ftp_resume_test.dart test/transfer_journal_integrity_test.dart \
+  test/transfer_stream_control_test.dart test/background_transfer_journal_test.dart \
+  test/background_sync_journal_test.dart test/transfer_journal_storage_io_test.dart
 ```
 
 Provider-specific resumability, native Windows/macOS metadata, disk-full behavior

@@ -1,24 +1,28 @@
-import 'package:crisp_cloud/services/provider_workflow_failure.dart';
-
 import 'dart:async';
 import 'dart:io';
 
 import 'package:crisp_cloud/models/file_item.dart';
 import 'package:crisp_cloud/models/operation_progress.dart';
 import 'package:crisp_cloud/providers/providers.dart';
-import 'package:crisp_cloud/services/cloud_storage_interface.dart';
-import 'package:crisp_cloud/services/filen_config_service.dart';
 import 'package:crisp_cloud/services/local_file_service.dart';
-import 'package:crisp_cloud/services/secure_storage_service.dart';
 import 'package:crisp_storage/crisp_storage.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:crisp_cloud/services/file_operation_backend.dart';
+import 'package:crisp_cloud/services/file_operation_service.dart';
+
+import 'support/workflow_fake_client.dart';
+
 class Files implements LocalFileService {
   @override
-  String currentPath;
-  Files(this.currentPath);
+  late String currentPath;
+  @override
+  Future<bool> ensureAccess(String path) async => true;
+  Files(String path) {
+    currentPath = path;
+  }
   @override
   String? get grantedBasePath => currentPath;
   @override
@@ -35,19 +39,20 @@ class Files implements LocalFileService {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class Client extends CloudStorageClient {
+class Client extends WorkflowFakeClient {
   int produced = 0;
-  final uploaded = <String>[];
   bool fail = false;
+  int? failAfter;
   final closed = Completer<void>();
   @override
-  String get providerName => 'Fixture';
-  @override
-  bool get isAuthenticated => true;
-  @override
-  String? get userId => 'fixture-user';
-  @override
-  String? get bucketId => 'fixture-bucket';
+  Future<Map<String, dynamic>> listPath(String path) async {
+    final listing = await super.listPath(path);
+    for (final file in listing['files']) {
+      file['etag'] = 'fixture-v1';
+    }
+    return listing;
+  }
+
   @override
   Stream<List<int>> downloadStream(
     String path, {
@@ -58,6 +63,7 @@ class Client extends CloudStorageClient {
     }
     try {
       for (var i = 0; i < 10; i++) {
+        if (produced == failAfter) throw const RemoteException('Interrupted');
         produced++;
         yield List.filled(32768, i);
         await Future<void>.delayed(const Duration(milliseconds: 5));
@@ -66,39 +72,6 @@ class Client extends CloudStorageClient {
       if (!closed.isCompleted) closed.complete();
     }
   }
-
-  @override
-  Future<void> uploadStream(
-    Stream<List<int>> dataStream,
-    int length,
-    String fileName,
-    String targetPath, {
-    Function(int, int)? onProgress,
-  }) async {
-    await for (final _ in dataStream) {}
-    uploaded.add(fileName);
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-class Auth extends AuthNotifier {
-  final Client fixture;
-  Auth(super.ref, this.fixture)
-    : super(
-        initialProvider: CloudProvider.filen,
-        config: FilenConfigService(
-          configPath: '',
-          secureStorage: InMemorySecureStorage(),
-        ),
-        configPath: '',
-        secureStorage: InMemorySecureStorage(),
-      );
-  @override
-  CloudStorageClient get client => fixture;
-  @override
-  Future<void> ensureAuthenticated() async {}
 }
 
 void main() {
@@ -110,15 +83,38 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     root = await Directory.systemTemp.createTemp('crisp_transfer_');
     client = Client();
-    container = ProviderContainer(
-      overrides: [
-        localFileServiceProvider.overrideWithValue(Files(root.path)),
-        secureStorageProvider.overrideWithValue(InMemorySecureStorage()),
-        configPathProvider.overrideWithValue(root.path),
-        authProvider.overrideWith((ref) => Auth(ref, client)),
-      ],
-    );
+    container = ProviderContainer();
   });
+
+  Future<FileOperationPlan> planFor(
+    List<FileItem> files, {
+    bool upload = false,
+  }) {
+    final local = LocalOperationBackend(
+      Files(root.path),
+      isCurrent: () => true,
+    );
+    final cloud = CloudOperationBackend(client, isCurrent: () => true);
+    return const FileOperationService().prepare(
+      files: files,
+      source: upload ? local : cloud,
+      destination: upload ? cloud : local,
+      targetDirectory: upload ? '/' : root.path,
+      options: const FileOperationOptions(
+        stopOnError: false,
+        fileConflict: FileConflictPolicy.replace,
+      ),
+    );
+  }
+
+  Future<void> copy(List<FileItem> files, {bool upload = false}) async {
+    final plan = await planFor(files, upload: upload);
+    expect(plan.canExecute, isTrue, reason: plan.errors.join(', '));
+    await container
+        .read(transferProvider)
+        .runFileOperation(plan, control: FileOperationControl());
+  }
+
   tearDown(() async {
     container.dispose();
     await root.delete(recursive: true);
@@ -131,8 +127,11 @@ void main() {
     }
   }
 
-  FileItem file(String name) =>
-      FileItem(name: name, path: '/$name', isFolder: false, size: 327680);
+  FileItem file(String name) {
+    client.put('/$name', List.filled(327680, 0));
+    return FileItem(name: name, path: '/$name', isFolder: false, size: 327680);
+  }
+
   test(
     'pause applies backpressure to the download and resume completes it',
     () async {
@@ -146,7 +145,7 @@ void main() {
           transfers.pauseOperation(transfers.operations.single.id);
         }
       });
-      await transfers.downloadFiles([file('book.mp3')], localPath: root.path);
+      final transfer = copy([file('book.mp3')]);
       await until(() => paused);
       final op = transfers.operations.single;
       final before = op.currentBytes;
@@ -154,7 +153,7 @@ void main() {
       expect(op.currentBytes, before);
       expect(client.produced, lessThanOrEqualTo(2));
       transfers.resumeOperation(op.id);
-      await until(() => op.isComplete);
+      await transfer;
       expect(op.status, OperationStatus.completed);
       expect(await File('${root.path}/book.mp3').length(), 327680);
     },
@@ -170,65 +169,47 @@ void main() {
         transfers.cancelOperation(transfers.operations.single.id);
       }
     });
-    await transfers.downloadFiles([file('book.mp3')], localPath: root.path);
+    await copy([file('book.mp3')]);
     await client.closed.future.timeout(const Duration(seconds: 5));
     await Future<void>.delayed(const Duration(milliseconds: 30));
     expect(transfers.operations.single.isCancelled, isTrue);
     expect(client.produced, lessThan(10));
-    expect(await File('${root.path}/book.mp3').length(), lessThan(327680));
+    expect(await File('${root.path}/book.mp3').exists(), isFalse);
   });
   test('one failed file finishes a mixed batch with a visible error', () async {
     client.fail = true;
     final transfers = container.read(transferProvider);
-    await transfers.downloadFiles([
-      file('good.mp3'),
-      file('bad.mp3'),
-    ], localPath: root.path);
+    await copy([file('good.mp3'), file('bad.mp3')]);
     await until(() => transfers.operations.single.isComplete);
     final op = transfers.operations.single;
     expect(op.status, OperationStatus.failed);
     expect(op.errorMessage, '1 of 2 files failed');
     expect(op.files!.where((f) => f.error != null), hasLength(1));
   });
-  test('missing-path upload fails rather than reporting success', () async {
-    final transfers = container.read(transferProvider);
+  test('an upload with a missing path blocks admission and reports the invalid row', () async {
     final missing = FileItem(name: 'missing.txt', isFolder: false);
-    await transfers.uploadFiles([missing], targetPath: '/');
-    await until(() => transfers.operations.single.isComplete);
-    final op = transfers.operations.single;
-    expect(op.status, OperationStatus.failed);
-    expect(op.errorMessage, 'All files failed');
-    expect(op.files!.single.error, 'No path');
-    expect(
-      op.files!.single.errorCause,
-      isA<TransferFileException>().having(
-        (error) => error.code,
-        'localized code',
-        TransferFileCode.noPath,
-      ),
-    );
-    expect(client.uploaded, isEmpty);
+    final good = File('${root.path}/good.txt')..writeAsStringSync('hello');
+    for (final files in [
+      [missing],
+      [FileItem(name: 'good.txt', path: good.path, isFolder: false), missing],
+    ]) {
+      final plan = await planFor(files, upload: true);
+      expect(plan.canExecute, isFalse);
+      expect(
+        plan.errors.join(' '),
+        contains('No absolute source path for missing.txt'),
+      );
+      await expectLater(
+        container
+            .read(transferProvider)
+            .runFileOperation(plan, control: FileOperationControl()),
+        throwsStateError,
+      );
+    }
+    expect(client.writes, isEmpty);
+    expect(container.read(transferProvider).operations, isEmpty);
   });
 
-  test(
-    'mixed upload preserves missing-path error and successful transfer',
-    () async {
-      final good = File('${root.path}/good.txt');
-      await good.writeAsString('hello');
-      final transfers = container.read(transferProvider);
-      await transfers.uploadFiles([
-        FileItem(name: 'good.txt', path: good.path, isFolder: false, size: 5),
-        FileItem(name: 'missing.txt', isFolder: false),
-      ], targetPath: '/');
-      await until(() => transfers.operations.single.isComplete);
-      final op = transfers.operations.single;
-      expect(op.status, OperationStatus.failed);
-      expect(op.errorMessage, '1 of 2 files failed');
-      expect(op.files!.last.error, 'No path');
-      expect(op.files!.last.errorCause, isA<TransferFileException>());
-      expect(client.uploaded, ['good.txt']);
-    },
-  );
   test('simultaneous upload batches have independent job membership', () async {
     final a = File('${root.path}/a.txt');
     final b = File('${root.path}/b.txt');
@@ -236,12 +217,12 @@ void main() {
     await b.writeAsString('b');
     final transfers = container.read(transferProvider);
     await Future.wait([
-      transfers.uploadFiles([
+      copy([
         FileItem(name: 'a.txt', path: a.path, isFolder: false, size: 1),
-      ], targetPath: '/'),
-      transfers.uploadFiles([
+      ], upload: true),
+      copy([
         FileItem(name: 'b.txt', path: b.path, isFolder: false, size: 1),
-      ], targetPath: '/'),
+      ], upload: true),
     ]);
     expect(transfers.operations, hasLength(2));
     expect(
@@ -251,7 +232,7 @@ void main() {
     await until(
       () => transfers.operations.every((operation) => operation.isComplete),
     );
-    expect(client.uploaded, unorderedEquals(['a.txt', 'b.txt']));
+    expect(client.files.keys, unorderedEquals(['/a.txt', '/b.txt']));
     expect(
       transfers.operations.every(
         (operation) => operation.status == OperationStatus.completed,
@@ -259,4 +240,31 @@ void main() {
       isTrue,
     );
   });
+  test('failed download preserves existing destination', () async {
+    final prior = File('${root.path}/bad.mp3');
+    await prior.writeAsString('previous contents');
+    client.fail = true;
+    final transfers = container.read(transferProvider);
+    await copy([file('bad.mp3')]);
+    await until(() => transfers.operations.single.isComplete);
+    expect(transfers.operations.single.status, OperationStatus.failed);
+    expect(await prior.readAsString(), 'previous contents');
+  });
+
+  test(
+    'a mid-stream failure discards staging and preserves the original',
+    () async {
+      final prior = File('${root.path}/book.mp3');
+      await prior.writeAsString('keep me');
+      client.failAfter = 4;
+      await copy([file('book.mp3')]);
+      final op = container.read(transferProvider).operations.single;
+      expect(client.produced, 4);
+      expect(op.status, OperationStatus.failed);
+      expect(await prior.readAsString(), 'keep me');
+      expect(await root.list().map((entry) => entry.path).toList(), [
+        prior.path,
+      ]);
+    },
+  );
 }

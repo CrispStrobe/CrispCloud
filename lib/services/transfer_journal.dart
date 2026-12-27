@@ -15,8 +15,12 @@ import 'transfer_journal_storage_web.dart'
 /// Small append-only entry checkpoints avoid rewriting a large plan after
 /// every file. Loading replays exactly the records flushed before interruption.
 class TransferJournal {
-  TransferJournal(this.storage);
+  TransferJournal(this.storage, {this.beforeTailRepair});
   final TransferJournalStorage storage;
+
+  /// A background importer must durably flag the run for review before the
+  /// damaged tail disappears from the primary log.
+  final Future<void> Function()? beforeTailRepair;
   final AsyncLock _lock = AsyncLock();
   final Map<String, TransferJobRecord> _jobs = {};
   final Set<String> _imported = {};
@@ -49,16 +53,16 @@ class TransferJournal {
       _jobs.values.toList()..sort((a, b) => b.created.compareTo(a.created));
   TransferJobRecord? job(String id) => _jobs[id];
   Future<void> initialize() => _initializing ??= _load();
-  Future<void> flushPending() => _lock.synchronized(() async {});
+  Future<void> flushPending() => _pendingWrites == 0
+      ? Future<void>.value()
+      : (_writesDrained ??= Completer<void>()).future;
 
   /// Stop accepting writes synchronously and wait for every admitted mutation,
   /// including calls still awaiting initialization or their place in the lock.
   /// A leased writer must finish this before releasing its OS lease.
   Future<void> closeWrites() {
     _writesClosed = true;
-    return _pendingWrites == 0
-        ? Future<void>.value()
-        : (_writesDrained ??= Completer<void>()).future;
+    return flushPending();
   }
 
   Future<T> _mutate<T>(Future<T> Function() action) {
@@ -92,7 +96,10 @@ class TransferJournal {
       });
     }).whenComplete(() {
       _pendingWrites--;
-      if (_pendingWrites == 0) _writesDrained?.complete();
+      if (_pendingWrites == 0) {
+        _writesDrained?.complete();
+        _writesDrained = null;
+      }
     });
   }
 
@@ -104,36 +111,41 @@ class TransferJournal {
 
   Future<void> _load({Set<String> liveJobs = const {}}) async {
     final lines = await storage.readLines();
-    _jobs.clear();
-    _imported.clear();
-    _sequence = 0;
-    final valid = <String>[];
+    // Keep the last known state visible until the entire log is accepted.
+    final jobs = <String, TransferJobRecord>{};
+    final imported = <String>{};
+    var sequence = 0;
     for (var i = 0; i < lines.length; i++) {
+      final Object? envelope;
       try {
-        final event = decodeTransferEvent(lines[i]);
-        if (event['sequence'] != _sequence + 1) {
-          throw const FormatException(
-            'Transfer journal event sequence is inconsistent.',
-          );
-        }
-        _apply(event);
-        _sequence++;
-        valid.add(lines[i]);
-      } catch (error) {
-        if (i != lines.length - 1) rethrow;
+        envelope = jsonDecode(lines[i]);
+      } on FormatException {
+        // Only a torn outer JSON record is repairable. A complete checkpoint
+        // with an unknown schema, checksum error or gap must stay untouched.
+        if (i != lines.length - 1 || !storage.hasUnterminatedTail) rethrow;
+        await beforeTailRepair?.call();
+        await storage.rewrite(lines.sublist(0, i));
         warnings.add(
-          'An incomplete last checkpoint was retained in the previous journal: $error',
+          'An incomplete last checkpoint was retained in the previous journal.',
         );
-        await storage.rewrite(valid);
-        _jobs.clear();
-        _imported.clear();
-        _sequence = 0;
-        for (final line in valid) {
-          _apply(decodeTransferEvent(line));
-          _sequence++;
-        }
+        break;
       }
+      final event = _decodeEnvelope(envelope);
+      if (event['sequence'] != sequence + 1) {
+        throw const FormatException(
+          'Transfer journal event sequence is inconsistent.',
+        );
+      }
+      _prepareEvent(event, jobs, imported)();
+      sequence++;
     }
+    _jobs
+      ..clear()
+      ..addAll(jobs);
+    _imported
+      ..clear()
+      ..addAll(imported);
+    _sequence = sequence;
     // A prior process cannot still be running these closures. Review and bind
     // real accounts before resuming; startup never starts destructive work.
     for (final job in _jobs.values) {
@@ -153,94 +165,114 @@ class TransferJournal {
 
   Future<void> _append(Map<String, dynamic> values) async {
     final event = {'version': 1, 'sequence': _sequence + 1, ...values};
+    final commit = _prepareEvent(event, _jobs, _imported);
     await storage.append(encodeTransferEvent(event));
-    _apply(event);
+    commit();
     _sequence++;
   }
 
-  void _apply(Map<String, dynamic> event) {
+  /// Validate before writing. The returned change is applied only once the
+  /// storage acknowledges the append, using the same rules as startup replay.
+  static void Function() _prepareEvent(
+    Map<String, dynamic> event,
+    Map<String, TransferJobRecord> jobs,
+    Set<String> imported,
+  ) {
     if (event['version'] != 1) {
       throw const FormatException('Unsupported transfer journal version.');
     }
     final id = event['id'] as String;
+    TransferJobRecord requireJob() =>
+        jobs[id] ??
+        (throw const FormatException('Transfer header is missing.'));
+
     switch (event['kind']) {
       case 'header':
-        if (_jobs.containsKey(id)) {
+        if (jobs.containsKey(id)) {
           throw const FormatException('Duplicate transfer identifier.');
         }
-        _jobs[id] = TransferJobRecord.fromHeaderJson(
+        final record = TransferJobRecord.fromHeaderJson(
           Map<String, dynamic>.from(event['job'] as Map),
         );
-        if (_jobs[id]!.id != id) {
+        if (record.id != id) {
           throw const FormatException('Mismatched transfer identifier.');
         }
+        return () => jobs[id] = record;
       case 'entries':
-        final job = _jobs[id];
-        if (job == null) {
-          throw const FormatException('Transfer header is missing.');
-        }
+        final job = requireJob();
+        var count = job.entries.length;
+        final entries = <TransferEntryRecord>[];
         for (final value in event['entries'] as List) {
           final entry = TransferEntryRecord.fromJson(
             Map<String, dynamic>.from(value as Map),
           );
-          if (entry.index > job.entries.length ||
-              entry.index >= job.expectedEntries) {
+          if (entry.index > count || entry.index >= job.expectedEntries) {
             throw const FormatException(
               'Transfer entries are incomplete or out of order.',
             );
           }
-          if (entry.index == job.entries.length) {
-            job.entries.add(entry);
-          } else {
-            job.entries[entry.index] = entry;
-          }
+          if (entry.index == count) count++;
+          entries.add(entry);
         }
+        return () {
+          for (final entry in entries) {
+            if (entry.index == job.entries.length) {
+              job.entries.add(entry);
+            } else {
+              job.entries[entry.index] = entry;
+            }
+          }
+        };
       case 'state':
-        final job = _jobs[id];
-        if (job == null) {
-          throw const FormatException('Transfer header is missing.');
+        final job = requireJob();
+        final status = TransferJobStatus.values.byName(
+          event['status'] as String,
+        );
+        final updated = DateTime.parse(event['updated'] as String);
+        final message = event['message'] as String?;
+        final priority = event['priority'] as int?;
+        final queueOrder = event['queueOrder'] as int?;
+        final ready = event['ready'] == true;
+        if (ready && job.entries.length != job.expectedEntries) {
+          throw const FormatException(
+            'The persisted transfer plan is incomplete.',
+          );
         }
-        job.status = TransferJobStatus.values.byName(event['status'] as String);
-        job.updated = DateTime.parse(event['updated'] as String);
-        job.message = event['message'] as String?;
-        job.priority = event['priority'] as int? ?? job.priority;
-        job.queueOrder = event['queueOrder'] as int? ?? job.queueOrder;
-        if (event['ready'] == true) {
-          if (job.entries.length != job.expectedEntries) {
-            throw const FormatException(
-              'The persisted transfer plan is incomplete.',
-            );
-          }
-          job.ready = true;
-        }
+        return () {
+          job.status = status;
+          job.updated = updated;
+          job.message = message;
+          job.priority = priority ?? job.priority;
+          job.queueOrder = queueOrder ?? job.queueOrder;
+          if (ready) job.ready = true;
+        };
       case 'queue':
-        final job = _jobs[id];
-        if (job == null) {
-          throw const FormatException('Transfer header is missing.');
-        }
-        job.priority = event['priority'] as int? ?? job.priority;
-        job.queueOrder = event['queueOrder'] as int? ?? job.queueOrder;
-        if (event.containsKey('scheduledAt')) {
-          job.scheduledAt = event['scheduledAt'] == null
-              ? null
-              : DateTime.parse(event['scheduledAt'] as String).toUtc();
-        }
+        final job = requireJob();
+        final priority = event['priority'] as int?;
+        final queueOrder = event['queueOrder'] as int?;
+        final scheduledAt = event['scheduledAt'] == null
+            ? null
+            : DateTime.parse(event['scheduledAt'] as String).toUtc();
+        return () {
+          job.priority = priority ?? job.priority;
+          job.queueOrder = queueOrder ?? job.queueOrder;
+          if (event.containsKey('scheduledAt')) job.scheduledAt = scheduledAt;
+        };
       case 'options':
-        final job = _jobs[id];
-        if (job == null) {
-          throw const FormatException('Transfer header is missing.');
-        }
-        job.options = FileOperationOptions.fromJson(
+        final job = requireJob();
+        final options = FileOperationOptions.fromJson(
           Map<String, dynamic>.from(event['options'] as Map),
         );
+        return () => job.options = options;
       case 'dismiss':
-        _jobs.remove(id);
-        // The final imported state can be visible even if appending its receipt
-        // failed. A durable dismissal must still prevent later rediscovery
-        // from resurrecting that import, including after compaction.
-        if (RegExp(r'^bg_[a-f0-9]{64}$').hasMatch(id)) _imported.add(id);
+        return () {
+          jobs.remove(id);
+          // A receipt can fail after the final import state was flushed.
+          // Dismissal must still prevent rediscovery after compaction.
+          if (RegExp(r'^bg_[a-f0-9]{64}$').hasMatch(id)) imported.add(id);
+        };
       case 'imported':
-        _imported.add(id);
+        return () => imported.add(id);
       default:
         throw const FormatException('Unknown transfer journal event.');
     }
@@ -436,8 +468,33 @@ class TransferJournal {
       }
       // A prior import may have flushed its final state before the receipt
       // failed. Never replace progress that could already have been reviewed.
-      if (_jobs[importedId]!.ready != true) {
-        for (var start = 0; start < source.entries.length; start += 128) {
+      if (existing?.ready != true) {
+        // A stopped run is immutable. A retry may finish an incomplete
+        // import, but cannot replace evidence already saved in the foreground.
+        final savedCount = existing?.entries.length ?? 0;
+        if (existing != null) {
+          if (savedCount > source.entries.length ||
+              existing.canRecover != source.canRecover ||
+              jsonEncode(existing.options.toJson()) !=
+                  jsonEncode(source.options.toJson()) ||
+              jsonEncode(existing.protectedDestinationPaths) !=
+                  jsonEncode(source.protectedDestinationPaths)) {
+            throw StateError('The background plan changed during import.');
+          }
+          for (var i = 0; i < savedCount; i++) {
+            if (jsonEncode(existing.entries[i].toJson()) !=
+                jsonEncode(source.entries[i].toJson())) {
+              throw StateError(
+                'Background transfer entry $i changed during import.',
+              );
+            }
+          }
+        }
+        for (
+          var start = savedCount;
+          start < source.entries.length;
+          start += 128
+        ) {
           final end = (start + 128).clamp(0, source.entries.length);
           await _append({
             'kind': 'entries',
@@ -463,9 +520,7 @@ class TransferJournal {
           'status': (ready ? stoppedStatus : TransferJobStatus.failed).name,
           'updated': source.updated.toUtc().toIso8601String(),
           'ready': ready,
-          'message': ready
-              ? source.message
-              : 'The background plan was not completely saved. Review retained evidence.',
+          'message': ready ? source.message : 'The background plan was not completely saved. Review retained evidence.',
         });
       }
       await _append({'kind': 'imported', 'id': importedId});
@@ -533,8 +588,13 @@ String encodeTransferEvent(Map<String, dynamic> event) {
   });
 }
 
-Map<String, dynamic> decodeTransferEvent(String line) {
-  final envelope = jsonDecode(line) as Map;
+Map<String, dynamic> decodeTransferEvent(String line) =>
+    _decodeEnvelope(jsonDecode(line));
+
+Map<String, dynamic> _decodeEnvelope(Object? envelope) {
+  if (envelope is! Map || envelope['payload'] is! String) {
+    throw const FormatException('Invalid transfer checkpoint envelope.');
+  }
   final payload = envelope['payload'] as String;
   if (envelope['sha256'] != sha256.convert(utf8.encode(payload)).toString()) {
     throw const FormatException('Transfer checkpoint checksum mismatch.');

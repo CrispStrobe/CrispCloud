@@ -8,15 +8,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../l10n/multi_cloud_strings.dart';
 import '../l10n/provider_operation_strings.dart';
-import '../models/file_item.dart';
+import '../l10n/transfer_error_strings.dart';
+import '../services/file_operation_service.dart';
+import 'file_operation_conflict_dialog.dart';
 import '../models/operation_progress.dart';
 import '../providers/providers.dart';
 
 void showMultiCloudDialog(BuildContext context) {
-  showDialog(
-    context: context,
-    builder: (_) => const _MultiCloudDialog(),
-  );
+  showDialog(context: context, builder: (_) => const _MultiCloudDialog());
 }
 
 class _MultiCloudDialog extends ConsumerStatefulWidget {
@@ -94,9 +93,18 @@ class _MultiCloudDialogState extends ConsumerState<_MultiCloudDialog>
               controller: _tabs,
               labelColor: theme.colorScheme.primary,
               tabs: [
-                Tab(text: _t('connections'), icon: const Icon(Icons.hub, size: 16)),
-                Tab(text: _t('transfer'), icon: const Icon(Icons.swap_horiz, size: 16)),
-                Tab(text: _t('compareSearch'), icon: const Icon(Icons.compare_arrows, size: 16)),
+                Tab(
+                  text: _t('connections'),
+                  icon: const Icon(Icons.hub, size: 16),
+                ),
+                Tab(
+                  text: _t('transfer'),
+                  icon: const Icon(Icons.swap_horiz, size: 16),
+                ),
+                Tab(
+                  text: _t('compareSearch'),
+                  icon: const Icon(Icons.compare_arrows, size: 16),
+                ),
               ],
             ),
             const SizedBox(height: 8),
@@ -132,7 +140,8 @@ class _MultiCloudDialogState extends ConsumerState<_MultiCloudDialog>
             icon: const Icon(Icons.add_circle_outline, size: 16),
             label: Text(_t('addCurrent', {'name': auth.providerName})),
             onPressed: () {
-              final id = '${auth.currentProvider.name}_${DateTime.now().millisecondsSinceEpoch}';
+              final id =
+                  '${auth.currentProvider.name}_${DateTime.now().millisecondsSinceEpoch}';
               mc.addConnection(
                 id: id,
                 label: '${auth.providerName} (${auth.userEmail ?? id})',
@@ -140,15 +149,14 @@ class _MultiCloudDialogState extends ConsumerState<_MultiCloudDialog>
                 client: auth.client,
               );
               ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(_t('added', {'name': auth.providerName}))),
+                SnackBar(
+                  content: Text(_t('added', {'name': auth.providerName})),
+                ),
               );
             },
           )
         else
-          Text(
-            _t('connectFirst'),
-            style: const TextStyle(fontSize: 12),
-          ),
+          Text(_t('connectFirst'), style: const TextStyle(fontSize: 12)),
         const SizedBox(height: 12),
         if (connections.isEmpty)
           Center(
@@ -196,10 +204,7 @@ class _MultiCloudDialogState extends ConsumerState<_MultiCloudDialog>
           if (connections.length < 2)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 16),
-              child: Text(
-                _t('needTwo'),
-                textAlign: TextAlign.center,
-              ),
+              child: Text(_t('needTwo'), textAlign: TextAlign.center),
             )
           else ...[
             _sectionLabel(_t('source')),
@@ -261,38 +266,37 @@ class _MultiCloudDialogState extends ConsumerState<_MultiCloudDialog>
     final tgt = mc.getConnection(_targetConnectionId!);
     if (src == null || tgt == null) return;
 
-    Map<String, dynamic> result;
-    try {
-      result = await src.client.listPath(_sourcePathCtrl.text);
-    } catch (e) {
+    void message(String text) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(_t('listError', {'error': localizedProviderError(context, e)}))),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(text)));
       }
-      return;
-    }
-
-    final files = <FileItem>[
-      ...(result['files'] as List<dynamic>? ?? []).map((raw) => _mapToFileItem(raw, _sourcePathCtrl.text)),
-      ...(result['folders'] as List<dynamic>? ?? []).map((raw) => _mapToFileItem(raw, _sourcePathCtrl.text, isFolder: true)),
-    ];
-
-    if (files.isEmpty) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(_t('noFiles'))),
-        );
-      }
-      return;
     }
 
     await mc.transferBetweenClouds(
-      sourceClient: src.client,
+      source: src,
       sourcePath: _sourcePathCtrl.text,
-      targetClient: tgt.client,
+      target: tgt,
       targetPath: _targetPathCtrl.text,
-      files: files,
+      onEmpty: () {
+        if (mounted) message(_t('noFiles'));
+      },
+      onFailure: (error) {
+        if (mounted) message(localizedProviderError(context, error));
+      },
+      conflicts: (plan) => (entry, existing) async {
+        if (!mounted) {
+          return const FileConflictResolution(FileConflictDecision.cancel);
+        }
+        return showFileOperationConflict(
+          context,
+          entry: entry,
+          existing: existing,
+          source: plan.source,
+          destination: plan.destination,
+          copyMethod: plan.options.copyMethod,
+        );
+      },
     );
   }
 
@@ -300,7 +304,9 @@ class _MultiCloudDialogState extends ConsumerState<_MultiCloudDialog>
     final op = mc.activeTransfer;
     return Column(
       children: [
-        const LinearProgressIndicator(),
+        LinearProgressIndicator(
+          value: op != null && op.totalBytes > 0 ? op.progress : null,
+        ),
         const SizedBox(height: 8),
         Text(op != null ? _operationSummary(op) : _t('progress')),
       ],
@@ -323,8 +329,10 @@ class _MultiCloudDialogState extends ConsumerState<_MultiCloudDialog>
           Text(_operationSummary(op), style: const TextStyle(fontSize: 12)),
           for (final file in op.files ?? <FileProgress>[])
             if (file.error != null)
-              Text('${file.name}: ${localizedProviderError(context, file.errorCause ?? file.error!)}',
-                  style: const TextStyle(fontSize: 12)),
+              Text(
+                '${file.name}: ${localizedProviderError(context, file.errorCause ?? file.error!)}',
+                style: const TextStyle(fontSize: 12),
+              ),
         ],
       ),
     );
@@ -470,8 +478,10 @@ class _MultiCloudDialogState extends ConsumerState<_MultiCloudDialog>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(_t('diffs', {'count': diffs.length}),
-            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+        Text(
+          _t('diffs', {'count': diffs.length}),
+          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+        ),
         const SizedBox(height: 4),
         ...diffs.map(_buildDiffTile),
       ],
@@ -480,17 +490,20 @@ class _MultiCloudDialogState extends ConsumerState<_MultiCloudDialog>
 
   Widget _buildDiffTile(FileDiff diff) {
     final (IconData icon, Color color) = switch (diff.kind) {
-      FileDiffKind.onlyInA     => (Icons.looks_one_outlined, Colors.blue),
-      FileDiffKind.onlyInB     => (Icons.looks_two_outlined, Colors.purple),
+      FileDiffKind.onlyInA => (Icons.looks_one_outlined, Colors.blue),
+      FileDiffKind.onlyInB => (Icons.looks_two_outlined, Colors.purple),
       FileDiffKind.sizeDiffers => (Icons.straighten, Colors.orange),
       FileDiffKind.dateDiffers => (Icons.schedule, Colors.amber),
-      FileDiffKind.bothDiffer  => (Icons.difference, Colors.red),
+      FileDiffKind.bothDiffer => (Icons.difference, Colors.red),
     };
     return ListTile(
       dense: true,
       leading: Icon(icon, color: color, size: 18),
       title: Text(diff.name, style: const TextStyle(fontSize: 13)),
-      subtitle: Text(_diffDescription(diff), style: const TextStyle(fontSize: 11)),
+      subtitle: Text(
+        _diffDescription(diff),
+        style: const TextStyle(fontSize: 11),
+      ),
     );
   }
 
@@ -498,8 +511,10 @@ class _MultiCloudDialogState extends ConsumerState<_MultiCloudDialog>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(_t('results', {'count': results.length}),
-            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+        Text(
+          _t('results', {'count': results.length}),
+          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+        ),
         const SizedBox(height: 4),
         ...results.map(
           (r) => ListTile(
@@ -524,6 +539,9 @@ class _MultiCloudDialogState extends ConsumerState<_MultiCloudDialog>
     final name = op.isBatch
         ? _t('batchName', {'operation': label, 'count': op.totalFiles})
         : '$label: ${op.fileName}';
+    if (op.isCancelled) {
+      return '$name — ${TransferErrorStrings(context).text('cancelled')}';
+    }
     if (!op.isBatch) return name;
     if (op.status == OperationStatus.failed) {
       return _t('failed', {'operation': name, 'count': op.failedFiles});
@@ -532,67 +550,59 @@ class _MultiCloudDialogState extends ConsumerState<_MultiCloudDialog>
       return _t('complete', {'operation': name});
     }
     return _t('batchProgress', {
-      'operation': name, 'done': op.completedFiles, 'total': op.totalFiles,
+      'operation': name,
+      'done': op.completedFiles,
+      'total': op.totalFiles,
     });
   }
 
   String _diffDescription(FileDiff diff) => switch (diff.kind) {
-        FileDiffKind.onlyInA => _t('onlyA'),
-        FileDiffKind.onlyInB => _t('onlyB'),
-        FileDiffKind.sizeDiffers => _t('sizeDiff', {
-          'a': diff.itemA?.size ?? '—', 'b': diff.itemB?.size ?? '—',
-        }),
-        FileDiffKind.dateDiffers => _t('dateDiff', {
-          'a': diff.itemA?.updatedAt ?? '—', 'b': diff.itemB?.updatedAt ?? '—',
-        }),
-        FileDiffKind.bothDiffer => _t('bothDiff'),
-      };
+    FileDiffKind.onlyInA => _t('onlyA'),
+    FileDiffKind.onlyInB => _t('onlyB'),
+    FileDiffKind.sizeDiffers => _t('sizeDiff', {
+      'a': diff.itemA?.size ?? '—',
+      'b': diff.itemB?.size ?? '—',
+    }),
+    FileDiffKind.dateDiffers => _t('dateDiff', {
+      'a': diff.itemA?.updatedAt ?? '—',
+      'b': diff.itemB?.updatedAt ?? '—',
+    }),
+    FileDiffKind.bothDiffer => _t('bothDiff'),
+  };
 
   // ---------------------------------------------------------------------------
   // Helpers
   // ---------------------------------------------------------------------------
 
   Widget _sectionLabel(String text) => Padding(
-        padding: const EdgeInsets.only(bottom: 6),
-        child: Text(text,
-            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-      );
+    padding: const EdgeInsets.only(bottom: 6),
+    child: Text(
+      text,
+      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+    ),
+  );
 
   Widget _connectionDropdown({
     required String? value,
     required List<CloudConnection> connections,
     String? hint,
     required ValueChanged<String?> onChanged,
-  }) =>
-      DropdownButtonFormField<String>(
-        initialValue: value,
-        isExpanded: true,
-        decoration: InputDecoration(
-          isDense: true,
-          border: const OutlineInputBorder(),
-          hintText: hint ?? _t('select'),
-        ),
-        items: connections
-            .map((c) => DropdownMenuItem(
-                  value: c.id,
-                  child: Text(c.label, overflow: TextOverflow.ellipsis),
-                ))
-            .toList(),
-        onChanged: onChanged,
-      );
-
-  FileItem _mapToFileItem(dynamic raw, String basePath, {bool isFolder = false}) {
-    final name = raw['name'] as String? ?? '';
-    final size = raw['size'] != null ? int.tryParse(raw['size'].toString()) : null;
-    final updatedAt = raw['updatedAt'] != null
-        ? DateTime.tryParse(raw['updatedAt'].toString())
-        : null;
-    return FileItem(
-      name: name,
-      isFolder: isFolder,
-      path: '${basePath.endsWith('/') ? basePath : '$basePath/'}$name',
-      size: size,
-      updatedAt: updatedAt,
-    );
-  }
+  }) => DropdownButtonFormField<String>(
+    initialValue: value,
+    isExpanded: true,
+    decoration: InputDecoration(
+      isDense: true,
+      border: const OutlineInputBorder(),
+      hintText: hint ?? _t('select'),
+    ),
+    items: connections
+        .map(
+          (c) => DropdownMenuItem(
+            value: c.id,
+            child: Text(c.label, overflow: TextOverflow.ellipsis),
+          ),
+        )
+        .toList(),
+    onChanged: onChanged,
+  );
 }

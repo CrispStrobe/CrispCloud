@@ -168,7 +168,7 @@ class _WordReviewStatusBarState extends State<WordReviewStatusBar> {
             children: [
               Expanded(
                 child: Tooltip(
-                  message: status.message,
+                  message: status.messageFor(controller.config),
                   child: TextButton.icon(
                     key: const ValueKey('word-review-writing-status'),
                     onPressed: () => controller.openReviewPane(),
@@ -214,28 +214,41 @@ class _WordReviewStatusBarState extends State<WordReviewStatusBar> {
                   '$changesLabel · Nachverfolgte Änderungen prüfen',
                   '$pending تغييرات · مراجعة التغييرات المتعقبة',
                 ),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: constraints.maxWidth * .34,
-                  ),
-                  child: TextButton.icon(
-                    key: const ValueKey('word-review-changes-status'),
-                    onPressed: () => controller.openReviewPane(
-                      tab: WordReviewPaneTab.changes,
-                    ),
-                    icon: Icon(
-                      chrome.tracking
-                          ? Icons.track_changes
-                          : Icons.rate_review_outlined,
-                      size: 17,
-                    ),
-                    label: Text(
-                      arabic ? '$pending تغييرات' : changesLabel,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ),
+                child: constraints.maxWidth < 340
+                    ? IconButton(
+                        key: const ValueKey('word-review-changes-status'),
+                        onPressed: () => controller.openReviewPane(
+                          tab: WordReviewPaneTab.changes,
+                        ),
+                        icon: Icon(
+                          chrome.tracking
+                              ? Icons.track_changes
+                              : Icons.rate_review_outlined,
+                          size: 18,
+                        ),
+                      )
+                    : ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: constraints.maxWidth * .34,
+                        ),
+                        child: TextButton.icon(
+                          key: const ValueKey('word-review-changes-status'),
+                          onPressed: () => controller.openReviewPane(
+                            tab: WordReviewPaneTab.changes,
+                          ),
+                          icon: Icon(
+                            chrome.tracking
+                                ? Icons.track_changes
+                                : Icons.rate_review_outlined,
+                            size: 17,
+                          ),
+                          label: Text(
+                            arabic ? '$pending تغييرات' : changesLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
               ),
               IconButton(
                 key: const ValueKey('word-review-thesaurus'),

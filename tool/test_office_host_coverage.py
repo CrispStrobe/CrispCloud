@@ -249,8 +249,9 @@ class HostCoverageControls(unittest.TestCase):
         self.assertIn(SOURCE_REVISION_SOURCE, report['source_sha256'])
         original = path.read_text()
         for changed in (original + 'int sideEffect() => 1;\n',
-                        original.replace("'1", "'x1", 1),
+                        original.replace("officeSourceRevision = '", "officeSourceRevision = 'x", 1),
                         original.replace('CrispStrobe/CrispOffice', 'example/other', 1)):
+            self.assertNotEqual(changed, original)
             path.write_text(changed)
             with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, 'Declaration-only'):
                 report_coverage(lcov, self.root)

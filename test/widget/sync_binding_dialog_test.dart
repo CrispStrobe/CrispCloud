@@ -95,6 +95,35 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('a failed offline replay lists the affected paths on demand', (
+    tester,
+  ) async {
+    for (final name in ['report.txt', 'folder/notes.txt']) {
+      await database.enqueueOffline(
+        OfflineQueueCompanion.insert(
+          pairId: pairId,
+          operation: 'download',
+          path: name,
+        ),
+      );
+    }
+    await open(tester);
+    await tester.tap(find.text('Replay Offline'));
+    await tester.pumpAndSettle();
+    expect(find.text('report.txt'), findsNothing);
+    final summary = find.descendant(
+      of: find.byType(ExpansionTile),
+      matching: find.text('Replayed: 0 ops, 2 errors'),
+    );
+    expect(summary, findsOneWidget);
+    await tester.tap(summary);
+    await tester.pumpAndSettle();
+    expect(find.text('report.txt'), findsOneWidget);
+    expect(find.text('folder/notes.txt'), findsOneWidget);
+    expect(find.textContaining('Bad state:'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'legacy pair requires a concrete source review before comparison',
     (tester) async {

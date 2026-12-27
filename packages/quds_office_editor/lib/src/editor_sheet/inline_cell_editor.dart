@@ -165,6 +165,19 @@ class InlineCellEditor {
     replaceRange(caretIndex, caretIndex + 1, '');
   }
 
+  /// Text up to the caret, or empty when a selection would be replaced.
+  String get textBeforeCaret =>
+      hasSelection ? '' : formulaBar.substring(0, caretIndex);
+
+  /// Types [text] at the caret or over the selection, after deleting [delete]
+  /// UTF-16 units before a collapsed caret.
+  void type(String text, {int delete = 0}) {
+    final from = hasSelection
+        ? selectionStart
+        : (caretIndex - delete).clamp(0, caretIndex);
+    replaceRange(from, selectionEnd, text);
+  }
+
   /// replaceRange API.
   void replaceRange(int start, int end, String insert) {
     if (!editing) {

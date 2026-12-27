@@ -44,6 +44,7 @@ import 'word_section_io.dart';
 import 'word_serializer.dart';
 import 'word_settings_io.dart';
 import 'word_table_property_io.dart';
+import 'word_watermark_io.dart';
 
 part 'word_paragraph_style.dart';
 part 'word_style_cascade.dart';
@@ -71,6 +72,9 @@ class WordDeserializer {
   final Map<WmlParagraphProps, XmlElement> _paragraphFormatChanges = {};
   final Map<String, List<_NativeMoveRange>> _moveRanges = {};
   final Map<WmlParagraph, List<Object>> _revisionAncestors = Map.identity();
+
+  /// Sections with a header of their own, even if nothing of it is left.
+  final Set<WmlSection> _sectionsWithHeader = Set.identity();
 
   bool _readMoveBoundary(XmlPullReader reader, String story) {
     if (reader.namespaceUri != OfficeNamespaces.w ||
@@ -161,6 +165,7 @@ class WordDeserializer {
     _paragraphFormatChanges.clear();
     _moveRanges.clear();
     _revisionAncestors.clear();
+    _sectionsWithHeader.clear();
     _tablesWithOwnBorders.clear();
     _tablesWithOwnBorderWidths.clear();
     _directCellMargins.clear();
@@ -4239,6 +4244,7 @@ class WordDeserializer {
       values: WordSectionIo.values(section),
     );
     if (headerRid != null) {
+      _sectionsWithHeader.add(section);
       section.header.addAll(
         _readStoryByRid(
           package,
@@ -4321,7 +4327,8 @@ class WordDeserializer {
       RelationshipTypes.footer,
     );
     for (final WmlSection section in document.sections) {
-      if (section.header.isEmpty &&
+      if (!_sectionsWithHeader.contains(section) &&
+          section.header.isEmpty &&
           section.headerVisuals.isEmpty &&
           !section.preservedStories.containsKey('header') &&
           headerRel != null) {
@@ -4372,7 +4379,7 @@ class WordDeserializer {
         rid,
         visualsOut: visualsOut,
         preserveInto: preserveInto,
-      );
+      )..removeWhere(WordWatermarkIo.isGenerated);
     } finally {
       _openFields
         ..clear()
@@ -4834,43 +4841,19 @@ class WordDeserializer {
             .replaceAll('&gt;', '>');
       }
     }
-    final RegExp vml = RegExp(r'string="([^"]*)"');
     for (final PackagePart header in package.parts) {
       if (!header.uri.contains('/word/header')) {
         continue;
       }
-      final Match? match = vml.firstMatch(header.readText());
-      if (match != null && match.group(1)!.isNotEmpty) {
-        document.watermark = match
-            .group(1)!
-            .replaceAll('&amp;', '&')
-            .replaceAll('&lt;', '<')
-            .replaceAll('&gt;', '>');
-        _dropOwnedWatermarkParagraphs(document, match.group(0)!);
+      final String text = WordWatermarkIo.textOf(header.readText());
+      if (text.isNotEmpty) {
+        document.watermark = text;
+        if (WordWatermarkIo.isInHeaders(document, text)) {
+          document.headerWatermark = text;
+        }
         return;
       }
     }
-  }
-
-  /// The serializer writes [WmlDocument.watermark] into the first section's
-  /// header. A paragraph there holding only that same VML watermark would be
-  /// written again beside it, duplicating the shape and its id, so the
-  /// document property owns it instead. Any other content keeps the paragraph.
-  void _dropOwnedWatermarkParagraphs(WmlDocument document, String stringAttr) {
-    if (document.sections.isEmpty) return;
-    bool isWatermark(WmlInline inline) =>
-        inline is WmlOpaqueInline &&
-        inline.content.xml.contains('textpath') &&
-        inline.content.xml.contains(stringAttr);
-    document.sections.first.header.removeWhere(
-      (WmlParagraph paragraph) =>
-          paragraph.inlines.any(isWatermark) &&
-          paragraph.inlines.every(
-            (WmlInline inline) =>
-                isWatermark(inline) ||
-                (inline is WmlRun && inline.text.isEmpty),
-          ),
-    );
   }
 
   void _readNotes(WmlDocument document, OpcPackage package, String docUri) {

@@ -80,10 +80,15 @@ final class _Harness {
     _KeyboardProvider? ordinary,
     this.manual,
     bool viewing = false,
+    OfficeStrings strings = OfficeStrings.english,
   }) : ordinary = ordinary ?? _KeyboardProvider('keyboard-ordinary') {
     controller = WordEditorController(
       document: document ?? _document(text),
       config: OfficeSurfaceConfig(
+        strings: strings,
+        textDirection: strings == OfficeStrings.arabic
+            ? TextDirection.rtl
+            : TextDirection.ltr,
         showRulers: false,
         mode: viewing
             ? OfficeInteractionMode.viewing
@@ -627,6 +632,46 @@ void main() {
       }
     },
   );
+
+  for (final (strings, caption, accept, pane) in [
+    (
+      OfficeStrings.german,
+      'Hierher verschoben von Mira',
+      'Änderung übernehmen',
+      'Schreibbereich öffnen',
+    ),
+    (
+      OfficeStrings.arabic,
+      'منقول إلى هنا بواسطة Mira',
+      'قبول التغيير',
+      'فتح لوحة الكتابة',
+    ),
+  ]) {
+    testWidgets('the menu of a change is translated: $accept', (tester) async {
+      final document = _document('A fresh addition.');
+      WordRevisions.record(
+        document,
+        kind: WmlRevisionKind.moveTo,
+        paragraph: document.paragraphs.single,
+        paragraphIndex: 0,
+        start: 2,
+        end: 7,
+        text: 'fresh',
+        author: 'Mira',
+      );
+      final h = _Harness(document: document, strings: strings);
+      try {
+        await h.mount(tester);
+        await h.focusDocument(tester, offset: 4);
+        await _chord(tester, LogicalKeyboardKey.contextMenu);
+        for (final text in [caption, accept, pane]) {
+          expect(_menuText(text), findsOneWidget, reason: text);
+        }
+      } finally {
+        await h.close(tester);
+      }
+    });
+  }
 
   testWidgets(
     'Check document upgrades a held background check and shares its full result',

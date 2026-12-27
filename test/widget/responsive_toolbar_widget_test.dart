@@ -14,14 +14,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:provider/provider.dart' as legacy;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:crisp_cloud/l10n/app_localizations.dart';
 import 'package:crisp_cloud/models/file_item.dart';
 import 'package:crisp_cloud/models/operation_progress.dart';
 import 'package:crisp_cloud/models/panel_side.dart';
-import 'package:crisp_cloud/providers/auth_provider.dart';
 import 'package:crisp_cloud/providers/providers.dart';
 import 'package:crisp_cloud/providers/terminal_workspace_recovery_provider.dart';
 import 'package:crisp_cloud/services/cloud_storage_interface.dart';
@@ -29,7 +27,6 @@ import 'package:crisp_cloud/services/filen_config_service.dart';
 import 'package:crisp_cloud/services/secure_storage_service.dart';
 import 'package:crisp_cloud/services/sync_database.dart';
 import 'package:crisp_cloud/services/sync_engine.dart';
-import 'package:crisp_cloud/services/theme_service.dart';
 import 'package:crisp_cloud/services/terminal_workspace_recovery.dart';
 import 'package:crisp_cloud/screens/file_browser_screen.dart';
 import 'package:crisp_cloud/widgets/file_toolbar.dart';
@@ -43,9 +40,7 @@ class _MockCloudClient extends CloudStorageClient {
   final String _name;
   final bool _connected;
 
-  _MockCloudClient({String name = 'Mock', bool connected = false})
-    : _name = name,
-      _connected = connected;
+  _MockCloudClient(this._name, this._connected);
 
   @override
   String get providerName => _name;
@@ -110,13 +105,12 @@ class _TestAuthNotifier extends AuthNotifier {
   final String _mockName;
 
   _TestAuthNotifier(
-    Ref ref, {
+    super.ref, {
     required bool isConnected,
     required String providerName,
   }) : _mockConnected = isConnected,
        _mockName = providerName,
        super(
-         ref,
          initialProvider: CloudProvider.filen,
          config: FilenConfigService(
            configPath: '/tmp/rt_widget_test',
@@ -131,16 +125,14 @@ class _TestAuthNotifier extends AuthNotifier {
   @override
   String get providerName => _mockName;
   @override
-  CloudStorageClient get client =>
-      _MockCloudClient(name: _mockName, connected: _mockConnected);
+  CloudStorageClient get client => _MockCloudClient(_mockName, _mockConnected);
 }
 
 class _TestPanelNotifier extends PanelNotifier {
   final List<FileItem> _mockFiles;
 
-  _TestPanelNotifier(Ref ref, PanelSide side, {List<FileItem> files = const []})
-    : _mockFiles = files,
-      super(ref, side);
+  _TestPanelNotifier(super.ref, super.side, {List<FileItem> files = const []})
+    : _mockFiles = files;
 
   @override
   List<FileItem>? get files => _mockFiles;
@@ -153,14 +145,14 @@ class _TestPanelNotifier extends PanelNotifier {
 }
 
 class _TestTransferNotifier extends TransferNotifier {
-  _TestTransferNotifier(Ref ref) : super(ref);
+  _TestTransferNotifier(super.ref);
 
   @override
   List<OperationProgress> get operations => const [];
 }
 
 class _TestSyncNotifier extends SyncNotifier {
-  _TestSyncNotifier(Ref ref, SyncDatabase db) : super.forTesting(ref, db);
+  _TestSyncNotifier(super.ref, super.db) : super.forTesting();
 
   @override
   bool get isSyncing => false;
@@ -219,23 +211,19 @@ Widget _wrapScreen({
   double height = 800,
   List<Override> overrides = const [],
 }) {
-  final themeService = ThemeService();
   return ProviderScope(
     overrides: overrides,
-    child: legacy.ChangeNotifierProvider<ThemeService>.value(
-      value: themeService,
-      child: MaterialApp(
-        localizationsDelegates: const [
-          AppLocalizations.delegate,
-          GlobalMaterialLocalizations.delegate,
-          GlobalWidgetsLocalizations.delegate,
-          GlobalCupertinoLocalizations.delegate,
-        ],
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: MediaQuery(
-          data: MediaQueryData(size: Size(width, height)),
-          child: const FileBrowserScreen(),
-        ),
+    child: MaterialApp(
+      localizationsDelegates: const [
+        AppLocalizations.delegate,
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: MediaQuery(
+        data: MediaQueryData(size: Size(width, height)),
+        child: const FileBrowserScreen(),
       ),
     ),
   );

@@ -30,7 +30,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-mapfile -t files < <(find test -name '*_test.dart' | LC_ALL=C sort)
+files=()
+while IFS= read -r file; do
+  files+=("$file")
+done < <(find test -name '*_test.dart' | LC_ALL=C sort)
 [ "${#files[@]}" -gt 0 ] || { echo 'No test files found' >&2; exit 1; }
 [ -z "$coverage_dir" ] || mkdir -p "$coverage_dir"
 
@@ -42,23 +45,23 @@ for g in $(seq 0 $((groups - 1))); do
   done
   [ "${#batch[@]}" -gt 0 ] || continue
   echo "::group::Test group $((g + 1))/$groups: ${#batch[@]} files"
-  # A killed group cannot restore the SQLite hook it added.
-  git checkout -- pubspec.yaml
-  free -m; df -h / "${RUNNER_TEMP:-/tmp}"
+  if command -v free >/dev/null; then free -m; fi
+  df -h / "${RUNNER_TEMP:-/tmp}"
   extra=()
   if [ -n "$coverage_dir" ]; then
     extra=(--coverage --coverage-path "$coverage_dir/group-$((g + 1)).lcov.info")
   fi
-  if ! timeout --signal=INT --kill-after=60 "$limit" \
-    python3 tool/with_ci_system_sqlite.py flutter test --concurrency=4 \
+  # Keep the wrapper outside the timed process group. Even if timeout kills
+  # Flutter, the wrapper can restore the exact working copy of pubspec.yaml.
+  if ! python3 tool/with_ci_system_sqlite.py \
+    timeout --signal=INT --kill-after=60 "$limit" flutter test --concurrency=4 \
     --exclude-tags=benchmark,live,deploy,mock_server,integration,connection_dialog,golden \
-    "${extra[@]}" "${batch[@]}"
+    ${extra[@]+"${extra[@]}"} "${batch[@]}"
   then
     failed+=("$((g + 1))")
   fi
   echo '::endgroup::'
 done
-git checkout -- pubspec.yaml
 
 if [ "${#failed[@]}" -gt 0 ]; then
   if [ "$warn_only" = true ]; then

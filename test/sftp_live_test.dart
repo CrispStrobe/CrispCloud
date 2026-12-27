@@ -2,6 +2,9 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'support/live_transfer_contract.dart';
+import 'support/loopback_cloud_transfer.dart';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:crisp_cloud/services/sftp_client_adapter.dart';
@@ -55,8 +58,9 @@ void main() {
       await adapter.login(identity, password!);
     }
 
+    final base = Platform.environment['SFTP_TEST_ROOT'] ?? '/tmp';
     testDir =
-        '/tmp/crispcloud_sftp_test_${DateTime.now().millisecondsSinceEpoch}';
+        '$base/crispcloud_sftp_test_${DateTime.now().millisecondsSinceEpoch}';
     await adapter.createFolderPath(testDir);
   });
 
@@ -67,6 +71,11 @@ void main() {
     await adapter.logout();
     await configDir.delete(recursive: true);
   });
+
+  liveTransferContract(() => adapter, () => testDir);
+  if (Platform.environment['CRISPCLOUD_TRANSFER_FIXTURE'] == 'loopback') {
+    loopbackCloudTransfer(() => adapter, () => testDir);
+  }
 
   test('login succeeds', () {
     expect(adapter.isAuthenticated, isTrue);

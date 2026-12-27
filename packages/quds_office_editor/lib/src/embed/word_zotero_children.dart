@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:quds_office_engine/quds_office_engine.dart';
 
+import 'word_zotero_strings.dart';
 import 'word_zotero_format.dart';
 import 'word_zotero_note_preview.dart';
 
@@ -78,7 +79,7 @@ class _ZoteroItemChildrenDialogState extends State<ZoteroItemChildrenDialog> {
       _stale = true;
       _page = null;
       _children = const [];
-      _error = _staleConnection;
+      _error = zt(_staleConnection);
     });
     return false;
   }
@@ -115,8 +116,9 @@ class _ZoteroItemChildrenDialogState extends State<ZoteroItemChildrenDialog> {
           _retryStart = 0;
           _retryPreviousStarts = const [];
           _reloadNeeded = true;
-          _error =
-              'The Zotero library may have changed while paging. Reload to start again at the first page.';
+          _error = zt(
+            'The Zotero library may have changed while paging. Reload to start again at the first page.',
+          );
         });
         return;
       }
@@ -133,9 +135,9 @@ class _ZoteroItemChildrenDialogState extends State<ZoteroItemChildrenDialog> {
         _error = switch (error) {
           ZoteroApiException value =>
             value.retryAfter == null
-                ? value.message
-                : '${value.message} Retry in ${max(1, (value.retryAfter!.inMilliseconds / 1000).ceil())} seconds.',
-          _ => 'Could not load notes and attachments. Try again later.',
+                ? zt(value.message)
+                : '${zt(value.message)} ${zt('Retry in {} seconds.', [max(1, (value.retryAfter!.inMilliseconds / 1000).ceil())])}',
+          _ => zt('Could not load notes and attachments. Try again later.'),
         };
       });
     } finally {
@@ -165,7 +167,7 @@ class _ZoteroItemChildrenDialogState extends State<ZoteroItemChildrenDialog> {
       key: const ValueKey('zotero-item-children-dialog'),
       insetPadding: const EdgeInsets.all(16),
       scrollable: true,
-      title: const Text('Notes and attachments'),
+      title: Text(zt('Notes and attachments')),
       content: SizedBox(
         width: 620,
         child: Column(
@@ -179,9 +181,11 @@ class _ZoteroItemChildrenDialogState extends State<ZoteroItemChildrenDialog> {
               style: Theme.of(context).textTheme.titleSmall,
             ),
             const SizedBox(height: 8),
-            const Text(
-              'Read research notes and attachment details. Only items visible '
-              'to this Zotero connection are shown.',
+            Text(
+              zt(
+                'Read research notes and attachment details. Only items visible '
+                'to this Zotero connection are shown.',
+              ),
             ),
             const SizedBox(height: 12),
             if (_busy)
@@ -203,19 +207,21 @@ class _ZoteroItemChildrenDialogState extends State<ZoteroItemChildrenDialog> {
                         ? null
                         : () => _load(_retryStart, _retryPreviousStarts),
                     icon: const Icon(Icons.refresh),
-                    label: Text(_reloadNeeded ? 'Reload' : 'Retry'),
+                    label: Text(_reloadNeeded ? zt('Reload') : zt('Retry')),
                   ),
                 ),
               if (page != null)
-                const Text('The previously loaded page is still shown.'),
+                Text(zt('The previously loaded page is still shown.')),
               const SizedBox(height: 8),
             ],
             if (!_busy && _error == null && _children.isEmpty)
-              const Padding(
+              Padding(
                 padding: EdgeInsets.symmetric(vertical: 16),
                 child: Text(
-                  'No notes or attachments were returned. Note access depends '
-                  'on the library and API-key permissions.',
+                  zt(
+                    'No notes or attachments were returned. Note access depends '
+                    'on the library and API-key permissions.',
+                  ),
                   key: ValueKey('zotero-children-empty'),
                 ),
               ),
@@ -241,17 +247,17 @@ class _ZoteroItemChildrenDialogState extends State<ZoteroItemChildrenDialog> {
                             : Icons.attach_file,
                       ),
                       title: Text(
-                        child.title,
+                        child.untitled ? zt(child.title) : child.title,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
                       subtitle: Text(
                         child.item.kind == ZoteroItemChildKind.note
                             ? child.error == null
-                                  ? 'Note · Plain-text preview'
-                                  : 'Note · Preview unavailable'
+                                  ? zt('Note · Plain-text preview')
+                                  : zt('Note · Preview unavailable')
                             : [
-                                'Attachment',
+                                zt('Attachment'),
                                 child.item.contentType,
                               ].where((value) => value.isNotEmpty).join(' · '),
                         maxLines: 2,
@@ -267,7 +273,7 @@ class _ZoteroItemChildrenDialogState extends State<ZoteroItemChildrenDialog> {
               const SizedBox(height: 8),
               Text(
                 page.items.isEmpty
-                    ? '0 items on this page'
+                    ? zt('0 items on this page')
                     : '${page.start + 1}–${page.start + page.items.length}'
                           '${page.totalResults == null ? '' : ' of ${page.totalResults}'}',
                 key: const ValueKey('zotero-children-count'),
@@ -287,7 +293,7 @@ class _ZoteroItemChildrenDialogState extends State<ZoteroItemChildrenDialog> {
                             ),
                           ),
                     icon: const Icon(Icons.chevron_left),
-                    label: const Text('Previous page'),
+                    label: Text(zt('Previous page')),
                   ),
                   TextButton.icon(
                     key: const ValueKey('zotero-children-next'),
@@ -298,7 +304,7 @@ class _ZoteroItemChildrenDialogState extends State<ZoteroItemChildrenDialog> {
                             page.start,
                           ]),
                     icon: const Icon(Icons.chevron_right),
-                    label: const Text('Next page'),
+                    label: Text(zt('Next page')),
                   ),
                   TextButton.icon(
                     key: const ValueKey('zotero-children-reload'),
@@ -306,7 +312,7 @@ class _ZoteroItemChildrenDialogState extends State<ZoteroItemChildrenDialog> {
                         ? null
                         : () => _load(0, const []),
                     icon: const Icon(Icons.refresh),
-                    label: const Text('Reload'),
+                    label: Text(zt('Reload')),
                   ),
                 ],
               ),
@@ -318,7 +324,7 @@ class _ZoteroItemChildrenDialogState extends State<ZoteroItemChildrenDialog> {
         TextButton(
           key: const ValueKey('zotero-children-close'),
           onPressed: () => Navigator.pop(context),
-          child: const Text('Back to reference details'),
+          child: Text(zt('Back to reference details')),
         ),
       ],
     );
@@ -333,6 +339,10 @@ class _PreparedChild {
       error = 'This note cannot be shown as plain text. Open it in Zotero.';
     }
     final text = preview?.plainText.trim() ?? '';
+    untitled =
+        item.title.isEmpty &&
+        item.filename.isEmpty &&
+        (item.kind != ZoteroItemChildKind.note || text.isEmpty);
     title = item.title.isNotEmpty
         ? item.title
         : item.kind == ZoteroItemChildKind.note && text.isNotEmpty
@@ -348,6 +358,9 @@ class _PreparedChild {
   ZoteroNotePreview? preview;
   String? error;
   late final String title;
+
+  /// Whether [title] says that there is none.
+  late final bool untitled;
 }
 
 String _derivedNoteTitle(String text) {
@@ -364,23 +377,37 @@ String _derivedNoteTitle(String text) {
   return title.toString();
 }
 
-String _linkModeLabel(String value) => switch (value) {
-  'imported_file' => 'Stored file',
-  'imported_url' => 'Stored from URL',
-  'linked_file' => 'Linked file',
-  'linked_url' => 'Web link',
-  'embedded_image' => 'Embedded image',
+String _linkModeLabel(BuildContext context, String value) => switch (value) {
+  'imported_file' => zoteroText(context, 'Stored file'),
+  'imported_url' => zoteroText(context, 'Stored from URL'),
+  'linked_file' => zoteroText(context, 'Linked file'),
+  'linked_url' => zoteroText(context, 'Web link'),
+  'embedded_image' => zoteroText(context, 'Embedded image'),
   _ => value,
 };
 
-List<(String, String)> _childDetails(_PreparedChild child) => [
-  ('Title', child.title),
-  ('Type', child.item.kind == ZoteroItemChildKind.note ? 'Note' : 'Attachment'),
+List<(String, String)> _childDetails(
+  BuildContext context,
+  _PreparedChild child,
+) => [
+  (
+    zoteroText(context, 'Title'),
+    child.untitled ? zoteroText(context, child.title) : child.title,
+  ),
+  (
+    zoteroText(context, 'Type'),
+    child.item.kind == ZoteroItemChildKind.note
+        ? zoteroText(context, 'Note')
+        : zoteroText(context, 'Attachment'),
+  ),
   if (child.item.kind == ZoteroItemChildKind.attachment) ...[
-    ('Filename', child.item.filename),
-    ('Content type', child.item.contentType),
-    ('Storage', _linkModeLabel(child.item.linkMode)),
-    ('URL', child.item.url),
+    (zoteroText(context, 'Filename'), child.item.filename),
+    (zoteroText(context, 'Content type'), child.item.contentType),
+    (
+      zoteroText(context, 'Storage'),
+      _linkModeLabel(context, child.item.linkMode),
+    ),
+    (zoteroText(context, 'URL'), child.item.url),
   ],
 ];
 
@@ -408,7 +435,7 @@ class _ZoteroChildDetailsDialogState extends State<_ZoteroChildDetailsDialog> {
     if (!widget.isCurrent()) {
       setState(() {
         _stale = true;
-        _status = _staleConnection;
+        _status = zt(_staleConnection);
       });
       return;
     }
@@ -419,7 +446,7 @@ class _ZoteroChildDetailsDialogState extends State<_ZoteroChildDetailsDialog> {
     } on PlatformException {
       if (mounted) {
         setState(() {
-          _status = 'Could not copy. Select the text to copy it manually.';
+          _status = zt('Could not copy. Select the text to copy it manually.');
         });
       }
     } finally {
@@ -437,8 +464,8 @@ class _ZoteroChildDetailsDialogState extends State<_ZoteroChildDetailsDialog> {
       scrollable: true,
       title: Text(
         child.item.kind == ZoteroItemChildKind.note
-            ? 'Research note'
-            : 'Attachment details',
+            ? zt('Research note')
+            : zt('Attachment details'),
       ),
       content: SizedBox(
         width: 620,
@@ -447,15 +474,15 @@ class _ZoteroChildDetailsDialogState extends State<_ZoteroChildDetailsDialog> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              for (final (label, value) in _childDetails(child))
+              for (final (label, value) in _childDetails(context, child))
                 if (value.isNotEmpty) ...[
                   Text(label, style: Theme.of(context).textTheme.labelLarge),
                   SelectableText(value),
                   const SizedBox(height: 12),
                 ],
               if (child.item.kind == ZoteroItemChildKind.attachment) ...[
-                const Text(
-                  'Attachment metadata. File contents remain in Zotero.',
+                Text(
+                  zt('Attachment metadata. File contents remain in Zotero.'),
                 ),
                 const SizedBox(height: 12),
               ],
@@ -463,27 +490,31 @@ class _ZoteroChildDetailsDialogState extends State<_ZoteroChildDetailsDialog> {
                   child.item.noteHtml.isNotEmpty) ...[
                 Text(
                   child.item.kind == ZoteroItemChildKind.note
-                      ? 'Note text'
-                      : 'Attachment note',
+                      ? zt('Note text')
+                      : zt('Attachment note'),
                   style: Theme.of(context).textTheme.labelLarge,
                 ),
-                const Text(
-                  'Plain-text preview. Formatting and active citation links '
-                  'are not copied.',
+                Text(
+                  zt(
+                    'Plain-text preview. Formatting and active citation links '
+                    'are not copied.',
+                  ),
                 ),
                 if (child.preview?.hasOmittedContent == true)
-                  const Text(
-                    'Images or other embedded content are omitted from this preview.',
+                  Text(
+                    zt(
+                      'Images or other embedded content are omitted from this preview.',
+                    ),
                     key: ValueKey('zotero-child-omitted-content'),
                   ),
                 const SizedBox(height: 8),
                 if (child.error != null)
                   Text(
-                    child.error!,
+                    zt(child.error!),
                     key: const ValueKey('zotero-child-preview-error'),
                   )
                 else if (note.isEmpty)
-                  const Text('No plain-text note content was returned.')
+                  Text(zt('No plain-text note content was returned.'))
                 else
                   SelectableText(
                     note,
@@ -504,9 +535,9 @@ class _ZoteroChildDetailsDialogState extends State<_ZoteroChildDetailsDialog> {
             key: const ValueKey('zotero-copy-child-note'),
             onPressed: _copying || _stale
                 ? null
-                : () => _copy(note, 'Note text copied.'),
+                : () => _copy(note, zt('Note text copied.')),
             icon: const Icon(Icons.copy),
-            label: const Text('Copy note text'),
+            label: Text(zt('Copy note text')),
           ),
         if (child.item.kind == ZoteroItemChildKind.attachment)
           TextButton.icon(
@@ -515,18 +546,21 @@ class _ZoteroChildDetailsDialogState extends State<_ZoteroChildDetailsDialog> {
                 ? null
                 : () => _copy(
                     [
-                      for (final (label, value) in _childDetails(child))
+                      for (final (label, value) in _childDetails(
+                        context,
+                        child,
+                      ))
                         if (value.isNotEmpty) '$label: $value',
                     ].join('\n\n'),
-                    'Attachment details copied.',
+                    zt('Attachment details copied.'),
                   ),
             icon: const Icon(Icons.copy),
-            label: const Text('Copy details'),
+            label: Text(zt('Copy details')),
           ),
         TextButton(
           key: const ValueKey('zotero-child-details-back'),
           onPressed: () => Navigator.pop(context),
-          child: const Text('Back to notes and attachments'),
+          child: Text(zt('Back to notes and attachments')),
         ),
       ],
     );

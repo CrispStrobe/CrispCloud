@@ -729,7 +729,7 @@ class CycleComparisonTests(unittest.TestCase):
             ('fidelity-bookmark-copy', 'editor', '.docx', 'copied-expected.docx'),
             ('fidelity-sheet-qualified-names', 'recalculated', '.xlsx', 'expected-recalculated.xlsx'),
             ('fidelity-sheet-qualified-names', 'renamed', '.xlsx', 'expected-renamed.xlsx'),
-            ('fidelity-sheet-rename', 'renamed', '.xlsx', 'qualified-expected.xlsx'),
+            ('fidelity-sheet-rename', 'renamed', '.xlsx', 'recalculated-expected.xlsx'),
             ('fidelity-slide-arrange', 'direct', '.pptx', 'source.pptx'),
             ('fidelity-slide-arrange', 'isolate', '.pptx', 'source.pptx'),
         ]

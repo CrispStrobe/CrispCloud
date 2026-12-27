@@ -56,6 +56,7 @@ Future<void> startFileOperationDirect(
   final errorStrings = TransferErrorStrings(context);
 
   Future<void> fullDialog() async {
+    if (!context.mounted) return;
     await showFileOperationDialog(
       context,
       ref,
@@ -83,9 +84,17 @@ Future<void> startFileOperationDirect(
   }
 
   try {
+    final PanelFileOrigin destination;
+    try {
+      destination = destinationOrigin ??= targetPanel.captureCurrentOrigin();
+    } catch (_) {
+      // No verified destination in the other pane: let the dialog ask.
+      return await fullDialog();
+    }
     var groups = sourceGroups;
     if (groups == null && sourceOrigin == null) {
       files = await sourcePanel.prepareOperationFiles(files);
+      if (!context.mounted) return;
       groups = sourcePanel.captureOperationGroups(files);
     }
     if (groups != null && groups.length > 1) return await fullDialog();
@@ -95,13 +104,6 @@ Future<void> startFileOperationDirect(
         sourcePanel.captureOperationOrigin(files);
     if (groups != null) files = groups.values.first;
 
-    final PanelFileOrigin destination;
-    try {
-      destination = destinationOrigin ?? targetPanel.captureCurrentOrigin();
-    } catch (_) {
-      // No verified destination in the other pane: let the dialog ask.
-      return await fullDialog();
-    }
     final local = ref.read(localFileServiceProvider);
     final sourceBackend = fileOperationBackend(
       source: origin.source,
@@ -144,42 +146,41 @@ Future<void> startFileOperationDirect(
     // The first item that reached the destination keeps the cursor there, so
     // the user sees where the copy or move landed.
     FileOperationEntry? firstArrived;
-    final run = ref
-        .read(transferProvider)
-        .runFileOperation(
-          plan,
-          control: control,
-          resolveDetailedConflict: (entry, existing) {
-            if (!context.mounted) {
-              return Future.value(
-                const FileConflictResolution(FileConflictDecision.cancel),
-              );
-            }
-            return showFileOperationConflict(
-              context,
-              entry: entry,
-              existing: existing,
-              source: plan.source,
-              destination: plan.destination,
-              copyMethod: plan.options.copyMethod,
-            );
-          },
-          onQueued: () {
-            if (plan.source.isCurrent && plan.destination.isCurrent) {
-              rememberSelection?.call();
-            }
-          },
-          onEntryComplete: (entry) {
-            if (entry.outcome == FileOperationOutcome.moved) {
-              unawaited(
-                sourcePanel.applyFileListChanges({
-                  entry.source.path!: null,
-                }, origin: origin),
-              );
-            }
-            if (firstArrived == null && entry.completed) firstArrived = entry;
-          },
+    final transfers = ref.read(transferProvider);
+    final run = transfers.runFileOperation(
+      plan,
+      control: control,
+      resolveDetailedConflict: (entry, existing) {
+        if (!context.mounted) {
+          return Future.value(
+            const FileConflictResolution(FileConflictDecision.cancel),
+          );
+        }
+        return showFileOperationConflict(
+          context,
+          entry: entry,
+          existing: existing,
+          source: plan.source,
+          destination: plan.destination,
+          copyMethod: plan.options.copyMethod,
         );
+      },
+      onQueued: () {
+        if (plan.source.isCurrent && plan.destination.isCurrent) {
+          rememberSelection?.call();
+        }
+      },
+      onEntryComplete: (entry) {
+        if (entry.outcome == FileOperationOutcome.moved) {
+          unawaited(
+            sourcePanel.applyFileListChanges({
+              entry.source.path!: null,
+            }, origin: origin),
+          );
+        }
+        if (firstArrived == null && entry.completed) firstArrived = entry;
+      },
+    );
     unawaited(
       run
           .then((_) async {
@@ -198,17 +199,13 @@ Future<void> startFileOperationDirect(
           .whenComplete(() async {
             try {
               // Paste may land in either pane; refresh both.
-              for (final pane in PanelSide.values) {
-                await ref.read(panelProvider(pane)).refresh();
-              }
+              await transfers.refreshExistingPanels();
               final arrived = firstArrived;
               if (arrived != null && plan.destination.isCurrent) {
-                ref
-                    .read(panelProvider(targetSide))
-                    .placeCursorOnCompletedRow(
-                      destination,
-                      arrived.destination,
-                    );
+                targetPanel.placeCursorOnCompletedRow(
+                  destination,
+                  arrived.destination,
+                );
               }
             } catch (_) {
               // A pane closed meanwhile; nothing to refresh.

@@ -10,6 +10,7 @@ import '../providers/providers.dart';
 import '../utils/formatters.dart' show formatBytes;
 import '../services/file_operation_service.dart';
 import 'file_operation_dialog.dart';
+import 'file_operation_quick_start.dart';
 import 'file_context_menu.dart'
     show showCopyDialog, showMoveDialog, confirmDelete;
 
@@ -25,9 +26,17 @@ class FileSelectionBar extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final panel = ref.read(panelProvider(side));
-    final auth = ref.watch(authProvider);
-    final transfers = ref.read(transferProvider);
+    final panel = ref.watch(panelProvider(side));
+    final otherSide = side == PanelSide.local
+        ? PanelSide.remote
+        : PanelSide.local;
+    final target = ref.watch(panelProvider(otherSide));
+    final review = panel.showingSearchResults || panel.isFlatView;
+    final source = panel.directorySource;
+    final destination = target.directorySource;
+    final canCopy =
+        (review || panel.hasVerifiedDirectoryListing) &&
+        target.hasVerifiedDirectoryListing;
 
     final totalSize = selection.fold<int>(
       0,
@@ -100,13 +109,21 @@ class FileSelectionBar extends ConsumerWidget {
                 ],
                 const SizedBox(width: 16),
 
-                if (side == PanelSide.local && auth.isConnected)
+                if (canCopy &&
+                    destination != null &&
+                    (review ||
+                        (source != null &&
+                            source.isLocal != destination.isLocal)))
                   responsiveButton(
-                    icon: Icons.upload,
-                    label: strings.upload,
-                    tooltip: strings.upload,
+                    icon: destination.isLocal ? Icons.download : Icons.upload,
+                    label: destination.isLocal
+                        ? strings.download
+                        : strings.upload,
+                    tooltip: destination.isLocal
+                        ? strings.download
+                        : strings.upload,
                     showLabel: showLabels,
-                    onPressed: () => panel.showingSearchResults
+                    onPressed: () => review
                         ? showFileOperationDialog(
                             context,
                             ref,
@@ -114,24 +131,13 @@ class FileSelectionBar extends ConsumerWidget {
                             files,
                             kind: FileOperationKind.copy,
                           )
-                        : transfers.uploadFiles(files),
-                  ),
-
-                if (side == PanelSide.remote)
-                  responsiveButton(
-                    icon: Icons.download,
-                    label: strings.download,
-                    tooltip: strings.download,
-                    showLabel: showLabels,
-                    onPressed: () => panel.showingSearchResults
-                        ? showFileOperationDialog(
+                        : startFileOperationDirect(
                             context,
                             ref,
                             side,
                             files,
                             kind: FileOperationKind.copy,
-                          )
-                        : transfers.downloadFiles(files),
+                          ),
                   ),
 
                 const SizedBox(width: 8),

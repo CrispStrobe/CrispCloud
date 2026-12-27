@@ -3,7 +3,7 @@ import 'package:crisp_cloud/services/document_fonts.dart';
 import 'package:crisp_cloud/services/document_preview_fonts.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quds_office_editor/quds_office_editor.dart'
-    show OfficeHostFonts;
+    show OfficeHostFonts, OfficeSystemFonts;
 import 'package:quds_office_engine/quds_office_engine.dart';
 
 void main() {
@@ -61,11 +61,25 @@ void main() {
       );
       expect(OfficeHostFonts.registeredFamily('Roboto'), 'Roboto');
       expect(OfficeHostFonts.registeredFamily('Roboto', italic: true), isNull);
-      expect(OfficeHostFonts.registeredFamily('Georgia'), isNull);
-      expect(
-        OfficeHostFonts.registeredFamily('Noto Naskh Arabic'),
-        'Noto Naskh Arabic',
+      // Georgia can be installed on the host. It must never resolve to a
+      // bundled compatibility alias when the exact face is unavailable.
+      final system = await OfficeSystemFonts.load(
+        allowPostScriptOutlines: true,
       );
+      expect(
+        OfficeHostFonts.registeredFamily('Georgia'),
+        system.any((face) => face.family == 'Georgia') ? 'Georgia' : null,
+      );
+      expect(OfficeHostFonts.registeredFamily('Missing Test Face'), isNull);
+      for (final family in const [
+        'Noto Naskh Arabic',
+        'Noto Serif Hebrew',
+        'Noto Sans Syriac',
+        'Noto Sans Coptic',
+        'Office Editorial Signs',
+      ]) {
+        expect(OfficeHostFonts.registeredFamily(family), family);
+      }
     },
   );
 }

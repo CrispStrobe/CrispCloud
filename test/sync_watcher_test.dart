@@ -88,123 +88,264 @@ void main() {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // PollingWatcherService
-  // ---------------------------------------------------------------------------
-  group('PollingWatcherService', () {
-    late PollingWatcherService poller;
+  group('Queued changes', () {
+    const delay = Duration(seconds: 1);
+    const poll = Duration(minutes: 5);
+    late SyncWatcherService watcher;
+    late Map<String, StreamController<String>> sources;
+    late List<int> calls;
+    late bool available;
+    late SyncPair one;
+    late SyncPair two;
 
     setUp(() {
-      poller = PollingWatcherService(
-        interval: const Duration(milliseconds: 50),
-      );
+      sources = {};
+      calls = [];
+      available = true;
+      one = _makePair(id: 1, localPath: '/one');
+      two = _makePair(id: 2, localPath: '/two');
+      watcher = SyncWatcherService(
+        debounceDelay: delay,
+        pollInterval: poll,
+        events: (root) {
+          final source = StreamController<String>(sync: true);
+          sources[root] = source;
+          return source.stream;
+        },
+      )..canRun = () => available;
     });
 
     tearDown(() {
-      poller.dispose();
+      watcher.dispose();
+      for (final stream in sources.values) {
+        unawaited(stream.close());
+      }
     });
 
-    test('start triggers callbacks periodically', () async {
-      final triggered = <int>[];
+    Future<void> changed(int id) async => calls.add(id);
+    void edit(SyncPair pair, [String name = 'note.txt']) =>
+        sources[pair.localPath]!.add('${pair.localPath}/$name');
+
+    testWidgets('a quiet period coalesces changes and ignores private paths', (
+      tester,
+    ) async {
+      watcher.watchPair(one, changed);
+      for (final path in [
+        '.crisp-transfer-x.tmp',
+        '.git/config',
+        'a/file.crispcloud',
+      ]) {
+        edit(one, path);
+      }
+      await tester.pump(delay);
+      expect(calls, isEmpty);
+      edit(one);
+      await tester.pump(const Duration(milliseconds: 800));
+      edit(one, 'folder/another.txt');
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(calls, isEmpty);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(calls, [1]);
+      await tester.pump(delay * 6);
+      expect(calls, [1]);
+    });
+
+    testWidgets('continuous edits have a bounded wait', (tester) async {
+      watcher.watchPair(one, changed);
+      for (var i = 0; i < 12; i++) {
+        edit(one);
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+      expect(calls, [1]);
+      watcher.dispose();
+    });
+
+    testWidgets('pairs serialize and a busy pair gets one fair follow-up', (
+      tester,
+    ) async {
+      final gate = Completer<void>();
+      watcher.watchPair(one, (id) async {
+        calls.add(id);
+        await gate.future;
+      });
+      watcher.watchPair(two, changed);
+      edit(one);
+      await tester.pump(delay);
+      for (var i = 0; i < 3; i++) {
+        edit(two);
+        edit(one);
+        await tester.pump(delay);
+      }
+      expect(calls, [1]);
+      gate.complete();
+      await tester.pump();
+      expect(calls, [1, 2, 1]);
+    });
+
+    testWidgets('busy foreground work retains one pending turn per pair', (
+      tester,
+    ) async {
+      available = false;
+      watcher.watchPair(one, changed);
+      watcher.watchPair(two, changed);
+      edit(one);
+      edit(two);
+      await tester.pump(delay);
+      edit(one);
+      await tester.pump(delay);
+      expect(calls, isEmpty);
+      watcher.unwatchPair(2);
+      available = true;
+      watcher.resume();
+      watcher.resume();
+      await tester.pump();
+      expect(calls, [1]);
+    });
+
+    testWidgets(
+      'renaming preserves pending changes but changing a root discards them',
+      (tester) async {
+        available = false;
+        watcher.watchPair(one, changed);
+        watcher.watchPair(two, changed);
+        edit(one);
+        edit(two);
+        await tester.pump(delay);
+        final original = sources['/two']!;
+        watcher.watchPair(one.copyWith(name: 'renamed'), changed);
+        final replacement = two.copyWith(localPath: '/new');
+        watcher.watchPair(replacement, changed);
+        expect(original.hasListener, isFalse);
+        unawaited(original.close());
+        available = true;
+        watcher.resume();
+        await tester.pump();
+        expect(calls, [1]);
+        edit(replacement);
+        await tester.pump(delay);
+        expect(calls, [1, 2]);
+      },
+    );
+
+    for (final failure in ['error', 'close', 'startup']) {
+      testWidgets('notification $failure falls back to polling until stopped', (
+        tester,
+      ) async {
+        if (failure == 'startup') {
+          watcher.dispose();
+          watcher = SyncWatcherService(
+            events: (_) => throw StateError('unavailable'),
+          );
+        }
+        watcher.watchPair(one, changed);
+        if (failure == 'error') {
+          sources['/one']!.addError(StateError('notification failure'));
+        } else if (failure == 'close') {
+          unawaited(sources['/one']!.close());
+        }
+        await tester.pump();
+        expect(calls.length, failure == 'startup' ? 0 : 1);
+        await tester.pump(poll);
+        final count = calls.length;
+        expect(count, failure == 'startup' ? 1 : 2);
+        watcher.unwatchPair(1);
+        await tester.pump(poll);
+        expect(calls.length, count);
+      });
+    }
+
+    testWidgets('a failed callback cannot strand the next pair', (
+      tester,
+    ) async {
+      watcher.watchPair(one, (id) async => throw StateError('not connected'));
+      watcher.watchPair(two, changed);
+      edit(one);
+      edit(two);
+      await tester.pump(delay);
+      expect(calls, [2]);
+    });
+
+    testWidgets('disposal cancels pending, debounced and future watches', (
+      tester,
+    ) async {
+      available = false;
+      watcher.watchPair(one, changed);
+      watcher.watchPair(two, changed);
+      edit(one);
+      await tester.pump(delay);
+      edit(two);
+      watcher.dispose();
+      available = true;
+      watcher.watchPair(one, changed);
+      watcher.resume();
+      await tester.pump(poll);
+      expect(calls, isEmpty);
+      expect(watcher.watcherCount, 0);
+    });
+  });
+
+  group('PollingWatcherService', () {
+    const interval = Duration(minutes: 5);
+    late PollingWatcherService poller;
+    late List<int> calls;
+    setUp(() {
+      poller = PollingWatcherService();
+      calls = [];
+    });
+    tearDown(() => poller.dispose());
+
+    testWidgets('deduplicates IDs and stops cleanly', (tester) async {
+      expect(poller.interval, interval);
+      poller.start([1, 2, 2], (id) async => calls.add(id));
+      await tester.pump(interval * 2);
+      expect(calls, [1, 2, 1, 2]);
+      poller.stop();
+      await tester.pump(interval);
+      expect(calls, [1, 2, 1, 2]);
+    });
+
+    testWidgets('slow callback never overlaps or resumes a retired batch', (
+      tester,
+    ) async {
+      final gate = Completer<void>();
       poller.start([1, 2], (id) async {
-        triggered.add(id);
+        calls.add(id);
+        await gate.future;
       });
-
-      // Wait for at least 2 polling intervals
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-      poller.stop();
-
-      // Should have triggered callbacks for pair IDs 1 and 2 at least once each
-      expect(triggered, contains(1));
-      expect(triggered, contains(2));
-    });
-
-    test('stop prevents further callbacks', () async {
-      int callCount = 0;
-      poller.start([1], (id) async {
-        callCount++;
-      });
-
-      // Let it tick once
-      await Future<void>.delayed(const Duration(milliseconds: 75));
-      poller.stop();
-
-      final countAfterStop = callCount;
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-
-      // No more calls after stop
-      expect(callCount, countAfterStop);
-    });
-
-    test('start with empty pair list does not crash', () async {
-      poller.start([], (id) async {
-        fail('Should not be called');
-      });
-
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      poller.stop();
-    });
-
-    test('start replaces previous configuration', () async {
-      final triggered = <int>[];
-
-      poller.start([1], (id) async {
-        triggered.add(id);
-      });
-
-      await Future<void>.delayed(const Duration(milliseconds: 75));
-
-      // Restart with different pair IDs
-      poller.start([99], (id) async {
-        triggered.add(id);
-      });
-
-      await Future<void>.delayed(const Duration(milliseconds: 75));
-      poller.stop();
-
-      // Should have triggered for pair 99 after restart
-      expect(triggered, contains(99));
-    });
-
-    test('dispose stops polling', () async {
-      int callCount = 0;
-      poller.start([1], (id) async {
-        callCount++;
-      });
-
-      await Future<void>.delayed(const Duration(milliseconds: 75));
+      await tester.pump(interval * 3);
+      poller.start([3], (id) async => calls.add(id));
+      await tester.pump(interval);
+      expect(calls, [1]);
+      gate.complete();
+      await tester.pump(interval);
+      expect(calls, [1, 3]);
       poller.dispose();
-
-      final countAfterDispose = callCount;
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-
-      expect(callCount, countAfterDispose);
     });
 
-    test('default interval is 5 minutes', () {
-      final p = PollingWatcherService();
-      expect(p.interval, const Duration(minutes: 5));
-      p.dispose();
-    });
-
-    test('custom interval is respected', () {
-      final p = PollingWatcherService(interval: const Duration(seconds: 30));
-      expect(p.interval, const Duration(seconds: 30));
-      p.dispose();
-    });
-
-    test('multiple pair IDs all receive callbacks', () async {
-      final pairIds = [10, 20, 30, 40, 50];
-      final triggered = <int>{};
-
-      poller.start(pairIds, (id) async {
-        triggered.add(id);
+    testWidgets('callback failure does not skip independent pairs', (
+      tester,
+    ) async {
+      poller.start([1, 2], (id) async {
+        if (id == 1) throw StateError('pair unavailable');
+        calls.add(id);
       });
+      await tester.pump(interval);
+      expect(calls, [2]);
+      poller.start([], (id) async => fail('empty'));
+      await tester.pump(interval);
+    });
 
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      poller.stop();
-
-      expect(triggered, containsAll(pairIds));
+    testWidgets('custom interval and dispose are respected', (tester) async {
+      final custom = PollingWatcherService(
+        interval: const Duration(seconds: 2),
+      );
+      custom.start([4], (id) async => calls.add(id));
+      await tester.pump(const Duration(seconds: 1));
+      expect(calls, isEmpty);
+      await tester.pump(const Duration(seconds: 1));
+      custom.dispose();
+      await tester.pump(interval);
+      expect(calls, [4]);
     });
   });
 }

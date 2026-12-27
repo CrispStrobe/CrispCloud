@@ -316,7 +316,7 @@ class _WordNotesPaneState extends State<WordNotesPane> {
             'Check as you type is paused.',
             'التدقيق أثناء الكتابة متوقف مؤقتًا.',
           )
-        : summary.statusMessage;
+        : summary.messageFor(_c.config);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

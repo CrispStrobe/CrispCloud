@@ -123,5 +123,26 @@ def build():
             z.writestr(info, data)
     return target
 
+def build_recalculated():
+    """The authored reference with the two sums that a recalculating save fills in."""
+    fixture = ROOT / 'test/fixtures/fidelity'
+    with ZipFile(fixture / 'sheet-rename-qualified-expected.xlsx') as z:
+        entries = [(info, z.read(info.filename)) for info in z.infolist()]
+    target = fixture / 'sheet-rename-recalculated-expected.xlsx'
+    with ZipFile(target, 'w', ZIP_DEFLATED) as z:
+        for source, data in entries:
+            if source.filename == 'xl/worksheets/sheet2.xml':
+                sheet = E.fromstring(data)
+                # Columns A:B hold 2 and 5. Rows 1:3 hold these and 6 and 15.
+                for address, value in {'D11': 2 + 5, 'D12': 2 + 5 + 6 + 15}.items():
+                    sheet.find(f'.//{{{X}}}c[@r="{address}"]/{{{X}}}v').text = str(value)
+                data = E.tostring(sheet)
+            info = ZipInfo(source.filename, (2026, 11, 12, 0, 0, 0))
+            info.compress_type = ZIP_DEFLATED
+            z.writestr(info, data)
+    return target
+
+
 if __name__ == '__main__':
     print(build())
+    print(build_recalculated())

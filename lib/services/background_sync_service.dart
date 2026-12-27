@@ -204,14 +204,15 @@ class BackgroundSyncService {
     _log.info('Background sync task started');
     final notify = notificationSender ?? mobile.showLocalNotification;
 
-    SyncDatabase? db;
-    BackgroundTransferJournalRun? run;
-    try {
+    SyncDatabase? database;
+    BackgroundTransferJournalRun? journalRun;
+
+    Future<bool> performSync() async {
       // Background isolates must resolve the same persisted installation as
       // foreground pairs. An uninitialized session identity cannot bind paths.
       await InstallationIdentityService.instance.initialize();
       // 1. Open database
-      db = databaseFactory?.call() ?? SyncDatabase();
+      final db = database = databaseFactory?.call() ?? SyncDatabase();
 
       // 2. Get all enabled sync pairs
       final pairs = await db.getEnabledPairs();
@@ -226,7 +227,7 @@ class BackgroundSyncService {
       // A background isolate must not append to the foreground journal. Its
       // own leased log remains discoverable after termination; foreground
       // recovery imports it only after this writer has released the lease.
-      run =
+      final run = journalRun =
           await (journalFactory?.call() ??
               createBackgroundTransferJournalRun());
       final engine = SyncEngine(db, journal: run.journal);
@@ -323,7 +324,21 @@ class BackgroundSyncService {
       );
       // Workmanager must receive failure when credentials/providers or a pair
       // fail. Android can then apply the configured retry/backoff policy.
-      return result.errors == 0;
+      return result.errors == 0 && !result.cancelled;
+    }
+
+    try {
+      try {
+        return await performSync();
+      } finally {
+        // Report failure to the scheduler if the journal cannot drain. Close
+        // the database even when releasing the journal lease fails.
+        try {
+          await journalRun?.close();
+        } finally {
+          await database?.close();
+        }
+      }
     } catch (e, st) {
       _log.error('Background sync task failed', e, st);
       try {
@@ -337,12 +352,6 @@ class BackgroundSyncService {
         );
       } catch (_) {}
       return false;
-    } finally {
-      try {
-        await run?.close();
-      } finally {
-        await db?.close();
-      }
     }
   }
 }
