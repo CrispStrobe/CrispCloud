@@ -65,6 +65,22 @@ const _fontNotices = [
     ['assets/licenses/office_fonts/Liberation-LICENSE.txt'],
   ),
   _FontNotice(
+    ['Noto Serif Hebrew'],
+    ['assets/licenses/office_fonts/Noto-Serif-Hebrew-LICENSE.txt'],
+  ),
+  _FontNotice(
+    ['Noto Sans Syriac'],
+    ['assets/licenses/office_fonts/Noto-Sans-Syriac-LICENSE.txt'],
+  ),
+  _FontNotice(
+    ['Noto Sans Coptic'],
+    ['assets/licenses/office_fonts/Noto-Sans-Coptic-LICENSE.txt'],
+  ),
+  _FontNotice(
+    ['Office Editorial Signs'],
+    ['assets/licenses/office_fonts/Office-Editorial-Signs-LICENSE.txt'],
+  ),
+  _FontNotice(
     ['Noto Naskh Arabic'],
     ['assets/licenses/office_fonts/Noto-Naskh-Arabic-LICENSE.txt'],
   ),

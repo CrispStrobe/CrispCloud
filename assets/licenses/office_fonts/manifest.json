@@ -1,5 +1,5 @@
 {
-  "reviewed_on": "2026-11-15",
+  "reviewed_on": "2026-12-27",
   "families": [
     {
       "family": "Liberation",
@@ -72,6 +72,66 @@
         {
           "path": "packages/quds_office_editor/fonts/NotoNaskhArabic-Regular.ttf",
           "sha256": "8c67eaa2f0086872628fc3f7f760386f83c8be5c5e9a1ba3a38891237b2ac7cb"
+        }
+      ]
+    },
+    {
+      "family": "Noto Serif Hebrew",
+      "source": "https://github.com/CrispStrobe/CrispOffice/blob/b9c1bf619ebe07705628ea67c1f43088a252b57d/packages/quds_office_editor/fonts/LICENSE-NotoSerifHebrew",
+      "upstream_license_sha256": "9b9fe028b5ba74d231659a1bbaf0ed09b11e759d1ca6a070999e16d151616b47",
+      "notice": "assets/licenses/office_fonts/Noto-Serif-Hebrew-LICENSE.txt",
+      "notice_sha256": "9b9fe028b5ba74d231659a1bbaf0ed09b11e759d1ca6a070999e16d151616b47",
+      "fonts": [
+        {
+          "path": "packages/quds_office_editor/fonts/NotoSerifHebrew-Bold.ttf",
+          "sha256": "c962474e1a5de823715d62e964b8edffc545edab1b060e7a393398d0648ef2b4"
+        },
+        {
+          "path": "packages/quds_office_editor/fonts/NotoSerifHebrew-Regular.ttf",
+          "sha256": "cb8fae00e61597d2958ed868f1f88b63192d982e5ac648bb5e181c333a59a7f7"
+        }
+      ]
+    },
+    {
+      "family": "Noto Sans Syriac",
+      "source": "https://github.com/CrispStrobe/CrispOffice/blob/b9c1bf619ebe07705628ea67c1f43088a252b57d/packages/quds_office_editor/fonts/LICENSE-NotoSansSyriac",
+      "upstream_license_sha256": "6442860dad2700aabece2ac7252680b1a5bfc0987cec1ca0c3d605ab8f0b7975",
+      "notice": "assets/licenses/office_fonts/Noto-Sans-Syriac-LICENSE.txt",
+      "notice_sha256": "6442860dad2700aabece2ac7252680b1a5bfc0987cec1ca0c3d605ab8f0b7975",
+      "fonts": [
+        {
+          "path": "packages/quds_office_editor/fonts/NotoSansSyriac-Bold.ttf",
+          "sha256": "cf8a9ee63d3a872c694c6f6c50f194f19b529d6a620cfe65ac0876294b224ba7"
+        },
+        {
+          "path": "packages/quds_office_editor/fonts/NotoSansSyriac-Regular.ttf",
+          "sha256": "2471b1db18cd8e35ed19f615c7b4da3c4fa70c4ed04cfb04dbc8a2d14268d43f"
+        }
+      ]
+    },
+    {
+      "family": "Noto Sans Coptic",
+      "source": "https://github.com/CrispStrobe/CrispOffice/blob/b9c1bf619ebe07705628ea67c1f43088a252b57d/packages/quds_office_editor/fonts/LICENSE-NotoSansCoptic",
+      "upstream_license_sha256": "322570ceef6e9935b2422470682e42481903eb444fc416455c32c2c3c888c78c",
+      "notice": "assets/licenses/office_fonts/Noto-Sans-Coptic-LICENSE.txt",
+      "notice_sha256": "322570ceef6e9935b2422470682e42481903eb444fc416455c32c2c3c888c78c",
+      "fonts": [
+        {
+          "path": "packages/quds_office_editor/fonts/NotoSansCoptic-Regular.ttf",
+          "sha256": "51990af1bb0df7be8bfe98fda97769cecfa36eee15381e5504df400276abd735"
+        }
+      ]
+    },
+    {
+      "family": "Office Editorial Signs",
+      "source": "https://github.com/CrispStrobe/CrispOffice/blob/b9c1bf619ebe07705628ea67c1f43088a252b57d/packages/quds_office_editor/fonts/LICENSE-OfficeEditorialSigns",
+      "upstream_license_sha256": "c309a440be606e283ccacc746662d714b9c5b5a7a0a10dd2514b90206b55ddfe",
+      "notice": "assets/licenses/office_fonts/Office-Editorial-Signs-LICENSE.txt",
+      "notice_sha256": "c309a440be606e283ccacc746662d714b9c5b5a7a0a10dd2514b90206b55ddfe",
+      "fonts": [
+        {
+          "path": "packages/quds_office_editor/fonts/OfficeEditorialSigns-Regular.ttf",
+          "sha256": "24ea422b067766748cb9ea500463fa67c6b805592b884d52b7e90c7b003887d5"
         }
       ]
     }
