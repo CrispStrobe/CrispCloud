@@ -194,6 +194,10 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertIn("GIT_HASH=", build)
         self.assertIn("crisp_file_drag_data_test.exe", package)
         self.assertIn("check_distribution_components.py", package)
+        bundle = step_named(package, "Package Windows build")
+        name = re.search(r'set\(BINARY_NAME "([^"]+)"', (ROOT / "windows/CMakeLists.txt").read_text())[1]
+        for file in (name + ".exe", "flutter_windows.dll", "data/app.so", "data/icudtl.dat"):
+            self.assertIn(file, bundle)
         upload = jobs["build-windows"]
         self.assertIn("needs: [test, create-release, windows-package]", upload)
         self.assertIn("actions/download-artifact@", upload)

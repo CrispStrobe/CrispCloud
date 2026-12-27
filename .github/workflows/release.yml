@@ -471,7 +471,7 @@ jobs:
       #     & "C:\Program Files (x86)\Windows Kits\10\bin\10.0.22621.0\x64\signtool.exe" sign `
       #       /f cert.pfx /p $Env:WIN_CERT_PASSWORD `
       #       /tr http://timestamp.digicert.com /td sha256 /fd sha256 `
-      #       "build\windows\x64\runner\Release\crispcloud.exe"
+      #       "build\windows\x64\runner\Release\crisp_cloud.exe"
       #     Remove-Item cert.pfx
       # ────────────────────────────────────────────────────────────────────
 
@@ -488,7 +488,12 @@ jobs:
 
       - name: Package Windows build
         shell: pwsh
-        run: Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath crispcloud-windows-x64.zip
+        run: |
+          $bundle = 'build/windows/x64/runner/Release'
+          foreach ($file in 'crisp_cloud.exe', 'flutter_windows.dll', 'data/app.so', 'data/icudtl.dat') {
+            if ((Get-Item "$bundle/$file" -ErrorAction Stop).Length -le 0) { throw "Empty Windows file: $file" }
+          }
+          Compress-Archive -Path "$bundle/*" -DestinationPath crispcloud-windows-x64.zip
 
       - uses: actions/upload-artifact@v5
         with:

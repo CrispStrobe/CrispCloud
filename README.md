@@ -10,7 +10,7 @@ the web/PWA, with local, cloud, network and archive sources in one workspace.
 [Release notes](docs/releases/1.3.13.md) · [Published downloads](https://github.com/CrispStrobe/CrispCloud/releases)
 
 For **Windows x64**, download `crispcloud-windows-x64.zip` from the release,
-extract the entire folder and run `crispcloud.exe` alongside its DLLs and data.
+extract the entire folder and run `crisp_cloud.exe` alongside its DLLs and data.
 The ZIP contains an unsigned application.
 
 This update keeps queued transfers tied to the selected accounts, recovers
