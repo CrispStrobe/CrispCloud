@@ -1658,11 +1658,15 @@ void main() {
     await tester.pumpAndSettle();
     auth.changeAccount();
     await tester.pumpAndSettle();
-    await runOperation(tester, FileOperationKind.copy);
+    // A stale preview is rejected before the queue creates a job. Waiting
+    // for a completed transfer here would hide the admission error.
+    await tester.tap(start(FileOperationKind.copy));
+    await tester.pumpAndSettle();
     expect(cloud.uploads, isEmpty);
     expect(cloud.renamed, isEmpty);
     expect(cloud.deleted, isEmpty);
-    expect(container.read(transferProvider).operations.single.error, isNotNull);
+    expect(container.read(transferProvider).operations, isEmpty);
+    expect(container.read(transferJournalProvider).jobs, isEmpty);
     expect(find.textContaining('storage account changed'), findsOneWidget);
   });
 

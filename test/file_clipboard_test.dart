@@ -289,8 +289,16 @@ void main() {
       }
 
       await tester.tap(find.text('Paste here'));
-      await drive(() => checking.isCompleted);
+      // Both panes refresh concurrently. Keep the remote listing held, but
+      // wait until the local rows can authorize a new clipboard selection.
+      await drive(
+        () =>
+            checking.isCompleted &&
+            !local.isLoading &&
+            local.hasVerifiedDirectoryListing,
+      );
       expect(checking.isCompleted, isTrue);
+      expect(local.hasVerifiedDirectoryListing, isTrue);
       expect(find.byType(FileOperationDialog), findsNothing);
       await tester.runAsync(
         () => clipboard.capture(
