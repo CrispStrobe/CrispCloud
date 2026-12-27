@@ -2131,7 +2131,7 @@
     "packages/quds_office_editor/test/support/office_golden.dart": "a379efdd2ea6658fea371ae361e5321ca431cf121067b74dfd65be6fba3a2bf7",
     "packages/quds_office_editor/test/support/review_fonts.dart": "a6053547af89a8968443fc99480ece65bf799b0756c23ee8447f002eb31e5695",
     "packages/quds_office_editor/test/support/thesaurus_fixture.dart": "10c3d1a4b06e62e45fcdb741d76aa95d48be3f0ecd010be7ff4cf5f134681041",
-    "packages/quds_office_editor/test/typed_text_test.dart": "48c13071f20797c84c6b8e22fbd2ea7d7975fc44eaff5264a57e92c27402e042",
+    "packages/quds_office_editor/test/typed_text_test.dart": "abb759755da4a3a60ba1bf23f8f05b0ace61afad309233564fe11b63e44b3ce6",
     "packages/quds_office_editor/test/viewport_scroll_test.dart": "f1899cdf1ba93240a8fd70622b4f73a22a3bc8dfc2fb1072c421b3ee3f9de007",
     "packages/quds_office_editor/test/visual_image_cache_test.dart": "41816946952b294f620d1a99e289200978d11c37095985744963144914ae27cf",
     "packages/quds_office_editor/test/word_all_caps_editor_test.dart": "05e467a8a6a105ce616dc82dab473bbb9a9d67239fb6262fd9ae46a2f8e69657",
@@ -2258,7 +2258,7 @@
     "packages/quds_office_editor/test/word_zotero_controller_test.dart": "fc838a2e3efabdb75b290bd33b5d5a8cc4a7b3181a7b3eb20cd3802612d084d0",
     "packages/quds_office_editor/test/word_zotero_converter_controller_test.dart": "13f3f8ad4feabd80b8a40940d8cfd4dea711edca308e90764bff1dbc0329eeef",
     "packages/quds_office_editor/test/word_zotero_dialog_scaling_test.dart": "7c9fc82b24e10f970a8b77147920bbd2d1acbb4724270c39f143d6159dc1dbb4",
-    "packages/quds_office_editor/test/word_zotero_dialog_test.dart": "a08efe86c3ade65b2409167a5a329ea616fd65e71af0bde257dbd51d544c99d4",
+    "packages/quds_office_editor/test/word_zotero_dialog_test.dart": "5f87d9b8e11424242bd76fc2d61e29bc3a830b6a6e8916591de4451be209df7a",
     "packages/quds_office_editor/test/word_zotero_direct_command_test.dart": "9ce7c95b0152451fe3017c1b807c8c8b468e0e58a25727c69344aded5b8903a7",
     "packages/quds_office_editor/test/word_zotero_document_actions_test.dart": "158e72d32c1ffadb7ada1d48600801efcbf67a378b1bfea0e0be90a64f204fb1",
     "packages/quds_office_editor/test/word_zotero_document_reuse_test.dart": "5234d171f495fdac5a196fb4e85d94129aa564b1788c3aa9c9c9597ae813251b",
@@ -3326,7 +3326,7 @@
     "packages/quds_office_engine/test/proofing_hyphenation_test.dart": "7a33cb0d86405b4029f60d117fb0be0cc3d5707910b0ebe8aa10cf53e2bf3450",
     "packages/quds_office_engine/test/rich_note_test.dart": "378bf4e4a97d073e1ac40882b12070242caf5ba38dfa22af0365bd3370325a92",
     "packages/quds_office_engine/test/sbix_bitmap_font_test.dart": "b64a42358922ce063c3bebbb56b928ee22c6826ca8459146beaf9cb4938eb5b0",
-    "packages/quds_office_engine/test/script_marks_test.dart": "2fa86dc3c43519caf7891a84a69c483c2ab9e5bd4c40e4e854679cff673bfea4",
+    "packages/quds_office_engine/test/script_marks_test.dart": "b4b34f4df4040a130c46f87ab63f4bec03465d157a3d07be7720e89ec7ea37fa",
     "packages/quds_office_engine/test/scripted_transitions_test.dart": "222826de215576595033348ab5cfdf7d1985a459e27aca68592b92a8683c4751",
     "packages/quds_office_engine/test/scripted_workflows_test.dart": "4800f9a87a7ef9c2c8bf1852ad244ec9ea8dd16107ca6e30d2c9f25064dcf365",
     "packages/quds_office_engine/test/sfnt_cmap_validation_test.dart": "4fda0ebb2ce5d344baafd68b0ad508d5d5b7e062367970324108dfee2e544823",
@@ -3878,9 +3878,6 @@
     "tool/office-validation/test_writer_table_structure_live.py": "e1e78d5c65fad060859c7bfe0e78768df754e36b58ffc44a896dab884ed804be"
   },
   "local_patch_bases": {
-    "packages/quds_office_engine/lib/src/pdf/file/crypto/pdf_security.dart": "7d5805f6ea23186a1ca2f9bc1e39bc0ceafc438555e14f9594f0e8162c1e3d0f",
-    "packages/quds_office_engine/test/office_features_test.dart": "f3d842f470a4c0958ef4e932383f08d968a0b9e6ff54ad8d33b992a913e8efa6",
-    "tool/office-validation/render.py": "1842a531f5f0b7d398e2ac74bd6043dc17c265ba55990c3e0d06015110b381c3",
     "packages/quds_office_editor/lib/src/editor_reports/quds_report_designer.dart": "3bfaa5dbdbe536f19af3b551a98b3847b3766b1160406dbbd683791232603149",
     "packages/quds_office_editor/lib/src/editor_reports/render_report_data_explorer.dart": "ef93391d75117db04c33e5f3de026b3e16e6555c818235caf69c9843d92457dd",
     "packages/quds_office_editor/lib/src/editor_reports/render_report_designer.dart": "36f078a2e0bd910df4fa66191037dfd976f49b95b8496dd55b9e51a81f89207d",
@@ -3888,10 +3885,16 @@
     "packages/quds_office_editor/lib/src/editor_reports/render_report_preview.dart": "db0a65376cad38ba93522192c7c1929651cb513fb5d1cfa3864cca7ba64a48c2",
     "packages/quds_office_editor/lib/src/editor_reports/report_designer_controller.dart": "1335fba6eff68264ac7089613b949acd6fc696d2c42d6d9f8a08cf7d17bc4a82",
     "packages/quds_office_editor/lib/src/editor_reports/report_designer_strings.dart": "8bdf6a3b140b1abddcab1782320f8f44c32862663fc8c6607beddb36ce391c5d",
-    "packages/quds_office_editor/test/report_designer_language_test.dart": "4fcb7c0134930e20f13841901b172d08990d4900e3678c151f5f09e89ad9c79e"
+    "packages/quds_office_editor/test/report_designer_language_test.dart": "4fcb7c0134930e20f13841901b172d08990d4900e3678c151f5f09e89ad9c79e",
+    "packages/quds_office_editor/test/typed_text_test.dart": "48c13071f20797c84c6b8e22fbd2ea7d7975fc44eaff5264a57e92c27402e042",
+    "packages/quds_office_editor/test/word_zotero_dialog_test.dart": "a08efe86c3ade65b2409167a5a329ea616fd65e71af0bde257dbd51d544c99d4",
+    "packages/quds_office_engine/lib/src/pdf/file/crypto/pdf_security.dart": "7d5805f6ea23186a1ca2f9bc1e39bc0ceafc438555e14f9594f0e8162c1e3d0f",
+    "packages/quds_office_engine/test/office_features_test.dart": "f3d842f470a4c0958ef4e932383f08d968a0b9e6ff54ad8d33b992a913e8efa6",
+    "packages/quds_office_engine/test/script_marks_test.dart": "2fa86dc3c43519caf7891a84a69c483c2ab9e5bd4c40e4e854679cff673bfea4",
+    "tool/office-validation/render.py": "1842a531f5f0b7d398e2ac74bd6043dc17c265ba55990c3e0d06015110b381c3"
   },
   "source_branch": "main",
-  "source_commit": "b9c1bf619ebe07705628ea67c1f43088a252b57d",
+  "source_commit": "e38b91a5e7f12456e02feacf2feb80863e0cffd5",
   "source_repository": "CrispStrobe/quds_office_suite",
   "standalone_sources": {
     "packages/legacy_doc_parser": {

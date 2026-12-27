@@ -191,9 +191,7 @@ void main() {
     addTearDown(controller.dispose);
     controller.selected = null;
     expect(controller.textBeforeCaret, isNull);
-    controller.slide.shapes.add(
-      PmlShape(id: 2, name: 'Title', text: 'Deck'),
-    );
+    controller.slide.shapes.add(PmlShape(id: 2, name: 'Title', text: 'Deck'));
     controller.selected = controller.slide.shapes.first;
     expect(controller.textBeforeCaret, '');
     controller.typeText('ܐ');

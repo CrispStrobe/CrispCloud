@@ -15,7 +15,7 @@
   },
   "inventory_sha256": "91fe5f11ec8b34254580e1a9b80cc75fb00aeaf1e9c32918d3634f797c80f899",
   "pubspec_lock_sha256": "21409b810476e0c0dd2e444f5fe2bb95253c468f97b3bb21169a99e63219d451",
-  "reviewed_source_sha256": "609b826378c7f3eefbc24714d7d18d031d64362ca643537d0f3a5c8b0a80f05b",
+  "reviewed_source_sha256": "f9acbd46ec96899deba20c38638ea1ddee3192d2971e7ac9f0f3b55c6c0ace93",
   "testflight": {
     "distribution_review": "no_france",
     "reference": "Reviewed external group b044f8c9-394b-47dd-a470-796fd052580a is invitation-only (publicLinkEnabled=false) and contains exactly the project owner (cstr+beta@mailbox.org), who is outside France. The previous public-link group 2649c41c-6c58-4dfd-b07a-03b2f537e73f had its public link disabled on 2026-11-08 and is not used for this release. On 2026-11-15 the existing internal group 66ef90c0-2fa6-4621-a976-c61f6573e1ca also contained exactly the same reviewed project owner. The internal tester resource ID is pinned below and membership is rechecked before assignment; this adds no recipients or public links.",
@@ -78,6 +78,7 @@
       "Release and CI build steps: the nightly, release and Play bundle Android builds drop --no-pub so pub regenerates the release-mode plugin registrant (without dev-only plugins), and the iOS CI and release jobs run pod install through tool/pod_install_with_retry.sh, which retries only on a CocoaPods CDN rate limit (HTTP 429), with a CocoaPods spec cache in CI. Build orchestration only: no change to dependencies, pubspec.lock, signing, entitlements or cryptography.",
       "Nightly Android build job: the time limit rises from 25 to 45 minutes, as in the release workflow, because a release APK build with a cold Gradle cache takes longer than 25 minutes. CI configuration only; no change to cryptography.",
       "Build 62 removes the unused AppState encryption wrapper entry point and the provider and nested dependencies. File and panel code moves into Dart parts. The active storage encryption and credential services are unchanged. The portable Zotero reader checks stored attachments with SHA-256 from the existing crypto dependency.",
+      "CrispOffice e38b91a5e7f12456e02feacf2feb80863e0cffd5 adds offline Zotero collection import and updates Word layout, serialization and report editing. The editor uses the already locked file_picker. Transfer recovery, watched sync and remote paging use the existing provider adapters. Windows packaging starts earlier, release notes include the binary revision and TestFlight testing instructions change. The declaration, availability restrictions and reviewed groups are unchanged.",
       "CrispOffice b9c1bf619ebe07705628ea67c1f43088a252b57d adds offline Zotero collection import and updates Word layout, serialization and report editing. The editor uses the already locked file_picker. Transfer recovery, watched sync and remote paging use the existing provider adapters. Windows packaging starts earlier, release notes include the binary revision and TestFlight testing instructions change. The declaration, availability restrictions and reviewed groups are unchanged."
     ]
   }

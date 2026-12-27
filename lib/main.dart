@@ -1176,9 +1176,15 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
       _lastInactive = DateTime.now();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
-      unawaited(ref.read(fileCacheProvider).flushAccessTimes().catchError(
-        (Object error) => _log.warn('Could not save cache access times', error),
-      ));
+      unawaited(
+        ref
+            .read(fileCacheProvider)
+            .flushAccessTimes()
+            .catchError(
+              (Object error) =>
+                  _log.warn('Could not save cache access times', error),
+            ),
+      );
       _lastPaused = DateTime.now();
       _lastInactive = null;
     } else if (state == AppLifecycleState.resumed) {

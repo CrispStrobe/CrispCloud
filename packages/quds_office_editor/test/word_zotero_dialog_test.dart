@@ -302,7 +302,9 @@ Future<void> _documentAction(
 }
 
 void main() {
-  testWidgets('a duplicate ID cannot replace a missing citation', (tester) async {
+  testWidgets('a duplicate ID cannot replace a missing citation', (
+    tester,
+  ) async {
     final doc = _linkedDocument([
       [_localItemUri],
     ]);
@@ -348,7 +350,12 @@ void main() {
             ZoteroCitation.fromJson({
               'citationID': 'sample-$i',
               'citationItems': [
-                {...ref.toJson(), 'locator': '42', 'prefix': 'see', 'custom': 1},
+                {
+                  ...ref.toJson(),
+                  'locator': '42',
+                  'prefix': 'see',
+                  'custom': 1,
+                },
               ],
               'properties': {
                 'qudsFormat': 'basic-author-year',
@@ -367,7 +374,9 @@ void main() {
           document: doc,
         );
         void check(PortableZoteroLibrary library) {
-          final reopened = WordEditorController.fromBytes(controller.saveBytes());
+          final reopened = WordEditorController.fromBytes(
+            controller.saveBytes(),
+          );
           try {
             final fields = reopened.zoteroFields;
             expect(fields, hasLength(refs.length));

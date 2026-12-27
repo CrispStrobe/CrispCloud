@@ -617,9 +617,8 @@ class LocalOperationBackend extends FileOperationBackend {
           path,
         );
       }
-      final staging = await Directory(
-        paths.dirname(path),
-      ).createTemp('.crisp-transfer-');
+      final staging = await Directory(paths.dirname(path))
+          .createTemp('.crisp-transfer-');
       final staged = File(paths.join(staging.path, 'payload'));
       var journalOwnsStage = false;
       var committed = false;
@@ -1460,28 +1459,29 @@ class CloudOperationBackend extends FileOperationBackend {
 
   // Forward cancellation immediately, including while a provider is waiting
   // for its first reply. An await-for loop can wait for the next chunk first.
-  Stream<List<int>> _guardDownload(Stream<List<int>> chunks) => chunks.transform(
-    StreamTransformer<List<int>, List<int>>.fromHandlers(
-      handleData: (chunk, sink) {
-        try {
-          _check();
-        } catch (error, stack) {
-          sink.addError(error, stack);
-          sink.close();
-          return;
-        }
-        sink.add(chunk);
-      },
-      handleDone: (sink) {
-        try {
-          _check();
-        } catch (error, stack) {
-          sink.addError(error, stack);
-        }
-        sink.close();
-      },
-    ),
-  );
+  Stream<List<int>> _guardDownload(Stream<List<int>> chunks) =>
+      chunks.transform(
+        StreamTransformer<List<int>, List<int>>.fromHandlers(
+          handleData: (chunk, sink) {
+            try {
+              _check();
+            } catch (error, stack) {
+              sink.addError(error, stack);
+              sink.close();
+              return;
+            }
+            sink.add(chunk);
+          },
+          handleDone: (sink) {
+            try {
+              _check();
+            } catch (error, stack) {
+              sink.addError(error, stack);
+            }
+            sink.close();
+          },
+        ),
+      );
 
   @override
   bool supportsVerifiedBlockCopyTo(FileOperationBackend destination) {
@@ -1728,7 +1728,8 @@ class CloudOperationBackend extends FileOperationBackend {
       // already lists both names together and rejects a concurrent occupant.
       if (initialDestination != null) {
         final existing = await stat(path);
-        if (existing == null || !_sameCapturedFile(initialDestination, existing)) {
+        if (existing == null ||
+            !_sameCapturedFile(initialDestination, existing)) {
           throw StateError('Destination changed while uploading: $path');
         }
         if (!replace || existing.isFolder || existing.isSymlink == true) {

@@ -1436,7 +1436,6 @@ class TransferNotifier extends ChangeNotifier {
     _activeOperations.clear();
     super.dispose();
   }
-
 }
 
 final transferProvider = ChangeNotifierProvider<TransferNotifier>((ref) {

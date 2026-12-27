@@ -196,16 +196,22 @@ void main() {
 
     test('a pair of brackets takes one direction', () {
       // Unicode BidiCharacterTest.txt, bracket cases.
-      expect(Uax9Bidi.embeddingLevels('אב(גד[&ef].)gh'.runes.toList(), baseLevel: 0), [
-        1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, //
-      ]);
+      expect(
+        Uax9Bidi.embeddingLevels('אב(גד[&ef].)gh'.runes.toList(), baseLevel: 0),
+        [
+          1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, //
+        ],
+      );
       expect(
         Uax9Bidi.embeddingLevels('אב(גד[&ef].)gh'.runes.toList(), baseLevel: 1),
         [1, 1, 1, 1, 1, 1, 1, 2, 2, 1, 1, 1, 2, 2],
       );
-      expect(Uax9Bidi.embeddingLevels('א(b)\u0331'.runes.toList(), baseLevel: 0), [
-        1, 0, 0, 0, 0, //
-      ]);
+      expect(
+        Uax9Bidi.embeddingLevels('א(b)\u0331'.runes.toList(), baseLevel: 0),
+        [
+          1, 0, 0, 0, 0, //
+        ],
+      );
     });
   });
 
