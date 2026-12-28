@@ -1729,7 +1729,11 @@ class ArchiveCreationService {
       a != null &&
       b != null &&
       a.isFolder == b.isFolder &&
-      a.isSymlink == b.isSymlink &&
+      // Native pane rows omit the link flag for ordinary files. Only the
+      // initial comparison may accept an explicit non-link from stat().
+      // All subsequent snapshots come from the backend and must match.
+      (a.isSymlink == b.isSymlink ||
+          !requireKnown && a.isSymlink == null && b.isSymlink == false) &&
       (a.isSymlink != true || a.symlinkTarget == b.symlinkTarget) &&
       (a.uuid == null && !requireKnown || a.uuid == b.uuid) &&
       (a.size == null && !requireKnown || a.size == b.size) &&

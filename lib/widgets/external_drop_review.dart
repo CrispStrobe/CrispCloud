@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -21,6 +23,7 @@ Future<void> showExternalDropReview(
   List<DropItem> files,
 ) async {
   ExternalDropSource? source;
+  Future<void>? admitted;
   try {
     final service = ref.read(externalDropServiceProvider);
     final panel = ref.read(panelProvider(destinationSide));
@@ -48,6 +51,7 @@ Future<void> showExternalDropReview(
       destinationOrigin: destination.origin,
       destinationPath: destination.path,
       externalDestinationSide: destinationSide,
+      onNativeDropQueued: service.browser ? null : (job) => admitted = job,
     );
   } catch (error) {
     if (context.mounted) {
@@ -56,14 +60,25 @@ Future<void> showExternalDropReview(
           .addError(ExternalDropStrings(context).failure(error));
     }
   } finally {
-    try {
-      await source?.close();
-    } catch (error) {
-      if (context.mounted) {
-        ref
-            .read(errorProvider)
-            .addError(ExternalDropStrings(context).failure(error));
+    Future<void> release() async {
+      try {
+        await source?.close();
+      } catch (error) {
+        if (context.mounted) {
+          ref
+              .read(errorProvider)
+              .addError(ExternalDropStrings(context).failure(error));
+        }
       }
+    }
+
+    final job = admitted;
+    if (job == null) {
+      await release();
+    } else {
+      // The operation dialog reports execution errors. Keep the captured
+      // source alive through finalization even if another drop starts.
+      unawaited(job.then((_) => release(), onError: (Object _) => release()));
     }
   }
 }

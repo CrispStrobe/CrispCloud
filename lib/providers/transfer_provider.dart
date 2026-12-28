@@ -115,6 +115,8 @@ class TransferNotifier extends ChangeNotifier {
       _firstPendingTask.containsKey(id) ||
       _activeOperations.containsKey(id);
   int get maxConcurrent => _queue.maxConcurrent;
+  int get usedSlots => _queue.usedSlots;
+  int slotsFor(String taskId) => _queue.slotsFor(taskId);
   bool get queuePaused => _queueUserPaused;
   int get queuedCount => queuedIds.length;
 

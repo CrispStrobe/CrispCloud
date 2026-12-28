@@ -41,6 +41,8 @@ class OneDriveClientAdapter extends CloudStorageClient {
   String? _clientSecret;
   DateTime? _tokenExpiry;
   bool _authenticated = false;
+  int _authGeneration = 0;
+  Future<void>? _refreshInFlight;
 
   static const _graphBase = 'https://graph.microsoft.com/v1.0';
   static const _authUrl =
@@ -98,12 +100,29 @@ class OneDriveClientAdapter extends CloudStorageClient {
 
   // --- Auth ---
 
+  int _resetAuthentication() {
+    _refreshInFlight = null;
+    _accessToken = null;
+    _refreshToken = null;
+    _tokenExpiry = null;
+    _email = null;
+    _authenticated = false;
+    return ++_authGeneration;
+  }
+
+  void _requireAuthGeneration(int generation) {
+    if (generation != _authGeneration) {
+      throw StateError('The original account is no longer connected.');
+    }
+  }
+
   @override
   Future<void> login(
     String identity,
     String password, {
     String? twoFactorCode,
   }) async {
+    final generation = _resetAuthentication();
     // identity format: "clientId" or "clientId|clientSecret"
     final parts = identity.split('|');
     _clientId = parts[0].trim();
@@ -118,16 +137,20 @@ class OneDriveClientAdapter extends CloudStorageClient {
 
     // Try stored refresh token first
     final creds = await _config.readCredentials();
+    _requireAuthGeneration(generation);
     if (creds != null &&
         creds['refresh_token'] != null &&
         creds['client_id'] == _clientId) {
       _refreshToken = creds['refresh_token'];
       _email = creds['email'];
       try {
-        await _refreshAccessToken();
+        await _refreshAccessToken(generation: generation);
+        _requireAuthGeneration(generation);
         _authenticated = true;
         return;
-      } catch (_) {}
+      } catch (_) {
+        _requireAuthGeneration(generation);
+      }
     }
 
     if (kIsWeb) {
@@ -136,9 +159,11 @@ class OneDriveClientAdapter extends CloudStorageClient {
       );
     }
 
-    await _browserOAuthFlow();
+    await _browserOAuthFlow(generation);
+    _requireAuthGeneration(generation);
+    await _fetchUserEmail(generation);
+    _requireAuthGeneration(generation);
     _authenticated = true;
-    await _fetchUserEmail();
 
     await _config.saveCredentials({
       'client_id': _clientId!,
@@ -153,10 +178,7 @@ class OneDriveClientAdapter extends CloudStorageClient {
 
   @override
   Future<void> logout() async {
-    _accessToken = null;
-    _refreshToken = null;
-    _email = null;
-    _authenticated = false;
+    _resetAuthentication();
   }
 
   @override
@@ -179,7 +201,9 @@ class OneDriveClientAdapter extends CloudStorageClient {
   }
 
   Future<bool> restoreCredentials() async {
+    final generation = _resetAuthentication();
     final creds = await _config.readCredentials();
+    if (generation != _authGeneration) return false;
     if (creds == null ||
         creds['refresh_token'] == null ||
         creds['refresh_token']!.isEmpty) {
@@ -191,11 +215,14 @@ class OneDriveClientAdapter extends CloudStorageClient {
     _email = creds['email'];
 
     try {
-      await _refreshAccessToken();
+      await _refreshAccessToken(generation: generation);
+      _requireAuthGeneration(generation);
       _authenticated = true;
       return true;
     } catch (e) {
-      _log.warn('Token refresh failed', e);
+      if (generation == _authGeneration) {
+        _log.warn('Token refresh failed', e);
+      }
       return false;
     }
   }
@@ -245,7 +272,9 @@ class OneDriveClientAdapter extends CloudStorageClient {
 
   @override
   Future<Map<String, dynamic>> listPath(String path) async {
+    final generation = _authGeneration;
     await _ensureToken();
+    _requireAuthGeneration(generation);
 
     final folders = <Map<String, dynamic>>[];
     final files = <Map<String, dynamic>>[];
@@ -254,12 +283,7 @@ class OneDriveClientAdapter extends CloudStorageClient {
         '$_graphBase${_childrenPath(path)}?\$top=200&\$select=id,name,size,lastModifiedDateTime,folder,file';
 
     do {
-      final resp = await http.get(Uri.parse(url), headers: _authHeaders());
-
-      if (resp.statusCode == 401) {
-        await _refreshAccessToken();
-        continue; // retry
-      }
+      final resp = await _getWithRefreshedToken(Uri.parse(url), generation);
 
       if (resp.statusCode != 200) {
         throw Exception(
@@ -320,7 +344,9 @@ class OneDriveClientAdapter extends CloudStorageClient {
   /// Pass [deltaToken] from a previous call to get incremental changes only.
   /// Pass `null` to get a full enumeration.
   Future<Map<String, dynamic>> fetchDelta({String? deltaToken}) async {
+    final generation = _authGeneration;
     await _ensureToken();
+    _requireAuthGeneration(generation);
 
     final added = <Map<String, dynamic>>[];
     final deleted = <String>[];
@@ -331,12 +357,7 @@ class OneDriveClientAdapter extends CloudStorageClient {
         '$_graphBase/me/drive/root/delta?\$select=id,name,size,lastModifiedDateTime,folder,file,deleted,parentReference';
 
     do {
-      final resp = await http.get(Uri.parse(url), headers: _authHeaders());
-
-      if (resp.statusCode == 401) {
-        await _refreshAccessToken();
-        continue;
-      }
+      final resp = await _getWithRefreshedToken(Uri.parse(url), generation);
 
       if (resp.statusCode != 200) {
         throw Exception(
@@ -874,7 +895,28 @@ class OneDriveClientAdapter extends CloudStorageClient {
     }
   }
 
-  Future<void> _refreshAccessToken() async {
+  Future<void> _refreshAccessToken({
+    int? generation,
+    String? rejectedToken,
+  }) async {
+    final session = generation ?? _authGeneration;
+    _requireAuthGeneration(session);
+    // A delayed 401 can arrive after another request renewed this token.
+    if (rejectedToken != null && rejectedToken != _accessToken) return;
+
+    final refresh = _refreshInFlight ??= Future<void>.microtask(
+      () => _performRefresh(session),
+    );
+    try {
+      await refresh;
+      _requireAuthGeneration(session);
+    } finally {
+      if (identical(_refreshInFlight, refresh)) _refreshInFlight = null;
+    }
+  }
+
+  Future<void> _performRefresh(int generation) async {
+    _requireAuthGeneration(generation);
     if (_refreshToken == null || _clientId == null) {
       throw OneDriveOperationFailure(
         OneDriveOperationCode.refreshCredentials,
@@ -893,6 +935,7 @@ class OneDriveClientAdapter extends CloudStorageClient {
     }
 
     final resp = await http.post(Uri.parse(_tokenUrl), body: body);
+    _requireAuthGeneration(generation);
     if (resp.statusCode != 200) {
       throw Exception(
         'Token refresh failed (${resp.statusCode}): ${resp.body}',
@@ -900,15 +943,15 @@ class OneDriveClientAdapter extends CloudStorageClient {
     }
 
     final data = json.decode(resp.body) as Map<String, dynamic>;
-    _accessToken = data['access_token'] as String;
-    if (data['refresh_token'] != null) {
-      _refreshToken = data['refresh_token'] as String;
-    }
+    final accessToken = data['access_token'] as String;
+    final refreshToken = data['refresh_token'] as String?;
     final expiresIn = data['expires_in'] as int? ?? 3600;
+    _accessToken = accessToken;
+    if (refreshToken != null) _refreshToken = refreshToken;
     _tokenExpiry = DateTime.now().add(Duration(seconds: expiresIn - 60));
   }
 
-  Future<void> _browserOAuthFlow() async {
+  Future<void> _browserOAuthFlow(int generation) async {
     const redirectUri = 'http://localhost:$_redirectPort';
 
     final authUri = Uri.parse(_authUrl).replace(
@@ -985,6 +1028,7 @@ class OneDriveClientAdapter extends CloudStorageClient {
     }
 
     // Exchange code for tokens
+    _requireAuthGeneration(generation);
     final tokenBody = <String, String>{
       'code': authCode,
       'client_id': _clientId!,
@@ -997,6 +1041,7 @@ class OneDriveClientAdapter extends CloudStorageClient {
     }
 
     final tokenResp = await http.post(Uri.parse(_tokenUrl), body: tokenBody);
+    _requireAuthGeneration(generation);
     if (tokenResp.statusCode != 200) {
       throw Exception(
         'Token exchange failed (${tokenResp.statusCode}): ${tokenResp.body}',
@@ -1132,27 +1177,31 @@ class OneDriveClientAdapter extends CloudStorageClient {
     return results;
   }
 
-  Future<void> _fetchUserEmail() async {
+  Future<void> _fetchUserEmail(int generation) async {
     try {
       final data = await _graphGet('/me?\$select=userPrincipalName,mail');
+      if (generation != _authGeneration) return;
       _email = (data['mail'] ?? data['userPrincipalName']) as String?;
     } catch (_) {}
   }
 
+  Future<http.Response> _getWithRefreshedToken(Uri uri, int generation) async {
+    _requireAuthGeneration(generation);
+    final token = _accessToken;
+    var response = await http.get(uri, headers: _authHeaders());
+    _requireAuthGeneration(generation);
+    if (response.statusCode == 401) {
+      await _refreshAccessToken(generation: generation, rejectedToken: token);
+      _requireAuthGeneration(generation);
+      response = await http.get(uri, headers: _authHeaders());
+      _requireAuthGeneration(generation);
+    }
+    return response;
+  }
+
   Future<Map<String, dynamic>> _graphGet(String endpoint) async {
     final url = endpoint.startsWith('http') ? endpoint : '$_graphBase$endpoint';
-    final resp = await http.get(Uri.parse(url), headers: _authHeaders());
-
-    if (resp.statusCode == 401) {
-      await _refreshAccessToken();
-      final retryResp = await http.get(Uri.parse(url), headers: _authHeaders());
-      if (retryResp.statusCode != 200) {
-        throw Exception(
-          'Graph API error (${retryResp.statusCode}): ${retryResp.body}',
-        );
-      }
-      return json.decode(retryResp.body) as Map<String, dynamic>;
-    }
+    final resp = await _getWithRefreshedToken(Uri.parse(url), _authGeneration);
 
     if (resp.statusCode != 200) {
       throw OneDriveOperationFailure(

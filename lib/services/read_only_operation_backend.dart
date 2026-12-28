@@ -13,6 +13,8 @@ class ReadOnlyOperationBackend extends FileOperationBackend {
   @override
   Object get identity => source.identity;
   @override
+  bool get supportsConcurrentReads => source.supportsConcurrentReads;
+  @override
   String get label => source.label;
   @override
   p.Context get paths => source.paths;

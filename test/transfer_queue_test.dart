@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:crisp_cloud/services/transfer_queue.dart';
 import 'package:crisp_cloud/models/operation_progress.dart';
+import 'package:crisp_storage/crisp_storage.dart' as storage;
 
 OperationProgress _makeOp(String id) => OperationProgress(
       id: id,
@@ -13,6 +14,306 @@ OperationProgress _makeOp(String id) => OperationProgress(
     );
 
 void main() {
+  group('Transfer scheduler file slots', () {
+    test('leases count toward every provider and the global limit', () async {
+      final changes = <(int, int)>[];
+      late final storage.TransferScheduler<OperationProgress> queue;
+      queue = storage.TransferScheduler(
+        maxConcurrent: 4,
+        onChanged: () => changes.add((queue.usedSlots, queue.slotsFor('copy'))),
+      );
+      addTearDown(queue.dispose);
+      queue.setProviderLimit('source', 2);
+      queue.setProviderLimit('destination', 3);
+      final finish = Completer<void>();
+      final operation = _makeOp('copy');
+      queue.enqueue(
+        storage.ScheduledTransfer(
+          id: 'copy',
+          providerNames: {'source', 'destination'},
+          operation: operation,
+          execute: () => finish.future,
+        ),
+      );
+
+      expect(queue.slotsFor('missing'), 0);
+      expect(changes.last, (1, 1));
+      final releaseFirst = queue.tryBorrowSlot('copy')!;
+      expect(changes.last, (2, 2));
+      expect(queue.tryBorrowSlot('copy'), isNull);
+      queue.setProviderLimit('source', 4);
+      final releaseSecond = queue.tryBorrowSlot('copy')!;
+      expect(changes.last, (3, 3));
+      expect(queue.tryBorrowSlot('copy'), isNull);
+      queue.setProviderLimit('destination', 4);
+      final releaseThird = queue.tryBorrowSlot('copy')!;
+      expect(changes.last, (4, 4));
+      expect(queue.tryBorrowSlot('copy'), isNull);
+
+      queue.setMaxConcurrent(2);
+      expect(queue.usedSlots, 4);
+      queue.pause();
+      releaseFirst();
+      releaseSecond();
+      releaseThird();
+      expect(changes.last, (1, 1));
+      final notifications = changes.length;
+      releaseFirst();
+      expect(changes, hasLength(notifications));
+      expect(queue.tryBorrowSlot('copy'), isNull);
+      queue.resume();
+      operation.pause();
+      expect(queue.tryBorrowSlot('copy'), isNull);
+      operation.resume();
+      queue.setProviderRateLimit('source', minDelayMs: 1);
+      expect(queue.tryBorrowSlot('copy'), isNull);
+      queue.setProviderRateLimit('source', minDelayMs: 0);
+      queue.tryBorrowSlot('copy')!();
+      finish.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(changes.last, (0, 0));
+    });
+
+    test(
+      'cancelled and finalized leases cannot release a replacement',
+      () async {
+        final queue = storage.TransferScheduler<OperationProgress>(
+          maxConcurrent: 4,
+        );
+        addTearDown(queue.dispose);
+        final finish = Completer<void>();
+        final finalizing = Completer<Object?>();
+        final journal = Completer<void>();
+        queue.enqueue(
+          storage.ScheduledTransfer(
+            id: 'copy',
+            operation: _makeOp('original'),
+            execute: () => finish.future,
+            onDone: (error) {
+              finalizing.complete(error);
+              return journal.future;
+            },
+          ),
+        );
+        final stale = queue.tryBorrowSlot('copy')!;
+        final release = queue.tryBorrowSlot('copy')!;
+        queue.cancel('copy');
+        expect(queue.tryBorrowSlot('copy'), isNull);
+        finish.complete();
+        expect(await finalizing.future, isA<storage.TransferCancelled>());
+        expect(queue.usedSlots, 3);
+        release();
+        expect(queue.slotsFor('copy'), 2);
+        journal.complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(queue.slotsFor('copy'), 0);
+
+        final replacement = Completer<void>();
+        queue.enqueue(
+          storage.ScheduledTransfer(
+            id: 'copy',
+            operation: _makeOp('replacement'),
+            execute: () => replacement.future,
+          ),
+        );
+        final releaseReplacement = queue.tryBorrowSlot('copy')!;
+        stale();
+        release();
+        expect(queue.slotsFor('copy'), 2);
+        releaseReplacement();
+        replacement.complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(queue.usedSlots, 0);
+      },
+    );
+
+    test(
+      'paused and provider-limited batches do not block other borrowers',
+      () async {
+        final queue = TransferQueue(maxConcurrent: 2);
+        addTearDown(queue.dispose);
+        final finish = Completer<void>();
+        final first = _makeOp('first');
+        for (final operation in [first, _makeOp('second')]) {
+          queue.enqueue(
+            TransferTask(
+              id: operation.id,
+              operation: operation,
+              providerName: operation.id,
+              execute: () => finish.future,
+            ),
+          );
+        }
+        final wakes = <String>[];
+        final stopFirst = queue.watchBorrowSlot(
+          'first',
+          () => wakes.add('first'),
+        );
+        final stopSecond = queue.watchBorrowSlot(
+          'second',
+          () => wakes.add('second'),
+        );
+        first.pause();
+        queue.setMaxConcurrent(3);
+        expect(wakes, ['second']);
+        stopSecond();
+        final release = queue.tryBorrowSlot('second')!;
+        queue.setProviderLimit('first', 1);
+        first.resume();
+        queue.refresh();
+        release();
+        await Future<void>.delayed(Duration.zero);
+        expect(wakes, ['second']);
+        final nextRelease = queue.tryBorrowSlot('second')!;
+        queue.setProviderLimit('first', 2);
+        nextRelease();
+        expect(wakes.last, 'first');
+        expect(queue.tryBorrowSlot('second'), isNull);
+        stopFirst();
+        queue.tryBorrowSlot('first')!();
+        finish.complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(queue.usedSlots, 0);
+      },
+    );
+
+    test('a woken batch can withdraw without stranding a free slot', () async {
+      final queue = TransferQueue(maxConcurrent: 2);
+      addTearDown(queue.dispose);
+      final finish = Completer<void>();
+      for (final id in ['a', 'b']) {
+        queue.enqueue(
+          TransferTask(
+            id: id,
+            operation: _makeOp(id),
+            execute: () => finish.future,
+          ),
+        );
+      }
+      final wakes = <String>[];
+      final withdraw = queue.watchBorrowSlot('a', () => wakes.add('a'));
+      final stop = queue.watchBorrowSlot('b', () => wakes.add('b'));
+      queue.setMaxConcurrent(3);
+      expect(wakes, ['a']);
+      withdraw();
+      withdraw();
+      await Future<void>.delayed(Duration.zero);
+      expect(wakes, ['a', 'b']);
+      stop();
+      final release = queue.tryBorrowSlot('b')!;
+      expect(queue.usedSlots, 3);
+      release();
+      finish.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(queue.usedSlots, 0);
+    });
+
+    test('alternate names remain reserved through finalization', () async {
+      final queue = TransferQueue(maxConcurrent: 3);
+      addTearDown(queue.dispose);
+      TransferResourceClaim output(String name) => TransferResourceClaim(
+        namespace: 'account',
+        pathSegments: ['folder', name],
+        write: true,
+      );
+      final finish = Completer<void>();
+      final finalizing = Completer<void>();
+      final commit = Completer<void>();
+      queue.enqueue(
+        TransferTask(
+          id: 'owner',
+          operation: _makeOp('owner'),
+          resourceClaims: [output('original')],
+          execute: () => finish.future,
+          onDone: (_) {
+            finalizing.complete();
+            return commit.future;
+          },
+        ),
+      );
+      expect(queue.tryReserveNewPath('owner', output('original')), isFalse);
+      expect(queue.tryReserveNewPath('owner', output('first')), isTrue);
+      expect(queue.tryReserveNewPath('owner', output('second')), isTrue);
+      expect(queue.tryReserveNewPath('owner', output('first')), isFalse);
+      finish.complete();
+      await finalizing.future;
+      expect(queue.tryReserveNewPath('owner', output('late')), isFalse);
+      final started = <String>[];
+      for (final name in ['first', 'second', 'late']) {
+        queue.enqueue(
+          TransferTask(
+            id: name,
+            operation: _makeOp(name),
+            resourceClaims: [output(name)],
+            execute: () async => started.add(name),
+          ),
+        );
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(started, ['late']);
+      expect(queue.blockedReason('first'), 'Path busy');
+      expect(queue.blockedReason('second'), 'Path busy');
+      commit.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(started, ['late', 'first', 'second']);
+      expect(queue.usedSlots, 0);
+    });
+
+    test('releasing leases dispatches ready work in queue order', () async {
+      final queue = storage.TransferScheduler<OperationProgress>(
+        maxConcurrent: 3,
+      );
+      addTearDown(queue.dispose);
+      final finish = Completer<void>();
+      queue.enqueue(
+        storage.ScheduledTransfer(
+          id: 'owner',
+          operation: _makeOp('owner'),
+          execute: () => finish.future,
+        ),
+      );
+      final releaseFirst = queue.tryBorrowSlot('owner')!;
+      final releaseSecond = queue.tryBorrowSlot('owner')!;
+      final order = <String>[];
+      void Function()? competingLease;
+      queue.enqueue(
+        storage.ScheduledTransfer(
+          id: 'low',
+          operation: _makeOp('low'),
+          execute: () {
+            order.add('low');
+            return finish.future;
+          },
+        ),
+      );
+      queue.enqueue(
+        storage.ScheduledTransfer(
+          id: 'high',
+          priority: 10,
+          operation: _makeOp('high'),
+          execute: () {
+            order.add('high');
+            // Return a second lease while the dispatch loop is still admitting
+            // this task. Low must receive that slot before High can borrow it.
+            releaseSecond();
+            competingLease = queue.tryBorrowSlot('high');
+            return finish.future;
+          },
+        ),
+      );
+      expect(queue.pendingCount, 2);
+
+      releaseFirst();
+      expect(order, ['high', 'low']);
+      expect(competingLease, isNull);
+      expect(queue.usedSlots, 3);
+      expect(queue.slotsFor('owner'), 1);
+      finish.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(queue.usedSlots, 0);
+    });
+  });
+
   group('TransferQueue', () {
     test('a borrowed file slot observes global and provider limits', () async {
       final queue = TransferQueue(maxConcurrent: 2);

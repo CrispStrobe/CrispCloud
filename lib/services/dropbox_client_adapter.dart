@@ -170,6 +170,8 @@ class DropboxClientAdapter extends CloudStorageClient
   String? _appSecret;
   DateTime? _tokenExpiry;
   bool _authenticated = false;
+  int _authGeneration = 0;
+  Future<void>? _refreshInFlight;
 
   static const _apiBase = 'https://api.dropboxapi.com/2';
   static const _contentBase = 'https://content.dropboxapi.com/2';
@@ -225,12 +227,29 @@ class DropboxClientAdapter extends CloudStorageClient
 
   // --- Auth ---
 
+  int _resetAuthentication() {
+    _refreshInFlight = null;
+    _accessToken = null;
+    _refreshToken = null;
+    _tokenExpiry = null;
+    _email = null;
+    _authenticated = false;
+    return ++_authGeneration;
+  }
+
+  void _requireAuthGeneration(int generation) {
+    if (generation != _authGeneration) {
+      throw StateError('The original account is no longer connected.');
+    }
+  }
+
   @override
   Future<void> login(
     String identity,
     String password, {
     String? twoFactorCode,
   }) async {
+    final generation = _resetAuthentication();
     // identity format: "appKey" or "appKey|appSecret"
     final parts = identity.split('|');
     _appKey = parts[0].trim();
@@ -245,16 +264,20 @@ class DropboxClientAdapter extends CloudStorageClient
 
     // Try stored refresh token
     final creds = await _config.readCredentials();
+    _requireAuthGeneration(generation);
     if (creds != null &&
         creds['refresh_token'] != null &&
         creds['app_key'] == _appKey) {
       _refreshToken = creds['refresh_token'];
       _email = creds['email'];
       try {
-        await _refreshAccessToken();
+        await _refreshAccessToken(generation: generation);
+        _requireAuthGeneration(generation);
         _authenticated = true;
         return;
-      } catch (_) {}
+      } catch (_) {
+        _requireAuthGeneration(generation);
+      }
     }
 
     if (kIsWeb) {
@@ -263,9 +286,11 @@ class DropboxClientAdapter extends CloudStorageClient
       );
     }
 
-    await _browserOAuthFlow();
+    await _browserOAuthFlow(generation);
+    _requireAuthGeneration(generation);
+    await _fetchUserEmail(generation);
+    _requireAuthGeneration(generation);
     _authenticated = true;
-    await _fetchUserEmail();
 
     await _config.saveCredentials({
       'app_key': _appKey!,
@@ -280,18 +305,16 @@ class DropboxClientAdapter extends CloudStorageClient
 
   @override
   Future<void> logout() async {
-    if (_accessToken != null) {
+    final previousToken = _accessToken;
+    _resetAuthentication();
+    if (previousToken != null) {
       try {
         await http.post(
           Uri.parse('$_apiBase/auth/token/revoke'),
-          headers: {'Authorization': 'Bearer $_accessToken'},
+          headers: {'Authorization': 'Bearer $previousToken'},
         );
       } catch (_) {}
     }
-    _accessToken = null;
-    _refreshToken = null;
-    _email = null;
-    _authenticated = false;
   }
 
   @override
@@ -317,7 +340,9 @@ class DropboxClientAdapter extends CloudStorageClient
   }
 
   Future<bool> restoreCredentials() async {
+    final generation = _resetAuthentication();
     final creds = await _config.readCredentials();
+    if (generation != _authGeneration) return false;
     if (creds == null ||
         creds['refresh_token'] == null ||
         creds['refresh_token']!.isEmpty) {
@@ -329,11 +354,14 @@ class DropboxClientAdapter extends CloudStorageClient
     _email = creds['email'];
 
     try {
-      await _refreshAccessToken();
+      await _refreshAccessToken(generation: generation);
+      _requireAuthGeneration(generation);
       _authenticated = true;
       return true;
     } catch (e) {
-      _log.warn('Token refresh failed', e);
+      if (generation == _authGeneration) {
+        _log.warn('Token refresh failed', e);
+      }
       return false;
     }
   }
@@ -434,8 +462,8 @@ class DropboxClientAdapter extends CloudStorageClient
 
   // --- Shared Folders ---
 
-  /// List shared folders the user has mounted.
-  /// Returns a list of `{id, name, path, sharedFolderId}` maps.
+  /// List shared folders the user can access, including unmounted shares.
+  /// An entry includes its `path` only when mounted.
   Future<List<Map<String, dynamic>>> listSharedFolders() async {
     await _ensureToken();
     final results = <Map<String, dynamic>>[];
@@ -887,7 +915,28 @@ class DropboxClientAdapter extends CloudStorageClient
     }
   }
 
-  Future<void> _refreshAccessToken() async {
+  Future<void> _refreshAccessToken({
+    int? generation,
+    String? rejectedToken,
+  }) async {
+    final session = generation ?? _authGeneration;
+    _requireAuthGeneration(session);
+    // A delayed 401 can arrive after another request renewed this token.
+    if (rejectedToken != null && rejectedToken != _accessToken) return;
+
+    final refresh = _refreshInFlight ??= Future<void>.microtask(
+      () => _performRefresh(session),
+    );
+    try {
+      await refresh;
+      _requireAuthGeneration(session);
+    } finally {
+      if (identical(_refreshInFlight, refresh)) _refreshInFlight = null;
+    }
+  }
+
+  Future<void> _performRefresh(int generation) async {
+    _requireAuthGeneration(generation);
     if (_refreshToken == null || _appKey == null) {
       throw DropboxOperationFailure(
         DropboxOperationCode.missingRefresh,
@@ -905,6 +954,7 @@ class DropboxClientAdapter extends CloudStorageClient
     }
 
     final resp = await http.post(Uri.parse(_tokenUrl), body: body);
+    _requireAuthGeneration(generation);
     if (resp.statusCode != 200) {
       throw Exception(
         'Token refresh failed (${resp.statusCode}): ${resp.body}',
@@ -912,12 +962,13 @@ class DropboxClientAdapter extends CloudStorageClient
     }
 
     final data = json.decode(resp.body) as Map<String, dynamic>;
-    _accessToken = data['access_token'] as String;
+    final accessToken = data['access_token'] as String;
     final expiresIn = data['expires_in'] as int? ?? 14400;
+    _accessToken = accessToken;
     _tokenExpiry = DateTime.now().add(Duration(seconds: expiresIn - 60));
   }
 
-  Future<void> _browserOAuthFlow() async {
+  Future<void> _browserOAuthFlow(int generation) async {
     const redirectUri = 'http://localhost:$_redirectPort';
 
     final authUri = Uri.parse(_authUrl).replace(
@@ -992,6 +1043,7 @@ class DropboxClientAdapter extends CloudStorageClient
       );
     }
 
+    _requireAuthGeneration(generation);
     final tokenBody = <String, String>{
       'code': authCode,
       'grant_type': 'authorization_code',
@@ -1003,6 +1055,7 @@ class DropboxClientAdapter extends CloudStorageClient
     }
 
     final tokenResp = await http.post(Uri.parse(_tokenUrl), body: tokenBody);
+    _requireAuthGeneration(generation);
     if (tokenResp.statusCode != 200) {
       throw Exception(
         'Token exchange failed (${tokenResp.statusCode}): ${tokenResp.body}',
@@ -1016,16 +1069,19 @@ class DropboxClientAdapter extends CloudStorageClient
     _tokenExpiry = DateTime.now().add(Duration(seconds: expiresIn - 60));
   }
 
-  Future<void> _fetchUserEmail() async {
+  Future<void> _fetchUserEmail(int generation) async {
     try {
       final data = await _rpcPost('/users/get_current_account', null);
+      if (generation != _authGeneration) return;
       _email = data['email'] as String?;
     } catch (_) {}
   }
 
   Future<Map<String, dynamic>> _rpcPost(String endpoint, dynamic body) async {
+    final generation = _authGeneration;
+    final token = _accessToken;
     final uri = Uri.parse('$_apiBase$endpoint');
-    final resp = await http.post(
+    Future<http.Response> send() => http.post(
       uri,
       headers: {
         'Authorization': 'Bearer $_accessToken',
@@ -1034,22 +1090,13 @@ class DropboxClientAdapter extends CloudStorageClient
       body: body != null ? json.encode(body) : null,
     );
 
+    var resp = await send();
+    _requireAuthGeneration(generation);
     if (resp.statusCode == 401) {
-      await _refreshAccessToken();
-      final retryResp = await http.post(
-        uri,
-        headers: {
-          'Authorization': 'Bearer $_accessToken',
-          'Content-Type': 'application/json',
-        },
-        body: body != null ? json.encode(body) : null,
-      );
-      if (retryResp.statusCode != 200) {
-        throw Exception(
-          'Dropbox API error (${retryResp.statusCode}): ${retryResp.body}',
-        );
-      }
-      return json.decode(retryResp.body) as Map<String, dynamic>;
+      await _refreshAccessToken(generation: generation, rejectedToken: token);
+      _requireAuthGeneration(generation);
+      resp = await send();
+      _requireAuthGeneration(generation);
     }
 
     if (resp.statusCode != 200) {
@@ -1060,9 +1107,9 @@ class DropboxClientAdapter extends CloudStorageClient
       );
     }
 
-    // Some endpoints (like delete) return empty body
-    if (resp.body.isEmpty) return {};
-    return json.decode(resp.body) as Map<String, dynamic>;
+    // Void RPC responses may have an empty body or return JSON null.
+    if (resp.body.trim().isEmpty) return {};
+    return (json.decode(resp.body) as Map<String, dynamic>?) ?? {};
   }
 
   // --- Paper Docs ---

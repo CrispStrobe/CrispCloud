@@ -21,6 +21,12 @@ class MockS3Server {
   /// Metadata map: bucket → key → {etag, lastModified}
   final Map<String, Map<String, Map<String, String>>> _meta = {};
 
+  final _uploads = <
+    String,
+    ({String bucket, String key, Map<int, Uint8List> parts})
+  >{};
+  var _nextUpload = 0;
+
   int get port => _server?.port ?? 0;
 
   String get baseUrl => 'http://127.0.0.1:$port';
@@ -61,6 +67,7 @@ class MockS3Server {
   void reset() {
     _store.clear();
     _meta.clear();
+    _uploads.clear();
   }
 
   // ---------------------------------------------------------------------------
@@ -131,7 +138,12 @@ class MockS3Server {
         return;
       }
 
-      final key = segments.sublist(1).join('/');
+      final key = rawSegments.skip(1).join('/');
+      if (queryParams.containsKey('uploads') ||
+          queryParams.containsKey('uploadId')) {
+        await _multipart(req, bucket, key, queryParams);
+        return;
+      }
 
       switch (method) {
         case 'GET':
@@ -149,7 +161,7 @@ class MockS3Server {
         default:
           _sendXmlError(req.response, 405, 'MethodNotAllowed', 'Method not allowed');
       }
-    } catch (e, st) {
+    } catch (_) {
       try {
         req.response.statusCode = 500;
         await req.response.close();
@@ -302,6 +314,70 @@ $prefixesXml
     await req.response.close();
   }
 
+  Future<void> _multipart(
+    HttpRequest req,
+    String bucket,
+    String key,
+    Map<String, String> query,
+  ) async {
+    final body = await _readBody(req);
+    if (req.method == 'POST' && query.containsKey('uploads')) {
+      final id = 'upload-${++_nextUpload}';
+      _uploads[id] = (bucket: bucket, key: key, parts: <int, Uint8List>{});
+      _sendXml(
+        req.response,
+        200,
+        '<InitiateMultipartUploadResult><UploadId>$id</UploadId>'
+        '</InitiateMultipartUploadResult>',
+      );
+      return;
+    }
+    final id = query['uploadId'];
+    final upload = _uploads[id];
+    if (upload == null || upload.bucket != bucket || upload.key != key) {
+      _sendXmlError(req.response, 404, 'NoSuchUpload', 'Unknown upload');
+      return;
+    }
+    final parts = upload.parts;
+    if (req.method == 'PUT') {
+      final number = int.tryParse(query['partNumber'] ?? '');
+      if (number == null || number < 1) {
+        _sendXmlError(req.response, 400, 'InvalidPart', 'Missing part number');
+        return;
+      }
+      final bytes = Uint8List.fromList(body);
+      parts[number] = bytes;
+      req.response.headers.set('ETag', _etag(bytes));
+      await req.response.close();
+      return;
+    }
+    if (req.method == 'POST') {
+      final completed = BytesBuilder();
+      final manifest = utf8.decode(body);
+      final numbers = parts.keys.toList()..sort();
+      for (final number in numbers) {
+        final bytes = parts[number]!;
+        if (!manifest.contains('<PartNumber>$number</PartNumber>') ||
+            !manifest.contains(_etag(bytes))) {
+          _sendXmlError(req.response, 400, 'InvalidPart', 'Part mismatch');
+          return;
+        }
+        completed.add(bytes);
+      }
+      seedData(bucket, key, completed.takeBytes());
+      _uploads.remove(id);
+      _sendXml(req.response, 200, '<CompleteMultipartUploadResult/>');
+      return;
+    }
+    if (req.method == 'DELETE') {
+      _uploads.remove(id);
+      req.response.statusCode = 204;
+      await req.response.close();
+      return;
+    }
+    _sendXmlError(req.response, 405, 'MethodNotAllowed', 'Unexpected method');
+  }
+
   Future<void> _putObject(HttpRequest req, String bucket, String key) async {
     if (!_store.containsKey(bucket)) {
       // Auto-create bucket for convenience in tests
@@ -309,12 +385,36 @@ $prefixesXml
       _meta[bucket] = {};
     }
     final bytes = await _readBody(req);
+    final copy = req.headers.value('x-amz-copy-source');
+    if (copy != null) {
+      // CopyObject sends an empty PUT. The data comes from the source key.
+      final path = Uri.decodeComponent(copy).replaceFirst(RegExp(r'^/'), '');
+      final slash = path.indexOf('/');
+      if (slash < 1 || slash == path.length - 1) {
+        _sendXmlError(req.response, 400, 'InvalidArgument', 'Invalid copy source');
+        return;
+      }
+      final source = _store[path.substring(0, slash)]?[path.substring(slash + 1)];
+      if (source == null) {
+        _sendXmlError(req.response, 404, 'NoSuchKey', 'Missing copy source');
+        return;
+      }
+      final match = req.headers.value('x-amz-copy-source-if-match');
+      if ((match != null && match != _etag(source)) ||
+          (req.headers.value('if-none-match') == '*' && _store[bucket]!.containsKey(key))) {
+        _sendXmlError(req.response, 412, 'PreconditionFailed', 'Copy precondition failed');
+        return;
+      }
+      seedData(bucket, key, Uint8List.fromList(source));
+      _sendXml(
+        req.response,
+        200,
+        '<CopyObjectResult><ETag>${_etag(source)}</ETag></CopyObjectResult>',
+      );
+      return;
+    }
     final data = Uint8List.fromList(bytes);
-    _store[bucket]![key] = data;
-    _meta.putIfAbsent(bucket, () => {})[key] = {
-      'etag': _etag(data),
-      'lastModified': HttpDate.format(DateTime.now().toUtc()),
-    };
+    seedData(bucket, key, data);
     final etag = _etag(data);
     req.response.statusCode = 200;
     req.response.headers.set('ETag', etag);

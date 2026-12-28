@@ -14,6 +14,7 @@ import '../models/storage_reference.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -931,11 +932,12 @@ class AzureBlobAdapter extends CloudStorageClient
   Future<void> setBlobTier(String blobPath, AzureBlobTier tier) async {
     final (:container, :blob) = _splitPath(blobPath);
     final c = _effectiveContainer(container);
-    if (blob.isEmpty)
+    if (blob.isEmpty) {
       throw AzureHetznerArgumentError(
         AzureHetznerErrorCode.azureBlobPath,
         'blobPath must point to a blob',
       );
+    }
 
     final uri = _buildUri(c, blob: blob, queryParams: {'comp': 'tier'});
     final headers = _baseHeaders(extra: {'x-ms-access-tier': tier.headerValue});
@@ -1030,11 +1032,12 @@ class AzureBlobAdapter extends CloudStorageClient
   }) async* {
     final (:container, :blob) = _splitPath(remotePath);
     final c = _effectiveContainer(container);
-    if (blob.isEmpty)
+    if (blob.isEmpty) {
       throw AzureHetznerArgumentError(
         AzureHetznerErrorCode.azureStreamContainer,
         'Cannot stream a container',
       );
+    }
 
     final uri = _buildUri(c, blob: blob);
     final headers = _baseHeaders();

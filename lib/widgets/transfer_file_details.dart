@@ -45,7 +45,10 @@ _FileState _stateOf(FileProgress file, OperationProgress operation) {
   if (file.statusLabel == 'cancelled' || operation.isCancelled) {
     return _FileState.cancelled;
   }
-  if (operation.currentFilePath == file.path && operation.isActive) {
+  if (operation.isActive &&
+      (operation.activeFiles.isEmpty
+          ? operation.currentFilePath == file.path
+          : operation.activeFiles.containsKey(file))) {
     return operation.isPaused ? _FileState.paused : _FileState.running;
   }
   return _FileState.pending;
@@ -314,6 +317,19 @@ class _TransferFileDetailsState extends State<TransferFileDetails> {
                   _FileState.cancelled => 'Cancelled',
                 }),
     );
+    final active =
+        member.state == _FileState.running || member.state == _FileState.paused
+        ? widget.operation.activeFiles[file]
+        : null;
+    final bytes = active?.bytes;
+    final total = active?.total;
+    final transferProgress = bytes == null
+        ? null
+        : [
+            formatBytes(bytes),
+            if (total != null) formatBytes(total),
+          ].join(' / ');
+    final size = formatBytes(file.size);
     final error = file.errorCause == null
         ? file.error
         : localizedKnownProviderError(context, file.errorCause!) ??
@@ -328,8 +344,11 @@ class _TransferFileDetailsState extends State<TransferFileDetails> {
       _Detail(context.commanderTr('Path'), file.path, isPath: true),
       for (final destination in member.destinations)
         _Detail(context.commanderTr('Destination'), destination, isPath: true),
-      _Detail(context.commanderTr('Status'), status),
-      _Detail(context.commanderTr('Size'), formatBytes(file.size)),
+      _Detail(
+        context.commanderTr('Status'),
+        transferProgress == null ? status : '$status · $transferProgress',
+      ),
+      if (transferProgress == null) _Detail(context.commanderTr('Size'), size),
       if (error != null) _Detail(context.commanderTr('Error'), error),
     ];
     void openDetails() => _showDetails(context, details);
@@ -388,7 +407,7 @@ class _TransferFileDetailsState extends State<TransferFileDetails> {
                         ),
                       ),
                       Text(
-                        '$status · ${formatBytes(file.size)}',
+                        '$status · ${transferProgress ?? size}',
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: color,
                         ),

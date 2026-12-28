@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:archive/archive.dart' as codecs;
+import 'package:crisp_cloud/models/file_item.dart';
 import 'package:crisp_cloud/services/archive_creation_service.dart';
 import 'package:crisp_cloud/services/archive_viewer_service.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -43,6 +44,33 @@ void main() {
 
   Matcher error(ArchiveCreationError code) => throwsA(
     isA<ArchiveCreationException>().having((value) => value.code, 'code', code),
+  );
+
+  test(
+    'a pane row without a link flag still rejects changed file metadata',
+    () async {
+      const path = '/input/folder/Ünicode.txt';
+      final original = (await backend.stat(path))!;
+      final row = FileItem(
+        name: original.name,
+        path: path,
+        isFolder: false,
+        size: original.size,
+        updatedAt: original.updatedAt,
+      );
+      backend.put(path, [1]);
+      await expectLater(
+        service.create(
+          source: backend,
+          destination: backend,
+          files: [row],
+          destinationDirectory: '/output',
+          options: const ArchiveCreationOptions(name: 'changed.zip'),
+        ),
+        error(ArchiveCreationError.sourceChanged),
+      );
+      expect(backend.writes, isEmpty);
+    },
   );
 
   for (final format in ArchiveCreationFormat.values.where(

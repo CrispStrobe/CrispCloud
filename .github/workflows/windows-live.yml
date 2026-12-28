@@ -1,0 +1,89 @@
+name: Windows live tests
+
+on:
+  push:
+    branches: ['integration/windows-live-*']
+  workflow_dispatch:
+  workflow_call:
+    secrets:
+      GH_PAT:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_CHANNEL: stable
+  FLUTTER_VERSION: 3.47.8
+
+jobs:
+  live:
+    # Each ZIP gets a fresh disk. A failure must not cancel the other cases.
+    name: Windows ${{ matrix.fixture }}
+    runs-on: windows-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: ['deflated member', 'stored selection', 'parallel uploads']
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check native Windows file-drop paths
+        if: matrix.fixture == 'parallel uploads'
+        shell: pwsh
+        run: |
+          cmake -S windows -B build/drop-test -A x64 -DCRISP_DROP_TEST_ONLY=ON
+          if ($LASTEXITCODE -ne 0) { throw 'Native drop test configuration failed' }
+          cmake --build build/drop-test --config Release --target crisp_file_drag_data_test
+          if ($LASTEXITCODE -ne 0) { throw 'Native drop test build failed' }
+          & ./build/drop-test/native-tests/Release/crisp_file_drag_data_test.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Native drop test failed' }
+      - uses: ./.github/actions/setup-ebook-rust
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: ${{ env.FLUTTER_CHANNEL }}
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Resolve locked dependencies
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.GH_PAT || github.token }}
+        run: |
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/.insteadOf"
+          export GIT_CONFIG_VALUE_0=https://github.com/
+          flutter pub get --enforce-lockfile
+      - name: Check live test result validation
+        run: python -m unittest discover -s tool -p test_verify_live_tests.py -v
+
+      - name: Verify parallel Windows uploads from panes and native drops
+        if: matrix.fixture == 'parallel uploads'
+        uses: ./.github/actions/windows-uploads
+
+      - name: Check native file publication during pauses, cancellation and competing writes
+        if: matrix.fixture == 'parallel uploads'
+        shell: pwsh
+        run: |
+          $group = 'native transfer storage guarded'
+          flutter test --no-pub --reporter expanded --file-reporter json:publication.json --plain-name "$group" test/file_operation_backend_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Native file publication failed' }
+          python tool/verify_live_tests.py publication.json `
+            "$group publication stops cancellation during the final native probe" `
+            "$group publication stops backend revocation during the final native probe" `
+            "$group publication repeats its proof checkpoint after a late pause" `
+            "$group exclusive installation preserves a concurrent destination" `
+            "$group installation reaches the filesystem before a queued cancellation" `
+            "$group publication rejects replacement before consuming input"
+
+      - name: Create, publish and independently read back a 7 GiB ZIP
+        if: matrix.fixture != 'parallel uploads'
+        shell: pwsh
+        env:
+          ZIP_TEST: queued ZIP 7 GiB ${{ matrix.fixture }}
+        run: |
+          Get-PSDrive -PSProvider FileSystem
+          flutter test --no-pub --concurrency=1 --reporter expanded --file-reporter json:zip-events.json --dart-define=CRISP_ZIP_7G=true --plain-name "$env:ZIP_TEST" test/archive_zip_creation_live_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'ZIP64 acceptance failed' }
+          python tool/verify_live_tests.py zip-events.json "$env:ZIP_TEST"

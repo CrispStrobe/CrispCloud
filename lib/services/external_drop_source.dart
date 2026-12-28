@@ -44,7 +44,7 @@ class DesktopExternalDropAccess implements ExternalDropAccess {
       .stopAccessingSecurityScopedResource(bookmark: bookmark);
 }
 
-/// A foreground-only copy source. Native paths remain under their dropped
+/// A temporary copy source. Native paths remain under their dropped
 /// scopes; browser files retain their supplied handles instead of being saved
 /// into whichever local folder happens to be visible later.
 class ExternalDropSource {
@@ -314,6 +314,8 @@ class _BrowserDropBackend extends _ExternalDropBackend {
 
 class _NativeDropBackend extends _ExternalDropBackend {
   _NativeDropBackend(super.lifetime);
+  @override
+  bool get supportsConcurrentReads => true;
   List<FileItem> roots = const [];
   @override
   Object get identity =>

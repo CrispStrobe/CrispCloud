@@ -47,6 +47,10 @@ class _Transfers extends ChangeNotifier implements TransferNotifier {
   @override
   int get maxConcurrent => 3;
   @override
+  int get usedSlots => active.length;
+  @override
+  int slotsFor(String operationId) => active.contains(operationId) ? 1 : 0;
+  @override
   List<String> get queuedIds => pending.toList();
   @override
   bool isJobLive(String id) => pending.contains(id) || active.contains(id);

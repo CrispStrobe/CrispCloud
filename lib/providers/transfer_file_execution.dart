@@ -154,6 +154,58 @@ extension _FileExecution on TransferNotifier {
       for (final entry in plan.entries) entry: rows[entry]!.size,
     };
     final progressBytes = <FileOperationEntry, int>{};
+    void reportActivity(FileOperationEntry entry, String phase) {
+      operation.currentFilePath = entry.source.path;
+      operation.phaseLabel = phase;
+      if (plan.options.kind != FileOperationKind.copy ||
+          entry.source.isFolder) {
+        return;
+      }
+      operation.activeFiles[rows[entry]!] = (
+        phase: phase,
+        bytes: progressBytes[entry],
+        total: _unknownFileSizes[id]?.contains(entry) == true
+            ? null
+            : transferSizes[entry],
+      );
+    }
+
+    final interactive =
+        resolveConflict != null || resolveDetailedConflict != null;
+    final interactiveFiles =
+        interactive &&
+        recoveryJobId == null &&
+        plan.options.fileConflict == FileConflictPolicy.ask &&
+        plan.hasFixedFileTargets;
+    var needsDirectory = interactiveFiles && job.canRecover;
+    // A native drop cannot be reopened from history. Keep its original
+    // file claims and reserve each alternate name before using it instead.
+    final reserveAlternates =
+        interactiveFiles &&
+        !plan.source.canRecover &&
+        plan.source.supportsConcurrentReads &&
+        plan.source.identity != plan.destination.identity;
+
+    bool reserveAlternate(String path) {
+      if (_disposed || control.isCancelled) {
+        throw const FileOperationCancelled();
+      }
+      return _queue.tryReserveNewPath(
+        id,
+        transferOutputClaim(plan.destination, path),
+      );
+    }
+
+    // A user could choose a different name. Secure the whole directory before
+    // opening that dialog, or leave the job in history for a later decision.
+    void reserveForDecision() {
+      if (!needsDirectory) return;
+      if (!_queue.tryExpandClaims(id, transferResourceClaims(plan))) {
+        throw const FileOperationNeedsDecision();
+      }
+      needsDirectory = false;
+    }
+
     var started = false;
     try {
       _queue.enqueue(
@@ -161,7 +213,11 @@ extension _FileExecution on TransferNotifier {
           id: id,
           operation: operation,
           providerNames: transferProviderNames(plan),
-          resourceClaims: transferResourceClaims(plan),
+          resourceClaims: transferResourceClaims(
+            plan,
+            allowExactAskTargets:
+                !interactive || needsDirectory || reserveAlternates,
+          ),
           notBefore: job.scheduledAt,
           maxRetries: 0,
           priority: priority,
@@ -174,23 +230,35 @@ extension _FileExecution on TransferNotifier {
                 id,
                 plan,
                 control: control,
-                resolveConflict: resolveConflict,
-                resolveDetailedConflict: resolveDetailedConflict,
+                resolveConflict: resolveConflict == null
+                    ? null
+                    : (entry, existing) {
+                        reserveForDecision();
+                        return resolveConflict(entry, existing);
+                      },
+                resolveDetailedConflict: resolveDetailedConflict == null
+                    ? null
+                    : (entry, existing) {
+                        reserveForDecision();
+                        return resolveDetailedConflict(entry, existing);
+                      },
+                tryReserveAlternate: reserveAlternates
+                    ? reserveAlternate
+                    : null,
                 tryBorrowCopySlot: () => _queue.tryBorrowSlot(id),
+                watchCopySlots: (wake) => _queue.watchBorrowSlot(id, wake),
                 onPhase: (entry, phase) {
-                  operation.currentFilePath = entry.source.path;
-                  operation.phaseLabel = _transferPhaseLabel(phase);
+                  reportActivity(entry, _transferPhaseLabel(phase));
                   notifyListeners();
                 },
                 onProgress: (entry, bytes, total) {
-                  operation.currentFilePath = entry.source.path;
-                  operation.phaseLabel = 'Copying';
                   progressBytes[entry] = bytes;
                   if (total != null) _unknownFileSizes[id]?.remove(entry);
                   if (total != null && total != transferSizes[entry]) {
                     operation.totalBytes += total - transferSizes[entry]!;
                     transferSizes[entry] = total;
                   }
+                  reportActivity(entry, 'Copying');
                   operation.updateProgress(
                     completedBytes +
                         progressBytes.values.fold(0, (a, b) => a + b),
@@ -200,6 +268,12 @@ extension _FileExecution on TransferNotifier {
                 },
                 onEntryComplete: (entry) {
                   final row = rows[entry]!;
+                  if (operation.activeFiles.remove(row) != null &&
+                      operation.currentFilePath == row.path) {
+                    final next = operation.activeFiles.entries.firstOrNull;
+                    operation.currentFilePath = next?.key.path;
+                    operation.phaseLabel = next?.value.phase;
+                  }
                   row.isComplete = entry.completed;
                   row.error = entry.failed ? entry.message : null;
                   row.errorCause = entry.failed ? entry.errorCause : null;
@@ -301,6 +375,7 @@ extension _FileExecution on TransferNotifier {
               }
             } catch (error) {
               operation.fail(error.toString());
+              operation.activeFiles.clear();
               operation.currentFilePath = null;
               operation.phaseLabel = null;
             }
@@ -333,6 +408,7 @@ extension _FileExecution on TransferNotifier {
             } finally {
               operation.currentFilePath = null;
               operation.phaseLabel = null;
+              operation.activeFiles.clear();
               _unknownFileSizes.remove(id);
               await _controlSubscriptions.remove(id)?.cancel();
               _fileOperationControls.remove(id);

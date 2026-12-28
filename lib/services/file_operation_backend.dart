@@ -44,7 +44,9 @@ class _NativeCloneUnavailable implements Exception {
 
 class LocalOperationBackend extends FileOperationBackend {
   @override
-  bool get supportsSmallCopyWindow => true;
+  bool get supportsConcurrentReads => !kIsWeb;
+  @override
+  bool get supportsConcurrentWrites => !kIsWeb;
 
   LocalOperationBackend(this.service, {required bool Function() isCurrent})
     // Keep the public named callback while storing it privately.
@@ -1244,7 +1246,11 @@ class _NativeStageDigest implements Sink<Digest> {
 
 class CloudOperationBackend extends FileOperationBackend {
   @override
-  bool get supportsSmallCopyWindow => client is CloudExactSourceReader;
+  bool get supportsConcurrentReads =>
+      !kIsWeb && client.supportsConcurrentDownloads;
+  @override
+  bool get supportsConcurrentWrites =>
+      !kIsWeb && client.supportsConcurrentUploads;
 
   @override
   Future<(FileOperationBackend, List<FileItem>)> prepareCopySource(

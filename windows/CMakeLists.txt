@@ -45,6 +45,17 @@ function(APPLY_STANDARD_SETTINGS TARGET)
   target_compile_definitions(${TARGET} PRIVATE "$<$<CONFIG:Debug>:_DEBUG>")
 endfunction()
 
+# Test the OLE file list without configuring Flutter plugins or packaging the app.
+add_executable(crisp_file_drag_data_test EXCLUDE_FROM_ALL "runner/tests/file_drag_data_test.cpp")
+apply_standard_settings(crisp_file_drag_data_test)
+target_include_directories(crisp_file_drag_data_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runner")
+target_link_libraries(crisp_file_drag_data_test PRIVATE "shell32.lib" "ole32.lib" "uuid.lib")
+set_target_properties(crisp_file_drag_data_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/native-tests")
+option(CRISP_DROP_TEST_ONLY "Configure only the native file-drop test" OFF)
+if(CRISP_DROP_TEST_ONLY)
+  return()
+endif()
+
 # Flutter library and tool build rules.
 set(FLUTTER_MANAGED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/flutter")
 add_subdirectory(${FLUTTER_MANAGED_DIR})
@@ -56,6 +67,8 @@ add_subdirectory("runner")
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
 include(flutter/generated_plugins.cmake)
+include(cmake/desktop_drop.cmake)
+crisp_patch_desktop_drop("${CMAKE_CURRENT_SOURCE_DIR}/runner")
 
 # The WebView plugin still uses experimental coroutines on current MSVC.
 # Scope the compatibility definition to that plugin only.

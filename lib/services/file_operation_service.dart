@@ -130,7 +130,11 @@ abstract class FileOperationBackend implements StorageScanSource {
   /// Listing-backed metadata can share fresh directory snapshots during
   /// preview. Execution always calls [stat] again without that cache.
   bool get statRequiresDirectoryListing => false;
-  bool get supportsSmallCopyWindow => false;
+
+  /// Concurrent copies require independent streams and private staging state.
+  /// A backend may support this in just one direction.
+  bool get supportsConcurrentReads => false;
+  bool get supportsConcurrentWrites => false;
   bool isRootPath(String path) => paths.dirname(path) == path;
   @override
   Future<FileItem?> stat(String path);
@@ -353,6 +357,27 @@ class FileOperationPlan {
   final FileOperationBackend source;
   final FileOperationBackend destination;
   final String targetDirectory;
+  bool _targetDirectoryExisted = false;
+
+  /// Only freshly planned files in a known directory can use exact claims.
+  /// Recovery, new directories and dynamic names need the whole subtree.
+  bool get hasFixedFileTargets =>
+      _targetDirectoryExisted &&
+      options.kind == FileOperationKind.copy &&
+      !options.requestsMetadataPreservation &&
+      destination.supportsConcurrentWrites &&
+      entries.isNotEmpty &&
+      entries.every(
+        (entry) =>
+            entry.source.isFolder == false &&
+            entry.source.isSymlink != true &&
+            entry.recovery == null &&
+            entry.existing == null &&
+            destination.samePath(
+              destination.paths.dirname(entry.destination),
+              targetDirectory,
+            ),
+      );
   final FileOperationOptions options;
   final List<FileOperationEntry> entries;
   final List<String> errors;
@@ -571,6 +596,10 @@ typedef FileConflictResolver = Future<FileConflictDecision> Function(
   FileOperationEntry entry,
   FileItem existing,
 );
+
+/// Subscribe to scheduler changes while a file is waiting for capacity.
+/// The returned callback stops listening.
+typedef WatchCopySlots = void Function() Function(void Function() wake);
 
 /// Previews all paths, then executes in order. Directory moves are file-by-file:
 /// only empty source directories are removed, so filters/skips never lose data.
@@ -1132,6 +1161,9 @@ class FileOperationService {
         while (checked.add(parent)) {
           await control?.checkpoint();
           final existing = await targetMetadata.stat(parent);
+          if (existing != null && destination.samePath(parent, target)) {
+            plan._targetDirectoryExisted = true;
+          }
           if (existing != null &&
               (!existing.isFolder || existing.isSymlink == true)) {
             errors.add(
@@ -1294,6 +1326,8 @@ class FileOperationService {
     Future<void> Function(List<(FileOperationEntry, String)> changes)?
     checkpointMoveBatch,
     void Function()? Function()? tryBorrowCopySlot,
+    WatchCopySlots? watchCopySlots,
+    bool Function(String path)? tryReserveAlternate,
     void Function(FileOperationEntry entry, int transferred, int? total)?
     onProgress,
     void Function(FileOperationEntry entry)? onEntryComplete,
@@ -1343,7 +1377,23 @@ class FileOperationService {
     var stopped = false;
     FileConflictResolution? allFiles;
     FileConflictResolution? allFolders;
-    Future<void> executeEntry(FileOperationEntry entry) async {
+    // Concurrent siblings may need to create the very same missing parent.
+    // Share only the in-flight check, never a stale directory snapshot.
+    final creatingParents = <String, Future<void>>{};
+    Future<void> ensureParent(String path) {
+      final key = target.destinationPathKey(path);
+      return creatingParents.putIfAbsent(
+        key,
+        () => _ensureDirectory(target, path).whenComplete(() {
+          creatingParents.remove(key);
+        }),
+      );
+    }
+
+    Future<void> executeEntry(
+      FileOperationEntry entry, {
+      void Function()? deferConflict,
+    }) async {
       if (entry.outcome != FileOperationOutcome.pending) return;
       if (stopped || control.isCancelled) {
         entry.outcome = FileOperationOutcome.cancelled;
@@ -1385,6 +1435,12 @@ class FileOperationService {
         }
         var existing = await target.stat(entry.destination);
         _checkSources(source, target);
+        if (existing != null && deferConflict != null) {
+          // A target appeared since preview. Drain other writes before any
+          // dialog, apply-to-all decision, rename, backup or replacement.
+          deferConflict();
+          return;
+        }
         if (source.identity == target.identity &&
             existing?.path != null &&
             source.samePath(entry.source.path!, existing!.path!)) {
@@ -1491,6 +1547,7 @@ class FileOperationService {
               target,
               template: duplicateNames,
               reserved: reserved,
+              tryReserve: tryReserveAlternate,
             );
             reserved.add(target.destinationPathKey(entry.destination));
             existing = null;
@@ -1505,7 +1562,8 @@ class FileOperationService {
             );
             plan.assertDestinationUnprotected(renamed);
             if (reserved.contains(target.destinationPathKey(renamed)) ||
-                await target.stat(renamed) != null) {
+                await target.stat(renamed) != null ||
+                !(tryReserveAlternate?.call(renamed) ?? true)) {
               throw StateError(
                 'The chosen filename is already occupied: $name',
               );
@@ -1609,7 +1667,7 @@ class FileOperationService {
         }
         await checkpoint?.call(entry, 'creatingParent');
         final destinationParent = target.paths.dirname(entry.destination);
-        await _ensureDirectory(target, destinationParent);
+        await ensureParent(destinationParent);
         if (existing == null && plan.canMoveEntryIntoDirectory(entry)) {
           await checkpoint?.call(entry, 'movingIntoDirectory');
           await control.checkpoint();
@@ -2028,50 +2086,64 @@ class FileOperationService {
     final canOverlap =
         tryBorrowCopySlot != null &&
         canStatSourceForRead &&
-        source.supportsSmallCopyWindow &&
-        target.supportsSmallCopyWindow &&
-        options.fileConflict == FileConflictPolicy.skip &&
+        source.supportsConcurrentReads &&
+        target.supportsConcurrentWrites &&
         !options.requestsMetadataPreservation &&
         !options.preallocate &&
         rateLimiter == null &&
         !verifiedBlocks &&
         reserved.length == plan.entries.length;
-    bool canOverlapEntry(FileOperationEntry entry) =>
+    bool independent(FileOperationEntry entry) =>
         entry.outcome == FileOperationOutcome.pending &&
         !entry.source.isFolder &&
         entry.source.isSymlink != true &&
         entry.existing == null &&
         entry.recovery == null &&
-        (entry.source.size ?? (1024 * 1024 + 1)) <= 1024 * 1024;
-    for (var index = 0; index < plan.entries.length; index++) {
+        entry.source.size != null;
+
+    // One slot belongs to the job. Each additional live file must hold a
+    // scheduler lease. Return a lease as soon as *any* file finishes so a
+    // pending job gets first use of the capacity, even if file #1 is slow.
+    var index = 0;
+    entries:
+    while (index < plan.entries.length) {
       final entry = plan.entries[index];
-      if (canOverlap &&
-          !stopped &&
-          !control.isCancelled &&
-          index + 1 < plan.entries.length &&
-          canOverlapEntry(entry)) {
-        final next = plan.entries[index + 1];
-        if (canOverlapEntry(next) &&
+      if (!canOverlap ||
+          stopped ||
+          control.isCancelled ||
+          !independent(entry)) {
+        await executeEntry(entry);
+        index++;
+        if (entry.outcome == FileOperationOutcome.needsDecision) break;
+        continue;
+      }
+
+      final parent = target.paths.dirname(entry.destination);
+      final deferred = <int>[];
+      index = await _runCopyWindow(
+        start: index,
+        eligible: (i) =>
+            i < plan.entries.length &&
+            !stopped &&
+            !control.isCancelled &&
+            deferred.isEmpty &&
+            independent(plan.entries[i]) &&
             target.samePath(
-              target.paths.dirname(entry.destination),
-              target.paths.dirname(next.destination),
-            )) {
-          final release = tryBorrowCopySlot();
-          if (release != null) {
-            try {
-              // Directory rows and conflicts act as barriers. Wait for both
-              // journal checkpoints before starting a new pair.
-              await Future.wait([executeEntry(entry), executeEntry(next)]);
-            } finally {
-              release();
-            }
-            index++;
-            continue;
-          }
+              parent,
+              target.paths.dirname(plan.entries[i].destination),
+            ),
+        borrow: tryBorrowCopySlot,
+        watch: watchCopySlots,
+        run: (i) =>
+            executeEntry(plan.entries[i], deferConflict: () => deferred.add(i)),
+      );
+      deferred.sort();
+      for (final i in deferred) {
+        await executeEntry(plan.entries[i]);
+        if (plan.entries[i].outcome == FileOperationOutcome.needsDecision) {
+          break entries;
         }
       }
-      await executeEntry(entry);
-      if (entry.outcome == FileOperationOutcome.needsDecision) break;
     }
     if (options.requestsMetadataPreservation && !control.isCancelled) {
       // Restrictive modes/ACLs are applied after children. Do not lock a
@@ -2553,6 +2625,7 @@ class FileOperationService {
     Set<String> reserved = const {},
     Future<FileItem?> Function(String path)? stat,
     Map<String, int>? nextSuffix,
+    bool Function(String path)? tryReserve,
   }) async {
     final name = backend.paths.basename(original);
     final key = backend.destinationPathKey(original);
@@ -2562,7 +2635,8 @@ class FileOperationService {
         template.apply(name, index: index),
       );
       if (!reserved.contains(backend.destinationPathKey(candidate)) &&
-          await (stat ?? backend.stat)(candidate) == null) {
+          await (stat ?? backend.stat)(candidate) == null &&
+          (tryReserve?.call(candidate) ?? true)) {
         nextSuffix?[key] = index + 1;
         return candidate;
       }
@@ -2592,6 +2666,78 @@ class FileOperationService {
     if (!backend.isCurrent) throw StateError('The storage account changed.');
     await backend.createDirectory(path);
   }
+}
+
+/// Run consecutive independent copies without waiting for the slowest file
+/// in each batch. Await all started work, including failed journal callbacks,
+/// before the caller can finalize the job or release its path reservations.
+Future<int> _runCopyWindow({
+  required int start,
+  required bool Function(int) eligible,
+  required void Function()? Function() borrow,
+  required WatchCopySlots? watch,
+  required Future<void> Function(int) run,
+}) async {
+  var next = start;
+  var active = 0;
+  final releases = <void Function()>[];
+  Completer<void>? changed;
+  (Object, StackTrace)? failure;
+
+  void wake() {
+    changed?.complete();
+    changed = null;
+  }
+
+  Future<void> startFile(int index) async {
+    active++;
+    try {
+      await run(index);
+    } catch (error, stack) {
+      failure ??= (error, stack);
+    } finally {
+      active--;
+      if (releases.isNotEmpty) releases.removeLast()();
+      wake();
+    }
+  }
+
+  do {
+    var waitingForSlot = false;
+    try {
+      while (failure == null && eligible(next)) {
+        if (active > 0) {
+          final release = borrow();
+          if (release == null) {
+            waitingForSlot = true;
+            break;
+          }
+          releases.add(release);
+        }
+        unawaited(startFile(next++));
+      }
+    } catch (error, stack) {
+      failure ??= (error, stack);
+    }
+    if (active == 0) break;
+    // A different job may finish, or the user may raise the limit while
+    // all our files are still in flight. Only watch when admission failed.
+    // Always retry through borrow(), after queued work has had first use.
+    final signal = changed = Completer<void>();
+    void Function()? stopWatching;
+    try {
+      if (waitingForSlot) stopWatching = watch?.call(wake);
+      await signal.future;
+    } catch (error, stack) {
+      failure ??= (error, stack);
+    } finally {
+      stopWatching?.call();
+    }
+  } while (true);
+  if (failure case (final error, final stack)) {
+    Error.throwWithStackTrace(error, stack);
+  }
+  return next;
 }
 
 class _PlanningLimitReached implements Exception {

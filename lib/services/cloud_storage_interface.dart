@@ -71,6 +71,33 @@ abstract interface class CloudNativeSpoolUploader {
   );
 }
 
+/// Audit each direction separately. Bounded buffering alone does not mean
+/// that two operations can safely share a connection or a provider session.
+extension CloudTransferConcurrency on CloudStorageClient {
+  bool get supportsConcurrentUploads =>
+      this is SFTPClientAdapter ||
+      this is SmbClientAdapter ||
+      this is FTPClientAdapter ||
+      this is WebDavClientAdapter ||
+      this is NextcloudClientAdapter ||
+      this is S3ClientAdapter ||
+      this is AzureBlobAdapter ||
+      this is InternxtClientAdapter ||
+      this is FilenClientAdapter ||
+      this is PCloudClientAdapter ||
+      this is DropboxClientAdapter ||
+      this is OneDriveClientAdapter ||
+      this is GDriveClientAdapter;
+
+  bool get supportsConcurrentDownloads =>
+      this is SFTPClientAdapter ||
+      this is FTPClientAdapter ||
+      this is WebDavClientAdapter ||
+      this is NextcloudClientAdapter ||
+      this is S3ClientAdapter ||
+      this is AzureBlobAdapter;
+}
+
 extension CloudEditorDirectoryOperations on CloudStorageClient {
   Future<Map<String, dynamic>> listPathForEdit(String path) {
     final client = this;

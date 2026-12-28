@@ -69,6 +69,7 @@ class _Transfers extends ChangeNotifier implements TransferNotifier {
   final Set<String> pending;
   final Set<String> running;
   final Map<String, TransferJobRecord> saved;
+  final extraSlots = <String, int>{};
   TransferQueueSummary summary;
   final pausedRequests = <List<String>>[];
   final resumedRequests = <List<String>>[];
@@ -93,6 +94,11 @@ class _Transfers extends ChangeNotifier implements TransferNotifier {
   @override
   int get maxConcurrent => concurrency;
   @override
+  int get usedSlots => running.fold(0, (total, id) => total + slotsFor(id));
+  @override
+  int slotsFor(String operationId) =>
+      running.contains(operationId) ? 1 + (extraSlots[operationId] ?? 0) : 0;
+  @override
   List<String> get queuedIds => pending.toList();
   @override
   bool isQueued(String id) => pending.contains(id);
@@ -110,6 +116,11 @@ class _Transfers extends ChangeNotifier implements TransferNotifier {
   Future<void> setQueuePaused(bool value) async {
     if (queueFailure != null) throw queueFailure!;
     pausedQueue = value;
+    notifyListeners();
+  }
+
+  void setExtraSlots(String id, int slots) {
+    extraSlots[id] = slots;
     notifyListeners();
   }
 
@@ -656,6 +667,121 @@ void main() {
     expect(find.byKey(const ValueKey('queue-speed-summary')), findsNothing);
   });
 
+  testWidgets('paused jobs show only slots they still reserve', (tester) async {
+    final active = _operation('active-paused')..pause();
+    final pending = _operation('queued-paused')..pause();
+    final transfers = _Transfers(
+      rows: [active, pending],
+      running: {active.id},
+      pending: {pending.id},
+      summary: const TransferQueueSummary(paused: 2, totalBytes: 200),
+    );
+    await show(tester, transfers);
+    final activeSlots = find.byKey(ValueKey('queue-job-slots-${active.id}'));
+    final queuedSlots = find.byKey(ValueKey('queue-job-slots-${pending.id}'));
+    expect(find.byKey(ValueKey('queue-job-${pending.id}')), findsOneWidget);
+    expect(queuedSlots, findsNothing);
+    expect(
+      tester.widget<Text>(activeSlots).data,
+      'Transfer slots reserved while paused · 1',
+    );
+
+    transfers.setExtraSlots(active.id, 1);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<Text>(activeSlots).data,
+      'Transfer slots reserved while paused · 2',
+    );
+    expect(queuedSlots, findsNothing);
+
+    transfers.running.remove(active.id);
+    transfers.setExtraSlots(active.id, 0);
+    await tester.pumpAndSettle();
+    expect(activeSlots, findsNothing);
+    expect(queuedSlots, findsNothing);
+  });
+
+  testWidgets('parallel members retain start order and expose their progress', (
+    tester,
+  ) async {
+    final first = FileProgress(
+      name: 'first.txt',
+      path: '/source/first.txt',
+      size: 100,
+    );
+    final second = FileProgress(
+      name: 'second.txt',
+      path: '/source/second.txt',
+      size: 200,
+    );
+    final legacy = FileProgress(
+      name: 'legacy.txt',
+      path: '/source/legacy.txt',
+      size: 300,
+    );
+    final operation = _operation('parallel', files: [first, second, legacy])
+      ..phaseLabel = 'Copying'
+      ..currentFilePath = legacy.path;
+    operation.activeFiles[second] = (phase: 'Copying', bytes: 42, total: null);
+    operation.activeFiles[first] = (phase: 'Copying', bytes: 0, total: 100);
+
+    final transfers = _Transfers(
+      rows: [operation],
+      running: {'parallel'},
+      summary: const TransferQueueSummary(running: 1, totalBytes: 600),
+    );
+    await show(tester, transfers);
+    final current = find.byKey(const ValueKey('queue-current-parallel'));
+    const names = 'second.txt · first.txt';
+    final summary = tester.widget<Text>(current);
+    expect(summary.data, names);
+    expect(summary.overflow, TextOverflow.ellipsis);
+    expect(find.byTooltip(names), findsOneWidget);
+
+    await tapKey(tester, 'queue-menu-parallel');
+    await tester.tap(find.text('Show files'));
+    await tester.pumpAndSettle();
+
+    String? memberLabel(int index) => tester
+        .widget<Semantics>(find.byKey(ValueKey('queue-file-parallel-$index')))
+        .properties
+        .label;
+    final firstProgress = '${formatBytes(0)} / ${formatBytes(100)}';
+    final secondProgress = formatBytes(42);
+    expect(find.text('Running · $firstProgress'), findsOneWidget);
+    expect(find.text('Running · $secondProgress'), findsOneWidget);
+    expect(memberLabel(0), contains('Status: Running · $firstProgress'));
+    expect(memberLabel(1), contains('Status: Running · $secondProgress'));
+    expect(memberLabel(2), contains('Status: Pending'));
+
+    operation.pause();
+    transfers.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(memberLabel(0), contains('Status: Paused · $firstProgress'));
+    expect(memberLabel(1), contains('Status: Paused · $secondProgress'));
+
+    // Terminal member state takes precedence even if progress remains.
+    first.isComplete = true;
+    second.error = 'Could not publish the file';
+    legacy.statusLabel = 'cancelled';
+    operation.activeFiles[legacy] = (phase: 'Copying', bytes: 1, total: 300);
+    transfers.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(memberLabel(0), contains('Status: Completed'));
+    expect(memberLabel(0), isNot(contains(firstProgress)));
+    expect(memberLabel(1), contains('Status: Failed'));
+    expect(memberLabel(1), isNot(contains(secondProgress)));
+    expect(memberLabel(2), contains('Status: Cancelled'));
+
+    operation.activeFiles.clear();
+    legacy.statusLabel = null;
+    transfers.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(current).data, 'Copying · /source/legacy.txt');
+    expect(memberLabel(2), contains('Status: Paused'));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('header uses live summary rather than finished transfer bytes', (
     tester,
   ) async {
@@ -671,6 +797,43 @@ void main() {
     );
     expect(progress.value, .25);
   });
+
+  testWidgets(
+    'one running job reports its occupied slots and a reduced limit',
+    (tester) async {
+      final transfers = _Transfers(
+        rows: [_operation('batch')],
+        running: {'batch'},
+        summary: const TransferQueueSummary(running: 1, totalBytes: 100),
+      )..setExtraSlots('batch', 1);
+      await show(tester, transfers);
+      expect(find.text('1 running'), findsOneWidget);
+      expect(find.text('Transfer slots · 2 in use · Limit 3'), findsOneWidget);
+      final jobSlots = find.byKey(const ValueKey('queue-job-slots-batch'));
+      expect(tester.widget<Text>(jobSlots).data, 'Using 2 transfer slots');
+
+      await transfers.setConcurrency(1);
+      await tester.pumpAndSettle();
+      expect(find.text('Transfer slots · 2 in use · Limit 1'), findsOneWidget);
+
+      await transfers.setConcurrency(0);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Transfer slots · 2 in use · No new transfers'),
+        findsOneWidget,
+      );
+      expect(jobSlots, findsOneWidget);
+
+      transfers.setExtraSlots('batch', 0);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Transfer slots · 1 in use · No new transfers'),
+        findsOneWidget,
+      );
+      expect(jobSlots, findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('empty queue removes settled history but keeps live work', (
     tester,
@@ -919,11 +1082,18 @@ void main() {
         );
         await show(
           tester,
-          _Transfers(rows: [_operation('running')], running: {'running'}),
+          _Transfers(rows: [_operation('running')], running: {'running'})
+            ..setExtraSlots('running', 1),
           bandwidth: policy,
           language: language,
           textScale: 2,
           size: const Size(320, 800),
+        );
+        final slots = find.byKey(const ValueKey('queue-slot-summary'));
+        expect(tester.widget<Text>(slots).data, contains('2'));
+        expect(
+          tester.widget<Text>(slots).data,
+          isNot(contains('Transfer slots')),
         );
         await tester.ensureVisible(
           find.byKey(const ValueKey('queue-http-traffic')),

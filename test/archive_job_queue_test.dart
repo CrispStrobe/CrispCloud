@@ -25,6 +25,14 @@ import 'support/archive_workflow_backend.dart';
 
 Future<void> _turn() => Future<void>.delayed(const Duration(milliseconds: 20));
 
+class _ExclusiveLocalBackend extends QueueArchiveBackend {
+  _ExclusiveLocalBackend() : super('local');
+  @override
+  bool get supportsConcurrentWrites => true;
+  @override
+  bool get supportsGuardedStagedPublication => true;
+}
+
 class _FailingJournalStorage extends MemoryTransferJournalStorage {
   bool fail = false;
   @override
@@ -256,6 +264,48 @@ void main() {
     expect(service.calls, 0);
     expect(destination.writes, isEmpty);
   });
+
+  test(
+    'native archive jobs share a folder but protect inputs and outputs',
+    () async {
+      await transfers.setConcurrency(4);
+      final local = _ExclusiveLocalBackend()
+        ..put('/input/source/data.txt', [1])
+        ..put('/input/other.txt', [2]);
+      final service = GatedArchiveCreation();
+      Future<ArchiveOperationHandle<ArchiveCreationResult>> submit(
+        String name, {
+        String input = '/input/source',
+        String directory = '/input',
+      }) async => transfers.enqueueArchiveCreation(
+        source: local,
+        destination: local,
+        files: [(await local.stat(input))!],
+        destinationDirectory: directory,
+        options: ArchiveCreationOptions(name: name),
+        service: service,
+      );
+      final first = await submit('first.zip');
+      final second = await submit('second.zip');
+      final duplicate = await submit('first.zip', input: '/input/other.txt');
+      final nested = await submit(
+        'nested.zip',
+        input: '/input/other.txt',
+        directory: '/input/source',
+      );
+      await _turn();
+      expect(service.calls, 2);
+      expect(transfers.isRunning(first.id), isTrue);
+      expect(transfers.isRunning(second.id), isTrue);
+      expect(transfers.queueBlockedReason(duplicate.id), 'Path busy');
+      expect(transfers.queueBlockedReason(nested.id), 'Path busy');
+      for (final job in [duplicate, nested, first, second]) {
+        transfers.cancelOperation(job.id);
+        await job.completion;
+      }
+      expect(local.writes, isEmpty);
+    },
+  );
 
   test('archive jobs honor priority, future schedules and shared destination claims', () async {
     await transfers.setConcurrency(2);

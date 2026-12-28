@@ -24,24 +24,43 @@ String _providerKey(FileOperationBackend backend) {
   );
 }
 
+List<String> _claimSegments(FileOperationBackend backend, String path) {
+  var key = backend.destinationPathKey(path);
+  // Read-only wrappers may delegate pathKey rather than destinationPathKey.
+  // Reserve unknown case semantics conservatively, including late renames.
+  if (backend.capabilities.caseSensitivity !=
+      StorageCaseSensitivity.sensitive) {
+    key = key.toLowerCase();
+  }
+  return backend.paths.split(key);
+}
+
+/// Use the same namespace and normalization as initial admission.
+TransferResourceClaim transferOutputClaim(
+  FileOperationBackend backend,
+  String path,
+) => TransferResourceClaim(
+  namespace: backend.persistentStorageId ?? backend.identity,
+  pathSegments: _claimSegments(backend, path),
+  write: true,
+);
+
 /// Reserve the read/write footprint of a reviewed plan for its entire run.
 ///
-/// A destination directory is exclusive because keep-both, staging and backup
-/// names can be selected after review. Source directories reserve descendants;
+/// Plans that may choose new names reserve the destination directory.
+/// New fixed-name files may share a pre-existing directory. Their private
+/// stages use unique names. Source directories reserve descendants;
 /// moves also reserve their source paths for deletion and metadata cleanup.
 /// The scheduler keeps these claims until asynchronous finalization settles.
-List<TransferResourceClaim> transferResourceClaims(FileOperationPlan plan) {
+List<TransferResourceClaim> transferResourceClaims(
+  FileOperationPlan plan, {
+  bool allowExactAskTargets = false,
+  bool fixedArchiveOutput = false,
+}) {
   final namespaces = <Object, _ClaimNode>{};
 
   void add(FileOperationBackend backend, String path, {required bool write}) {
-    var key = backend.destinationPathKey(path);
-    // Read-only wrappers may delegate pathKey rather than destinationPathKey.
-    // Unknown case semantics are reserved conservatively, like cloud writes.
-    if (backend.capabilities.caseSensitivity !=
-        StorageCaseSensitivity.sensitive) {
-      key = key.toLowerCase();
-    }
-    final segments = backend.paths.split(key);
+    final segments = _claimSegments(backend, path);
     var node = namespaces.putIfAbsent(
       backend.persistentStorageId ?? backend.identity,
       _ClaimNode.new,
@@ -60,7 +79,21 @@ List<TransferResourceClaim> transferResourceClaims(FileOperationPlan plan) {
   }
 
   final moving = plan.options.kind == FileOperationKind.move;
-  add(plan.destination, plan.targetDirectory, write: true);
+  final fixedNames =
+      plan.options.fileConflict == FileConflictPolicy.skip ||
+      (plan.options.fileConflict == FileConflictPolicy.ask &&
+          allowExactAskTargets);
+  // Fresh local archives publish a single reviewed name exclusively. They
+  // never create the parent or choose a replacement name. Keep the source
+  // subtree and output claims below, including while publication settles.
+  final exclusiveArchive =
+      fixedArchiveOutput &&
+      plan.destination.storageReference?.isLocal == true &&
+      plan.destination.supportsConcurrentWrites &&
+      plan.destination.supportsGuardedStagedPublication;
+  if (!exclusiveArchive && (!fixedNames || !plan.hasFixedFileTargets)) {
+    add(plan.destination, plan.targetDirectory, write: true);
+  }
   for (final entry in plan.entries) {
     // Completed directories can still require metadata and empty-directory
     // cleanup, and recovered entries can finish publication without copying.

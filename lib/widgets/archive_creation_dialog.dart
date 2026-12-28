@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import '../l10n/archive_creation_strings.dart';
 import '../l10n/archive_job_strings.dart';
 import '../l10n/archive_external_packer_strings.dart';
+import '../l10n/commander_strings.dart';
 import '../models/archive_operation.dart';
 import '../models/file_item.dart';
 import '../models/panel_side.dart';
@@ -19,6 +20,7 @@ import 'archive_jobs_dialog.dart';
 import '../services/file_operation_backend.dart';
 import '../services/file_operation_service.dart';
 import '../services/panel_source_service.dart';
+import '../utils/formatters.dart' show formatBytes;
 
 Future<void> showArchiveCreationDialog(
   BuildContext context,
@@ -62,6 +64,7 @@ Future<void> showArchiveCreationDialog(
         destinationDirectory: directory,
         initialFormat: initialFormat,
         autoStart: autoStart,
+        transfers: transfers,
         onCreated: rememberSelection,
         onQueueBatch:
             !kIsWeb &&
@@ -127,6 +130,7 @@ class ArchiveCreationDialog extends StatefulWidget {
     this.autoStart = false,
     this.service = const ArchiveCreationService(),
     this.onCreated,
+    this.transfers,
     this.enqueue,
     this.onQueueBatch,
     this.onViewJobs,
@@ -141,6 +145,7 @@ class ArchiveCreationDialog extends StatefulWidget {
   final bool autoStart;
   final ArchiveCreationService service;
   final VoidCallback? onCreated;
+  final TransferNotifier? transfers;
 
   /// Returns only after the queue has durably accepted the original selection.
   /// The owner of this callback owns the resulting job, including its lifetime.
@@ -271,6 +276,51 @@ class _ArchiveCreationDialogState extends State<ArchiveCreationDialog> {
   void _stop() {
     _control?.cancel();
     setState(() {});
+  }
+
+  Widget _creationStatus(ArchiveCreationProgress? progress) {
+    String tr(String key) => archiveCreationText(context, key);
+    if (_cancelled) return Text(tr('Cancelling…'));
+    if (_admitting) return Text(tr('Queueing archive…'));
+    if (_paused) return Text(tr('Paused'));
+    final transfers = widget.transfers;
+    final job = _job;
+    if (progress == null && transfers != null && job != null) {
+      // Queue state can change before the worker emits its first event.
+      return ListenableBuilder(
+        listenable: transfers,
+        builder: (context, _) {
+          final reason = transfers.queueBlockedReason(job.id);
+          if (reason == null) return Text(tr('Scanning selection…'));
+          return Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            children: [
+              Text(context.commanderTr(reason)),
+              if (transfers.queuePaused)
+                TextButton(
+                  onPressed: () async {
+                    try {
+                      await transfers.setQueuePaused(false);
+                    } catch (error) {
+                      if (mounted) setState(() => _error = error);
+                    }
+                  },
+                  child: Text(context.commanderTr('Resume queue')),
+                ),
+            ],
+          );
+        },
+      );
+    }
+    return Text(
+      tr(switch (progress?.phase) {
+        ArchiveCreationPhase.packing => 'Packing…',
+        ArchiveCreationPhase.verifying => 'Verifying archive…',
+        ArchiveCreationPhase.saving => 'Saving verified archive…',
+        _ => 'Scanning selection…',
+      }),
+    );
   }
 
   ArchiveCreationOptions? _options() {
@@ -823,24 +873,12 @@ class _ArchiveCreationDialogState extends State<ArchiveCreationDialog> {
                         : (progress.completed / progress.total).clamp(0, 1),
                   ),
                   const SizedBox(height: 8),
-                  Text(
-                    tr(
-                      _cancelled
-                          ? 'Cancelling…'
-                          : _admitting
-                          ? 'Queueing archive…'
-                          : _paused
-                          ? 'Paused'
-                          : switch (progress?.phase) {
-                              ArchiveCreationPhase.packing => 'Packing…',
-                              ArchiveCreationPhase.verifying =>
-                                'Verifying archive…',
-                              ArchiveCreationPhase.saving =>
-                                'Saving verified archive…',
-                              _ => 'Scanning selection…',
-                            },
+                  _creationStatus(progress),
+                  if (progress != null && progress.isByteProgress)
+                    Text(
+                      '${formatBytes(progress.completed)} / ${formatBytes(progress.total)}',
+                      textDirection: TextDirection.ltr,
                     ),
-                  ),
                   if (progress != null)
                     Text(
                       progress.path,

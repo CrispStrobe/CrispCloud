@@ -129,6 +129,8 @@ class JournaledTransferRunner {
     void Function(FileOperationEntry)? onEntryComplete,
     void Function(FileOperationEntry, String)? onPhase,
     void Function()? Function()? tryBorrowCopySlot,
+    WatchCopySlots? watchCopySlots,
+    bool Function(String path)? tryReserveAlternate,
   }) async {
     await journal.initialize();
     final saved = journal.job(id);
@@ -174,6 +176,8 @@ class JournaledTransferRunner {
         onProgress: onProgress,
         onEntryComplete: onEntryComplete,
         tryBorrowCopySlot: tryBorrowCopySlot,
+        watchCopySlots: watchCopySlots,
+        tryReserveAlternate: tryReserveAlternate,
         checkpointMoveBatch: (changes) async {
           for (final (entry, phase) in changes) {
             recordPhase(entry, phase);

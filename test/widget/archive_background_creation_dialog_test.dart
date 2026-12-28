@@ -4,13 +4,19 @@ import 'package:crisp_cloud/l10n/app_localizations.dart';
 import 'package:crisp_cloud/models/archive_operation.dart';
 import 'package:crisp_cloud/models/file_item.dart';
 import 'package:crisp_cloud/models/operation_progress.dart';
+import 'package:crisp_cloud/providers/transfer_provider.dart';
 import 'package:crisp_cloud/services/archive_creation_service.dart';
 import 'package:crisp_cloud/services/file_operation_service.dart';
+import 'package:crisp_cloud/services/transfer_journal.dart';
+import 'package:crisp_cloud/services/transfer_journal_storage.dart';
 import 'package:crisp_cloud/widgets/archive_creation_dialog.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../support/archive_creation_backend.dart';
+import '../support/archive_queue_fixture.dart';
 
 class _ForegroundService extends ArchiveCreationService {
   FileOperationControl? receivedControl;
@@ -57,6 +63,7 @@ void main() {
     )?
     enqueue,
     ArchiveCreationService service = const ArchiveCreationService(),
+    TransferNotifier? transfers,
     VoidCallback? onCreated,
     String language = 'en',
     double width = 1000,
@@ -93,6 +100,7 @@ void main() {
                   files: [file],
                   destinationDirectory: '/output',
                   service: service,
+                  transfers: transfers,
                   onCreated: onCreated,
                   enqueue: enqueue,
                 ),
@@ -117,6 +125,64 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
   }
+
+  testWidgets('paused queue shows the blocker until the archive starts', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final container = ProviderContainer(
+      overrides: [
+        transferJournalProvider.overrideWithValue(
+          TransferJournal(MemoryTransferJournalStorage()),
+        ),
+      ],
+    );
+    final transfers = container.read(transferProvider);
+    await transfers.setQueuePaused(true);
+    final backend = QueueArchiveBackend('local')..put('/input/notes.txt', [1]);
+    final service = GatedArchiveCreation();
+    late ArchiveOperationHandle<ArchiveCreationResult> handle;
+    await show(
+      tester,
+      transfers: transfers,
+      enqueue: (options) async =>
+          handle = await transfers.enqueueArchiveCreation(
+            source: backend,
+            destination: backend,
+            files: [(await backend.stat('/input/notes.txt'))!],
+            destinationDirectory: '/output',
+            options: options,
+            service: service,
+          ),
+    );
+    await tap(tester, 'archive-create-submit');
+    expect(find.text('Queue paused'), findsOneWidget);
+    expect(find.text('Scanning selection…'), findsNothing);
+    expect(service.calls, 0);
+    await tester.ensureVisible(find.text('Resume queue'));
+    await tester.pump();
+    await tester.tap(find.text('Resume queue'));
+    await tester.pump();
+    expect(service.calls, 1);
+    expect(find.text('Scanning selection…'), findsOneWidget);
+    handle.creationProgress = const ArchiveCreationProgress(
+      ArchiveCreationPhase.packing,
+      1 << 30,
+      7 << 30,
+      'notes.txt',
+      isByteProgress: true,
+    );
+    handle.update();
+    await tester.pump();
+    expect(find.text('1.0 GB / 7.0 GB'), findsOneWidget);
+    await tap(tester, 'archive-create-stop');
+    expect(handle.control.isCancelled, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    // Dispose the queue's bandwidth sampler before the fake clock checks
+    // for timers left behind by the test.
+    container.dispose();
+    expect(backend.writes, isEmpty);
+  });
 
   testWidgets('background closes only after durable admission and detaches', (
     tester,

@@ -763,6 +763,14 @@ jobs:
           retention-days: 14
 
   # ---------- Windows ----------
+  windows-live:
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/windows-live.yml
+    permissions:
+      contents: read
+    secrets:
+      GH_PAT: ${{ secrets.GH_PAT }}
+
   build-windows:
     if: github.event.pull_request.draft != true
     name: Build Windows
@@ -803,6 +811,9 @@ jobs:
 
       - run: flutter config --enable-windows-desktop
       - run: flutter pub get
+
+      - name: Verify native pane ZIP creation and queue progress
+        run: flutter test --no-pub test/archive_zip_creation_live_test.dart
 
       - name: Terminal regression tests (Windows ConPTY)
         run: >-
