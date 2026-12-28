@@ -91,7 +91,9 @@ List<TransferResourceClaim> transferResourceClaims(
       plan.destination.storageReference?.isLocal == true &&
       plan.destination.supportsConcurrentWrites &&
       plan.destination.supportsGuardedStagedPublication;
-  if (!exclusiveArchive && (!fixedNames || !plan.hasFixedFileTargets)) {
+  if (!exclusiveArchive &&
+      !plan.hasIsolatedFolderTargets &&
+      (!fixedNames || !plan.hasFixedFileTargets)) {
     add(plan.destination, plan.targetDirectory, write: true);
   }
   for (final entry in plan.entries) {

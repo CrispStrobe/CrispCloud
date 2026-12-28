@@ -1181,6 +1181,7 @@ class TransferNotifier extends ChangeNotifier {
               );
           if (review.alreadyPublished) return review.result!;
         }
+        final repaint = Stopwatch()..start();
         return service.create(
           source: source,
           destination: destination,
@@ -1192,6 +1193,7 @@ class TransferNotifier extends ChangeNotifier {
           expectedSourceManifestSha256: recovered?.sourceManifestSha256,
           isCancelled: () => handle.control.isCancelled,
           onProgress: (progress) {
+            final previous = handle.creationProgress;
             handle.creationProgress = progress;
             handle.operation
               ..phaseLabel = 'archive:${progress.phase.name}'
@@ -1200,6 +1202,18 @@ class TransferNotifier extends ChangeNotifier {
             handle.operation.updateProgress(
               progress.isByteProgress ? progress.completed : 0,
             );
+            // Keep counters current for polling, but avoid rebuilding every
+            // queue listener for each 64 KiB read of a multi-GiB file.
+            if (progress.isByteProgress &&
+                previous?.phase == progress.phase &&
+                previous?.path == progress.path &&
+                previous!.completed > 0 &&
+                progress.completed > 0 &&
+                progress.completed < progress.total &&
+                repaint.elapsedMilliseconds < 50) {
+              return;
+            }
+            repaint.reset();
             handle.update();
             notifyListeners();
           },

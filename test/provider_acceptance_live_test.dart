@@ -358,6 +358,7 @@ enum _UploadScenario {
   drop('a native drop'),
   resize('a pane selection when the limit rises from one to three'),
   independentDrops('four independent native drops'),
+  folderDrops('four independent folder drops'),
   competingBatches('two batches sharing an increase from two to four slots');
 
   const _UploadScenario(this.description);
@@ -370,10 +371,12 @@ class _StageUploadProbe {
     this.folderName, {
     required this.expectedPeak,
     required this.onBodyHeld,
+    required this.folderDrops,
   });
 
   final Uri endpoint;
   final String folderName;
+  final bool folderDrops;
   final int expectedPeak;
   final Future<void> Function(int count) onBodyHeld;
   final _overlap = Completer<void>();
@@ -386,8 +389,8 @@ class _StageUploadProbe {
     final segments = url.pathSegments;
     return request.method == 'PUT' &&
         url.origin == endpoint.origin &&
-        segments.length >= 2 &&
-        segments[segments.length - 2] == folderName &&
+        segments.length >= (folderDrops ? 3 : 2) &&
+        segments[segments.length - (folderDrops ? 3 : 2)] == folderName &&
         segments.last.startsWith('.crisp-transfer-') &&
         segments.last.endsWith('.tmp');
   }
@@ -481,7 +484,9 @@ Future<void> _nextcloudParallelUpload(
   _ProviderFixture fixture,
   _UploadScenario scenario,
 ) async {
-  final separateDrops = scenario == _UploadScenario.independentDrops;
+  final folderDrops = scenario == _UploadScenario.folderDrops;
+  final separateDrops =
+      folderDrops || scenario == _UploadScenario.independentDrops;
   final competing = scenario == _UploadScenario.competingBatches;
   final dropped =
       scenario == _UploadScenario.drop || separateDrops || competing;
@@ -493,17 +498,20 @@ Future<void> _nextcloudParallelUpload(
   final contents = <String, Uint8List>{};
   final fileCount = competing ? 6 : 4;
   for (var index = 0; index < fileCount; index++) {
-    final name = 'selected-$index.bin';
+    final name = folderDrops
+        ? 'folder $index/same name.bin'
+        : 'selected-$index.bin';
     final bytes = _bytes(1024 * 1024 + index + 17)..[0] = index;
     contents[name] = bytes;
     final file = File('${root.path}/$name');
+    if (folderDrops) await file.parent.create();
     await file.writeAsBytes(bytes);
     sourceFiles.add(file);
   }
   final target = sandbox.backend;
   final plans = <FileOperationPlan>[];
   final selections = switch (scenario) {
-    _UploadScenario.independentDrops => [
+    _UploadScenario.independentDrops || _UploadScenario.folderDrops => [
       for (final file in sourceFiles) [file],
     ],
     _UploadScenario.competingBatches => [
@@ -515,7 +523,8 @@ Future<void> _nextcloudParallelUpload(
   for (final files in selections) {
     final drop = dropped
         ? await ExternalDropSource.prepare([
-            for (final file in files) DropItemFile(file.path),
+            for (final file in files)
+              DropItemFile(folderDrops ? file.parent.path : file.path),
           ])
         : null;
     if (drop != null) addTearDown(drop.close);
@@ -535,7 +544,7 @@ Future<void> _nextcloudParallelUpload(
       options: const FileOperationOptions(verifyContents: true),
     );
     expect(plan.canExecute, isTrue, reason: plan.errors.join(', '));
-    expect(plan.entries, hasLength(files.length));
+    expect(plan.entries, hasLength(folderDrops ? 2 : files.length));
     if (selections.length > 1) {
       expect(plan.options.fileConflict, FileConflictPolicy.ask);
     }
@@ -567,6 +576,7 @@ Future<void> _nextcloudParallelUpload(
     endpoint,
     sandbox.path.substring(1),
     expectedPeak: expectedPeak,
+    folderDrops: folderDrops,
     onBodyHeld: (count) async {
       if (count == initialLimit && initialLimit < expectedPeak) {
         expect(queue.usedSlots, initialLimit);
@@ -634,7 +644,19 @@ Future<void> _nextcloudParallelUpload(
   );
 
   final remote = await target.list(sandbox.path);
-  expect(remote.map((item) => item.name), unorderedEquals(contents.keys));
+  if (folderDrops) {
+    expect(
+      remote.map((item) => item.name),
+      unorderedEquals(contents.keys.map((name) => name.split('/').first)),
+    );
+    for (final folder in remote) {
+      expect(folder.isFolder, isTrue);
+      final children = await target.list(folder.path!);
+      expect(children.single.name, 'same name.bin');
+    }
+  } else {
+    expect(remote.map((item) => item.name), unorderedEquals(contents.keys));
+  }
   for (final entry in contents.entries) {
     expect(
       await sandbox.client.downloadFileBytes('${sandbox.path}/${entry.key}'),

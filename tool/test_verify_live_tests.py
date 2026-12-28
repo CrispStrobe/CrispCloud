@@ -47,6 +47,16 @@ class LiveTestResults(unittest.TestCase):
             "### Verified live tests", "", "- Passed — one", "- Passed — two",
         ])
 
+    def test_measures_each_case_independently_of_setup_and_other_tests(self):
+        first, second = case(1, "one"), case(2, "two")
+        events = [first[0], second[0], second[1], first[1]]
+        for event, time in zip(events, [4000, 4100, 4300, 6080]):
+            event["time"] = time
+        self.verify([*events, DONE])
+        summary = self.summary.read_text(encoding="utf-8")
+        self.assertIn("one (2.08 s)", summary)
+        self.assertIn("two (0.20 s)", summary)
+
     def test_rejects_missing_substituted_repeated_hidden_skipped_or_failed_case(self):
         for other in [
             [], case(2, "different"), case(2, "one"), case(2, "two", hidden=True),

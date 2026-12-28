@@ -1,0 +1,107 @@
+@TestOn('vm')
+library;
+
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crisp_cloud/models/file_item.dart';
+import 'package:crisp_cloud/models/transfer_job.dart';
+import 'package:crisp_cloud/providers/transfer_provider.dart';
+import 'package:crisp_cloud/services/file_operation_backend.dart';
+import 'package:crisp_cloud/services/file_operation_service.dart';
+import 'package:crisp_cloud/services/installation_identity.dart';
+import 'package:crisp_cloud/services/local_file_service.dart';
+import 'package:crisp_cloud/services/transfer_journal.dart';
+import 'package:crisp_cloud/services/transfer_journal_storage.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _GatedLocal extends LocalOperationBackend {
+  _GatedLocal() : super(LocalFileService(), isCurrent: () => true);
+
+  final ready = Completer<void>();
+  final release = Completer<void>();
+  final started = <String>{};
+
+  @override
+  Stream<List<int>> readFile(FileItem file) async* {
+    await for (final chunk in super.readFile(file)) {
+      yield chunk;
+      if (started.add(file.path!)) {
+        if (started.length == 3) ready.complete();
+        await release.future;
+      }
+    }
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('local pane copy streams three files before publishing any', () async {
+    SharedPreferences.setMockInitialValues({});
+    await InstallationIdentityService.instance.initialize();
+    final temp = await Directory.systemTemp.createTemp('crisp-local-copy-');
+    addTearDown(() => temp.delete(recursive: true));
+    final root = await temp.resolveSymbolicLinks();
+    final output = await Directory(p.join(root, 'copies')).create();
+    final source = _GatedLocal();
+    final destination = LocalOperationBackend(
+      LocalFileService(),
+      isCurrent: () => true,
+    );
+    expect(source.identity, destination.identity);
+    final files = <FileItem>[];
+    for (var i = 0; i < 4; i++) {
+      final file = File(p.join(root, 'résumé $i.bin'));
+      await file.writeAsBytes(Uint8List(1048577 + i)..[0] = i);
+      files.add((await source.stat(file.path))!);
+    }
+    final plan = await const FileOperationService().prepare(
+      files: files,
+      source: source,
+      destination: destination,
+      targetDirectory: output.path,
+      options: const FileOperationOptions(
+        copyMethod: FileCopyMethod.stream,
+        verifyContents: true,
+      ),
+    );
+    expect(plan.errors, isEmpty);
+    final journal = TransferJournal(MemoryTransferJournalStorage());
+    final container = ProviderContainer(
+      overrides: [transferJournalProvider.overrideWithValue(journal)],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await journal.closeWrites();
+    });
+    final queue = container.read(transferProvider);
+    await queue.setConcurrency(3);
+    final run = queue.runFileOperation(plan, control: FileOperationControl());
+    try {
+      await source.ready.future.timeout(const Duration(seconds: 15));
+      expect(queue.usedSlots, 3);
+      expect(source.started, hasLength(3));
+      expect(await output.list().where((e) => e is File).isEmpty, isTrue);
+    } finally {
+      source.release.complete();
+      await run;
+    }
+    expect(
+      queue.savedJob(queue.operations.single.id)?.status,
+      TransferJobStatus.completed,
+    );
+    expect(queue.usedSlots, 0);
+    expect(await output.list().length, files.length);
+    for (final item in files) {
+      expect(
+        await File(p.join(output.path, item.name)).readAsBytes(),
+        await File(item.path!).readAsBytes(),
+      );
+    }
+  });
+}

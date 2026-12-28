@@ -44,6 +44,19 @@ void main() {
     expect(await File(finalPath).readAsString(), 'value');
   }, skip: !supportsNativeExclusiveRename);
 
+  test('exclusive rename handles mixed Windows path separators', () async {
+    final source = File(p.join(root.path, 'source'));
+    final target = File(p.join(root.path, 'target'));
+    await source.writeAsString('value');
+
+    expect(
+      await moveNativeNoReplace('${root.path}/./source', '${root.path}/target'),
+      isTrue,
+    );
+    expect(await source.exists(), isFalse);
+    expect(await target.readAsString(), 'value');
+  }, skip: !Platform.isWindows);
+
   test(
     'exclusive rename preserves a symbolic link without following it',
     () async {

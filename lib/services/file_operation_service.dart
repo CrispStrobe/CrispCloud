@@ -21,6 +21,7 @@ import 'file_selection_pattern.dart';
 import 'storage_transfer_contract.dart';
 import 'stream_rate_limiter.dart';
 import 'storage_scan_source.dart';
+import 'transfer_sha256.dart';
 
 export 'file_operation_options.dart';
 
@@ -359,9 +360,7 @@ class FileOperationPlan {
   final String targetDirectory;
   bool _targetDirectoryExisted = false;
 
-  /// Only freshly planned files in a known directory can use exact claims.
-  /// Recovery, new directories and dynamic names need the whole subtree.
-  bool get hasFixedFileTargets =>
+  bool get _hasFreshTargets =>
       _targetDirectoryExisted &&
       options.kind == FileOperationKind.copy &&
       !options.requestsMetadataPreservation &&
@@ -369,15 +368,43 @@ class FileOperationPlan {
       entries.isNotEmpty &&
       entries.every(
         (entry) =>
-            entry.source.isFolder == false &&
             entry.source.isSymlink != true &&
             entry.recovery == null &&
-            entry.existing == null &&
+            entry.existing == null,
+      );
+
+  /// A file conflict can ask for a different name in the shared parent.
+  bool get hasFixedFileTargets =>
+      _hasFreshTargets &&
+      entries.every(
+        (entry) =>
+            !entry.source.isFolder &&
             destination.samePath(
               destination.paths.dirname(entry.destination),
               targetDirectory,
             ),
       );
+
+  /// A folder can only merge, skip or cancel. Its descendants, including
+  /// any alternate file names, stay inside the reserved top-level subtree.
+  /// Mixed selections and plans missing a parent retain the broader claim.
+  bool get hasIsolatedFolderTargets {
+    if (!_hasFreshTargets || !entries.first.source.isFolder) return false;
+    final folders = <String>{};
+    for (final entry in entries) {
+      final parent = destination.paths.dirname(entry.destination);
+      if (destination.samePath(parent, targetDirectory)) {
+        if (!entry.source.isFolder) return false;
+      } else if (!folders.contains(destination.destinationPathKey(parent))) {
+        return false;
+      }
+      if (entry.source.isFolder) {
+        folders.add(destination.destinationPathKey(entry.destination));
+      }
+    }
+    return true;
+  }
+
   final FileOperationOptions options;
   final List<FileOperationEntry> entries;
   final List<String> errors;
@@ -1882,10 +1909,10 @@ class FileOperationService {
                   : source.readFile(entry.source);
             }
 
-            final inputDigest = _DigestCollector();
-            final hashSink = sha256.startChunkedConversion(inputDigest);
+            String? inputDigest;
             if (!nativeCopied) {
               Stream<List<int>> tracked(PreparedFileContents? prepared) async* {
+                final hashSink = TransferSha256();
                 try {
                   final input = control.bind(
                     prepared?.openRead() ?? contents(),
@@ -1905,16 +1932,16 @@ class FileOperationService {
                     }
                     yield chunk;
                   }
+                  inputDigest = hashSink.finish().toString();
                 } finally {
-                  hashSink.close();
+                  hashSink.dispose();
                 }
                 // Verify the combined prefix and resumed suffix before the
                 // destination observes end-of-stream and can publish it. A
                 // server can return the right length from the wrong offset.
                 if (!append &&
                     resumeOffset > 0 &&
-                    inputDigest.value?.toString() !=
-                        entry.recovery?['sourceSha256']) {
+                    inputDigest != entry.recovery?['sourceSha256']) {
                   throw StateError(
                     'Resumed bytes differ from the original source; existing destination retained.',
                   );
@@ -1936,10 +1963,7 @@ class FileOperationService {
                   retainPartialFileOnFailure: retainPartialFileOnFailure,
                   resumeUploadPath: recoveredUploadPath,
                   checkpoint: (state) async {
-                    await recordWriteState(
-                      state,
-                      contentSha256: inputDigest.value?.toString(),
-                    );
+                    await recordWriteState(state, contentSha256: inputDigest);
                     // The durable journal and its control gate may pause for
                     // an arbitrary time. Provider/baseline proof must be the
                     // last awaited step before native publication, not a
@@ -1969,7 +1993,7 @@ class FileOperationService {
                             control,
                             source,
                           );
-                          if (actual != inputDigest.value?.toString()) {
+                          if (actual != inputDigest) {
                             throw StateError(
                               'SHA-256 verification failed before commit; existing destination retained.',
                             );
@@ -2009,7 +2033,6 @@ class FileOperationService {
               }
             } else {
               sent = expectedLength ?? 0;
-              hashSink.close();
               onProgress?.call(entry, sent, expectedLength);
             }
             await control.checkpoint();
@@ -2027,7 +2050,7 @@ class FileOperationService {
             if (options.verifyContents || append || resumeOffset > 0) {
               final before = nativeCopied
                   ? await _digest(source, entry.source, control, target)
-                  : inputDigest.value!.toString();
+                  : inputDigest!;
               final after = await _digest(target, written, control, source);
               if (before != after) {
                 throw StateError(
@@ -2083,9 +2106,16 @@ class FileOperationService {
       onEntryComplete?.call(entry);
     }
 
+    // Same-account cloud copies may use provider-native operations whose
+    // concurrency contract differs from streaming reads and writes. Local
+    // copies have private stages and planning rejects source/target cycles.
+    final localCopies =
+        source.identity == target.identity &&
+        target.storageReference?.isLocal == true &&
+        (plan.hasFixedFileTargets || plan.hasIsolatedFolderTargets);
     final canOverlap =
         tryBorrowCopySlot != null &&
-        canStatSourceForRead &&
+        (canStatSourceForRead || localCopies) &&
         source.supportsConcurrentReads &&
         target.supportsConcurrentWrites &&
         !options.requestsMetadataPreservation &&
@@ -2508,15 +2538,13 @@ class FileOperationService {
           .convert(utf8.encode('link:${file.symlinkTarget}'))
           .toString();
     }
-    final hash = await sha256
-        .bind(
-          control.bind(backend.readFile(file)).asyncMap((chunk) async {
-            await control.checkpoint();
-            _checkSources(backend, other);
-            return chunk;
-          }),
-        )
-        .first;
+    final hash = await transferSha256(
+      control.bind(backend.readFile(file)).asyncMap((chunk) async {
+        await control.checkpoint();
+        _checkSources(backend, other);
+        return chunk;
+      }),
+    );
     return hash.toString();
   }
 
@@ -2605,7 +2633,7 @@ class FileOperationService {
       }
     }
 
-    final sourceHash = await sha256.bind(prefix()).first;
+    final sourceHash = await transferSha256(prefix());
     final targetHash = await _digest(target, partial, control, source);
     if (sourceHash.toString() != targetHash) {
       throw StateError(
@@ -2820,12 +2848,4 @@ class _PlanningMetadata {
     return _items[key] =
         directory[backend.destinationPathKey(backend.paths.basename(path))];
   }
-}
-
-class _DigestCollector implements Sink<Digest> {
-  Digest? value;
-  @override
-  void add(Digest data) => value = data;
-  @override
-  void close() {}
 }

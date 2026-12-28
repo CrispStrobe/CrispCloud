@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "review_date": "2026-12-27",
+  "review_date": "2026-12-29",
   "repository": "https://github.com/CrispStrobe/CrispCloud",
   "scope": "Source-level inventory of the finished application, including portable helpers. Runtime reachability and platform behavior are described in crypto-audit.md. This inventory is not an export classification or a binary scan. System printing reuses the existing PDF/Office document engines and adds no encryption implementation. Notification history is bounded and session-only.",
   "required_providers": [
@@ -474,6 +474,18 @@
         "lib/services/office_spacy_native.dart"
       ],
       "note": "Manual provider is OFF by default. The owned native worker validates immutable F32 model/library identities; this adds no encryption implementation. The signed Runner diagnostic and normal-startup check do not publish or activate a provider."
+    },
+    {
+      "name": "Streaming verification of archive and transfer contents",
+      "algorithms": [
+        "SHA-256 for file, archive, staged output and recovery checks"
+      ],
+      "implementations": [
+        "Windows CNG (bcrypt.dll)",
+        "macOS CommonCrypto",
+        "Dart crypto SHA-256 fallback"
+      ],
+      "note": "The desktop adapters check a known digest before processing data and fail the operation if an active digest fails. This change preserves the SHA-256 digest and journal format. It adds no encryption or key management."
     }
   ],
   "reviewed_files": [
@@ -728,6 +740,9 @@
     "lib/services/syntax_highlight_theme.dart",
     "lib/services/syntax_line_highlighting.dart",
     "lib/services/transfer_recovery_service.dart",
+    "lib/services/transfer_sha256.dart",
+    "lib/services/transfer_sha256_io.dart",
+    "lib/services/transfer_sha256_stub.dart",
     "lib/services/veracrypt_mount_service.dart",
     "lib/services/veracrypt_service.dart",
     "lib/services/viewer_spool_io.dart",

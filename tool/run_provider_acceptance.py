@@ -22,6 +22,7 @@ UPLOAD_CASES = [
         "a native drop",
         "a pane selection when the limit rises from one to three",
         "four independent native drops",
+        "four independent folder drops",
         "two batches sharing an increase from two to four slots",
     )
 ]

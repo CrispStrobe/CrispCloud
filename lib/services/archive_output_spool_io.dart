@@ -25,6 +25,19 @@ Future<ArchiveOutputSpool> createArchiveOutputSpool({
   }
 }
 
+// Only called with an aligned, private byte copy. Check full words first
+// and include the unaligned tail of the final partial block.
+bool _allZero(Uint8List bytes) {
+  final words = bytes.buffer.asUint64List(0, bytes.length ~/ 8);
+  for (var i = 0; i < words.length; i++) {
+    if (words[i] != 0) return false;
+  }
+  for (var i = words.length * 8; i < bytes.length; i++) {
+    if (bytes[i] != 0) return false;
+  }
+  return true;
+}
+
 class _NativeSpool extends ArchiveOutputSpool {
   _NativeSpool(this.directory, this.file, this.output, this.maxBytes);
   final Directory directory;
@@ -33,6 +46,7 @@ class _NativeSpool extends ArchiveOutputSpool {
   @override
   final int maxBytes;
   int _length = 0;
+  int _writePosition = 0;
   @override
   int get length => _length;
   bool _finished = false, _disposed = false, _failed = false;
@@ -88,14 +102,16 @@ class _NativeSpool extends ArchiveOutputSpool {
         final end = at + 256 * 1024 < bytes.length
             ? at + 256 * 1024
             : bytes.length;
-        final chunk = Uint8List.fromList(bytes.sublist(at, end));
+        final chunk = Uint8List(end - at)..setRange(0, end - at, bytes, at);
         // Sparse zero runs retain exact logical bytes while avoiding needless
         // disk allocation for large sparse inputs and decoded zero-filled TARs.
         // Filesystems without sparse allocation still keep the same semantics.
-        if (chunk.every((byte) => byte == 0)) {
-          await output!.setPosition(_length + chunk.length);
-        } else {
+        if (!_allZero(chunk)) {
+          // A whole run of holes requires just one seek before the next
+          // nonzero block. finish() extends trailing holes with truncate().
+          if (_writePosition != _length) await output!.setPosition(_length);
           await output!.writeFrom(chunk);
+          _writePosition = _length + chunk.length;
         }
         _length += chunk.length;
       }

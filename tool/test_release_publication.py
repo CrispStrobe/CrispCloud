@@ -182,6 +182,25 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertIn("release_publication.py prepare", jobs["create-release"])
         self.assertNotIn("gh release delete", jobs["create-release"])
 
+    def test_windows_live_runs_large_archives_and_parallel_uploads_independently(self):
+        caller = workflow_jobs("ci")["windows-live"]
+        self.assertIn("uses: ./.github/workflows/windows-live.yml", caller)
+        live = workflow_jobs("windows-live")["live"]
+        self.assertIn("runs-on: windows-latest", live)
+        self.assertIn("fail-fast: false", live)
+        for case in ("deflated member", "stored selection", "parallel uploads", "local copies"):
+            self.assertIn(f"'{case}'", live)
+        self.assertIn("test/transfer_sha256_test.dart", live)
+        self.assertIn("test/widget/archive_zip_space_test.dart", live)
+        self.assertIn("tool/verify_live_tests.py folders.json", live)
+        self.assertIn("test/local_parallel_copy_test.dart", live)
+        self.assertIn("tool/verify_live_tests.py local-copy.json", live)
+        self.assertIn("crisp_file_drag_data_test.exe", live)
+        self.assertIn("uses: ./.github/actions/windows-uploads", live)
+        self.assertIn("--dart-define=CRISP_ZIP_7G=true", live)
+        self.assertIn("--file-reporter json:zip-events.json", live)
+        self.assertIn('tool/verify_live_tests.py zip-events.json "$env:ZIP_TEST"', live)
+
     def test_windows_starts_immediately_but_upload_waits_for_checks(self):
         jobs = workflow_jobs("release")
         package = jobs["windows-package"]

@@ -76,6 +76,14 @@ support it. This includes Windows pane uploads and files dropped from
 Explorer, even above 1 MiB. A single file still takes one slot. Provider
 limits or request pacing can reduce parallelism.
 
+When copying between local panes, new files in an existing destination
+can use several slots in the same job. Separate uploads of new folders
+can also run together under the same existing parent. For example, drops of
+`Photos` and `Music` can proceed together, even if both contain `cover.jpg`.
+Another job targeting `Photos/cover.jpg` waits for the `Photos` job to finish.
+Mixed file and folder selections, existing targets and recovery plans keep
+the broader reservation on the destination.
+
 Within a job, directories and conflicts form barriers. A late conflict waits
 for active siblings before prompting. Moves, metadata preservation, verified
 delta copies, preallocation, per-operation rate limiting and entries with

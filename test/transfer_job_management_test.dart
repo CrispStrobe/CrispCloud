@@ -613,6 +613,59 @@ void main() {
   );
 
   test(
+    'separate folder drops share the parent but protect every descendant',
+    () async {
+      final transfers = await _notifier(
+        TransferJournal(MemoryTransferJournalStorage()),
+      );
+      await transfers.setConcurrency(3);
+      final source = _ParallelBackend('source')
+        ..file('/alpha/same.bin', 'one')
+        ..file('/beta/same.bin', 'two')
+        ..file('/other.bin', 'other');
+      final target = _ParallelBackend('target');
+      final first = await _temporaryDrop(source, target, ['/alpha']);
+      final second = await _temporaryDrop(source, target, ['/beta']);
+      final gate = target.blockWrite('/target/alpha/same.bin');
+      Future<void> start(FileOperationPlan plan) async {
+        await transfers.runFileOperation(
+          plan,
+          control: FileOperationControl(),
+          resolveConflict: (_, _) async => fail('Unexpected conflict'),
+        );
+      }
+
+      final active = start(first);
+      try {
+        await target
+            .writing('/target/alpha/same.bin')
+            .timeout(const Duration(seconds: 5));
+        final child = await _plan(
+          source,
+          target,
+          selected: ['/other.bin'],
+          target: '/target/alpha',
+        );
+        final waiting = start(child);
+        await _until(transfers, () => transfers.queuedCount == 1);
+        expect(
+          transfers.queueBlockedReason(transfers.queuedIds.single),
+          'Path busy',
+        );
+        await start(second).timeout(const Duration(seconds: 5));
+        expect(target.bytes['/target/beta/same.bin'], utf8.encode('two'));
+        expect(target.bytes, isNot(contains('/target/alpha/other.bin')));
+        gate.complete();
+        await waiting;
+        expect(target.bytes['/target/alpha/other.bin'], utf8.encode('other'));
+      } finally {
+        if (!gate.isCompleted) gate.complete();
+        await active;
+      }
+    },
+  );
+
+  test(
     'independent queued uploads share a folder while collisions wait',
     () async {
       final transfers = await _notifier(

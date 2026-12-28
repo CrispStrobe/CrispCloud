@@ -86,6 +86,22 @@ about 7 GiB free on the temporary volume and another 7 GiB at the destination.
 Allow about 14 GiB extra if they share a drive. Both filesystems must support
 files of that size. The final filename appears after verification.
 
+For a single archive, the dialog estimates space using known selection sizes
+and assumes little compression. It explains when a folder size is unknown
+or password protection would impose smaller limits. For a large local ZIP,
+it also checks available space in the background when the platform supports
+it. Both paths can share one pool of space. The readings are a snapshot,
+and starting the job does not reserve space. If the drive fills up or rejects
+the file size, the dialog shows the failing path when available and suggests
+how to retry.
+
+The progress view shows bytes and percentage for the current step. Once
+enough data has moved, it estimates speed and time remaining for that step.
+During long reads, CrispCloud keeps byte counters current and limits
+repeated progress redraws for the same file.
+On Windows and macOS, streaming verification uses the system SHA-256 provider
+when its startup check passes. The Dart implementation remains available.
+
 [Windows live tests](../.github/workflows/windows-live.yml) runs each 7 GiB
 case on a fresh Windows runner. CI calls it on pushes to main, daily and on
 manual CI runs. To run just these cases and the parallel uploads, choose
@@ -99,7 +115,7 @@ native pane metadata, require the queued job to show packing progress within
 against the input. The fixtures use temporary local files. The smaller
 7 MiB cases run in Windows PR builds and before packaging.
 
-The Windows upload job also checks that the local file backend handles
+The Windows local copy job also checks that the local file backend handles
 pauses, cancellation, loss of access and competing writes during the final
 step of publishing a verified archive.
 

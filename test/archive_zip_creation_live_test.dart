@@ -100,6 +100,7 @@ void main() {
             ),
           )
           .timeout(const Duration(seconds: 30));
+      final timer = Stopwatch()..start();
       final started = Completer<void>();
       final completed = <ArchiveCreationPhase, int>{};
       void observe() {
@@ -115,7 +116,8 @@ void main() {
             (completed[phase] ?? -_unit) ~/ _unit !=
                 progress.completed ~/ _unit) {
           stdout.writeln(
-            '$mode ${phase.name} ${progress.completed}/${progress.total}',
+            '$mode ${phase.name} ${progress.completed}/${progress.total} '
+            'after ${timer.elapsedMilliseconds} ms',
           );
         }
         completed[phase] = progress.completed;

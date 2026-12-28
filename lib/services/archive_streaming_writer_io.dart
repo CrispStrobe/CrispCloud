@@ -300,7 +300,7 @@ class _Output {
     for (var at = 0; at < bytes.length; at += _chunkBytes) {
       check();
       final end = (at + _chunkBytes).clamp(0, bytes.length);
-      await sink(Uint8List.fromList(bytes.sublist(at, end)));
+      await sink(Uint8List(end - at)..setRange(0, end - at, bytes, at));
       length += end - at;
       check();
     }

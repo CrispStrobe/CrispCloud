@@ -488,6 +488,7 @@ jobs:
       - name: Headless crypto tests (native FFI assertions + cross-path interop)
         run: >-
           flutter test test/native_ffi_crypto_test.dart test/crypto_paths_test.dart
+          test/transfer_sha256_test.dart
           test/gcm_transfer_stream_test.dart test/encrypted_storage_wrapper_test.dart
           test/native_metadata_test.dart
           test/background_transfer_journal_test.dart

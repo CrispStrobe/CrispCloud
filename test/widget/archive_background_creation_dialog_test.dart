@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:crisp_cloud/l10n/app_localizations.dart';
 import 'package:crisp_cloud/models/archive_operation.dart';
@@ -7,6 +8,7 @@ import 'package:crisp_cloud/models/operation_progress.dart';
 import 'package:crisp_cloud/providers/transfer_provider.dart';
 import 'package:crisp_cloud/services/archive_creation_service.dart';
 import 'package:crisp_cloud/services/file_operation_service.dart';
+import 'package:crisp_cloud/services/storage_transfer_contract.dart';
 import 'package:crisp_cloud/services/transfer_journal.dart';
 import 'package:crisp_cloud/services/transfer_journal_storage.dart';
 import 'package:crisp_cloud/widgets/archive_creation_dialog.dart';
@@ -17,6 +19,17 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../support/archive_creation_backend.dart';
 import '../support/archive_queue_fixture.dart';
+
+class _NativeCreationBackend extends QueueArchiveBackend {
+  _NativeCreationBackend() : super('native');
+
+  @override
+  StorageTransferCapabilities get capabilities =>
+      const StorageTransferCapabilities(
+        boundedDownload: true,
+        boundedUpload: true,
+      );
+}
 
 class _ForegroundService extends ArchiveCreationService {
   FileOperationControl? receivedControl;
@@ -42,7 +55,9 @@ class _ForegroundService extends ArchiveCreationService {
   }
 }
 
-ArchiveOperationHandle<ArchiveCreationResult> _job() => ArchiveOperationHandle(
+ArchiveOperationHandle<ArchiveCreationResult> _job({
+  DateTime Function()? now,
+}) => ArchiveOperationHandle(
   id: 'archive_create_widget',
   operation: OperationProgress(
     id: 'archive_create_widget',
@@ -50,6 +65,7 @@ ArchiveOperationHandle<ArchiveCreationResult> _job() => ArchiveOperationHandle(
     sourcePath: '/input/notes.txt',
     targetPath: '/output/notes.zip',
     fileName: 'notes.zip',
+    now: now,
     totalBytes: 0,
   ),
   control: FileOperationControl(),
@@ -63,6 +79,8 @@ void main() {
     )?
     enqueue,
     ArchiveCreationService service = const ArchiveCreationService(),
+    ArchiveCreationBackend? storage,
+    List<FileItem>? files,
     TransferNotifier? transfers,
     VoidCallback? onCreated,
     String language = 'en',
@@ -73,9 +91,10 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final backend = ArchiveCreationBackend()
-      ..put('/input/notes.txt', [1, 2, 3]);
-    final file = (await backend.stat('/input/notes.txt'))!;
+    final backend =
+        storage ??
+        (ArchiveCreationBackend()..put('/input/notes.txt', [1, 2, 3]));
+    final selection = files ?? [(await backend.stat('/input/notes.txt'))!];
     final navigator = GlobalKey<NavigatorState>();
     await tester.pumpWidget(
       MaterialApp(
@@ -97,7 +116,7 @@ void main() {
                 builder: (_) => ArchiveCreationDialog(
                   source: backend,
                   destination: backend,
-                  files: [file],
+                  files: selection,
                   destinationDirectory: '/output',
                   service: service,
                   transfers: transfers,
@@ -125,6 +144,78 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
   }
+
+  final zipGuidance = find.byKey(const ValueKey('archive-create-zip-guidance'));
+
+  testWidgets(
+    'large native ZIP estimates space and explains the password limit',
+    (tester) async {
+      final backend = _NativeCreationBackend()
+        ..put('/input/notes.txt', [1])
+        ..advertisedSizes['/input/notes.txt'] = 7 << 30;
+      await show(tester, storage: backend);
+
+      String guidance() => tester.widget<Text>(zipGuidance).data!;
+      expect(guidance(), contains('system temporary drive'));
+      expect(guidance(), contains('roughly 7 GiB on each drive'));
+      expect(guidance(), contains('14 GiB if they share a drive'));
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const ValueKey('archive-create-submit')),
+            )
+            .onPressed,
+        isNotNull,
+      );
+
+      await tap(tester, 'archive-create-protect');
+      expect(guidance(), contains('64 MiB per file or 256 MiB total'));
+      expect(guidance(), contains('turn off ZIP password protection'));
+      expect(guidance(), isNot(contains('14 GiB')));
+      await tap(tester, 'archive-create-protect');
+      expect(guidance(), contains('14 GiB if they share a drive'));
+    },
+  );
+
+  testWidgets('native ZIP guidance formats sizes in the selected language', (
+    tester,
+  ) async {
+    final backend = _NativeCreationBackend()
+      ..put('/input/notes.txt', [1])
+      ..advertisedSizes['/input/notes.txt'] = 15 << 29;
+    await show(tester, storage: backend, language: 'de');
+
+    final guidance = tester.widget<Text>(zipGuidance).data!;
+    expect(guidance, contains('temporäre Systemdateien'));
+    expect(guidance, contains('7,5 GiB je Laufwerk'));
+    expect(guidance, contains('15 GiB'));
+  });
+
+  testWidgets('native ZIP explains space for folders with unknown size', (
+    tester,
+  ) async {
+    await show(
+      tester,
+      storage: _NativeCreationBackend(),
+      files: [FileItem(name: 'large', path: '/input/large', isFolder: true)],
+    );
+    final guidance = tester.widget<Text>(zipGuidance).data!;
+    expect(guidance, contains('one copy on each, or two copies'));
+    expect(guidance, isNot(contains('GiB')));
+  });
+
+  testWidgets('native ZIP gives an actionable warning above its input limit', (
+    tester,
+  ) async {
+    final backend = _NativeCreationBackend()
+      ..put('/input/notes.txt', [1])
+      ..advertisedSizes['/input/notes.txt'] = (8 << 30) + 1;
+    await show(tester, storage: backend);
+
+    final guidance = tester.widget<Text>(zipGuidance).data!;
+    expect(guidance, contains('exceed the 8 GiB ZIP input limit'));
+    expect(guidance, contains('split large files first'));
+  });
 
   testWidgets('paused queue shows the blocker until the archive starts', (
     tester,
@@ -175,6 +266,9 @@ void main() {
     handle.update();
     await tester.pump();
     expect(find.text('1.0 GB / 7.0 GB'), findsOneWidget);
+    expect(find.text('14%'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('Destination: /output/notes.zip'), findsOneWidget);
     await tap(tester, 'archive-create-stop');
     expect(handle.control.isCancelled, isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -227,6 +321,42 @@ void main() {
     expect(job.result!.path, '/output/notes.zip');
     expect(tester.takeException(), isNull);
   });
+
+  for (final (condition, code, hint) in [
+    (
+      'disk full',
+      Platform.isWindows ? 112 : 28,
+      'temporary drive and the destination',
+    ),
+    (
+      'file too large',
+      Platform.isWindows ? 223 : 27,
+      'drive that supports large files',
+    ),
+  ]) {
+    testWidgets('$condition errors show the failing path above the form', (
+      tester,
+    ) async {
+      final service = _ForegroundService();
+      await show(tester, service: service, width: 420);
+      await tap(tester, 'archive-create-submit');
+      service.completed.completeError(
+        FileSystemException(
+          'write',
+          '/scratch/output',
+          OSError(condition, code),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final error = find.byKey(const ValueKey('archive-create-error'));
+      expect(tester.widget<Text>(error).data, contains(hint));
+      expect(tester.widget<Text>(error).data, contains('/scratch/output'));
+      expect(
+        tester.getTopLeft(error).dy,
+        lessThan(tester.getTopLeft(find.text('Selected items: 1')).dy),
+      );
+    });
+  }
 
   testWidgets('failed admission leaves the reviewed dialog open', (
     tester,
@@ -291,6 +421,39 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('shows speed and time remaining only for the running phase', (
+    tester,
+  ) async {
+    var now = DateTime.utc(2026);
+    final job = _job(now: () => now);
+    await show(tester, enqueue: (_) async => job, width: 420);
+    await tap(tester, 'archive-create-submit');
+    job.operation
+      ..totalBytes = 10 << 20
+      ..updateProgress(0);
+    now = now.add(const Duration(seconds: 1));
+    job.operation.updateProgress(2 << 20);
+    job.creationProgress = const ArchiveCreationProgress(
+      ArchiveCreationPhase.verifying,
+      2 << 20,
+      10 << 20,
+      'notes.txt',
+      isByteProgress: true,
+    );
+    job.update();
+    await tester.pump();
+    expect(find.text('20%'), findsOneWidget);
+    expect(find.text('2.0 MB/s'), findsOneWidget);
+    expect(find.text('About 4s left in this step'), findsOneWidget);
+    await tap(tester, 'archive-create-pause');
+    expect(find.text('20%'), findsOneWidget);
+    expect(find.text('2.0 MB/s'), findsNothing);
+    expect(find.text('About 4s left in this step'), findsNothing);
+    job.settle(error: const FileOperationCancelled());
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('sending a paused job to background does not resume or stop it', (
     tester,

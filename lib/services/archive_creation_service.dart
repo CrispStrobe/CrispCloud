@@ -28,6 +28,7 @@ import 'archive_zip_package_policy.dart';
 import 'archive_service.dart';
 import 'archive_viewer_service.dart';
 import 'file_operation_service.dart';
+import 'transfer_sha256.dart';
 
 enum ArchiveCreationFormat {
   zip,
@@ -926,7 +927,7 @@ class ArchiveCreationService {
           final end = at + 256 * 1024 < chunk.length
               ? at + 256 * 1024
               : chunk.length;
-          final copy = Uint8List.fromList(chunk.sublist(at, end));
+          final copy = Uint8List(end - at)..setRange(0, end - at, chunk, at);
           received += copy.length;
           await checkpoint();
           yield copy;
@@ -961,43 +962,46 @@ class ArchiveCreationService {
 
     Stream<List<int>> readEntryChunks(_CreationEntry entry) async* {
       await validateEntry(entry);
-      final digest = _CreationDigestSink();
-      final hash = sha256.startChunkedConversion(digest);
-      var length = 0;
-      await for (final chunk in controlled(source.readFile(entry.file))) {
-        await checkpoint();
-        if (chunk.length > memberLimit - length ||
-            chunk.length > entry.file.size! - length ||
-            chunk is! Uint8List &&
-                chunk.any((value) => value < 0 || value > 255)) {
+      final hash = TransferSha256();
+      try {
+        var length = 0;
+        await for (final chunk in controlled(source.readFile(entry.file))) {
+          await checkpoint();
+          if (chunk.length > memberLimit - length ||
+              chunk.length > entry.file.size! - length ||
+              chunk is! Uint8List &&
+                  chunk.any((value) => value < 0 || value > 255)) {
+            throw ArchiveCreationException(
+              ArchiveCreationError.sourceChanged,
+              entry.file.path,
+            );
+          }
+          for (var at = 0; at < chunk.length; at += 256 * 1024) {
+            final end = at + 256 * 1024 < chunk.length
+                ? at + 256 * 1024
+                : chunk.length;
+            final copy = Uint8List(end - at)..setRange(0, end - at, chunk, at);
+            length += copy.length;
+            hash.add(copy);
+            await checkpoint();
+            yield copy;
+            check();
+            await reportBytes(copy.length, entry.name);
+          }
+        }
+        await validateEntry(entry);
+        final digest = hash.finish().toString();
+        if (length != entry.file.size ||
+            entry.digest != null && entry.digest != digest) {
           throw ArchiveCreationException(
             ArchiveCreationError.sourceChanged,
             entry.file.path,
           );
         }
-        for (var at = 0; at < chunk.length; at += 256 * 1024) {
-          final end = at + 256 * 1024 < chunk.length
-              ? at + 256 * 1024
-              : chunk.length;
-          final copy = Uint8List.fromList(chunk.sublist(at, end));
-          length += copy.length;
-          hash.add(copy);
-          await checkpoint();
-          yield copy;
-          check();
-          await reportBytes(copy.length, entry.name);
-        }
+        entry.digest = digest;
+      } finally {
+        hash.dispose();
       }
-      await validateEntry(entry);
-      hash.close();
-      if (length != entry.file.size ||
-          entry.digest != null && entry.digest != digest.value) {
-        throw ArchiveCreationException(
-          ArchiveCreationError.sourceChanged,
-          entry.file.path,
-        );
-      }
-      entry.digest = digest.value;
     }
 
     Future<Uint8List> readEntry(_CreationEntry entry) async {
@@ -1461,15 +1465,13 @@ class ArchiveCreationService {
             }
             if (member.isFile) {
               final digest = streamed
-                  ? await sha256
-                        .bind(
-                          checkedOutput(
-                            archive.openMember(member, maxBytes: streamedLimit),
-                            expectedLength: member.size,
-                            path: name,
-                          ),
-                        )
-                        .single
+                  ? await transferSha256(
+                      checkedOutput(
+                        archive.openMember(member, maxBytes: streamedLimit),
+                        expectedLength: member.size,
+                        path: name,
+                      ),
+                    )
                   : sha256.convert(await archive.readMember(member));
               if (digest.toString() != entry.digest ||
                   options.password != null &&
@@ -1564,17 +1566,13 @@ class ArchiveCreationService {
           isByteProgress: true,
         );
       }
-      final packedHash =
-          (await sha256
-                  .bind(
-                    checkedOutput(
-                      spool.openRead(),
-                      expectedLength: spool.length,
-                      path: options.name,
-                    ),
-                  )
-                  .first)
-              .toString();
+      final packedHash = (await transferSha256(
+        checkedOutput(
+          spool.openRead(),
+          expectedLength: spool.length,
+          path: options.name,
+        ),
+      )).toString();
       if (streamed) {
         // Staging, its full readback, and one final source-content check all
         // happen before the existing exclusive publication boundary.
@@ -1600,15 +1598,13 @@ class ArchiveCreationService {
                 ArchiveCreationError.verificationFailed,
               );
             }
-            final hash = await sha256
-                .bind(
-                  checkedOutput(
-                    destination.readFile(stage),
-                    expectedLength: spool.length,
-                    path: output,
-                  ),
-                )
-                .single;
+            final hash = await transferSha256(
+              checkedOutput(
+                destination.readFile(stage),
+                expectedLength: spool.length,
+                path: output,
+              ),
+            );
             if (hash.toString() != packedHash) {
               throw const ArchiveCreationException(
                 ArchiveCreationError.verificationFailed,
@@ -1667,15 +1663,13 @@ class ArchiveCreationService {
         verifyStaged: (staged) async {
           await checkpoint();
           final verificationStarted = pauseEpoch;
-          final hash = await sha256
-              .bind(
-                checkedOutput(
-                  destination.readFile(staged),
-                  expectedLength: spool.length,
-                  path: output,
-                ),
-              )
-              .first;
+          final hash = await transferSha256(
+            checkedOutput(
+              destination.readFile(staged),
+              expectedLength: spool.length,
+              path: output,
+            ),
+          );
           if (staged.size != spool.length || hash.toString() != packedHash) {
             throw const ArchiveCreationException(
               ArchiveCreationError.verificationFailed,

@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fixture: ['deflated member', 'stored selection', 'parallel uploads']
+        fixture: ['deflated member', 'stored selection', 'parallel uploads', 'local copies']
     steps:
       - uses: actions/checkout@v5
         with:
@@ -62,8 +62,35 @@ jobs:
         if: matrix.fixture == 'parallel uploads'
         uses: ./.github/actions/windows-uploads
 
-      - name: Check native file publication during pauses, cancellation and competing writes
+      - name: Check Windows paths, native content verification and ZIP dialogs
+        if: matrix.fixture == 'local copies'
+        shell: pwsh
+        run: |
+          flutter test --no-pub --concurrency=1 --reporter expanded `
+            test/native_windows_path_test.dart test/native_file_primitives_test.dart `
+            test/native_copy_primitives_test.dart test/transfer_sha256_test.dart `
+            test/widget/archive_zip_space_test.dart test/widget/archive_background_creation_dialog_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Windows path, digest or ZIP dialog checks failed' }
+
+      - name: Prove three local file streams overlap
+        if: matrix.fixture == 'local copies'
+        shell: pwsh
+        run: |
+          flutter test --no-pub --reporter expanded --file-reporter json:local-copy.json test/local_parallel_copy_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Local copy acceptance failed' }
+          python tool/verify_live_tests.py local-copy.json 'local pane copy streams three files before publishing any'
+
+      - name: Ensure parallel folder drops respect active child paths
         if: matrix.fixture == 'parallel uploads'
+        shell: pwsh
+        run: |
+          $case = 'separate folder drops share the parent but protect every descendant'
+          flutter test --no-pub --reporter expanded --file-reporter json:folders.json --plain-name "$case" test/transfer_job_management_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Folder reservation checks failed' }
+          python tool/verify_live_tests.py folders.json "$case"
+
+      - name: Check native file publication during pauses, cancellation and competing writes
+        if: matrix.fixture == 'local copies'
         shell: pwsh
         run: |
           $group = 'native transfer storage guarded'
@@ -78,12 +105,27 @@ jobs:
             "$group publication rejects replacement before consuming input"
 
       - name: Create, publish and independently read back a 7 GiB ZIP
-        if: matrix.fixture != 'parallel uploads'
+        if: matrix.fixture == 'deflated member' || matrix.fixture == 'stored selection'
         shell: pwsh
         env:
           ZIP_TEST: queued ZIP 7 GiB ${{ matrix.fixture }}
         run: |
-          Get-PSDrive -PSProvider FileSystem
+          # Keep input, spool and staging files together on a writable drive.
+          # Prefer space for non-sparse files even if fsutil is unavailable.
+          $drives = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 -and $_.Root -match '^[A-Za-z]:\\$' } | Sort-Object Free -Descending
+          $drives | Format-Table Name, Free
+          $scratch = $null
+          foreach ($drive in $drives) {
+            try {
+              $scratch = New-Item -ItemType Directory -Path (Join-Path $drive.Root "crisp-zip-$([guid]::NewGuid())") -ErrorAction Stop
+              break
+            } catch {
+              Write-Warning "Cannot create a test directory on drive $($drive.Name)"
+            }
+          }
+          if (!$scratch) { throw 'No writable drive for ZIP64 fixtures' }
+          $env:TEMP = $env:TMP = $scratch.FullName
+          Write-Host "ZIP64 drive $($drive.Name) has $([math]::Round($drive.Free / 1GB, 1)) GiB free"
           flutter test --no-pub --concurrency=1 --reporter expanded --file-reporter json:zip-events.json --dart-define=CRISP_ZIP_7G=true --plain-name "$env:ZIP_TEST" test/archive_zip_creation_live_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'ZIP64 acceptance failed' }
           python tool/verify_live_tests.py zip-events.json "$env:ZIP_TEST"

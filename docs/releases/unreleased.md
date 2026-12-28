@@ -1,0 +1,66 @@
+# CrispCloud development notes
+
+These changes are on the Windows test branch. For current downloads, see the
+[1.3.13 release notes](1.3.13.md).
+
+## ZIP creation on Windows
+
+Creating an archive from a file pane could stop before packing because
+CrispCloud mistakenly reported that an unchanged file had changed. The fix
+also applies to native panes on other platforms. Source checks still run
+before publication.
+
+The creation dialog shows why a job is waiting, lets you resume a paused
+queue and shows progress during packing, verification and saving. Each
+step has its own percentage, speed and estimated time remaining. New local
+archives can run together in the same folder when their output paths are
+independent.
+
+Before you start, the dialog estimates how much temporary and destination
+space a large ZIP may need. It shows available space on each drive when
+the system can report it and flags size limits for password protection.
+If a drive fills up or rejects the file size, the dialog suggests how to
+retry and shows the affected path when available. See
+[large ZIP limits](../archive-operation-queue.md#large-local-zip-files).
+
+Windows and macOS can now use native SHA-256 to check file contents during
+archive creation and transfers. Source, staged output and recovery checks
+continue to use the same digest format.
+
+The [Windows live tests](../../.github/workflows/windows-live.yml) workflow
+checks a single compressed 7 GiB file and a three-file 7 GiB selection
+without compression. It reads back both archives and compares every byte
+with the originals. Separate jobs check six parallel upload scenarios,
+concurrent local copies and Windows file paths.
+
+## Parallel uploads and local copies
+
+Independent folder drops can upload into the same existing cloud folder
+at once. Each job reserves its own subtree. A copy between local panes can
+also transfer several new files at once. Windows now resolves mixed path
+separators before renaming, preallocating or cloning files.
+
+Select several files or drop them from Windows Explorer into a supported
+cloud pane. One job can now use all available transfer slots, including for
+files over 1 MiB with the default **Ask** conflict policy. Open **Operations**
+to see slots in use and change **Parallel transfers**. Choose 1 for serial
+transfers. The default is 3. Raising the limit can start more files while a
+large upload is still running. Once a native drop enters the queue, the pane
+is available again. Keep CrispCloud open until the transfer finishes.
+
+Ready queued jobs get the first available slots. Running batches share the
+rest. For example, if two batches are uploading one file each and you raise
+the limit from two to four, each can start one more file. Paused jobs now
+show how many slots they still reserve.
+
+The Windows drop handler reads each Explorer path at its full length and
+preserves Unicode names. If a path cannot be read, it rejects the selection
+so you can review it again. The receiving file system and provider may still
+limit path lengths.
+
+Separate Explorer drops can upload different new files to the same existing
+cloud folder with **Ask** enabled. A conflicting path waits. **Keep both**
+skips names already reserved by another upload. Choose **Job actions → Show
+files** to see which files are running and how many bytes each has transferred.
+See the
+[transfer guide](../transfer-queue.md#scheduling-and-parallelism) for limits.

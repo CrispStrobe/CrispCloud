@@ -4,6 +4,8 @@ import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
 
+import 'native_windows_path.dart';
+
 bool get supportsNativePreallocation =>
     Platform.isLinux ||
     Platform.isAndroid ||
@@ -368,13 +370,6 @@ final class _DuplicateExtents extends Struct {
   external int length;
 }
 
-String _windowsPath(String path) {
-  final absolute = File(path).absolute.path;
-  if (absolute.startsWith(r'\\?\')) return absolute;
-  if (absolute.startsWith(r'\\')) return r'\\?\UNC\' + absolute.substring(2);
-  return r'\\?\' + absolute;
-}
-
 int _winError(DynamicLibrary kernel) =>
     kernel.lookupFunction<_WinErrorN, _WinErrorD>('GetLastError')();
 bool _winUnsupported(int error) => const [1, 17, 50, 87, 120].contains(error);
@@ -385,7 +380,7 @@ int _winOpen(
   required bool write,
   bool create = false,
 }) {
-  final value = _windowsPath(path).toNativeUtf16();
+  final value = windowsFilesystemPath(path).toNativeUtf16();
   try {
     final handle =
         kernel.lookupFunction<_CreateFileN, _CreateFileD>('CreateFileW')(
@@ -463,7 +458,7 @@ bool _cloneWindows(String source, String destination) {
     }
     // FILE_SUPPORTS_BLOCK_REFCOUNTING advertises FSCTL_DUPLICATE_EXTENTS_TO_FILE.
     if (flags.value & 0x08000000 == 0) return false;
-    final path = _windowsPath(destination).toNativeUtf16();
+    final path = windowsFilesystemPath(destination).toNativeUtf16();
     try {
       if (kernel.lookupFunction<_VolumePathN, _VolumePathD>(
                 'GetVolumePathNameW',
