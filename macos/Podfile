@@ -38,5 +38,19 @@ end
 post_install do |installer|
   installer.pods_project.targets.each do |target|
     flutter_additional_macos_build_settings(target)
+    next unless target.name == 'super_native_extensions'
+
+    # CargoKit runs stable Cargo, but Cargo can still find a different rustc
+    # on PATH. Select its matching compiler only for this native build phase.
+    phase = target.shell_script_build_phases.find { |p| p.shell_script.include?('cargokit/build_pod.sh') }
+    raise 'Review the super_native_extensions CargoKit phase' unless phase
+    phase.shell_script = <<~SH
+      set -e
+      export PATH="$PATH:$HOME/.cargo/bin"
+      RUSTC="$(rustup which --toolchain stable rustc)"
+      export RUSTC
+      #{phase.shell_script}
+      python3 "$PODS_ROOT/../../tool/macos_distribution.py" check-archive "$PODS_CONFIGURATION_BUILD_DIR/$PRODUCT_NAME/libsuper_native_extensions.a"
+    SH
   end
 end

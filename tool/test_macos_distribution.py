@@ -20,6 +20,37 @@ def encoded(*values):
 
 
 class ProfileTests(unittest.TestCase):
+    def test_archive_rejects_newer_objects_even_when_first_member_is_compatible(self):
+        archive = Path('static library.a')
+        older = ' cmd LC_VERSION_MIN_MACOSX\n cmdsize 16\n version 10.15\n sdk 26.0\n'
+        with mock.patch.object(subprocess, 'check_output') as inspect:
+            inspect.return_value = older + ' minos 13.0\n'
+            distribution.check_archive(archive)
+            inspect.assert_called_once_with(['otool', '-arch', 'all', '-l', str(archive)], text=True)
+            inspect.return_value += ' minos 26.0\n minos 11.0\n'
+            with self.assertRaisesRegex(ValueError, 'requiring macOS 26.0'):
+                distribution.check_archive(archive)
+            inspect.return_value = 'Archive without deployment information'
+            with self.assertRaisesRegex(ValueError, 'missing deployment targets'):
+                distribution.check_archive(archive)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires Xcode tools')
+    def test_native_static_archive_inspection(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            archive = root / 'fixture.a'
+            for version in ('13.0', '14.0'):
+                obj = root / f'{version}.o'
+                subprocess.run(['clang', '-x', 'c', '-c', '-',
+                                f'-mmacosx-version-min={version}', '-o', str(obj)],
+                               input=b'int example(void) { return 0; }\n', check=True)
+                subprocess.run(['ar', 'rcs', str(archive), str(obj)], check=True)
+                if version == '13.0':
+                    distribution.check_archive(archive)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'requiring macOS 14.0'):
+                        distribution.check_archive(archive)
+
     @unittest.skipIf(os.name == 'nt', 'Xcode shell phase')
     def test_direct_to_store_switch_clears_only_the_embedded_pty(self):
         root = distribution.ROOT / 'macos'
