@@ -255,6 +255,8 @@ class ReleasePublicationTests(unittest.TestCase):
         live = workflow_jobs("windows-live")["live"]
         self.assertIn("runs-on: windows-latest", live)
         self.assertIn("fail-fast: false", live)
+        self.assertIn("github.event_name == 'push' && startsWith(github.ref_name, 'integration/windows-live-parallel-')", live)
+        self.assertIn("""'["parallel uploads"]' || '["deflated member","stored selection","parallel uploads","local copies"]'""", live)
         for case in ("deflated member", "stored selection", "parallel uploads", "local copies"):
             self.assertIn(f"'{case}'", live)
         self.assertIn("test/transfer_sha256_test.dart", live)

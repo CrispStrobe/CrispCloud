@@ -26,6 +26,13 @@ installer on Windows, compare startup and memory measurements against the prior
 installer when one is available, and run the [provider checks](docs/provider-acceptance.md)
 against disposable remote accounts.
 
+Release repair (2026-12-29): keep the three failing gates isolated before
+rebuilding packages: portable loopback rclone config and redacted startup
+diagnostics (Windows upload/download qualification), exact-account selector
+with a real synthetic authentication fixture, and generated Office About pin
+in the guarded sibling refresh. Re-run the affected checks on the corrected
+candidate; do not promote the failed 1.3.14 tag or bypass qualification.
+
 | Area | Priority |
 | --- | --- |
 | **Release** | Keep macOS/iOS TestFlight and desktop builds reproducible; verify signed bundles and vendor pins |

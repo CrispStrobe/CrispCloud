@@ -29,7 +29,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fixture: ['deflated member', 'stored selection', 'parallel uploads', 'local copies']
+        # A narrowly named repair branch can qualify only the WebDAV lane.
+        # Main, release callers and manual full runs retain all four fixtures.
+        fixture: ${{ fromJSON(github.event_name == 'push' && startsWith(github.ref_name, 'integration/windows-live-parallel-') && '["parallel uploads"]' || '["deflated member","stored selection","parallel uploads","local copies"]') }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:

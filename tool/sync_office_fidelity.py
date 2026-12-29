@@ -21,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 LEGACY_PREFIX = 'packages/legacy_doc_parser'
 LEGACY_REPOSITORY = 'CrispStrobe/legacy-doc-parser'
 MACRO_EXAMPLES = 'packages/quds_office_engine/example/macros'
+SOURCE_REVISION = 'lib/services/office_source_revision.dart'
+REVISION_DECLARATION = re.compile(rb"(?m)^const officeSourceRevision = '[0-9a-f]{40}';(?=\r?$)")
 
 
 class SyncError(ValueError):
@@ -226,6 +228,20 @@ def plan(source, target_root, ref, branch=None, *, reconcile_local_patches=False
         hashes[name] = digest(after)
         if current != after:
             writes[name] = after
+    # The About declaration is host metadata, not a vendored source file.
+    # Sync it in the same guarded write plan, before replacing the manifest.
+    revision_file = target_root / SOURCE_REVISION
+    if revision_file.exists() or revision_file.is_symlink():
+        if (revision_file.is_symlink() or not revision_file.is_file()
+                or not revision_file.resolve().is_relative_to(target_root.resolve())):
+            raise SyncError('Unsafe Office revision declaration')
+        current = revision_file.read_bytes()
+        updated, count = REVISION_DECLARATION.subn(
+            f"const officeSourceRevision = '{target}';".encode(), current)
+        if count != 1:
+            raise SyncError('Expected exactly one Office revision declaration')
+        if updated != current:
+            writes[SOURCE_REVISION] = updated
     result = dict(manifest, source_commit=target, files=hashes)
     if retained_patches:
         result['local_patch_bases'] = retained_patches

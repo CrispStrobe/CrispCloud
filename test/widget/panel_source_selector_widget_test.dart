@@ -650,9 +650,20 @@ void main() {
           ),
         ];
         final container = ProviderContainer(
-          overrides: [availableSourcesProvider.overrideWithValue(entries)],
+          overrides: [
+            authProvider.overrideWith((_) => _Auth(first)),
+            availableSourcesProvider.overrideWithValue(entries),
+          ],
         );
         addTearDown(container.dispose);
+        container
+            .read(multiCloudProvider)
+            .addConnection(
+              id: 'connection-b',
+              label: 'Second account with a long label',
+              provider: CloudProvider.s3,
+              client: second,
+            );
         container
             .read(panelSourceProvider(PanelSide.local).notifier)
             .setSource(
@@ -687,6 +698,7 @@ void main() {
         await tester.pumpAndSettle();
         final selected = container.read(panelSourceProvider(PanelSide.local));
         expect((selected as RemotePanelSource).client, same(first));
+        expect(selected.currentPath, first.rootPath);
         expect(tester.takeException(), isNull);
       },
     );

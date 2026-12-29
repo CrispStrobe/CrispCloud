@@ -115,6 +115,10 @@ class RefreshTests(unittest.TestCase):
         git.assert_called_with("ls-remote", "--exit-code", "https://github.com/CrispStrobe/madedit2", ref)
         self.assertIn("verify the vendored package manually", summary.call_args.args[0])
 
+    def test_office_refresh_allows_only_the_revision_declaration(self):
+        self.assertTrue(refresh.allowed_path("office", refresh.office.SOURCE_REVISION))
+        self.assertFalse(refresh.allowed_path("office", "lib/services/office_device_export.dart"))
+
     def test_rejects_artifact_that_changes_unrelated_paths(self):
         self.commit("initial")
         refresh.git("add", "-N", "text")

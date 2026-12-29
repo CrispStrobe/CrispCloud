@@ -279,7 +279,8 @@ def compatible(name):
         run("cargo", "test", "--manifest-path", f"{RUST}/Cargo.toml", "--locked")
     elif name == "office":
         run("flutter", "pub", "get", "--enforce-lockfile")
-        run("flutter", "test", "--no-pub", "test/widget/preview_pane_office_test.dart")
+        run("flutter", "test", "--no-pub", "test/widget/preview_pane_office_test.dart",
+            "test/office_source_revision_test.dart")
     elif name == "internxt-dart":
         run("flutter", "test", "--no-pub", "test/internxt_rewire_test.dart",
             "test/internxt_download_path_test.dart", "test/internxt_bounded_transfer_test.dart")
@@ -299,7 +300,7 @@ def compatible(name):
 
 def allowed_path(name, path):
     if name == "office":
-        return path == OFFICE or (
+        return path in {OFFICE, office.SOURCE_REVISION} or (
             not path.startswith("packages/legacy_doc_parser/")
             and not any(part.startswith(".") for part in Path(path).parts)
             and office.shared(path)

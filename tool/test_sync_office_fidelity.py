@@ -59,6 +59,31 @@ class SyncOfficeFidelityTest(unittest.TestCase):
         self.assertEqual(change['manifest']['source_commit'], self.run_git('rev-parse','HEAD').strip())
         self.assertEqual(sync.plan(self.source, self.host, 'HEAD')['writes'], {})
 
+    def test_sync_updates_about_revision_with_manifest_without_vendor_hash(self):
+        path = self.host / sync.SOURCE_REVISION
+        path.parent.mkdir(parents=True)
+        path.write_bytes(f"const officeSourceRevision = '{self.base}';\r\n".encode())
+        self.write_source(self.name, 'after')
+        self.commit()
+        target = self.run_git('rev-parse', 'HEAD').strip()
+        change = sync.plan(self.source, self.host, 'HEAD')
+        self.assertIn(self.base.encode(), path.read_bytes())
+        self.assertNotIn(sync.SOURCE_REVISION, change['manifest']['files'])
+        sync.apply(self.host, change)
+        self.assertEqual(path.read_bytes(),
+                         f"const officeSourceRevision = '{target}';\r\n".encode())
+        self.assertEqual(sync.plan(self.source, self.host, 'HEAD')['writes'], {})
+
+    def test_malformed_about_declaration_refuses_sync(self):
+        path = self.host / sync.SOURCE_REVISION
+        path.parent.mkdir(parents=True)
+        path.write_text('const officeSourceRevision = "unknown";')
+        self.write_source(self.name, 'after')
+        self.commit()
+        with self.assertRaisesRegex(sync.SyncError, 'exactly one Office revision'):
+            sync.plan(self.source, self.host, 'HEAD')
+        self.assertEqual((self.host/self.name).read_text(), 'before')
+
     def test_apply_preserves_manifest_line_endings(self):
         path = self.host/'tool/office_fidelity_manifest.json'
         path.write_bytes((json.dumps(json.loads(path.read_text()), indent=2)+'\n')

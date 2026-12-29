@@ -14,5 +14,7 @@ runs:
         }
         Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
         $env:PATH = (Join-Path $env:RUNNER_TEMP 'rclone-v1.72.0-windows-amd64') + ';' + $env:PATH
+        python -m unittest discover -s tool -p test_provider_acceptance.py
+        if ($LASTEXITCODE -ne 0) { throw 'WebDAV fixture regression tests failed.' }
         python tool/run_provider_acceptance.py --parallel-uploads --parallel-downloads
         if ($LASTEXITCODE -ne 0) { throw 'Parallel WebDAV transfer acceptance failed.' }

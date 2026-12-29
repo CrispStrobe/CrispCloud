@@ -36,10 +36,17 @@ UPLOAD_CASES = [
 ]
 
 
-def serve(stack, label, command, port, env):
-    process = subprocess.Popen(
-        command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env
-    )
+def rclone_server_command(rclone, kind, directory, *flags):
+    # rclone treats an explicit empty config as memory-only on every platform.
+    # Python's Windows os.devnull is lowercase "nul"; rclone's Go sentinel is
+    # uppercase "NUL" and the reserved device name check rejects the former.
+    return [rclone, "serve", kind, str(directory), "--config=", *flags]
+
+
+def serve(stack, label, command, port, env, *, redact=()):
+    # A file, rather than a pipe, cannot block a long-lived fixture on output.
+    log = stack.enter_context(tempfile.TemporaryFile())
+    process = subprocess.Popen(command, stdout=log, stderr=log, env=env)
 
     def stop():
         if process.poll() is not None:
@@ -51,16 +58,26 @@ def serve(stack, label, command, port, env):
             process.kill()
             process.wait(timeout=5)
 
+    def diagnostic():
+        log.seek(0)
+        message = log.read().decode("utf-8", errors="replace")
+        for value in redact:
+            message = message.replace(value, "<redacted>")
+        return message[-8192:].strip()
+
     stack.callback(stop)
     for _ in range(100):
         if process.poll() is not None:
-            raise RuntimeError(f"{label} fixture exited during startup")
+            raise RuntimeError(
+                f"{label} fixture exited during startup (exit {process.returncode}): {diagnostic()}"
+            )
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=0.1):
                 return
         except OSError:
             time.sleep(0.05)
-    raise RuntimeError(f"{label} fixture did not start")
+    stop()
+    raise RuntimeError(f"{label} fixture did not start: {diagnostic()}")
 
 
 def main():
@@ -109,10 +126,11 @@ def main():
             addr = f"127.0.0.1:{port}"
             serve(
                 stack, "DAV",
-                [rclone, "serve", "webdav", str(dav), "--config", os.devnull,
-                 "--addr", addr, "--user", user, "--pass", password],
+                rclone_server_command(rclone, "webdav", dav,
+                                      "--addr", addr, "--user", user, "--pass", password),
                 port,
                 server_env,
+                redact=(password,),
             )
             env[f"CC_ACCEPTANCE_{prefix}_URL"] = f"http://{addr}"
             env[f"CC_ACCEPTANCE_{prefix}_USER"] = user
@@ -137,10 +155,11 @@ def main():
             key, secret = secrets.token_hex(10), secrets.token_hex(20)
             serve(
                 stack, "S3",
-                [rclone, "serve", "s3", str(s3), "--config", os.devnull,
-                 "--addr", addr, "--auth-key", f"{key},{secret}"],
+                rclone_server_command(rclone, "s3", s3,
+                                      "--addr", addr, "--auth-key", f"{key},{secret}"),
                 port,
                 server_env,
+                redact=(key, secret),
             )
             env.update(
                 CC_ACCEPTANCE_S3_URL=f"http://{addr}",
