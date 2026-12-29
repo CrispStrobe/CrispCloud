@@ -58,7 +58,7 @@ Uint8List _wordTemplate() {
 '''),
       ),
     );
-  return Uint8List.fromList(ZipEncoder().encode(archive)!);
+  return Uint8List.fromList(ZipEncoder().encode(archive));
 }
 
 void main() {

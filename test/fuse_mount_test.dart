@@ -224,7 +224,22 @@ void main() {
   // ---------------------------------------------------------------------------
 
   group('FuseMountService state', () {
-    test('unmountAll waits for a separately initiated unmount', () async {
+    // Desktop support includes rclone NFS in builds without native FUSE.
+    // These probes require mount() to reach the native backend.
+    void nativeMountTest(String name, Future<void> Function() body) {
+      test(name, () async {
+        if (!FuseMountService.isSupported ||
+            (Platform.isMacOS && !nativeMacFuseEnabled)) {
+          markTestSkipped(
+            'Requires native FUSE. On macOS use --dart-define=CRISP_ENABLE_FUSE=true.',
+          );
+          return;
+        }
+        await body();
+      });
+    }
+
+    nativeMountTest('unmountAll waits for a separately initiated unmount', () async {
       if (!Platform.isMacOS) return;
       SharedPreferences.setMockInitialValues({});
       final root = await Directory.systemTemp.createTemp('unmount_drain_test_');
@@ -254,8 +269,7 @@ void main() {
       expect(drained, isTrue);
       expect(service.getMounts().single.status, MountStatus.unmounted);
     });
-    test('unmountAll waits for an in-flight mount before completing', () async {
-      if (!FuseMountService.isSupported) return;
+    nativeMountTest('unmountAll waits for an in-flight mount before completing', () async {
       SharedPreferences.setMockInitialValues({});
       final root = await Directory.systemTemp.createTemp('mount_drain_test_');
       addTearDown(() => root.delete(recursive: true));
@@ -277,7 +291,7 @@ void main() {
       await drain;
       expect(drained, isTrue);
     });
-    test('reports a helper that exits after announcing readiness', () async {
+    nativeMountTest('reports a helper that exits after announcing readiness', () async {
       if (!Platform.isMacOS) return;
       SharedPreferences.setMockInitialValues({});
       final root = await Directory.systemTemp.createTemp('mount_exited_test_');
@@ -307,8 +321,7 @@ void main() {
       expect(FuseMountService.macFuseRuntime(MacFuseBackend.fuseT), 'fuse-t');
       expect(FuseMountService.macFuseRuntime(MacFuseBackend.fuseTSmb), 'fuse-t-smb');
     });
-    test('FUSE-T cannot start without the non-commercial acknowledgement', () async {
-      if (!FuseMountService.isSupported) return;
+    nativeMountTest('FUSE-T cannot start without the non-commercial acknowledgement', () async {
       final service = FuseMountService();
       for (final backend in [MacFuseBackend.fuseT, MacFuseBackend.fuseTSmb]) {
         await expectLater(
@@ -323,8 +336,7 @@ void main() {
       }
       expect(service.getMounts(), isEmpty);
     });
-    test('rejects a second request while a mount is still mounting', () async {
-      if (!FuseMountService.isSupported) return;
+    nativeMountTest('rejects a second request while a mount is still mounting', () async {
       SharedPreferences.setMockInitialValues({});
       final root = await Directory.systemTemp.createTemp('mount_race_test_');
       addTearDown(() => root.delete(recursive: true));
@@ -351,10 +363,9 @@ void main() {
       expect((await first).status, MountStatus.error);
     });
 
-    test(
+    nativeMountTest(
       'refuses an OS mount before creating or changing its directory',
       () async {
-        if (!FuseMountService.isSupported) return;
         SharedPreferences.setMockInitialValues({});
         final root = await Directory.systemTemp.createTemp(
           'mount_occupied_test_',
@@ -382,8 +393,7 @@ void main() {
       expect(await FuseMountService().isPlatformMountPoint('/'), isTrue);
     });
 
-    test('does not report a mount when the native bridge is absent', () async {
-      if (!FuseMountService.isSupported) return;
+    nativeMountTest('does not report a mount when the native bridge is absent', () async {
       SharedPreferences.setMockInitialValues({});
       addTearDown(() => SharedPreferences.setMockInitialValues({}));
       final directory = await Directory.systemTemp.createTemp('mount_test_');

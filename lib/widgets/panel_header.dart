@@ -18,12 +18,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
+
 import '../utils/native_home_directory.dart';
 
 import '../l10n/app_localizations.dart';
 import '../l10n/gallery_strings.dart';
 import 'file_view_selector.dart';
 import 'panel_history_button.dart';
+import 'remote_start_folder_dialog.dart';
 import '../models/panel_side.dart';
 import '../models/panel_breadcrumb.dart';
 import '../models/file_item.dart';
@@ -360,13 +362,7 @@ class _PanelHeaderState extends ConsumerState<PanelHeader> {
     if (_pathEditLocation?.isCurrent == false) _pathEditLocation = null;
     final bool isLocal =
         location?.origin.source.isLocal ?? storage?.isLocal ?? source.isLocal;
-    final ThemeData theme = Theme.of(context);
-
-    return Material(
-      key: ValueKey('panel-activity-header-${widget.side.name}'),
-      color: widget.isActive
-          ? theme.colorScheme.primaryContainer
-          : theme.colorScheme.surfaceContainerHighest,
+    return _activityHeader(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -407,6 +403,10 @@ class _PanelHeaderState extends ConsumerState<PanelHeader> {
                           final landing = await panel.localLandingPath();
                           if (!mounted || panel.activeTabId != tabId) return;
                           selected = LocalPanelSource(landing);
+                        }
+                        if (selected is RemotePanelSource) {
+                          await panel.openRemoteAccount(selected);
+                          return;
                         }
                         final origin = panel.resolveStorageReference(
                           storageReferenceForSource(selected),
@@ -501,6 +501,34 @@ class _PanelHeaderState extends ConsumerState<PanelHeader> {
               child: _pathEditor(panel, _pathEditLocation!),
             ),
         ],
+      ),
+    );
+  }
+
+  Widget _activityHeader({required Widget child}) {
+    final ThemeData theme = Theme.of(context);
+
+    return Material(
+      key: ValueKey('panel-activity-header-${widget.side.name}'),
+      shape: BorderDirectional(
+        start: BorderSide(
+          color: widget.isActive
+              ? theme.colorScheme.primary
+              : Colors.transparent,
+          width: 3,
+        ),
+      ),
+      color: widget.isActive
+          ? theme.colorScheme.primaryContainer
+          : theme.colorScheme.surfaceContainerHighest,
+      child: Semantics(
+        container: true,
+        explicitChildNodes: true,
+        selected: widget.isActive,
+        label: widget.isActive
+            ? PanelHeaderStrings(context).text('Active pane')
+            : null,
+        child: child,
       ),
     );
   }
@@ -798,6 +826,9 @@ class _PanelHeaderState extends ConsumerState<PanelHeader> {
         ? const <PanelSourceLocation>[]
         : _sourceLocations(panel, _captureLocation(panel));
 
+    final account = panel.hasVerifiedDirectoryListing && !isLocal
+        ? panel.directoryPresentationOrigin
+        : null;
     return PopupMenuButton<String>(
       popUpAnimationStyle: AnimationStyle.noAnimation,
       tooltip: context.commanderTr("More commands"),
@@ -808,6 +839,10 @@ class _PanelHeaderState extends ConsumerState<PanelHeader> {
         color: theme.colorScheme.onPrimaryContainer,
       ),
       onSelected: (String value) {
+        if (value == 'start_folder' && account != null) {
+          showRemoteStartFolderDialog(context, account);
+          return;
+        }
         if (value.startsWith('location:')) {
           final index = int.tryParse(value.substring('location:'.length));
           if (index != null && index >= 0 && index < locations.length) {
@@ -834,6 +869,12 @@ class _PanelHeaderState extends ConsumerState<PanelHeader> {
             locations[index].label,
           ),
         if (locations.isNotEmpty) const PopupMenuDivider(),
+        if (account?.storageReference.persistent == true)
+          _menuItem(
+            'start_folder',
+            Icons.folder_special_outlined,
+            'Start folder',
+          ),
         _menuItem('up', Icons.arrow_upward, 'Up'),
         _menuItem('refresh', Icons.refresh, 'Refresh'),
         _menuItem('new_folder', Icons.create_new_folder, 'New folder…'),

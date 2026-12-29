@@ -36,7 +36,6 @@ import 'package:crisp_cloud/services/placeholder_service.dart';
 import 'package:crisp_cloud/services/sync_watcher.dart';
 import 'package:crisp_cloud/services/action_history_service.dart';
 import 'package:crisp_cloud/services/storage_analytics_service.dart';
-import 'package:crisp_cloud/services/storage_trash.dart';
 import 'package:crisp_cloud/services/saved_search_service.dart';
 import 'package:crisp_cloud/services/app_lock_service.dart';
 import 'package:crisp_cloud/services/formatters.dart';

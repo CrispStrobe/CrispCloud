@@ -25,7 +25,6 @@ import '../services/onedrive_client_adapter.dart';
 import '../services/log_service.dart';
 import '../utils/formatters.dart';
 import 'diff_viewer_dialog.dart';
-import '../l10n/provider_operation_strings.dart';
 import '../l10n/version_history_strings.dart';
 import '../l10n/app_localizations.dart';
 
@@ -58,11 +57,10 @@ void showVersionHistoryDialog(
 }
 
 class _VersionMessage implements Exception {
-  const _VersionMessage(this.template, [this.values = const {}]);
+  const _VersionMessage(this.template);
   final String template;
-  final Map<String, Object?> values;
   String localized(VersionHistoryStrings strings) =>
-      strings.format(template, values);
+      strings.format(template, const {});
 }
 
 class _VersionHistoryDialog extends ConsumerStatefulWidget {
@@ -255,7 +253,6 @@ class _VersionHistoryDialogState extends ConsumerState<_VersionHistoryDialog> {
   // --- Restore Methods ---
 
   Future<void> _restoreVersion(Map<String, dynamic> version) async {
-    final strings = VersionHistoryStrings(context);
     final provider = version['provider'] as String;
     final confirm = await showDialog<bool>(
       context: context,
@@ -538,7 +535,6 @@ class _VersionHistoryDialogState extends ConsumerState<_VersionHistoryDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final strings = VersionHistoryStrings(context);
 
     return AlertDialog(
       title: Row(

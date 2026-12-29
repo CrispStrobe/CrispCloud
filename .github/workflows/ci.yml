@@ -69,6 +69,7 @@ jobs:
         run: |
           python3 -m unittest discover -s tool -p test_nightly_release.py -v
           python3 -m unittest discover -s tool -p test_release_publication.py -v
+          python3 -m unittest discover -s tool -p test_verify_windows_distribution.py -v
       - name: Select Xcode 26.3 on macOS
         if: runner.os == 'macOS'
         run: sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
@@ -308,6 +309,18 @@ jobs:
         # Coverage is collected only by the scheduled coverage job below; see
         # tool/run_test_groups.sh for why the suite runs in fresh file groups.
         run: bash tool/run_test_groups.sh --groups 4 --limit 20m
+
+      - name: Exercise loopback DAV and S3 recovery
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: |
+          # Use a release with authenticated "serve s3" and "serve webdav".
+          fixture_dir="$(mktemp -d "$RUNNER_TEMP/rclone.XXXXXXXX")"
+          archive=rclone-v1.72.0-linux-amd64.zip
+          curl --fail --silent --show-error --location --retry 3 --max-time 100 \
+            -o "$fixture_dir/$archive" "https://downloads.rclone.org/v1.72.0/$archive"
+          echo "f3757aa829828c0f3359301bea25eef4d4fd62de735c47546ee6866c5b5545e2  $fixture_dir/$archive" | sha256sum --check
+          unzip -qj "$fixture_dir/$archive" "rclone-v1.72.0-linux-amd64/rclone" -d "$fixture_dir"
+          PATH="$fixture_dir:$PATH" python3 tool/run_provider_acceptance.py
 
   # ---------- Scheduled test coverage ----------
   # flutter test --coverage crashes the VM once one process has run a few
@@ -1086,7 +1099,8 @@ jobs:
     name: Build iOS (no-codesign)
     runs-on: macos-15-intel
     timeout-minutes: 60
-    needs: analyze
+    # Reuse the native job’s verified frameworks on cold cache runs.
+    needs: [analyze, ios-terminal-native]
 
     steps:
       - uses: actions/checkout@v5

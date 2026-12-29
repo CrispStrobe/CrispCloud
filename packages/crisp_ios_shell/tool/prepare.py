@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,8 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.request
 
 PACKAGE = Path(__file__).resolve().parents[1]
@@ -40,17 +43,34 @@ def download(source: dict, destination: Path) -> None:
     if destination.exists() and sha256(destination) == source["sha256"]:
         return
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_suffix(".download")
-    try:
-        request = urllib.request.Request(source["url"], headers={"User-Agent": "CrispCloud-source-builder/1"})
-        with urllib.request.urlopen(request, timeout=90) as response, temporary.open("wb") as output:
-            shutil.copyfileobj(response, output)
-        actual = sha256(temporary)
-        if actual != source["sha256"]:
-            raise RuntimeError(f"Source digest mismatch for {destination.name}: {actual}")
-        temporary.replace(destination)
-    finally:
-        temporary.unlink(missing_ok=True)
+    request = urllib.request.Request(source["url"], headers={"User-Agent": "CrispCloud-source-builder/1"})
+    for attempt in range(4):
+        try:
+            with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
+                temporary = Path(staging) / destination.name
+                with urllib.request.urlopen(request, timeout=90) as response, temporary.open("wb") as output:
+                    shutil.copyfileobj(response, output)
+                    # A short read with Content-Length may look like normal EOF.
+                    length = getattr(response, "headers", {}).get("Content-Length")
+                    if length and output.tell() < int(length):
+                        raise http.client.IncompleteRead(b"", int(length) - output.tell())
+                actual = sha256(temporary)
+                if actual != source["sha256"]:
+                    raise RuntimeError(f"Source digest mismatch for {destination.name}: {actual}")
+                temporary.replace(destination)
+                return
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead) as error:
+            if isinstance(error, urllib.error.HTTPError):
+                transient = error.code in (408, 429, 500, 502, 503, 504)
+                error.close()
+            else:
+                transient = isinstance(getattr(error, "reason", error),
+                                       (TimeoutError, ConnectionError, http.client.IncompleteRead))
+            if not transient or attempt == 3:
+                raise
+            delay = 2 ** (attempt + 1)
+            print(f"Interrupted download of {destination.name}, retrying in {delay}s", flush=True)
+            time.sleep(delay)
 
 
 def extract_source(archive: Path, destination: Path, *, omit: set[str] | None = None) -> None:

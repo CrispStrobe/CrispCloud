@@ -11,6 +11,7 @@ import '../l10n/navigation_strings.dart';
 import '../models/panel_side.dart';
 import '../models/storage_reference.dart';
 import '../providers/panel_source_provider.dart';
+import '../providers/panel_provider.dart';
 import '../services/panel_source_service.dart';
 import '../services/storage_identity.dart';
 
@@ -103,6 +104,8 @@ class PanelSourceSelector extends ConsumerWidget {
               _sourceAvailable(live.source)) {
             if (onSelected case final select?) {
               select(live.source);
+            } else if (live.source case final RemotePanelSource remote) {
+              ref.read(panelProvider(side)).openRemoteAccount(remote);
             } else {
               ref
                   .read(panelSourceProvider(side).notifier)

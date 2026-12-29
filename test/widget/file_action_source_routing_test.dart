@@ -228,11 +228,19 @@ void main() {
         ),
       );
       expect(find.text('Edit (Built-in)'), findsOneWidget);
+      expect(find.text('F4'), findsOneWidget);
+      expect(find.text('Edit as Hex'), findsNothing);
       expect(find.text('Open with System Editor'), findsNothing);
       expect(find.text('Edit (System Editor)'), findsNothing);
       expect(find.textContaining('Secure Wipe'), findsNothing);
       expect(find.textContaining('Create Link'), findsNothing);
       expect(find.text('Version History'), findsOneWidget);
+
+      await tester.tap(find.text('Edit with…'));
+      await tester.pumpAndSettle();
+      expect(find.text('Edit as Text'), findsOneWidget);
+      expect(find.text('Edit as Hex'), findsOneWidget);
+      expect(find.text('Edit (System Editor)'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );

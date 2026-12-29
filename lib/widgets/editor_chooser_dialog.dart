@@ -1,38 +1,53 @@
-import '../services/pdf_open_preferences.dart';
-import 'pdf_editor_dialog.dart';
-
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../l10n/commander_strings.dart';
+import '../l10n/external_editing_strings.dart';
 import '../models/file_item.dart';
 import '../models/panel_side.dart';
+import '../providers/panel_provider.dart';
+import '../services/crisp_office_launcher.dart';
 import '../services/editor_kind.dart';
+import '../services/panel_source_service.dart';
+import '../services/pdf_open_preferences.dart';
 import '../utils/file_editability.dart';
+import 'external_editing_actions.dart';
 import 'file_context_menu.dart' show openListedFileWithSystemEditor;
 import 'file_editor_dialog.dart' show showFileEditorDialog;
+import 'file_origin_actions.dart';
 import 'hex_editor_dialog.dart' show showHexEditorDialog;
+import 'legacy_word_conversion_action.dart';
+import 'pdf_editor_dialog.dart';
 
-/// F4 opens the default editor. Ctrl+Shift+F4 (or the context menu) opens this
-/// chooser so the same file can be inspected in text/code or raw hex.
+enum _OtherEditorAction { external, office, convert }
+
+/// Alternate editors for the same file targeted by the built-in Edit action.
 Future<void> showEditorChooser(
   BuildContext context,
   WidgetRef ref,
   FileItem file,
-  PanelSide side,
-) async {
+  PanelSide side, {
+  PanelFileOrigin? sourceOrigin,
+  bool offerSystemEditor = true,
+}) async {
   if (file.isFolder) return;
-  // Text is offered for every file: a certificate or config file with an
-  // unknown extension is often text. Bytes that do not decode are reported
-  // in the editor (with a way to reopen in hex) and never written back.
-  final knownText = isTextEditableName(file.name);
-  final canUseSystem = !kIsWeb && file.path != null;
+  final panel = ref.read(panelProvider(side));
+  final origin = sourceOrigin ?? panel.originForOperation(file);
+  if (origin == null || !origin.isCurrent) return;
+
+  final canUseNative =
+      !kIsWeb && file.path != null && origin.source is LocalPanelSource;
+  final legacyWord = isLegacyWordFileName(file.name);
+  final external = ExternalEditingMenuAction.capture(context, ref, side, [
+    file,
+  ]);
   final choice = await showDialog<Object>(
     context: context,
     animationStyle: AnimationStyle.noAnimation,
     builder: (dialogContext) => SimpleDialog(
-      title: const Text('Open with…'),
-      children: <Widget>[
+      title: Text(context.commanderTr('Edit with…')),
+      children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
           child: Text(
@@ -46,80 +61,129 @@ Future<void> showEditorChooser(
           for (final backend in PdfEditorBackend.values)
             _option(
               dialogContext,
-              icon: Icons.picture_as_pdf_outlined,
-              title: pdfEditorBackendLabel(backend),
-              subtitle: backend == PdfEditorBackend.crispOffice
-                  ? 'Highlights, page rotation and undo/redo'
-                  : 'Text, forms, annotations and page editing',
-              value: backend,
+              Icons.picture_as_pdf_outlined,
+              context.commanderTr(pdfEditorBackendLabel(backend)),
+              backend,
             ),
-        _option(
-          dialogContext,
-          icon: Icons.code,
-          title: 'Text / Code Editor',
-          subtitle: knownText
-              ? 'Encoding, BOM and line-ending controls with syntax highlighting'
-              : 'Open the bytes as text; choose another encoding or Hex if they do not decode',
-          value: EditorKind.text,
-        ),
-        _option(
-          dialogContext,
-          icon: Icons.hexagon_outlined,
-          title: 'Hex Editor',
-          subtitle: 'Inspect and edit raw bytes, including CR/LF characters',
-          value: EditorKind.hex,
-        ),
-        if (canUseSystem)
+        if (legacyWord) ...[
+          if (canUseNative)
+            _option(
+              dialogContext,
+              Icons.open_in_new,
+              context.commanderTr('Open in CrispOffice'),
+              _OtherEditorAction.office,
+            ),
           _option(
             dialogContext,
-            icon: Icons.open_in_new,
-            title: 'System Editor',
-            subtitle: 'Open with the default application for this file type',
-            value: EditorKind.system,
+            Icons.auto_fix_high,
+            context.commanderTr('Convert to DOCX…'),
+            _OtherEditorAction.convert,
+          ),
+        ],
+        _option(
+          dialogContext,
+          Icons.code,
+          context.commanderTr('Edit as Text'),
+          EditorKind.text,
+        ),
+        _option(
+          dialogContext,
+          Icons.hexagon_outlined,
+          context.commanderTr('Edit as Hex'),
+          EditorKind.hex,
+        ),
+        if (canUseNative && offerSystemEditor)
+          _option(
+            dialogContext,
+            Icons.open_in_new,
+            context.commanderTr('Edit (System Editor)'),
+            EditorKind.system,
+          ),
+        if (external != null)
+          _option(
+            dialogContext,
+            Icons.edit_note,
+            ExternalEditingStrings(context).text('openAction'),
+            _OtherEditorAction.external,
           ),
       ],
     ),
   );
-  if (choice == null || !context.mounted) return;
-  switch (choice) {
-    case final PdfEditorBackend backend:
-      await showPdfEditorDialog(context, ref, file, side, backend: backend);
-    case EditorKind.text:
-      await showFileEditorDialog(context, ref, file, side, forceText: true);
-    case EditorKind.hex:
-      await showHexEditorDialog(context, ref, file, side);
-    case EditorKind.system:
-      await openListedFileWithSystemEditor(context, ref, file);
+  try {
+    if (choice == null || !context.mounted) return;
+    requireCurrentOrigin(origin);
+    switch (choice) {
+      case final PdfEditorBackend backend:
+        await showPdfEditorDialog(context, ref, file, side, backend: backend);
+      case EditorKind.text:
+        await showFileEditorDialog(context, ref, file, side, forceText: true);
+      case EditorKind.hex:
+        await showHexEditorDialog(context, ref, file, side);
+      case EditorKind.system:
+        await openListedFileWithSystemEditor(
+          context,
+          ref,
+          file,
+          sourceOrigin: origin,
+        );
+      case _OtherEditorAction.external:
+        await external!.open();
+      case _OtherEditorAction.office:
+        await withNativeFileAction(ref, origin, [file.path!], () async {
+          final opened = await ref
+              .read(crispOfficeLauncherProvider)
+              .open(file.path!);
+          if (!opened && context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  context.commanderTr('CrispOffice could not be opened'),
+                ),
+              ),
+            );
+          }
+        });
+      case _OtherEditorAction.convert:
+        await showLegacyWordConversionForFile(
+          context,
+          ref,
+          file,
+          side,
+          origin: origin,
+        );
+    }
+  } catch (error) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            !origin.isCurrent
+                ? context.commanderTr(
+                    'The original file account is no longer connected.',
+                  )
+                : error.toString(),
+          ),
+        ),
+      );
+    }
+  } finally {
+    external?.menuClosed();
   }
 }
 
 Widget _option(
-  BuildContext context, {
-  required IconData icon,
-  required String title,
-  required String subtitle,
-  required Object value,
-}) {
+  BuildContext context,
+  IconData icon,
+  String title,
+  Object value,
+) {
   return SimpleDialogOption(
     onPressed: () => Navigator.of(context).pop(value),
     child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Padding(
-          padding: const EdgeInsets.only(top: 2),
-          child: Icon(icon, size: 22),
-        ),
+      children: [
+        Icon(icon, size: 20),
         const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(title),
-              const SizedBox(height: 2),
-              Text(subtitle, style: Theme.of(context).textTheme.bodySmall),
-            ],
-          ),
-        ),
+        Expanded(child: Text(title)),
       ],
     ),
   );

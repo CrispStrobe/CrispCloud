@@ -1095,7 +1095,7 @@ void main() {
       final planId = plans.first.id;
 
       // First backup: all files are added
-      final snap1 = await service.runBackup(
+      await service.runBackup(
         planId,
         uploadFile: (rel, bytes) async => '/cloud/rp/snap1/$rel',
       );

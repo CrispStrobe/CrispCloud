@@ -524,7 +524,6 @@ void main() {
       // Inject a session but do not set up a real shell (shell=null means the
       // ArgumentError fires before StateError for bad dimensions).
       service.injectSession();
-      final id = service.sessions.keys.first;
 
       // Override: call the real service's validation path via a thin wrapper.
       expect(

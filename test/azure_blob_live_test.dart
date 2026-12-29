@@ -476,7 +476,7 @@ void main() {
 
       await local.loginWithKey(
         accountName: accountName,
-        accountKey: accountKey!,
+        accountKey: accountKey,
         container: containerName,
       );
       expect(local.isAuthenticated, isTrue);

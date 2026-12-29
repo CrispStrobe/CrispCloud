@@ -31,8 +31,6 @@ import 'dart:io';
 import 'package:share_plus/share_plus.dart';
 
 import '../l10n/app_localizations.dart';
-import '../l10n/image_editor_strings.dart';
-import '../l10n/pdf_editor_strings.dart';
 import '../l10n/pdf_operations_strings.dart';
 import '../l10n/file_operations_strings.dart';
 import '../l10n/storage_analyzer_strings.dart';
@@ -55,12 +53,9 @@ import 'file_origin_actions.dart';
 import 'command_extension_actions.dart';
 import '../services/cloud_storage_interface.dart'
     show CloudStorageClientCapabilities;
-import '../services/image_edit_session.dart' show isImageEditorFileName;
 import '../services/link_service.dart';
 import '../services/secure_wipe_service.dart';
 import '../services/log_service.dart';
-import '../services/crisp_office_launcher.dart';
-import 'legacy_word_conversion_action.dart';
 import '../services/sftp_client_adapter.dart';
 import '../services/share_service.dart';
 import '../utils/file_editability.dart';
@@ -83,7 +78,6 @@ import '../services/file_operation_service.dart';
 import 'diff_viewer_dialog.dart' show showDiffViewerDialog;
 import 'external_comparison_menu_action.dart';
 import 'external_editing_actions.dart';
-import 'hex_editor_dialog.dart' show showHexEditorDialog;
 import 'editor_chooser_dialog.dart' show showEditorChooser;
 import 'file_editor_dialog.dart' show showFileEditorDialog;
 import 'pdf_editor_dialog.dart' show isPdfFileName;
@@ -922,13 +916,6 @@ void showFileContextMenu(
     side,
     files,
   );
-  final externalEditing = ExternalEditingMenuAction.capture(
-    context,
-    ref,
-    side,
-    files,
-  );
-
   // Build items list dynamically
   final items = _ContextMenuItems();
   final shortcuts = ref.read(keyboardShortcutServiceProvider);
@@ -965,8 +952,6 @@ void showFileContextMenu(
   }
   items.section = _MenuSection.compare;
   if (externalComparison != null) items.add(externalComparison.buildItem());
-  items.section = _MenuSection.edit;
-  if (externalEditing != null) items.add(externalEditing.buildItem());
   items.section = _MenuSection.tools;
 
   for (final action in pdfOperationsForSelection(files)) {
@@ -1019,200 +1004,83 @@ void showFileContextMenu(
   }
 
   items.section = _MenuSection.edit;
-  // Specialized editors and text/code editing for a single file.
-  if (!isMultiSelect && !isSingleFolder) {
-    // Every file can be opened as text or hex; the chooser lists both.
+  if (!isMultiSelect && !file.isFolder) {
+    final preferSystem =
+        native &&
+        isTextEditableName(file.name) &&
+        ref.read(preferExternalEditorProvider);
+    if (preferSystem) {
+      items.add(
+        PopupMenuItem(
+          child: row(
+            Icons.open_in_new,
+            context.commanderTr('Edit (System Editor)'),
+          ),
+          onTap: () => Future<void>.delayed(Duration.zero, () async {
+            if (context.mounted && current()) {
+              await openListedFileWithSystemEditor(
+                context,
+                ref,
+                file,
+                sourceOrigin: origin,
+              );
+            }
+          }),
+        ),
+      );
+    }
+    if (isEditableInBuiltInEditor(file.name)) {
+      items.add(
+        PopupMenuItem(
+          child: row(
+            Icons.edit,
+            context.commanderTr('Edit (Built-in)'),
+            action: ShortcutAction.edit,
+          ),
+          onTap: () => Future<void>.delayed(Duration.zero, () async {
+            if (context.mounted && current()) {
+              await showFileEditorDialog(context, ref, file, side);
+            }
+          }),
+        ),
+      );
+    }
     items.add(
       PopupMenuItem(
         child: row(
           Icons.tune,
           context.commanderTr('Edit with…'),
-          action: ShortcutAction.chooseEditor,
+          // PDF's alternate shortcut can be assigned to a specific editor.
+          action: isPdfFileName(file.name) ? null : ShortcutAction.chooseEditor,
         ),
-        onTap: () => Future.delayed(Duration.zero, () {
-          if (context.mounted) showEditorChooser(context, ref, file, side);
-        }),
-      ),
-    );
-    items.add(
-      PopupMenuItem(
-        child: row(Icons.hexagon_outlined, context.commanderTr('Edit as Hex')),
-        onTap: () => Future.delayed(Duration.zero, () {
+        onTap: () => Future<void>.delayed(Duration.zero, () async {
           if (context.mounted && current()) {
-            showHexEditorDialog(context, ref, file, side);
+            await showEditorChooser(
+              context,
+              ref,
+              file,
+              side,
+              sourceOrigin: origin,
+              offerSystemEditor: !preferSystem,
+            );
           }
         }),
       ),
     );
-    // Text formats get their own Edit item below; for any other file (for
-    // example a certificate saved as .crt) text editing stays one click away.
-    // Undecodable bytes are reported, never written back.
-    if (!isTextEditableName(file.name)) {
-      items.add(
-        PopupMenuItem(
-          child: row(Icons.code, context.commanderTr('Edit as Text')),
-          onTap: () => Future.delayed(Duration.zero, () {
-            if (context.mounted && current()) {
-              showFileEditorDialog(context, ref, file, side, forceText: true);
-            }
-          }),
-        ),
-      );
-    }
-    final preferExternal = native && ref.read(preferExternalEditorProvider);
-    if (isLegacyWordFileName(file.name)) {
-      if (native && file.path != null) {
-        items.add(
-          PopupMenuItem(
-            child: row(
-              Icons.open_in_new,
-              context.commanderTr('Open in CrispOffice'),
-            ),
-            onTap: () => Future.delayed(Duration.zero, () async {
-              if (!context.mounted || !current()) return;
-              final opened = await ref
-                  .read(crispOfficeLauncherProvider)
-                  .open(file.path!);
-              if (!opened && context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      context.commanderTr('CrispOffice could not be opened'),
-                    ),
-                  ),
-                );
-              }
-            }),
-          ),
-        );
-      }
-      items.add(
-        PopupMenuItem(
-          child: row(
-            Icons.auto_fix_high,
-            context.commanderTr('Convert to DOCX…'),
-          ),
-          onTap: () => Future.delayed(Duration.zero, () {
-            if (context.mounted) {
-              showLegacyWordConversionForFile(context, ref, file, side);
-            }
-          }),
-        ),
-      );
-    }
-    if (isImageEditorFileName(file.name)) {
-      items.add(
-        PopupMenuItem(
-          child: row(Icons.edit_outlined, context.imageTr('Edit Image')),
-          onTap: () => Future.delayed(Duration.zero, () {
-            if (context.mounted) {
-              showFileEditorDialog(context, ref, file, side);
-            }
-          }),
-        ),
-      );
-    }
-    if (isPdfFileName(file.name)) {
-      items.add(
-        PopupMenuItem(
-          child: row(Icons.edit_document, context.pdfTr('Edit PDF')),
-          onTap: () => Future.delayed(Duration.zero, () {
-            if (context.mounted) {
-              showFileEditorDialog(context, ref, file, side);
-            }
-          }),
-        ),
-      );
-    }
-    if (isTextEditableName(file.name)) {
-      // Primary "Edit" action respects the user's editor preference
-      items.add(
-        PopupMenuItem(
-          child: row(
-            Icons.edit,
-            preferExternal
-                ? context.commanderTr("Edit (System Editor)")
-                : context.commanderTr("Edit (Built-in)"),
-          ),
-          onTap: () => Future.delayed(Duration.zero, () {
-            if (!context.mounted) {
-              return;
-            }
-            if (preferExternal) {
-              if (current()) {
-                nativeAction([
-                  file.path!,
-                ], () => openWithSystemEditor(context, file.path!));
-              }
-            } else {
-              showFileEditorDialog(context, ref, file, side);
-            }
-          }),
-        ),
-      );
-      // Native applications receive verified local paths only.
-      if (native) {
-        items.add(
-          PopupMenuItem(
-            child: row(
-              preferExternal ? Icons.edit_note : Icons.open_in_new,
-              preferExternal
-                  ? context.commanderTr("Edit (Built-in)")
-                  : context.commanderTr("Open with System Editor"),
-            ),
-            onTap: () => Future.delayed(Duration.zero, () {
-              if (!context.mounted) {
-                return;
-              }
-              if (preferExternal) {
-                showFileEditorDialog(context, ref, file, side);
-              } else if (current()) {
-                nativeAction([
-                  file.path!,
-                ], () => openWithSystemEditor(context, file.path!));
-              } else {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      context.commanderTr("System editor not available"),
-                    ),
-                  ),
-                );
-              }
-            }),
-          ),
-        );
-      }
-    }
   }
 
-  items.section = _MenuSection.open;
-  // Open with system default (all local non-folder files — DC-13 file associations)
-  if (!isMultiSelect &&
-      !isSingleFolder &&
-      native &&
-      file.path != null &&
-      !isTextEditableName(file.name)) {
+  // Windows shell shortcuts navigate through the panel so their target may
+  // be a folder. Ordinary associated applications are in the editor chooser.
+  if (!isMultiSelect && native && panel.isWindowsShortcut(file)) {
+    items.section = _MenuSection.open;
     items.add(
       PopupMenuItem(
         child: row(
           Icons.open_in_new,
-          context.commanderTr("Open with System App"),
+          context.commanderTr('Open with System App'),
         ),
-        onTap: () => Future.delayed(Duration.zero, () async {
-          if (!context.mounted) {
-            return;
-          }
-          if (current()) {
-            final panel = ref.read(panelProvider(side));
-            if (panel.isWindowsShortcut(file)) {
-              await panel.navigateInto(file);
-              return;
-            }
-            nativeAction([
-              file.path!,
-            ], () => openWithSystemEditor(context, file.path!));
-          }
+        onTap: () => Future<void>.delayed(Duration.zero, () async {
+          if (context.mounted && current()) await panel.navigateInto(file);
         }),
       ),
     );
@@ -2210,7 +2078,6 @@ void showFileContextMenu(
     items: items.build(),
   ).whenComplete(() {
     externalComparison?.menuClosed();
-    externalEditing?.menuClosed();
   });
 }
 

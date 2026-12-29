@@ -10,14 +10,14 @@ name: Release
 #   - Web:     .tar.gz of build/web
 #   - macOS:   signed/notarized .app ZIP and DMG
 #   - Linux:   .tar.gz of bundle
-#   - Windows: .zip of release bundle  (code-sign placeholder — see below)
+#   - Windows: portable .zip and per-user Setup.exe, optionally Authenticode-signed
 #   - Android: APK signed with the retained per-app release certificate
 #   - iOS:     .zip of unsigned .app  (export placeholder — see below)
 #
 # macOS app/DMG and macOS CLI archives use the retained Developer ID identity
 # and shared ASC notarization key. Android uses its retained per-app release key.
-# Both paths fail closed; Windows signing remains pending. App Store submissions
-# use the separate macos-release.yml / ios-release.yml workflows.
+# Windows artifacts are unsigned when signing inputs are absent. App Store
+# submissions use the separate macos-release.yml / ios-release.yml workflows.
 # See docs/public-signing.md for credentials, verification and acceptance limits.
 
 on:
@@ -394,116 +394,20 @@ jobs:
   # ---------- Windows ----------
   # Start Windows packaging alongside validation. The draft upload below
   # still requires the test gate and uses this exact run's artifact.
-  windows-package:
-    name: Build Windows
+  windows-binaries:
     permissions:
       contents: read
-    runs-on: windows-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Select Xcode 26.3 on macOS
-        if: runner.os == 'macOS'
-        run: sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
-      - name: Set up bundled ebook converter
-        uses: ./.github/actions/setup-ebook-rust
-
-      - name: Cache Flutter SDK + pub
-        uses: actions/cache@v5
-        with:
-          path: |
-            C:\hostedtoolcache\windows\flutter
-            ~\AppData\Local\Pub\Cache
-          key: flutter-${{ env.FLUTTER_VERSION }}-windows-${{ hashFiles('pubspec.yaml') }}
-          restore-keys: |
-            flutter-${{ env.FLUTTER_VERSION }}-windows-
-
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: ${{ env.FLUTTER_CHANNEL }}
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
-
-      - name: Git auth
-        shell: bash
-        run: |
-          TOKEN="${{ secrets.GH_PAT || github.token }}"
-          git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
-
-      - run: flutter config --enable-windows-desktop
-      - run: flutter pub get
-
-      - name: Patch pdfx CMake (fix VERSION 2.8.12 rejected by CMake 3.30+)
-        shell: bash
-        run: |
-          for base in . "$PUB_CACHE" "$LOCALAPPDATA/Pub/Cache" "$HOME/.pub-cache"; do
-            [ -d "$base" ] || continue
-            TEMPLATE=$(find "$base" -path "*/pdfx*/DownloadProject.CMakeLists.cmake.in" 2>/dev/null | head -1)
-            if [ -n "$TEMPLATE" ]; then
-              sed -i 's/cmake_minimum_required(VERSION 2.8.12)/cmake_minimum_required(VERSION 3.14)/' "$TEMPLATE"
-              echo "Patched: $TEMPLATE"
-              break
-            fi
-          done
-
-      - name: Build Windows
-        shell: pwsh
-        run: |
-          $version = ((Get-Content pubspec.yaml | Where-Object { $_ -match '^version: ' } | Select-Object -First 1) -replace '^version: ', '').Trim()
-          if (-not $version) { throw "Missing application version" }
-          flutter build windows --release --dart-define=APP_VERSION="$version" --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
-        env:
-          CL: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
-
-      # ── Windows Code Signing Placeholder ────────────────────────────────
-      # Uncomment and configure to sign with Authenticode / signtool.
-      # See the top-level comment block for full instructions.
-      #
-      # - name: Sign Windows executable
-      #   shell: pwsh
-      #   env:
-      #     WIN_CERT_PFX: ${{ secrets.WIN_CERT_PFX }}
-      #     WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
-      #   run: |
-      #     $certBytes = [Convert]::FromBase64String($Env:WIN_CERT_PFX)
-      #     [System.IO.File]::WriteAllBytes("cert.pfx", $certBytes)
-      #     & "C:\Program Files (x86)\Windows Kits\10\bin\10.0.22621.0\x64\signtool.exe" sign `
-      #       /f cert.pfx /p $Env:WIN_CERT_PASSWORD `
-      #       /tr http://timestamp.digicert.com /td sha256 /fd sha256 `
-      #       "build\windows\x64\runner\Release\crisp_cloud.exe"
-      #     Remove-Item cert.pfx
-      # ────────────────────────────────────────────────────────────────────
-
-      - name: Verify native Windows file-drag receiver format
-        shell: pwsh
-        run: |
-          cmake --build build/windows/x64 --config Release --target crisp_file_drag_data_test
-          if ($LASTEXITCODE -ne 0) { throw "Native drag protocol test did not build" }
-          & ./build/windows/x64/native-tests/Release/crisp_file_drag_data_test.exe
-          if ($LASTEXITCODE -ne 0) { throw "Native drag protocol test failed" }
-
-      - name: Check distribution component boundary
-        run: python3 tool/check_distribution_components.py --artifact build/windows/x64/runner/Release
-
-      - name: Package Windows build
-        shell: pwsh
-        run: |
-          $bundle = 'build/windows/x64/runner/Release'
-          foreach ($file in 'crisp_cloud.exe', 'flutter_windows.dll', 'data/app.so', 'data/icudtl.dat') {
-            if ((Get-Item "$bundle/$file" -ErrorAction Stop).Length -le 0) { throw "Empty Windows file: $file" }
-          }
-          Compress-Archive -Path "$bundle/*" -DestinationPath crispcloud-windows-x64.zip
-
-      - uses: actions/upload-artifact@v5
-        with:
-          name: crispcloud-windows-x64
-          path: crispcloud-windows-x64.zip
-          if-no-files-found: error
+    uses: ./.github/workflows/windows-binaries.yml
+    with:
+      signer_sha256: ${{ vars.WIN_CERT_SHA256 }}
+    secrets:
+      GH_PAT: ${{ secrets.GH_PAT }}
+      WIN_CERT_PFX: ${{ secrets.WIN_CERT_PFX }}
+      WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
 
   build-windows:
-    name: Upload verified Windows package
-    needs: [test, create-release, windows-package]
+    name: Upload verified Windows packages
+    needs: [test, create-release, windows-binaries]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v5
@@ -514,7 +418,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.create-release.outputs.tag }}
-        run: gh release upload "$RELEASE_TAG" crispcloud-windows-x64.zip --clobber
+        run: gh release upload "$RELEASE_TAG" crispcloud-windows-x64.zip crispcloud-windows-x64-setup.exe --clobber
 
   # ---------- Android APK ----------
   build-android:
@@ -687,6 +591,11 @@ jobs:
       HAS_APPSTORE_KEY: 'false'
     steps:
       - uses: actions/checkout@v5
+      - name: Cache pinned iOS shell sources
+        uses: actions/cache@v5
+        with:
+          path: packages/crisp_ios_shell/.build/downloads
+          key: ios-shell-sources-${{ hashFiles('packages/crisp_ios_shell/tool/sources.json') }}
 
       - name: Select Xcode 26.3 on macOS
         if: runner.os == 'macOS'

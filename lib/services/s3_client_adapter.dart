@@ -142,11 +142,13 @@ class S3ClientAdapter extends CloudStorageClient
   String get storageNamespace =>
       '${_endpoint ?? ''}|${_region ?? ''}|${_bucket ?? ''}';
 
-  bool get _awsConditionalTransfers {
+  bool get _isAwsEndpoint {
     final host = Uri.tryParse(_endpoint ?? '')?.host ?? '';
     return host.endsWith('.amazonaws.com') ||
         host.endsWith('.amazonaws.com.cn');
   }
+
+  bool get _awsConditionalTransfers => _isAwsEndpoint;
 
   @override
   StorageTransferCapabilities get transferCapabilities =>
@@ -188,8 +190,7 @@ class S3ClientAdapter extends CloudStorageClient
     if (size == null || size < 0 || head.headers['etag'] == null) {
       throw StateError('S3 did not confirm source length and version.');
     }
-    final source =
-        '/${Uri.encodeComponent(_bucket!)}/${sourceKey.split('/').map(Uri.encodeComponent).join('/')}';
+    final source = _copySource(sourceKey);
     if (size > 5 * 1024 * 1024 * 1024) {
       return _copyMultipartExact(
         source,
@@ -843,23 +844,31 @@ class S3ClientAdapter extends CloudStorageClient
 
   // --- Addressing helpers ---
 
-  /// Returns true if the endpoint is AWS and virtual-hosted-style should be used.
-  bool get _useVirtualHostedStyle =>
-      _endpoint != null && _endpoint!.contains('amazonaws.com');
+  // Object keys come from listings or local filenames and are already decoded.
+  // Escape every segment once, including literal percent sequences such as
+  // "%2F". Uri(path: ...) otherwise treats them as existing escapes.
+  static String _encodeComponent(String value) =>
+      Uri.encodeQueryComponent(value).replaceAll('+', '%20');
+
+  static String _encodeKey(String key) =>
+      key.split('/').map(_encodeComponent).join('/');
+
+  String _copySource(String key) =>
+      '/${_encodeComponent(_bucket!)}/${_encodeKey(key)}';
 
   /// Build the URI for a given object key (or empty for bucket-level operations).
   Uri _buildUri(String key, {Map<String, String>? queryParams}) {
     final ep = _endpoint!;
     final uri = Uri.parse(ep);
 
-    if (_useVirtualHostedStyle) {
+    if (_isAwsEndpoint) {
       // Virtual-hosted style: https://bucket.s3.region.amazonaws.com/key
       final host = '$_bucket.${uri.host}';
       return Uri(
         scheme: uri.scheme,
         host: host,
         port: uri.hasPort ? uri.port : null,
-        path: '/${_cleanKey(key)}',
+        path: '/${_encodeKey(_cleanKey(key))}',
         queryParameters: queryParams,
       );
     } else {
@@ -869,7 +878,7 @@ class S3ClientAdapter extends CloudStorageClient
         scheme: uri.scheme,
         host: uri.host,
         port: uri.hasPort ? uri.port : null,
-        path: '$pathPrefix$_bucket/${_cleanKey(key)}',
+        path: '$pathPrefix$_bucket/${_encodeKey(_cleanKey(key))}',
         queryParameters: queryParams,
       );
     }
@@ -880,7 +889,7 @@ class S3ClientAdapter extends CloudStorageClient
     final ep = _endpoint!;
     final uri = Uri.parse(ep);
 
-    if (_useVirtualHostedStyle) {
+    if (_isAwsEndpoint) {
       final host = '$_bucket.${uri.host}';
       return Uri(
         scheme: uri.scheme,
@@ -952,7 +961,7 @@ class S3ClientAdapter extends CloudStorageClient
     }
     final signedHeaderStr = sortedKeys.join(';');
 
-    final canonicalQueryString = _buildCanonicalQueryString(uri);
+    final canonicalQueryString = _canonicalQuery(uri.queryParameters);
 
     final canonicalRequest = [
       method,
@@ -1016,27 +1025,14 @@ class S3ClientAdapter extends CloudStorageClient
         '${dt.second.toString().padLeft(2, '0')}Z';
   }
 
-  String _canonicalPath(Uri uri) {
-    if (uri.path.isEmpty) return '/';
-    // URI-encode each segment individually, then rejoin with leading /
-    final encoded = uri.pathSegments
-        .map((s) => Uri.encodeComponent(s))
-        .join('/');
-    final path = '/$encoded';
-    // Preserve trailing slash if original had one
-    if (uri.path.endsWith('/') && !path.endsWith('/')) return '$path/';
-    return path;
-  }
+  String _canonicalPath(Uri uri) =>
+      '/${uri.pathSegments.map(_encodeComponent).join('/')}';
 
-  String _buildCanonicalQueryString(Uri uri) {
-    if (uri.queryParameters.isEmpty) return '';
-    final sorted = uri.queryParameters.entries.toList()
+  String _canonicalQuery(Map<String, String> params) {
+    final entries = params.entries.toList()
       ..sort((a, b) => a.key.compareTo(b.key));
-    return sorted
-        .map(
-          (e) =>
-              '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}',
-        )
+    return entries
+        .map((e) => '${_encodeComponent(e.key)}=${_encodeComponent(e.value)}')
         .join('&');
   }
 
@@ -1875,7 +1871,7 @@ class S3ClientAdapter extends CloudStorageClient
 
   Future<void> _copyObject(String sourceKey, String targetKey) async {
     final uri = _buildUri(targetKey);
-    final copySource = '/$_bucket/$sourceKey';
+    final copySource = _copySource(sourceKey);
 
     final response = await _signedRequest(
       'PUT',
@@ -1891,9 +1887,15 @@ class S3ClientAdapter extends CloudStorageClient
   // Presigned URLs
   // ---------------------------------------------------------------------------
 
-  /// Generate a presigned URL for downloading (GET) a remote object.
-  /// [expires] defaults to 1 hour.
-  String generatePresignedUrl(String remotePath, {Duration? expires}) {
+  /// Generate a download link valid for one hour by default.
+  String generatePresignedUrl(String remotePath, {Duration? expires}) =>
+      _presignedUrl('GET', remotePath, expires);
+
+  /// Generate an upload link valid for one hour by default.
+  String generatePresignedUploadUrl(String remotePath, {Duration? expires}) =>
+      _presignedUrl('PUT', remotePath, expires);
+
+  String _presignedUrl(String method, String remotePath, Duration? expires) {
     _ensureAuth();
     final key = _pathToKey(remotePath);
     final expiresSeconds = (expires ?? const Duration(hours: 1)).inSeconds;
@@ -1914,14 +1916,7 @@ class S3ClientAdapter extends CloudStorageClient
       'X-Amz-SignedHeaders': 'host',
     };
 
-    final sortedQuery = queryParams.entries.toList()
-      ..sort((a, b) => a.key.compareTo(b.key));
-    final canonicalQueryString = sortedQuery
-        .map(
-          (e) =>
-              '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}',
-        )
-        .join('&');
+    final canonicalQueryString = _canonicalQuery(queryParams);
 
     final host =
         uri.host +
@@ -1929,73 +1924,7 @@ class S3ClientAdapter extends CloudStorageClient
             ? ':${uri.port}'
             : '');
     final canonicalRequest = [
-      'GET',
-      _canonicalPath(uri),
-      canonicalQueryString,
-      'host:$host\n',
-      'host',
-      'UNSIGNED-PAYLOAD',
-    ].join('\n');
-
-    final stringToSign = [
-      'AWS4-HMAC-SHA256',
-      amzDate,
-      scope,
-      sha256.convert(utf8.encode(canonicalRequest)).toString(),
-    ].join('\n');
-
-    final signingKey = _deriveSigningKey(dateStamp, region, service);
-    final signature = Hmac(
-      sha256,
-      signingKey,
-    ).convert(utf8.encode(stringToSign)).toString();
-
-    final signedUrl = uri.replace(
-      queryParameters: {...queryParams, 'X-Amz-Signature': signature},
-    );
-
-    return signedUrl.toString();
-  }
-
-  /// Generate a presigned PUT URL for uploading.
-  /// [expires] defaults to 1 hour.
-  String generatePresignedUploadUrl(String remotePath, {Duration? expires}) {
-    _ensureAuth();
-    final key = _pathToKey(remotePath);
-    final expiresSeconds = (expires ?? const Duration(hours: 1)).inSeconds;
-    final now = DateTime.now().toUtc();
-    final dateStamp = _formatDateStamp(now);
-    final amzDate = _formatAmzDate(now);
-    final region = _region ?? 'us-east-1';
-    const service = 's3';
-    final scope = '$dateStamp/$region/$service/aws4_request';
-    final uri = _buildUri(key);
-
-    final credentialParam = '$_accessKey/$scope';
-    final queryParams = <String, String>{
-      'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
-      'X-Amz-Credential': credentialParam,
-      'X-Amz-Date': amzDate,
-      'X-Amz-Expires': expiresSeconds.toString(),
-      'X-Amz-SignedHeaders': 'host',
-    };
-
-    final sortedQuery = queryParams.entries.toList()
-      ..sort((a, b) => a.key.compareTo(b.key));
-    final canonicalQueryString = sortedQuery
-        .map(
-          (e) =>
-              '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}',
-        )
-        .join('&');
-
-    final host =
-        uri.host +
-        (uri.hasPort && uri.port != 443 && uri.port != 80
-            ? ':${uri.port}'
-            : '');
-    final canonicalRequest = [
-      'PUT',
+      method,
       _canonicalPath(uri),
       canonicalQueryString,
       'host:$host\n',

@@ -2,8 +2,7 @@
 //
 // Unit tests for B2ClientAdapter and B2ConfigService.
 // Uses InMemorySecureStorage — no network calls.
-// HTTP interactions are tested by inspecting the adapter's internal helpers
-// through a thin mock-able sub-class or by directly calling static helpers.
+// HTTP calls in the authorization request test use a mock client.
 
 import 'dart:convert';
 import 'dart:typed_data';
@@ -26,24 +25,8 @@ http.Response _jsonResp(Map<String, dynamic> body, {int status = 200}) =>
     http.Response(json.encode(body), status,
         headers: {'content-type': 'application/json'});
 
-http.Response _errorResp(int status, String code, String message) =>
-    http.Response(json.encode({'code': code, 'message': message, 'status': status}),
-        status,
-        headers: {'content-type': 'application/json'});
-
-// ---------------------------------------------------------------------------
-// Test-friendly adapter sub-class that accepts an injected http.Client.
-// ---------------------------------------------------------------------------
-
-/// Extends B2ClientAdapter so we can override the HTTP client used in tests.
 class _TestB2Adapter extends B2ClientAdapter {
-  http.Client? _httpClient;
-
-  _TestB2Adapter({required super.config, http.Client? httpClient})
-      : _httpClient = httpClient;
-
-  /// Replace the HTTP client mid-test.
-  void setHttpClient(http.Client client) => _httpClient = client;
+  _TestB2Adapter({required super.config});
 
   // We expose a way to seed auth state without a real network call.
   void seedAuth({
@@ -83,9 +66,6 @@ class _TestB2Adapter extends B2ClientAdapter {
 B2ConfigService _makeConfig() => B2ConfigService(
       secureStorage: InMemorySecureStorage(),
     );
-
-_TestB2Adapter _makeAdapter({http.Client? client}) =>
-    _TestB2Adapter(config: _makeConfig(), httpClient: client);
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -173,16 +153,19 @@ void main() {
           },
         });
       });
-      final adapter = _TestB2Adapter(config: _makeConfig(), httpClient: client);
-      // Login calls _authorizeAccount internally, but adapter uses its own
-      // http.get. For the purpose of the request-format test we call the
-      // static helper directly.
+      final adapter = B2ClientAdapter(config: _makeConfig());
       final keyId = 'myKeyId';
       final appKey = 'myAppKey';
-      final expected =
-          'Basic ${base64Encode(utf8.encode('$keyId:$appKey'))}';
-      expect(expected,
-          equals('Basic ${base64Encode(utf8.encode('myKeyId:myAppKey'))}'));
+      await http.runWithClient(
+        () => adapter.login(keyId, appKey),
+        () => client,
+      );
+      expect(capturedRequest.method, 'GET');
+      expect(capturedRequest.url.path, '/b2api/v3/b2_authorize_account');
+      expect(
+        capturedRequest.headers['Authorization'],
+        equals('Basic ${base64Encode(utf8.encode('myKeyId:myAppKey'))}'),
+      );
     });
 
     test('parses authorizationToken from response', () {

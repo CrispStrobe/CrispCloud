@@ -102,6 +102,11 @@ jobs:
         with:
           ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
+      - name: Cache pinned iOS shell sources
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: packages/crisp_ios_shell/.build/downloads
+          key: ios-shell-sources-${{ hashFiles('packages/crisp_ios_shell/tool/sources.json') }}
 
       - name: Select the newest Xcode 27 and require the iOS 27 SDK
         run: |

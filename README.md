@@ -11,15 +11,22 @@ the web/PWA, with local, cloud, network and archive sources in one workspace.
 
 For **Windows x64**, download `crispcloud-windows-x64.zip` from the release,
 extract the entire folder and run `crisp_cloud.exe` alongside its DLLs and data.
-The ZIP contains an unsigned application.
+The ZIP contains an unsigned application. If Windows reports a missing
+`MSVCP140.dll`, `VCRUNTIME140.dll` or `VCRUNTIME140_1.dll`, install the
+[x64 Visual C++ Redistributable from Microsoft](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170)
+and reopen CrispCloud. Version 1.3.13 requires these libraries on the PC.
 
 This update keeps queued transfers tied to the selected accounts, recovers
 interrupted work and picks up local edits in watched folders. See the
 [transfer guide](docs/transfer-queue.md) for recovery and scheduling details.
 
-## Windows test branch
+### In development
 
-[Development notes](docs/releases/unreleased.md)
+[Unreleased changes](docs/releases/unreleased.md) include a Windows installer,
+an account-specific **More commands → Start folder** setting, a shorter editor
+menu and a preview before restoring saved tabs. SFTP opens at the server’s
+login directory by default. The quick copy and move dialogs identify both
+panes and keep the destination you reviewed. Press **F2** for full options.
 
 In **Operations**, set **Parallel transfers** to control how many files can run
 at once. The default is three. A multi-file upload stays in one job, which
@@ -158,6 +165,17 @@ updates, manual rebuilds, monitoring and independent TestFlight promotion.
 Run [Windows live tests](.github/workflows/windows-live.yml) from GitHub
 Actions to check two 7 GiB ZIP cases, twelve parallel upload scenarios,
 parallel downloads with and without disk reservation, and local copies. The job summaries list the verified live tests.
+
+Run `python3 tool/run_provider_acceptance.py` for loopback DAV and S3
+adapter checks, including presigned links, interrupted transfers and account changes. See
+[provider acceptance](docs/provider-acceptance.md) for the opt-in Nextcloud,
+S3, Google Drive, OneDrive, Dropbox and Internxt test setup.
+
+Before analyzing a fresh checkout, follow the
+[vendored package dependency steps in CI](.github/workflows/ci.yml).
+The proofing tests use their own development dependencies. If the analyzer
+cannot resolve `package:test/test.dart` there, run
+`(cd packages/quds_proofing_spacy && dart pub get)` from the repository root.
 
 ```bash
 flutter test                                  # unit and widget tests

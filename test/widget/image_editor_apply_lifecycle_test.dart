@@ -66,15 +66,16 @@ ImageEditorMenuActions _actions(WidgetTester tester) =>
       listen: false,
     ).read(imageEditorMenuProvider)!;
 
-bool _cropMotionComplete(CropRotateEditorState crop) {
+bool _cropMotionComplete(WidgetTester tester, CropRotateEditorState crop) {
   final painter = crop.cropPainter;
   // Rotation controllers use Flutter's frame clock; the crop painter's fade
   // and fit loops also use wall time. Wait for both clocks' visible result.
   return painter != null &&
       painter.fadeInOpacity == 1 &&
-      painter.rotationScaleFactor == crop.oldScaleFactor &&
-      !crop.rotateCtrl.isAnimating &&
-      !crop.scaleCtrl.isAnimating;
+      painter.frameOpacity == 1 &&
+      (!crop.canUndo ||
+          painter.rotationScaleFactor == crop.activeHistory.scaleRotation) &&
+      tester.binding.transientCallbackCount == 0;
 }
 
 Future<GlobalKey<ProImageEditorState>> _openCrop(WidgetTester tester) async {
@@ -130,6 +131,7 @@ Future<GlobalKey<ProImageEditorState>> _openCrop(WidgetTester tester) async {
   await _until(
     tester,
     () => _cropMotionComplete(
+      tester,
       editorKey.currentState!.cropRotateEditor.currentState!,
     ),
     reason: 'crop entrance fade and fit complete',
@@ -203,7 +205,7 @@ void main() {
     (tester) async {
       final editorKey = await _openCrop(tester);
       final crop = editorKey.currentState!.cropRotateEditor.currentState!;
-      final initialRotation = crop.rotationCount;
+      final initialRotation = crop.activeHistory.angle;
       final overlay = showDialog<void>(
         context: tester.element(find.byType(ImageEditorDialog)),
         useRootNavigator: true,
@@ -224,7 +226,12 @@ void main() {
       );
       await tester.sendKeyEvent(LogicalKeyboardKey.keyR);
       await tester.pump(const Duration(milliseconds: 400));
-      expect(crop.rotationCount, initialRotation);
+      await _until(
+        tester,
+        () => _cropMotionComplete(tester, crop),
+        reason: 'crop rendering after blocked shortcut',
+      );
+      expect(crop.activeHistory.angle, initialRotation);
       expect(crop.canUndo, isFalse);
 
       await tester.tap(find.text('Close overlay'));
@@ -234,9 +241,9 @@ void main() {
       await _until(
         tester,
         () =>
-            crop.rotationCount != initialRotation &&
+            crop.activeHistory.angle != initialRotation &&
             crop.canUndo &&
-            _cropMotionComplete(crop),
+            _cropMotionComplete(tester, crop),
         reason: 'crop shortcut resumes on the visible route',
       );
       expect(crop.canUndo, isTrue);

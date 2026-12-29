@@ -172,12 +172,6 @@ class _RetryLocalService
   int accessRequests = 0;
 
   @override
-  bool get isConnected => false;
-
-  @override
-  String? get userEmail => null;
-
-  @override
   Future<T> withFileOperationAccess<T>(
     String path,
     Future<T> Function() action,

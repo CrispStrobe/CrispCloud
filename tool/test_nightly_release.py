@@ -379,6 +379,63 @@ class PublicationTests(unittest.TestCase):
         self.assertIn(WEB, manifest["sha256"])
         self.assertEqual(manifest["platforms"]["macos"], self.previous["macos"])
 
+    @patch.dict(os.environ, NIGHTLY_RESULTS="{}")
+    def test_partial_publication_then_apple_repair_with_real_remote_refs(self):
+        remote = self.root / "remote.git"
+        checkout = self.root / "checkout"
+        first = self.root / "first"
+        repair = self.root / "repair"
+        git = nr.run
+        git("git", "init", "--bare", str(remote))
+        git("git", "init", str(checkout))
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(checkout)
+        git("git", "config", "core.hooksPath", str(self.root / "no-hooks"))
+        git("git", "remote", "add", "origin", str(remote))
+        git("git", "-c", "user.name=Nightly", "-c", "user.email=test@example.invalid",
+            "commit", "--no-gpg-sign", "--allow-empty", "-m", "candidate")
+        git("git", "push", "origin", "HEAD:refs/heads/main")
+        sha = git("git", "rev-parse", "HEAD").stdout.strip()
+        releases = []
+
+        def api(endpoint, method="GET", data=None):
+            if "?per_page=" in endpoint:
+                return releases
+            if method == "POST":
+                self.stage = {"id": len(releases) + 1, **data}
+            elif method == "PATCH":
+                self.stage.update(data)
+                git("git", "push", "origin", f"{sha}:refs/tags/{self.stage['tag_name']}")
+                releases.append(self.stage)
+            else:
+                self.assertEqual(method, "GET")
+            return self.stage
+
+        def command(*args, **kwargs):
+            if args[0] == "git":
+                return git(*args, **kwargs)
+            return self.upload(*args, **kwargs)
+
+        for job in ("web", "windows", "linux", "android"):
+            platform_asset(first, job)
+        (first / "nightly-android" / ANDROID_CERT).write_text(CERT_SHA + "\n")
+        with patch.object(nr, "run", side_effect=command), patch.object(nr, "gh_api", side_effect=api):
+            with self.assertRaisesRegex(nr.NightlyError, "Partial publication"):
+                nr.publish(REPO, sha, first)
+            output = self.root / "outputs"
+            self.assertTrue(nr.check_changes(REPO, sha, output))
+            flags = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual({job for job in nr.JOBS.values() if flags[job] == "true"},
+                             {"macos", "ios"})
+            for job in ("macos", "ios"):
+                platform_asset(repair, job)
+            nr.publish(REPO, sha, repair)
+            self.assertFalse(nr.check_changes(REPO, sha, output))
+            packages = nr.latest_packages(REPO)
+            self.assertEqual(packages["windows-x64"], releases[0]["tag_name"])
+            self.assertEqual(packages["macos"], releases[1]["tag_name"])
+            self.assertNotEqual(packages["windows-x64"], packages["macos"])
+
     def test_repair_publishes_only_new_files(self):
         self.previous = {p: snapshot()["tag_name"] for p in nr.PLATFORMS if p != "macos"}
         self.root = self.root / "repair"

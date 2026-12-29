@@ -1,0 +1,180 @@
+name: Windows packaging and verification
+
+on:
+  workflow_call:
+    inputs:
+      signer_sha256:
+        type: string
+        default: ''
+    secrets:
+      GH_PAT:
+        required: false
+      WIN_CERT_PFX:
+        required: false
+      WIN_CERT_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: 3.47.8
+
+jobs:
+  windows-package:
+    name: Build Windows
+    permissions:
+      contents: read
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Set up bundled ebook converter
+        uses: ./.github/actions/setup-ebook-rust
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - run: flutter config --enable-windows-desktop
+      - name: Resolve dependencies
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.GH_PAT || github.token }}
+        run: |
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/.insteadOf"
+          export GIT_CONFIG_VALUE_0=https://github.com/
+          flutter pub get --enforce-lockfile
+
+      - name: Patch pdfx CMake (fix VERSION 2.8.12 rejected by CMake 3.30+)
+        shell: bash
+        run: |
+          for base in . "$PUB_CACHE" "$LOCALAPPDATA/Pub/Cache" "$HOME/.pub-cache"; do
+            [ -d "$base" ] || continue
+            TEMPLATE=$(find "$base" -path "*/pdfx*/DownloadProject.CMakeLists.cmake.in" 2>/dev/null | head -1)
+            if [ -n "$TEMPLATE" ]; then
+              sed -i 's/cmake_minimum_required(VERSION 2.8.12)/cmake_minimum_required(VERSION 3.14)/' "$TEMPLATE"
+              echo "Patched: $TEMPLATE"
+              break
+            fi
+          done
+
+      - name: Build Windows
+        shell: pwsh
+        run: |
+          $version = ((Get-Content pubspec.yaml | Where-Object { $_ -match '^version: ' } | Select-Object -First 1) -replace '^version: ', '').Trim()
+          if (-not $version) { throw "Missing application version" }
+          flutter build windows --release --no-pub --dart-define=APP_VERSION="$version" --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
+        env:
+          CL: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
+
+      - name: Verify native Windows file-drag receiver format
+        shell: pwsh
+        run: |
+          cmake --build build/windows/x64 --config Release --target crisp_file_drag_data_test
+          if ($LASTEXITCODE -ne 0) { throw "Native drag protocol test did not build" }
+          & ./build/windows/x64/native-tests/Release/crisp_file_drag_data_test.exe
+          if ($LASTEXITCODE -ne 0) { throw "Native drag protocol test failed" }
+
+      - name: Verify native pane ZIP creation and queue progress
+        run: flutter test --no-pub test/archive_zip_creation_live_test.dart
+
+      - name: Verify parallel Windows uploads from panes and native drops
+        uses: ./.github/actions/windows-uploads
+
+      - name: Check distribution component boundary
+        run: python3 tool/check_distribution_components.py --artifact build/windows/x64/runner/Release
+
+      - name: Ensure Inno Setup is available
+        shell: pwsh
+        run: |
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) {
+            choco install innosetup --yes --no-progress --version=6.4.3
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed.' }
+          }
+      - name: Package Windows build
+        shell: pwsh
+        env:
+          WIN_CERT_PFX: ${{ secrets.WIN_CERT_PFX }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+          WIN_CERT_SHA256: ${{ inputs.signer_sha256 }}
+        run: |
+          $bundle = 'build/windows/x64/runner/Release'
+          foreach ($file in 'crisp_cloud.exe', 'flutter_windows.dll', 'data/app.so', 'data/icudtl.dat') {
+            if ((Get-Item "$bundle/$file" -ErrorAction Stop).Length -le 0) { throw "Empty Windows file: $file" }
+          }
+          ./tool/package_windows.ps1 -Bundle $bundle -OutputDirectory dist/windows
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: crispcloud-windows-candidate
+          path: dist/windows/
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
+
+  windows-verify:
+    name: Verify installed Windows app and upgrade
+    needs: windows-package
+    permissions:
+      contents: read
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v5
+        with:
+          name: crispcloud-windows-candidate
+          path: dist/windows
+      - name: Test Windows verification controls
+        run: python -m unittest discover -s tool -p test_verify_windows_distribution.py -v
+      - name: Verify install, startup, shutdown, upgrade and uninstall
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRIOR_TAG: ${{ vars.WINDOWS_UPGRADE_FROM_TAG }}
+          PRIOR_SHA256: ${{ vars.WINDOWS_UPGRADE_FROM_SHA256 }}
+        run: |
+          $priorOptions = @()
+          if ($env:PRIOR_TAG -or $env:PRIOR_SHA256) {
+            if ($env:PRIOR_TAG -notmatch '\Av[0-9][0-9A-Za-z.+-]*\z' -or
+                $env:PRIOR_SHA256 -notmatch '\A[0-9A-Fa-f]{64}\z') {
+              throw 'The Windows upgrade baseline requires a version tag and SHA-256 pin.'
+            }
+            $prior = Join-Path $env:RUNNER_TEMP 'crispcloud-prior-setup.exe'
+            gh release download $env:PRIOR_TAG --repo $env:GITHUB_REPOSITORY --pattern crispcloud-windows-x64-setup.exe --output $prior
+            if ($LASTEXITCODE -ne 0) { throw 'Could not download the pinned prior installer.' }
+            $priorOptions = @('--prior', $prior, '--prior-sha256', $env:PRIOR_SHA256)
+          }
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+          $evidence = Join-Path $env:RUNNER_TEMP 'crispcloud-windows-evidence'
+          python tool/verify_windows_distribution.py --disposable-runner --artifacts dist/windows --evidence $evidence --revision $env:GITHUB_SHA @priorOptions
+          if ($LASTEXITCODE -ne 0) { throw 'Installed Windows verification failed.' }
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: crispcloud-windows-verification
+          path: ${{ runner.temp }}/crispcloud-windows-evidence/
+          if-no-files-found: warn
+      - name: Keep the verified portable ZIP and setup together
+        uses: actions/upload-artifact@v5
+        with:
+          name: crispcloud-windows-x64
+          path: |
+            dist/windows/crispcloud-windows-x64.zip
+            dist/windows/crispcloud-windows-x64-setup.exe
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14

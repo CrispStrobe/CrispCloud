@@ -4,6 +4,8 @@
 //
 // All provider state is overridden in-process; no network calls are made.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -336,34 +338,24 @@ void main() {
 
   group('UpdateDialog – loading state', () {
     testWidgets('shows loading spinner while check is in-progress',
-        skip: true,
         (tester) async {
-      // A never-completing future keeps the provider in loading state.
-      await tester.pumpWidget(ProviderScope(
+      final result = Completer<UpdateInfo?>();
+      await tester.pumpWidget(_wrapDialog(
+        const UpdateDialog(),
         overrides: [
-          updateCheckProvider.overrideWith(
-              (ref) => Future.delayed(const Duration(seconds: 60))),
-          updateChannelProvider.overrideWith((ref) => _TestChannelNotifier(UpdateChannel.stable)),
-          autoUpdateEnabledProvider
-              .overrideWith((ref) => _TestBoolNotifier(true)),
+          ..._overrides(),
+          updateCheckProvider.overrideWith((ref) => result.future),
         ],
-        child: MaterialApp(
-          home: Scaffold(
-            body: Builder(
-              builder: (ctx) => TextButton(
-                onPressed: () => showDialog(
-                    context: ctx, builder: (_) => const UpdateDialog()),
-                child: const Text('Open'),
-              ),
-            ),
-          ),
-        ),
       ));
-      await _openDialog(tester);
-
-      // One pump without settle — the future is still pending.
-      expect(
-          find.byKey(const Key('update_loading_banner')), findsOneWidget);
+      await tester.tap(find.text('Open'));
+      // The indeterminate progress animation cannot settle until completion.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const Key('update_loading_banner')), findsOneWidget);
+      result.complete(null);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('update_loading_banner')), findsNothing);
+      expect(find.byKey(const Key('update_up_to_date_banner')), findsOneWidget);
     });
   });
 

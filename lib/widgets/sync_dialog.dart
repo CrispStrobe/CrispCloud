@@ -16,6 +16,7 @@ import '../l10n/app_localizations.dart';
 import 'dialog_text_controller.dart';
 import 'sync_plan_dialog.dart';
 import '../l10n/sync_dialog_strings.dart';
+import '../l10n/sync_recovery_strings.dart';
 
 // Auto-evict options: 0=disabled, then days
 const _kAutoEvictOptions = [0, 7, 14, 30, 60, 90];
@@ -58,11 +59,18 @@ class _SyncSummary extends StatelessWidget {
               result.errors,
             ],
           );
-    final text = Text(
-      summary,
-      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-        color: failed ? colors.onErrorContainer : colors.onSurface,
-      ),
+    final style = Theme.of(context).textTheme.bodySmall
+        ?.copyWith(color: failed ? colors.onErrorContainer : colors.onSurface);
+    final text = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(summary, style: style),
+        if (result.conflicts > 0) ...[
+          const SizedBox(height: 4),
+          Text(SyncRecoveryMessage.conflicts.text(context), style: style),
+        ],
+      ],
     );
     final failures = result.failureDetails;
     return Material(
@@ -76,6 +84,16 @@ class _SyncSummary extends StatelessWidget {
               iconColor: colors.onErrorContainer,
               collapsedIconColor: colors.onErrorContainer,
               children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Text(
+                    (result.isOfflineReplay
+                            ? SyncRecoveryMessage.offlineFailures
+                            : SyncRecoveryMessage.syncFailures)
+                        .text(context),
+                    style: style,
+                  ),
+                ),
                 SizedBox(
                   height: failures.length > 1 ? 144 : 80,
                   child: ListView.builder(
@@ -713,9 +731,9 @@ class _SyncPairTile extends ConsumerWidget {
                         ref.read(syncProvider).togglePair(pair.id, v),
                   ),
                 ),
-                IconButton(
-                  icon: const Icon(Icons.sync, size: 18),
-                  tooltip: context.commanderTr("Compare and Review"),
+                TextButton.icon(
+                  icon: const Icon(Icons.compare_arrows, size: 18),
+                  label: Text(SyncRecoveryMessage.compare.text(context)),
                   onPressed: sync.isSyncing || !bound
                       ? null
                       : () => showSyncPlanDialog(context, pair.id),
@@ -775,17 +793,27 @@ class _SyncPairTile extends ConsumerWidget {
       ),
     );
     if (approved != true || !context.mounted) return;
+    final connected = ref.read(authProvider).client;
+    if (!identical(connected, client) ||
+        storageReferenceForClient(connected) != reviewedRemote) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(SyncRecoveryMessage.accountChanged.text(context)),
+        ),
+      );
+      return;
+    }
     try {
-      if (!identical(ref.read(authProvider).client, client)) {
-        throw StateError('The connected account changed during review.');
-      }
       await ref
           .read(syncProvider)
           .rebindPair(pair.id, reviewedRemote: reviewedRemote);
     } catch (error) {
       if (context.mounted) {
+        final message =
+            localizedKnownProviderError(context, error) ??
+            SyncRecoveryMessage.bindFailed.text(context);
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+            .showSnackBar(SnackBar(content: Text(message)));
       }
     }
   }

@@ -127,7 +127,20 @@ extension _TabPersistence on PanelNotifier {
     }
     _initFirstTab();
     if (side == PanelSide.remote && !_windowsDesktop) {
-      if (!kIsWeb && !_ref.read(authProvider).isConnected) {
+      final auth = _ref.read(authProvider);
+      if (auth.isConnected &&
+          auth.client.isAuthenticated &&
+          !_sourceWasSelected) {
+        await openRemoteAccount(
+          RemotePanelSource(
+            providerName: auth.providerName,
+            client: auth.client,
+            path: auth.client.rootPath,
+          ),
+        );
+        return;
+      }
+      if (!kIsWeb && !auth.isConnected) {
         _remotePath = Platform.environment['HOME'] ?? '/';
         final tab = activeTab;
         if (tab != null) tab.path = _remotePath;

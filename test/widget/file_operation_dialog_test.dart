@@ -1497,6 +1497,37 @@ void main() {
   );
 
   testWidgets(
+    'quick copy options keep the reviewed target after pane navigation',
+    (tester) async {
+      await open(tester, quick: true);
+      final target = find.byKey(const ValueKey('quick-transfer-target'));
+      expect(tester.widget<TextField>(target).controller!.text, '/landing');
+      final left = container.read(panelProvider(PanelSide.local));
+      final right = container.read(panelProvider(PanelSide.remote));
+      final newTarget = left.resolveStorageReference(
+        right.captureCurrentOrigin().storageReference,
+        '/target',
+      )!;
+      await tester.runAsync(
+        () => left.navigateToPath('/target', origin: newTarget),
+      );
+      await tester.pumpAndSettle();
+      expect(left.currentPath, '/target');
+      expect(left.directoryStorage?.isLocal, isFalse);
+      await tester.tap(find.byKey(const ValueKey('quick-transfer-options')));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<TextField>(field('Destination directory'))
+            .controller!
+            .text,
+        '/landing',
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'quick move completes folders from the current pane before the opposite pane',
     (tester) async {
       cloud.folders.addAll(['/opposite', '/opposite/target-other']);
@@ -1516,6 +1547,14 @@ void main() {
         size: const Size(540, 520),
       );
       final destination = find.byKey(const ValueKey('quick-transfer-target'));
+      final route = find.byKey(const ValueKey('quick-transfer-destination'));
+      expect(tester.widget<Text>(route).data, contains('Left pane'));
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('quick-transfer-source')))
+            .data,
+        contains('Right pane'),
+      );
       await tester.enterText(destination, 'tar');
       await tester.pumpAndSettle();
       expect(find.text('/target'), findsOneWidget);
@@ -1527,6 +1566,7 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.tab);
       await tester.pumpAndSettle();
       expect(tester.widget<TextField>(destination).controller!.text, '/target');
+      expect(tester.widget<Text>(route).data, contains('Right pane'));
       await tester.tap(find.byKey(const ValueKey('quick-transfer-options')));
       await tester.pumpAndSettle();
       expect(

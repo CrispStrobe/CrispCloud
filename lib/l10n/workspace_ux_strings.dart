@@ -57,7 +57,7 @@ class WorkspaceUxStrings {
       ShortcutAction.newFolder => s.description(8),
       ShortcutAction.refresh => s.description(6),
       ShortcutAction.preview => s.description(2),
-      ShortcutAction.edit => s.description(3),
+      ShortcutAction.edit => context.commanderTr('Edit (Built-in)'),
       ShortcutAction.undo => s.description(26),
       ShortcutAction.redo => context.commanderTr('Redo'),
       ShortcutAction.switchPanel => s.description(14),
@@ -93,7 +93,7 @@ class WorkspaceUxStrings {
       ShortcutAction.multiRename => s.extra('multiRename'),
       ShortcutAction.terminal => context.commanderTr('Toggle Terminal'),
       ShortcutAction.newTextFile => context.commanderTr('New text file'),
-      ShortcutAction.chooseEditor => s.extra('chooseEditor'),
+      ShortcutAction.chooseEditor => context.commanderTr('Edit with…'),
       ShortcutAction.copySameFolder => context.commanderTr(
         'Copy in this folder',
       ),

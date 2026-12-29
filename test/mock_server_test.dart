@@ -81,6 +81,24 @@ void main() {
       );
     });
 
+    test('CopyObject refuses stale or missing sources without replacing data', () async {
+      final destination = '${server.baseUrl}/bucket/existing';
+      server.seedData('bucket', 'existing', Uint8List.fromList([7]));
+      server.seedData('bucket', 'nested/input', Uint8List.fromList([5]));
+      for (final (source, status) in [
+        ('/bucket/missing', 404),
+        ('/bucket/nested/input', 412),
+      ]) {
+        final response = await _request('PUT', destination, headers: {
+          'x-amz-copy-source': source,
+          'x-amz-copy-source-if-match': '"stale"',
+        });
+        expect(response.statusCode, status);
+        await response.drain<void>();
+        expect(await _responseBytes(await _request('GET', destination)), [7]);
+      }
+    });
+
     // --- Bucket operations ---
 
     test('PUT /{bucket} creates bucket and returns 200', () async {

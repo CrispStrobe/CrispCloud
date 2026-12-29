@@ -6,7 +6,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:crisp_cloud/services/shared_folder_service.dart';
-import 'package:crisp_cloud/services/cloud_storage_interface.dart';
 import 'package:crisp_cloud/services/gdrive_client_adapter.dart';
 import 'package:crisp_cloud/services/gdrive_config_service.dart';
 import 'package:crisp_cloud/services/onedrive_client_adapter.dart';
@@ -619,7 +618,7 @@ void main() {
       await service.addRecipient(
           _makeGDrive(), folder.id, 'grace@example.com', SharedPermission.view);
       // Retrieve updated share from the store via getSharedFolders.
-      final shares = await service.getSharedFolders(_makeGDrive());
+      await service.getSharedFolders(_makeGDrive());
       // Find the share we created (it lives in the service's store).
       // Access via revokeShare round-trip or indirect effect: check no throw.
       // Direct check: add a second recipient and remove the first.

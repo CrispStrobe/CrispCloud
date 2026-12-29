@@ -1,5 +1,6 @@
 """Release publication failures and workflow dependency contracts; no network."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -87,17 +88,21 @@ class ReleasePublicationTests(unittest.TestCase):
 
     @patch.object(release.subprocess, "run")
     @patch.object(release, "release_info")
-    def test_complete_stable_draft_is_published_as_latest(self, info, run):
+    @patch.object(release, "verify_downloads")
+    def test_complete_stable_draft_is_published_as_latest(self, verify, info, run):
         info.return_value = self.complete()
         release.publish(self.repo, self.tag)
+        verify.assert_called_once_with(self.repo, self.tag, info.return_value)
         self.assertIn("--draft=false", run.call_args.args[0])
         self.assertIn("--latest", run.call_args.args[0])
 
     @patch.object(release.subprocess, "run")
     @patch.object(release, "release_info")
-    def test_prerelease_does_not_become_latest(self, info, run):
+    @patch.object(release, "verify_downloads")
+    def test_prerelease_does_not_become_latest(self, verify, info, run):
         info.return_value = self.complete(prerelease=True)
         release.publish(self.repo, self.tag)
+        verify.assert_called_once_with(self.repo, self.tag, info.return_value)
         self.assertNotIn("--latest", run.call_args.args[0])
 
     @patch.object(release.subprocess, "run")
@@ -169,6 +174,50 @@ class ReleasePublicationTests(unittest.TestCase):
         run.return_value = subprocess.CompletedProcess([], 0, json.dumps({"tag_name": "other"}), "")
         with self.assertRaisesRegex(RuntimeError, "requested tag"):
             release.release_info(self.repo, self.tag)
+
+    @patch.object(release.subprocess, "run")
+    @patch.object(release, "release_info")
+    def test_downloads_are_verified_and_bound_to_the_uploaded_inventory(self, info, run):
+        data = self.complete()
+        digest = hashlib.sha256(b"ok").hexdigest()
+        for index, item in enumerate(data["assets"]):
+            item.update(id=index+1, size=2, state="uploaded", digest="sha256:" + digest)
+        info.return_value = data
+        def respond(command, **kwargs):
+            if command[1] == "api":
+                kwargs["stdout"].write(b"ok")
+            elif command[2] == "upload":
+                manifest = Path(command[4]).read_bytes()
+                self.assertEqual(manifest.decode().splitlines(),
+                                 [f"{digest}  {name}" for name in sorted(release.REQUIRED_ASSETS)])
+                data["assets"].append(dict(name="SHA256SUMS",
+                                           digest="sha256:" + hashlib.sha256(manifest).hexdigest()))
+        run.side_effect = respond
+        release.publish(self.repo, self.tag)
+        self.assertIn("--draft=false", run.call_args.args[0])
+        data["assets"][0]["digest"] = "sha256:" + "a"*64
+        with self.assertRaisesRegex(RuntimeError, "digest mismatch"):
+            release.publish(self.repo, self.tag)
+        data["assets"][0]["digest"] = None
+        with self.assertRaisesRegex(RuntimeError, "incomplete"):
+            release.publish(self.repo, self.tag)
+
+    def test_one_platform_dispatch_preserves_full_tag_builds(self):
+        jobs = workflow_jobs("app-binaries")
+        platforms = {"windows", "linux", "macos", "web", "ios", "android"}
+        self.assertEqual(set(jobs), platforms)
+        for platform, job in jobs.items():
+            self.assertIn("github.event_name == 'push' || inputs.platform == 'all' || "
+                          f"inputs.platform == '{platform}'", job)
+            self.assertNotIn("gh release", job)
+
+    def test_ios_release_caches_only_pinned_source_downloads(self):
+        for workflow in ("ios-release", "release", "app-binaries"):
+            body = (ROOT / f".github/workflows/{workflow}.yml").read_text()
+            step = body.split("- name: Cache pinned iOS shell sources", 1)[1].split("\n      - ", 1)[0]
+            self.assertIn("path: packages/crisp_ios_shell/.build/downloads", step)
+            self.assertIn("hashFiles('packages/crisp_ios_shell/tool/sources.json')", step)
+            self.assertNotIn("Frameworks", step)
 
     def test_workflow_waits_for_every_platform_and_cli_before_publication(self):
         root = Path(__file__).resolve().parents[1]
@@ -250,7 +299,16 @@ class ReleasePublicationTests(unittest.TestCase):
 
     def test_windows_starts_immediately_but_upload_waits_for_checks(self):
         jobs = workflow_jobs("release")
-        package = jobs["windows-package"]
+        caller = jobs["windows-binaries"]
+        standalone = workflow_jobs("app-binaries")["windows"]
+        for job in (caller, standalone):
+            self.assertIn("uses: ./.github/workflows/windows-binaries.yml", job)
+            self.assertNotIn("needs:", job)
+            self.assertNotIn("secrets: inherit", job)
+        self.assertIn("WIN_CERT_PFX", caller)
+        self.assertNotIn("WIN_CERT", standalone)
+        checks = workflow_jobs("windows-binaries")
+        package = checks["windows-package"]
         self.assertNotIn("needs:", package)
         self.assertNotIn("gh release upload", package)
         self.assertIn("contents: read", package)
@@ -259,17 +317,40 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertIn("APP_VERSION=", build)
         self.assertIn("GIT_HASH=", build)
         self.assertIn("crisp_file_drag_data_test.exe", package)
+        archive = step_named(package, "Verify native pane ZIP creation and queue progress")
+        self.assertIn("test/archive_zip_creation_live_test.dart", archive)
+        self.assertLess(package.index(archive), package.index("Package Windows build"))
+        parallel = step_named(package, "Verify parallel Windows uploads from panes and native drops")
+        self.assertIn("uses: ./.github/actions/windows-uploads", parallel)
+        uploads = (ROOT / ".github/actions/windows-uploads/action.yml").read_text()
+        self.assertIn("Get-FileHash", uploads)
+        self.assertIn("tool/run_provider_acceptance.py --parallel-uploads", uploads)
+        self.assertLess(package.index(parallel), package.index("Package Windows build"))
         self.assertIn("check_distribution_components.py", package)
         bundle = step_named(package, "Package Windows build")
         name = re.search(r'set\(BINARY_NAME "([^"]+)"', (ROOT / "windows/CMakeLists.txt").read_text())[1]
         for file in (name + ".exe", "flutter_windows.dll", "data/app.so", "data/icudtl.dat"):
             self.assertIn(file, bundle)
         upload = jobs["build-windows"]
-        self.assertIn("needs: [test, create-release, windows-package]", upload)
+        verify = checks["windows-verify"]
+        self.assertIn("needs: windows-package", verify)
+        self.assertIn("runs-on: windows-latest", verify)
+        self.assertIn("tool/verify_windows_distribution.py --disposable-runner", verify)
+        self.assertIn("needs: [test, create-release, windows-binaries]", upload)
         self.assertIn("actions/download-artifact@", upload)
-        for job in (package, upload):
+        self.assertNotIn("name: crispcloud-windows-x64\n", package)
+        for job in (package, verify):
+            self.assertIn("name: crispcloud-windows-candidate\n", job)
+            self.assertNotIn("gh release upload", job)
+        self.assertLess(verify.index("tool/verify_windows_distribution.py --disposable-runner"),
+                        verify.index("name: crispcloud-windows-x64\n"))
+        for job in (verify, upload):
             self.assertIn("name: crispcloud-windows-x64\n", job)
-        self.assertIn('gh release upload "$RELEASE_TAG" crispcloud-windows-x64.zip', upload)
+        self.assertIn(
+            'gh release upload "$RELEASE_TAG" crispcloud-windows-x64.zip crispcloud-windows-x64-setup.exe',
+            upload,
+        )
+        self.assertIn("crispcloud-windows-x64-setup.exe", release.REQUIRED_ASSETS)
 
     def test_stable_release_uses_versioned_notes_and_binary_revision(self):
         changelog = script(step_named(workflow_jobs("release")["create-release"], "Generate changelog"))

@@ -63,6 +63,7 @@ import '../services/cloud_storage_interface.dart'
     show CloudStorageClient, ProgressiveCloudDirectoryReader;
 import '../services/directory_cache_service.dart';
 import '../services/remote_directory_listings.dart';
+import '../services/remote_start_folder.dart';
 import '../services/file_operation_backend.dart';
 import '../services/file_selection_pattern.dart';
 import '../services/file_search_path_filter.dart';
@@ -568,22 +569,30 @@ class PanelNotifier extends ChangeNotifier {
       var wasConnected = initialAuth.isConnected;
       _ref.listen<AuthNotifier>(authProvider, (_, next) {
         final connected = next.isConnected;
+        if (!wasConnected &&
+            connected &&
+            _ref.read(panelLoginProvider).pending(next.client)) {
+          wasConnected = true;
+          return;
+        }
         if (!wasConnected && connected) {
-          if (activeTab?.isCloudSetup == true) {
-            final source = RemotePanelSource(
-              providerName: next.providerName,
-              client: next.client,
-              path: next.client.rootPath,
+          if (next.client.isAuthenticated &&
+              (activeTab?.isCloudSetup == true ||
+                  (activeTab?.storage == null &&
+                      !_sourceWasSelected &&
+                      _pendingTabStorage == null &&
+                      !isInArchive &&
+                      !_showingSearchResults &&
+                      !_isFlatView))) {
+            unawaited(
+              openRemoteAccount(
+                RemotePanelSource(
+                  providerName: next.providerName,
+                  client: next.client,
+                  path: next.client.rootPath,
+                ),
+              ),
             );
-            // A reconnect can authenticate the very same client and path:
-            // setting an equal PanelSource does not emit a state change.
-            // Always refresh in that case or the right pane stays offline.
-            final selected = _ref.read(panelSourceProvider(side));
-            if (selected != source) {
-              _ref.read(panelSourceProvider(side).notifier).setSource(source);
-            } else {
-              unawaited(refresh());
-            }
           } else {
             unawaited(refresh());
           }
@@ -1414,6 +1423,9 @@ class PanelNotifier extends ChangeNotifier {
   void _pushHistory(String path) {
     final entry = _currentNavigationEntry();
     if (entry == null || entry.path != path) return;
+    if (!entry.storage.isLocal) {
+      unawaited(RemoteStartFolder.remember(entry.storage, entry.path));
+    }
     activeTab?.navigation.push(entry);
     _ref.read(recentLocationsProvider).add(path, side, storage: entry.storage);
     _saveTabs();
@@ -1465,6 +1477,9 @@ class PanelNotifier extends ChangeNotifier {
         return;
       }
       tab.navigation.select(index);
+      if (!entry.storage.isLocal) {
+        unawaited(RemoteStartFolder.remember(entry.storage, entry.path));
+      }
       final matches = (_files ?? const <FileItem>[]).where(
         (file) =>
             file.name != '..' &&
@@ -5703,6 +5718,38 @@ class PanelNotifier extends ChangeNotifier {
     return path;
   }
 
+  /// Use an account preference only for a new connection or explicit source
+  /// choice. Existing tabs, saved workspaces and bookmarks own their paths.
+  Future<void> openRemoteAccount(RemotePanelSource source) async {
+    final client = source.client;
+    final root = client.rootPath;
+    final origin = _remoteOrigin(client, source.providerName, root);
+    if (!origin.isCurrent) return;
+    final request = ++_navigationRevision;
+    final tab = _activeTabId;
+    bool current() =>
+        !_isDisposed &&
+        origin.isCurrent &&
+        request == _navigationRevision &&
+        _activeTabId == tab;
+    final path = await RemoteStartFolder.resolve(client, current);
+    if (!current()) return;
+    await navigateToPath(path, origin: origin);
+    // Only the same failed landing request may fall back. A newer click,
+    // a disconnected account, or a stale tab must never be redirected.
+    if (_isDisposed ||
+        !origin.isCurrent ||
+        path == root ||
+        _navigationRevision != request + 1 ||
+        _remotePath != path ||
+        directoryListingError == null ||
+        _directoryPresentationRequest?.origin.storageReference !=
+            origin.storageReference) {
+      return;
+    }
+    await navigateToPath(root, origin: origin, recordHistory: false);
+  }
+
   /// Open a path in its captured source. Background followers set
   /// [allowAccessRequests] to false: local reads then use existing access only,
   /// and failure leaves the prior view in place. [canContinue] is checked before
@@ -7906,6 +7953,10 @@ class PanelNotifier extends ChangeNotifier {
       client: auth.client,
       path: auth.client.rootPath,
     );
+    if (auth.isConnected && auth.client.isAuthenticated) {
+      await openRemoteAccount(source);
+      return;
+    }
     _remotePath = source.currentPath;
     _pendingTabStorage = null;
     // The connection picker should target this pane, not replace the Home

@@ -8,14 +8,14 @@ tags:
   benchmark:
     skip: "Benchmarks are load-sensitive. Run with: flutter test --tags benchmark --run-skipped"
   live:
-    skip: "Live tests require provider credentials. Run with: flutter test --tags live"
+    skip: "Live tests use disposable fixtures or credentials. See docs/provider-acceptance.md and README.md."
   integration:
-    skip: "Integration tests use mock servers with I/O. Run with: flutter test --tags integration"
+    skip: "Integration tests use mock servers with I/O. Run with: flutter test --tags integration --run-skipped"
   golden:
-    skip: "Golden tests require baseline images. Run with: flutter test --tags golden"
+    skip: "Golden tests require baseline images. Run with: flutter test --tags golden --run-skipped"
   store-assets:
     skip: "Store asset rendering is opt-in. Run with: flutter test --tags store-assets --run-skipped"
   connection_dialog:
-    skip: "Connection dialog widget tests. Run with: flutter test --tags connection_dialog"
+    skip: "Connection dialog widget tests. Run with: flutter test --tags connection_dialog --run-skipped"
   deploy:
-    skip: "Live deployment verification. Run with: flutter test --tags deploy"
+    skip: "Live deployment verification. Run with: flutter test --tags deploy --run-skipped"

@@ -24,18 +24,6 @@ void main() {
     return buf;
   }
 
-  /// Build a 512-byte header with "VERA" magic at offset 0 of the encrypted
-  /// area (bytes 64–67) — useful for magic-check tests.
-  Uint8List makeHeaderWithMagic() {
-    final buf = Uint8List(512);
-    // Bytes 64-67 = "VERA"
-    buf[64] = 0x56; // V
-    buf[65] = 0x45; // E
-    buf[66] = 0x52; // R
-    buf[67] = 0x41; // A
-    return buf;
-  }
-
   // ---------------------------------------------------------------------------
   // Container detection by extension
   // ---------------------------------------------------------------------------

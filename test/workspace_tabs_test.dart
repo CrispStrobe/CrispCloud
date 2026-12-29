@@ -178,6 +178,46 @@ void main() {
   );
 
   test(
+    'an unavailable background tab blocks replacement of both panes',
+    () async {
+      final left = container.read(panelProvider(PanelSide.local));
+      await left.refresh();
+      final controller = container.read(workspaceControllerProvider);
+      final original = await controller.captureGroup('Saved work');
+      final leftId = left.activeTabId;
+      final rightId = panel.activeTabId;
+      final unavailable = WorkspaceTabSnapshot.fromJson({
+        'path': '/unavailable',
+        'storage': const StorageReference(
+          kind: 'remote',
+          provider: 'Workspace cloud',
+          accountKey: 'missing',
+        ).toJson(),
+      });
+      final group = SavedWorkspace(
+        id: original.id,
+        name: original.name,
+        left: original.left,
+        right: WorkspacePanelSnapshot(
+          tabs: [...original.right.tabs, unavailable],
+        ),
+        layout: const WorkspaceLayout(split: 0.7),
+      );
+
+      final preview = await controller.previewGroup(group);
+      expect(preview.single.side, PanelSide.remote);
+      expect(preview.single.tab.path, '/unavailable');
+      await expectLater(
+        controller.openGroup(group, replace: true, keepProtected: false),
+        throwsA(isA<WorkspaceRestoreBlocked>()),
+      );
+      expect(left.activeTabId, leftId);
+      expect(panel.activeTabId, rightId);
+      expect(container.read(panelSplitRatioProvider), isNot(0.7));
+    },
+  );
+
+  test(
     'paired bookmarks preflight both accounts before changing either pane',
     () async {
       final left = container.read(panelProvider(PanelSide.local));

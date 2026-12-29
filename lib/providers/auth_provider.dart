@@ -49,6 +49,28 @@ import 'error_provider.dart';
 import 'multi_cloud_provider.dart';
 import '../services/auth_sync_notice.dart';
 
+/// Interactive logins select their own pane after account settings and any
+/// encryption wrapper have been installed. Startup logins use the pane listener.
+final panelLoginProvider = Provider((_) => PanelLogin());
+
+class PanelLogin {
+  final _pending = Set<CloudStorageClient>.identity();
+
+  bool pending(CloudStorageClient client) => _pending.contains(client);
+
+  Future<void> run(
+    CloudStorageClient client,
+    Future<void> Function() login,
+  ) async {
+    if (!_pending.add(client)) throw StateError('Login already in progress');
+    try {
+      await login();
+    } finally {
+      _pending.remove(client);
+    }
+  }
+}
+
 class AuthNotifier extends ChangeNotifier {
   static const _log = Log('AuthNotifier');
   final Ref _ref;
@@ -197,7 +219,7 @@ class AuthNotifier extends ChangeNotifier {
 
   // --- Login / Logout ---
   Future<void> login(String email, String password, String? tfaCode) async {
-    _log.info('login: $email provider=$providerName');
+    _log.info('login: provider=$providerName');
     await _cloudClient.login(email, password, twoFactorCode: tfaCode);
 
     // Save credentials per provider
@@ -226,7 +248,9 @@ class AuthNotifier extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> logout() async {
+  Future<void> logout() => _switchLock.synchronized(() async {
+    // A pending startup restore must finish before its session is closed.
+    await _autoLoginLock.synchronized(() async {});
     _log.info('logout: provider=$providerName');
     try {
       await _cloudClient.logout();
@@ -247,7 +271,7 @@ class AuthNotifier extends ChangeNotifier {
     // leave key-management UI displaying a key for an unwrapped client.
     disableEncryption();
     notifyListeners();
-  }
+  });
 
   // --- Encryption ---
   Uint8List? _encryptionKey;
@@ -403,6 +427,10 @@ class AuthNotifier extends ChangeNotifier {
           if (creds != null &&
               creds['host'] != null &&
               creds['username'] != null) {
+            await adapter.restoreSession();
+            if (!identical(adapter, _cloudClient) || !adapter.isAuthenticated) {
+              return;
+            }
             _userEmail = '${creds['username']}@${creds['host']}';
             _isConnected = true;
             notifyListeners();

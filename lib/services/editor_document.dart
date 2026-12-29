@@ -156,8 +156,7 @@ class EditorDocument {
           hadBom ??
           (nextEncoding == EditorEncoding.utf8Bom
               ? true
-              : nextEncoding == EditorEncoding.utf8 ||
-                    !nextEncoding.supportsBom
+              : nextEncoding == EditorEncoding.utf8 || !nextEncoding.supportsBom
               ? false
               : this.hadBom),
       originalNormalizedText: nextText,
@@ -388,36 +387,6 @@ EditorLineEnding _dominant(List<EditorLineEnding> values) {
   return best;
 }
 
-bool _sameEncoding(EditorEncoding a, EditorEncoding b) =>
-    a == b ||
-    ([EditorEncoding.utf8, EditorEncoding.utf8Bom].contains(a) &&
-        [EditorEncoding.utf8, EditorEncoding.utf8Bom].contains(b));
-(EditorEncoding, int)? _bom(Uint8List data) {
-  bool starts(List<int> prefix) {
-    if (data.length < prefix.length) return false;
-    for (var i = 0; i < prefix.length; i++) {
-      if (data[i] != prefix[i]) return false;
-    }
-    return true;
-  }
-
-  if (starts([0, 0, 0xfe, 0xff])) return (EditorEncoding.utf32be, 4);
-  if (starts([0xff, 0xfe, 0, 0])) return (EditorEncoding.utf32le, 4);
-  if (starts([0xfe, 0xff])) return (EditorEncoding.utf16be, 2);
-  if (starts([0xff, 0xfe])) return (EditorEncoding.utf16le, 2);
-  if (starts([0xef, 0xbb, 0xbf])) return (EditorEncoding.utf8Bom, 3);
-  return null;
-}
-
-EditorEncoding _unmarkedEncoding(Uint8List data) {
-  try {
-    utf8.decode(data, allowMalformed: false);
-    return EditorEncoding.utf8;
-  } on FormatException {
-    return EditorEncoding.latin1;
-  }
-}
-
 void _validateUnicode(String value) {
   for (var i = 0; i < value.length; i++) {
     final c = value.codeUnitAt(i);
@@ -431,24 +400,6 @@ void _validateUnicode(String value) {
       throw const FormatException('Unpaired UTF-16 surrogate.');
     }
   }
-}
-
-int _explicitBomLength(Uint8List data, EditorEncoding encoding) {
-  final prefix = switch (encoding) {
-    EditorEncoding.utf8 || EditorEncoding.utf8Bom => [0xef, 0xbb, 0xbf],
-    EditorEncoding.utf16le => [0xff, 0xfe],
-    EditorEncoding.utf16be => [0xfe, 0xff],
-    EditorEncoding.utf32le => [0xff, 0xfe, 0, 0],
-    EditorEncoding.utf32be => [0, 0, 0xfe, 0xff],
-    EditorEncoding.latin1 ||
-    EditorEncoding.cp437 ||
-    EditorEncoding.windows1252 => <int>[],
-  };
-  if (prefix.isEmpty || data.length < prefix.length) return 0;
-  for (var i = 0; i < prefix.length; i++) {
-    if (data[i] != prefix[i]) return 0;
-  }
-  return prefix.length;
 }
 
 class _EncodingDetection {
@@ -672,49 +623,4 @@ bool _isValidRune(int value) {
   return value >= 0 &&
       value <= 0x10FFFF &&
       !(value >= 0xD800 && value <= 0xDFFF);
-}
-
-class _LineEndingCounts {
-  _LineEndingCounts(this.crlf, this.cr, this.lf);
-
-  final int crlf;
-  final int cr;
-  final int lf;
-
-  bool get isMixed {
-    var kinds = 0;
-    if (crlf > 0) kinds++;
-    if (cr > 0) kinds++;
-    if (lf > 0) kinds++;
-    return kinds > 1;
-  }
-
-  EditorLineEnding get dominant {
-    if (crlf == 0 && cr == 0 && lf == 0) return EditorLineEnding.lf;
-    // Prefer CRLF on a tie: Windows-style documents commonly mix in a few
-    // LF-only generated lines, and retaining CRLF minimizes the diff.
-    if (crlf >= lf && crlf >= cr) return EditorLineEnding.crlf;
-    if (lf >= cr) return EditorLineEnding.lf;
-    return EditorLineEnding.cr;
-  }
-}
-
-_LineEndingCounts _countLineEndings(String text) {
-  var crlf = 0;
-  var cr = 0;
-  var lf = 0;
-  for (var i = 0; i < text.length; i++) {
-    final unit = text.codeUnitAt(i);
-    if (unit == 0x0D) {
-      if (i + 1 < text.length && text.codeUnitAt(i + 1) == 0x0A) {
-        crlf++;
-        i++;
-      } else {
-        cr++;
-      }
-    } else if (unit == 0x0A) {
-      lf++;
-    }
-  }
-  return _LineEndingCounts(crlf, cr, lf);
 }
