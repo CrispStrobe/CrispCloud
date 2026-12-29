@@ -15,6 +15,7 @@ import workmanager_apple
     engine.run()
     GeneratedPluginRegistrant.register(with: engine)
     setupFileProviderChannel(messenger: engine.binaryMessenger)
+    HEIFChannel.register(messenger: engine.binaryMessenger)
     return engine
   }
 
@@ -70,6 +71,7 @@ import workmanager_apple
       // Set up the FileProvider bridge method channel for iOS < 13.
       if let controller = window?.rootViewController as? FlutterViewController {
         setupFileProviderChannel(messenger: controller.binaryMessenger)
+        HEIFChannel.register(messenger: controller.binaryMessenger)
       }
     }
 

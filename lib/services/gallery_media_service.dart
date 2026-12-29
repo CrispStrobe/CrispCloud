@@ -9,6 +9,7 @@ import 'package:xml/xml.dart';
 
 import '../models/file_item.dart';
 import 'gallery_image_decoder.dart';
+import 'gallery_heif.dart';
 import 'media_editor_backend.dart' show MediaCancellation;
 import 'thumbnail_service.dart';
 
@@ -497,6 +498,21 @@ class GalleryMediaService {
     String name,
   ) async {
     final metadata = readGalleryExif(bytes);
+    // Flutter may display HEIF while the Dart image editor cannot parse its
+    // container. Give editing, contact sheets and transformed copies a PNG.
+    final heif = isHeifName(name);
+    if (heif && hasNativeHeifBridge) {
+      try {
+        final raster = await HeifRaster.convert(bytes, format: 'png', quality: 100,
+          maxInputPixels: kGalleryMaxPixels, maxOutputPixels: kGalleryMaxPixels,
+          maxOutputBytes: kGalleryInputLimitBytes, maxDimension: 16384);
+        return GalleryImageData(bytes: raster.bytes, width: raster.width,
+          height: raster.height, frameCount: raster.frameCount, isConverted: true,
+          metadata: Map.unmodifiable(metadata));
+      } on Exception {
+        // The Flutter engine may have a separate decoder for this format.
+      }
+    }
     ui.ImmutableBuffer? buffer;
     ui.ImageDescriptor? descriptor;
     ui.Codec? codec;
@@ -513,8 +529,15 @@ class GalleryMediaService {
       }
       codec = await descriptor.instantiateCodec();
       firstFrame = (await codec.getNextFrame()).image;
+      final normalized = heif
+          ? await firstFrame.toByteData(format: ui.ImageByteFormat.png)
+          : null;
+      if (heif && (normalized == null || normalized.lengthInBytes > kGalleryInputLimitBytes)) {
+        throw const GalleryMediaException('Cannot prepare this HEIF image.');
+      }
       return GalleryImageData(
-        bytes: bytes,
+        bytes: normalized == null ? bytes : Uint8List.sublistView(normalized),
+        isConverted: heif,
         width: firstFrame.width,
         height: firstFrame.height,
         frameCount: codec.frameCount,

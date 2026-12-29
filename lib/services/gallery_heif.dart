@@ -1,0 +1,84 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+bool isHeifName(String name) => const {
+  'heic',
+  'heif',
+  'heics',
+  'heifs',
+}.contains(name.split('.').last.toLowerCase());
+
+bool get hasNativeHeifBridge =>
+    !kIsWeb &&
+    const {
+      TargetPlatform.macOS,
+      TargetPlatform.iOS,
+      TargetPlatform.windows,
+    }.contains(defaultTargetPlatform);
+
+/// Byte-only channel. File access stays with the captured gallery source.
+class HeifRaster {
+  const HeifRaster(
+    this.bytes,
+    this.width,
+    this.height,
+    this.sourceWidth,
+    this.sourceHeight,
+    this.frameCount,
+  );
+
+  final Uint8List bytes;
+  final int width, height, sourceWidth, sourceHeight, frameCount;
+
+  static const channel = MethodChannel('crispcloud/heif');
+
+  static Future<HeifRaster> convert(
+    Uint8List bytes, {
+    required String format,
+    required int quality,
+    required int maxInputPixels,
+    required int maxOutputPixels,
+    required int maxOutputBytes,
+    required int maxDimension,
+    int? maxWidth,
+    int? maxHeight,
+  }) async {
+    final result = await channel.invokeMapMethod<String, dynamic>('convert', {
+      'bytes': bytes,
+      'format': format,
+      'quality': quality,
+      if (maxWidth != null) 'maxWidth': maxWidth,
+      if (maxHeight != null) 'maxHeight': maxHeight,
+      'maxInputPixels': maxInputPixels,
+      'maxOutputPixels': maxOutputPixels,
+      'maxOutputBytes': maxOutputBytes,
+      'maxDimension': maxDimension,
+    });
+    final data = result?['bytes'];
+    int dimension(String key) {
+      final value = result?[key];
+      if (value is! int || value < 1 || value > maxDimension) {
+        throw const FormatException('Invalid HEIF dimensions');
+      }
+      return value;
+    }
+
+    final width = dimension('width');
+    final height = dimension('height');
+    final sourceWidth = dimension('sourceWidth');
+    final sourceHeight = dimension('sourceHeight');
+    final frames = result?['frameCount'];
+    if (sourceWidth * sourceHeight > maxInputPixels ||
+        width * height > maxOutputPixels ||
+        width > (maxWidth ?? maxDimension) ||
+        height > (maxHeight ?? maxDimension) ||
+        data is! Uint8List ||
+        data.isEmpty ||
+        data.length > maxOutputBytes ||
+        frames is! int ||
+        frames < 1) {
+      throw const FormatException('Invalid HEIF conversion result');
+    }
+    return HeifRaster(data, width, height, sourceWidth, sourceHeight, frames);
+  }
+}

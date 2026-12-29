@@ -38,6 +38,19 @@ class NativeFileOperations {
   Future<String?> resolveWindowsShortcut(String path) =>
       channel.invokeMethod<String>('resolveShortcut', {'path': path});
 
+  /// macOS mount points, or null if the native inventory is unavailable.
+  Future<List<String>?> mountedVolumePaths({bool includeHidden = false}) async {
+    try {
+      return await channel.invokeListMethod<String>('mountedVolumePaths', {
+        'includeHidden': includeHidden,
+      });
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
   Future<TrashReceipt> trash(String path) async {
     final result = await channel.invokeMapMethod<String, dynamic>('trash', {
       'path': path,

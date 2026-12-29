@@ -16,7 +16,9 @@ extension _LocalListing on PanelNotifier {
       }
       if (!kIsWeb &&
           Platform.isMacOS &&
-          _localFileService.grantedBasePath == null) {
+          _localFileService.grantedBasePath == null &&
+          await missingMacVolume(_localPath) == null) {
+        if (!isCurrent()) return;
         _ref
             .read(errorProvider)
             .addError(
@@ -175,6 +177,20 @@ extension _LocalListing on PanelNotifier {
     }
 
     try {
+      final missingVolume = await missingMacVolume(listingPath);
+      if (!stillCurrent()) return;
+      if (missingVolume != null) {
+        _stopLocalWatcher();
+        _files = [];
+        _isLoading = false;
+        _directoryListingFailure = AppError(
+          'The volume at $missingVolume is unavailable. Reconnect it or open another folder.',
+          code: PanelErrorCode.volumeUnavailable,
+          arguments: {'path': missingVolume},
+        );
+        _publishPanelChange();
+        return;
+      }
       List<FileSystemEntity>? entities;
       try {
         entities =
@@ -189,13 +205,34 @@ extension _LocalListing on PanelNotifier {
             !_isPermissionDenied(e)) {
           rethrow;
         }
-        // A symlinked folder may point outside the granted root, or a saved
-        // bookmark may no longer resolve after a rebuild. Ask for the target
-        // folder and retry once.
-        final granted = await _localFileService.ensureAccess(listingPath);
-        if (!stillCurrent()) return;
-        if (!granted) rethrow;
-        entities = await _localFileService.listDirectory(listingPath);
+        final service = _localFileService;
+        if (service is LocalDirectoryGrantPicker) {
+          if (_relaunchRequired()) rethrow;
+          final granted = await (service as LocalDirectoryGrantPicker)
+              .requestDirectoryGrantForPath(listingPath);
+          if (!stillCurrent()) return;
+          if (granted == null) rethrow;
+          final (destination, snapshot) = await _directoryPickerDestination(
+            listingPath,
+            granted,
+          );
+          if (!stillCurrent()) return;
+          if (destination != listingPath &&
+              await _openPickedLocalDirectory(
+                destination,
+                allowAccessRequests: false,
+              )) {
+            return;
+          }
+          if (!stillCurrent()) return;
+          if (destination != listingPath) rethrow;
+          entities = snapshot ?? await _localFileService.listDirectorySnapshot(listingPath);
+        } else {
+          final granted = await service.ensureAccess(listingPath);
+          if (!stillCurrent()) return;
+          if (!granted) rethrow;
+          entities = await _localFileService.listDirectory(listingPath);
+        }
       }
       if (!stillCurrent()) return;
       if (entities == null) {

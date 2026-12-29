@@ -1,163 +1,20 @@
 // lib/widgets/drive_bar.dart
 //
 // DC-style drive/volume bar — compact row of buttons above the file list.
-// On macOS: enumerates /Volumes; Linux: /proc/mounts; Windows: drive letters.
+// On macOS: queries mounted volumes; Linux: /proc/mounts; Windows: drive letters.
 // On remote panels: shows bookmarks.
-
-import 'dart:io' show Directory, File, Platform;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/panel_side.dart';
-import '../utils/native_home_directory.dart';
+import '../providers/local_drives_provider.dart';
 import '../providers/providers.dart';
 import 'bookmark_actions.dart';
 import '../l10n/file_panel_strings.dart';
 
-/// A volume/drive entry shown in the drive bar.
-class DriveEntry {
-  final String path;
-  final String label;
-  final IconData icon;
-  final Bookmark? bookmark;
-  final bool isHome;
-
-  const DriveEntry({
-    required this.path,
-    required this.label,
-    required this.icon,
-    this.bookmark,
-    this.isHome = false,
-  });
-}
-
-/// Provider that caches the list of local drives/volumes.
-final drivesProvider = FutureProvider<List<DriveEntry>>((ref) async {
-  if (kIsWeb) return [];
-  if (Platform.isMacOS) return _macVolumes();
-  if (Platform.isLinux) return _linuxMounts();
-  if (Platform.isWindows) return _windowsDrives();
-  return [];
-});
-
-Future<List<DriveEntry>> _macVolumes() async {
-  try {
-    final entries = <DriveEntry>[];
-    // Always include home
-    final home = Platform.environment['HOME'] ?? '/Users';
-    entries.add(
-      DriveEntry(path: home, label: 'Home', icon: Icons.home, isHome: true),
-    );
-
-    final volumesDir = Directory('/Volumes');
-    if (await volumesDir.exists()) {
-      final dirs = await volumesDir.list().toList();
-      for (final d in dirs) {
-        if (d is Directory) {
-          final name = d.path.split('/').last;
-          if (name.startsWith('.')) continue;
-          entries.add(
-            DriveEntry(path: d.path, label: name, icon: Icons.storage),
-          );
-        }
-      }
-    }
-    return entries;
-  } catch (e) {
-    // TODO: add logging
-    return [];
-  }
-}
-
-Future<List<DriveEntry>> _linuxMounts() async {
-  try {
-    final entries = <DriveEntry>[];
-    final home = Platform.environment['HOME'] ?? '/home';
-    entries.add(
-      DriveEntry(path: home, label: 'Home', icon: Icons.home, isHome: true),
-    );
-    entries.add(const DriveEntry(path: '/', label: '/', icon: Icons.computer));
-
-    final mountsFile = File('/proc/mounts');
-    if (await mountsFile.exists()) {
-      final lines = await mountsFile.readAsLines();
-      for (final line in lines) {
-        final parts = line.split(' ');
-        if (parts.length < 2) continue;
-        final mountPoint = parts[1].replaceAll(r'\040', ' ');
-        final fsType = parts.length > 2 ? parts[2] : '';
-        // Skip system pseudo-filesystems
-        if (const {
-          'proc',
-          'sysfs',
-          'devtmpfs',
-          'devpts',
-          'tmpfs',
-          'cgroup',
-          'bpf',
-          'pstore',
-          'autofs',
-          'mqueue',
-          'hugetlbfs',
-          'debugfs',
-          'tracefs',
-          'securityfs',
-          'configfs',
-          'fusectl',
-          'none',
-        }.contains(fsType)) {
-          continue;
-        }
-        if (mountPoint == '/' || mountPoint == home) continue;
-        if (mountPoint.startsWith('/dev') ||
-            mountPoint.startsWith('/proc') ||
-            mountPoint.startsWith('/sys') ||
-            mountPoint.startsWith('/run')) {
-          continue;
-        }
-        final label = mountPoint.split('/').last;
-        entries.add(
-          DriveEntry(
-            path: mountPoint,
-            label: label.isEmpty ? mountPoint : label,
-            icon: Icons.usb,
-          ),
-        );
-      }
-    }
-    return entries;
-  } catch (e) {
-    // TODO: add logging
-    return [];
-  }
-}
-
-Future<List<DriveEntry>> _windowsDrives() async {
-  final entries = <DriveEntry>[];
-  final home = nativeHomeDirectory(Platform.environment, windows: true);
-  if (home != null && await Directory(home).exists()) {
-    entries.add(
-      DriveEntry(path: home, label: 'Home', icon: Icons.home, isHome: true),
-    );
-  }
-  // Probe drive roots directly. wmic is absent on recent Windows builds and
-  // is blocked by some enterprise policies.
-  for (var index = 0; index < 26; index++) {
-    final letter = String.fromCharCode(65 + index);
-    final root = '$letter:\\';
-    try {
-      if (!Directory(root).existsSync()) continue;
-      entries.add(
-        DriveEntry(path: root, label: '$letter:', icon: Icons.storage),
-      );
-    } catch (_) {
-      // An empty removable drive can throw; skip it.
-    }
-  }
-  return entries;
-}
+export '../providers/local_drives_provider.dart';
 
 class DriveBar extends ConsumerWidget {
   final PanelSide side;

@@ -48,6 +48,8 @@ import '../services/storage_trash.dart';
 import '../services/trash_history_store.dart';
 import 'trash_history_provider.dart';
 import '../services/native_file_operations.dart';
+import '../services/macos_volume_access.dart';
+import '../utils/path_access.dart';
 import '../services/windows_folder_picker.dart';
 import '../services/native_system.dart';
 import '../services/multi_rename_service.dart';
@@ -79,6 +81,7 @@ import 'action_history_provider.dart';
 import 'auth_provider.dart';
 import 'core_providers.dart';
 import 'error_provider.dart';
+import 'local_drives_provider.dart';
 import 'panel_source_provider.dart';
 import 'quick_search_provider.dart';
 import 'recent_locations_provider.dart';
@@ -5414,6 +5417,7 @@ class PanelNotifier extends ChangeNotifier {
   /// Queued work must not outlive the panel that requested it.
   Future<void> refresh() async {
     if (_isDisposed) return;
+    _ref.read(scheduleDriveRefreshProvider)();
     // Transfer callbacks may deliberately ignore applyFileListChanges's
     // Future. Their following refresh still acknowledges every accepted saved
     // reference update before it reloads rows or reports the operation done.
@@ -5612,46 +5616,78 @@ class PanelNotifier extends ChangeNotifier {
       notifyListeners();
       return false;
     }
-    final mobileFiles = !kIsWeb && (Platform.isIOS || Platform.isAndroid);
-    var initialDirectory = target;
-    if (mobileFiles && (target == '/' || target.isEmpty)) {
-      initialDirectory = await _localFileService.getSafeFallbackDirectory();
-    }
     final isCurrent = captureOperationSession();
-    String? granted;
     try {
-      granted = await _localFileService.requestDirectoryAccess(
+      final mobileFiles = !kIsWeb && (Platform.isIOS || Platform.isAndroid);
+      var initialDirectory = target;
+      if ((mobileFiles && (target == '/' || target.isEmpty)) ||
+          await missingMacVolume(target) != null) {
+        initialDirectory = await _localFileService.getSafeFallbackDirectory();
+      }
+      if (!isCurrent()) return false;
+      final granted = await _localFileService.requestDirectoryAccess(
         initialDirectory: initialDirectory,
       );
+      if (granted == null || !isCurrent()) return false;
+      if (!kIsWeb && Platform.isMacOS) {
+        final (destination, _) = await _directoryPickerDestination(target, granted);
+        if (!isCurrent()) return false;
+        return await _openPickedLocalDirectory(
+          destination,
+          allowAccessRequests: false,
+        );
+      }
+      final keepTarget =
+          !mobileFiles && await _localFileService.hasAccessToPath(target);
+      if (!isCurrent()) return false;
+      if (!keepTarget) {
+        final hasGrantedAccess = await _localFileService.hasAccessToPath(
+          granted,
+        );
+        if (!isCurrent()) return false;
+        if (!hasGrantedAccess) {
+          _ref
+              .read(errorProvider)
+              .addError(
+                'Access to "$granted" was not granted. Choose a folder in Files and try again.',
+                code: PanelErrorCode.accessParent,
+                arguments: {'path': granted},
+              );
+          return false;
+        }
+      }
+      _localPath = keepTarget ? target : granted;
+      await _loadLocalFiles();
+      if (_isDisposed) return false;
+      _syncTabPath();
+      _pushHistory(currentPath);
+      notifyListeners();
+      return true;
     } catch (error) {
       if (isCurrent()) _reportFolderPickerFailure(error);
       return false;
     }
-    if (granted == null || !isCurrent()) return false;
-    if (mobileFiles || !await _localFileService.hasAccessToPath(target)) {
-      if (!await _localFileService.hasAccessToPath(granted)) {
-        _ref
-            .read(errorProvider)
-            .addError(
-              'Access to "$granted" was not granted. Choose a folder in '
-              'Files and try again.',
-              code: PanelErrorCode.accessParent,
-              arguments: {'path': granted},
-            );
-        return false;
+  }
+
+  /// A parent-folder grant can satisfy the original navigation. A different
+  /// folder is a new destination, even if an old grant still covers the target.
+  Future<(String, List<FileSystemEntity>?)> _directoryPickerDestination(
+    String target,
+    String granted,
+  ) async {
+    final root = p.posix.normalize(granted);
+    final coversTarget = root == '/'
+        ? p.posix.isAbsolute(target)
+        : isSameOrUnderPath(p.posix.normalize(target), root);
+    if (target != granted && coversTarget) {
+      try {
+        final snapshot = await _localFileService.listDirectorySnapshot(target);
+        if (snapshot != null) return (target, snapshot);
+      } on FileSystemException {
+        // The requested subfolder disappeared or is still inaccessible.
       }
-      // On iPad/Android the picker supplies a new provider root. Navigate to
-      // the folder the user chose instead of the synthetic app start path.
-      _localPath = granted;
-    } else {
-      // A parent grant on desktop keeps the originally requested folder.
-      _localPath = target;
     }
-    await _loadLocalFiles();
-    _syncTabPath();
-    _pushHistory(currentPath);
-    notifyListeners();
-    return true;
+    return (granted, null);
   }
 
   Future<bool> grantAccessToCurrentPath() => grantAccessToPath(currentPath);
@@ -5873,6 +5909,7 @@ class PanelNotifier extends ChangeNotifier {
       _isTypeahead = false;
     }
     if (!isRemote) {
+      var requestAccessForListing = allowAccessRequests;
       final hasAccess =
           windowsLocal ||
           !allowAccessRequests ||
@@ -5881,39 +5918,59 @@ class PanelNotifier extends ChangeNotifier {
       if (!hasAccess) {
         if (kIsWeb) return;
         final target = path;
-        String? granted;
-        try {
-          granted = await _localFileService.requestDirectoryAccess(
-            initialDirectory: p.dirname(target),
-          );
-        } catch (error) {
-          if (stillNavigating()) _reportFolderPickerFailure(error);
-          return;
-        }
+        final unavailableVolume = await missingMacVolume(target);
         if (!stillNavigating()) return;
-        if (granted == null) {
-          _ref
-              .read(errorProvider)
-              .addError('Access to "$target" was not granted.');
-          return;
-        }
-        final hasGrantedAccess = await _localFileService.hasAccessToPath(
-          target,
-        );
-        if (!stillNavigating()) return;
-        if (!hasGrantedAccess) {
-          _ref
-              .read(errorProvider)
-              .addError(
-                'Access to "$target" was not granted. '
-                'Choose the folder that contains it.',
-                code: PanelErrorCode.accessContaining,
-                arguments: {'path': target},
+        if (unavailableVolume == null) {
+          String? granted;
+          try {
+            granted = await _localFileService.requestDirectoryAccess(
+              initialDirectory: p.dirname(target),
+            );
+          } catch (error) {
+            if (stillNavigating()) _reportFolderPickerFailure(error);
+            return;
+          }
+          if (!stillNavigating()) return;
+          if (granted == null) {
+            _ref
+                .read(errorProvider)
+                .addError('Access to "$target" was not granted.');
+            return;
+          }
+          if (Platform.isMacOS) {
+            requestAccessForListing = false;
+            final (destination, snapshot) = await _directoryPickerDestination(
+              target,
+              granted,
+            );
+            if (!stillNavigating()) return;
+            directorySnapshot = snapshot;
+            if (destination != target) {
+              await _openPickedLocalDirectory(
+                destination,
+                allowAccessRequests: false,
               );
-          return;
+              return;
+            }
+          }
+          final hasGrantedAccess = await _localFileService.hasAccessToPath(
+            target,
+          );
+          if (!stillNavigating()) return;
+          if (!hasGrantedAccess) {
+            _ref
+                .read(errorProvider)
+                .addError(
+                  'Access to "$target" was not granted. '
+                  'Choose the folder that contains it.',
+                  code: PanelErrorCode.accessContaining,
+                  arguments: {'path': target},
+                );
+            return;
+          }
+          // Stay on the requested path: the user granted a parent folder.
+          path = target;
         }
-        // Stay on the requested path: the user granted a parent folder.
-        path = target;
       }
       if (!stillNavigating()) return;
       final selected = _ref.read(panelSourceProvider(side));
@@ -5931,7 +5988,7 @@ class PanelNotifier extends ChangeNotifier {
       _localPath = path;
       await _loadLocalFiles(
         sourceIsCurrent: stillNavigating,
-        allowAccessRequests: allowAccessRequests,
+        allowAccessRequests: requestAccessForListing,
         fallbackOnMissing: allowAccessRequests,
         directorySnapshot: directorySnapshot,
       );
@@ -6214,14 +6271,20 @@ class PanelNotifier extends ChangeNotifier {
         selectionRevision == sources.sourceSelectionRevision;
     final previous = _localPath;
     final String chosen;
+    var unavailableVolume = false;
     try {
-      final initial =
+      var initial =
           initialDirectory ??
           (_windowsDesktop && directoryStorage?.isLocal != true
               ? null
               : kIsWeb || p.isAbsolute(previous)
               ? previous
               : await _localFileService.getSafeFallbackDirectory());
+      unavailableVolume =
+          initial != null && await missingMacVolume(initial) != null;
+      if (unavailableVolume) {
+        initial = await _localFileService.getSafeFallbackDirectory();
+      }
       if (!isCurrent()) return false;
       final selection = await _localFileService.requestDirectoryAccess(
         initialDirectory: initial,
@@ -6235,6 +6298,18 @@ class PanelNotifier extends ChangeNotifier {
       if (isCurrent()) _reportFolderPickerFailure(error);
       return false;
     }
+    return _openPickedLocalDirectory(
+      chosen,
+      allowAccessRequests: !unavailableVolume,
+    );
+  }
+
+  Future<bool> _openPickedLocalDirectory(
+    String chosen, {
+    required bool allowAccessRequests,
+  }) async {
+    if (_isDisposed) return false;
+    final tabId = _activeTabId;
     try {
       // The *chosen* path always wins, even when the previous folder is
       // readable. navigateToPath also binds the selected pane's real storage,
@@ -6252,7 +6327,11 @@ class PanelNotifier extends ChangeNotifier {
         // open the chosen folder alongside it instead of blocking recovery.
         _createTabLocation(chosen, origin.storageReference);
       }
-      await navigateToPath(chosen, origin: origin);
+      await navigateToPath(
+        chosen,
+        origin: origin,
+        allowAccessRequests: allowAccessRequests,
+      );
       return !_isDisposed &&
           currentPath == chosen &&
           hasVerifiedDirectoryListing;

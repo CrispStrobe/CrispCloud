@@ -12,6 +12,8 @@
 
 #include "win32_window.h"
 
+class HeifConversionChannel;
+
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
  public:
@@ -32,6 +34,7 @@ class FlutterWindow : public Win32Window {
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+  std::unique_ptr<HeifConversionChannel> heif_conversion_;
 
   // Files forwarded by a second CrispCloud process ("Open with" while the app
   // is running). Queued until Dart calls "ready" on the channel.

@@ -6,6 +6,9 @@ import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart' show compute;
 import 'package:image/image.dart' as image;
 
+import 'package:flutter/services.dart' show MissingPluginException, PlatformException;
+
+import 'gallery_heif.dart';
 import 'gallery_media_service.dart';
 
 enum GalleryExportFormat { jpeg, png }
@@ -20,6 +23,8 @@ enum GalleryExportProblem {
   unsupportedImage,
   invalidImage,
   readFailed,
+  writeFailed,
+  heifUnavailable,
   staleSource,
   outputTooLarge,
   outputBudgetExceeded,
@@ -171,6 +176,7 @@ class GalleryExportReport {
     required List<GalleryExportItemResult> items,
     this.bytes,
     this.cancelled = false,
+    this.savedToFolder = false,
   }) : items = List.unmodifiable(items);
 
   final Uint8List? bytes;
@@ -178,6 +184,7 @@ class GalleryExportReport {
   final String mimeType;
   final List<GalleryExportItemResult> items;
   final bool cancelled;
+  final bool savedToFolder;
   int get succeeded => items.where((item) => item.succeeded).length;
   int get failed => items.where((item) => !item.succeeded).length;
   bool get hasOutput => !cancelled && succeeded > 0 &&
@@ -187,6 +194,8 @@ class GalleryExportReport {
 typedef GalleryExportImageLoader = Future<GalleryImageData> Function(
   GalleryMediaRequest request,
 );
+
+typedef GalleryCopyWriter = Future<String> Function(String name, Uint8List bytes);
 
 class GalleryExportService {
   GalleryExportService({
@@ -203,6 +212,26 @@ class GalleryExportService {
     GalleryExportCancellation? cancellation,
     void Function(GalleryExportProgress)? onProgress,
   }) async {
+    return _convert(requests, options, cancellation, onProgress, null);
+  }
+
+  /// Stream one copy at a time. ZIP retention limits do not accumulate across
+  /// files that have already been written and released.
+  Future<GalleryExportReport> convertToFolder(
+    List<GalleryMediaRequest> requests, {
+    required GalleryCopyWriter save,
+    GalleryConversionOptions options = const GalleryConversionOptions(),
+    GalleryExportCancellation? cancellation,
+    void Function(GalleryExportProgress)? onProgress,
+  }) => _convert(requests, options, cancellation, onProgress, save);
+
+  Future<GalleryExportReport> _convert(
+    List<GalleryMediaRequest> requests,
+    GalleryConversionOptions options,
+    GalleryExportCancellation? cancellation,
+    void Function(GalleryExportProgress)? onProgress,
+    GalleryCopyWriter? save,
+  ) async {
     _validateRequests(requests);
     _validateConversion(options, limits);
     final token = cancellation ?? GalleryExportCancellation();
@@ -220,7 +249,12 @@ class GalleryExportService {
           stage: GalleryExportStage.loading, fileName: request.file.name,
         ));
         if (token.isCancelled) break;
-        final data = await _read(request, budget);
+        final direct = isHeifName(request.file.name) && hasNativeHeifBridge &&
+            !options.allowUpscale && options.quarterTurns == 0 &&
+            !options.flipHorizontal && !options.flipVertical &&
+            options.brightness == 1 && options.contrast == 1 && options.saturation == 1;
+        final data = await _read(request, save == null ? budget : _InputBudget(limits),
+          nativeOptions: direct ? options : null);
         if (token.isCancelled) break;
         onProgress?.call(GalleryExportProgress(
           completed: items.length, total: requests.length,
@@ -229,20 +263,30 @@ class GalleryExportService {
         // Yield before CPU work even on web, where compute uses this isolate.
         await Future<void>.delayed(Duration.zero);
         if (token.isCancelled) break;
-        final converted = await compute(
+        final converted = direct
+            ? _ConvertedImage(data.bytes, data.width, data.height, data.frameCount > 1)
+            : await compute(
           _convertImage,
           _ImageWork(data.bytes, options, limits, data.frameCount > 1),
         );
         if (token.isCancelled) break;
         _assertCurrent(request);
-        if (outputBytes + converted.bytes.length > limits.maxTotalOutputBytes) {
+        if (save == null && outputBytes + converted.bytes.length > limits.maxTotalOutputBytes) {
           throw const GalleryExportException(
             GalleryExportProblem.outputBudgetExceeded,
           );
         }
-        final name = names.allocate(request.file.name, options.extension);
-        outputs.add(_EncodedFile(name, converted.bytes));
-        outputBytes += converted.bytes.length;
+        var name = names.allocate(request.file.name, options.extension);
+        if (save == null) {
+          outputs.add(_EncodedFile(name, converted.bytes));
+          outputBytes += converted.bytes.length;
+        } else {
+          try {
+            name = await save(name, converted.bytes);
+          } catch (_) {
+            throw const GalleryExportException(GalleryExportProblem.writeFailed);
+          }
+        }
         items.add(GalleryExportItemResult(
           sourceName: request.file.name, outputName: name,
           width: converted.width, height: converted.height,
@@ -253,6 +297,10 @@ class GalleryExportService {
       }
     }
 
+    if (save != null) {
+      return GalleryExportReport(suggestedName: '', mimeType: '',
+        items: items, cancelled: token.isCancelled, savedToFolder: true);
+    }
     const name = 'crispcloud-images.zip';
     const mime = 'application/zip';
     if (token.isCancelled || outputs.isEmpty) {
@@ -362,8 +410,9 @@ class GalleryExportService {
   }
 
   Future<GalleryImageData> _read(
-    GalleryMediaRequest request, _InputBudget budget,
-  ) async {
+    GalleryMediaRequest request, _InputBudget budget, {
+    GalleryConversionOptions? nativeOptions,
+  }) async {
     _assertCurrent(request);
     if (request.file.isFolder) {
       throw const GalleryExportException(GalleryExportProblem.unsupportedImage);
@@ -401,24 +450,50 @@ class GalleryExportService {
       },
     );
     final GalleryImageData data;
+    int? sourcePixels;
     try {
-      data = await _loadImage(boundedRequest);
+      if (nativeOptions == null) {
+        data = await _loadImage(boundedRequest);
+      } else {
+        final bytes = await boundedRequest.readBytes(readLimit);
+        _assertCurrent(request);
+        final raster = await HeifRaster.convert(bytes,
+          format: nativeOptions.format.name, quality: nativeOptions.quality,
+          maxWidth: nativeOptions.maxWidth, maxHeight: nativeOptions.maxHeight,
+          maxInputPixels: limits.maxInputPixels, maxOutputPixels: limits.maxOutputPixels,
+          maxOutputBytes: limits.maxOutputBytes, maxDimension: limits.maxDimension);
+        sourcePixels = raster.sourceWidth * raster.sourceHeight;
+        data = GalleryImageData(bytes: raster.bytes, width: raster.width,
+          height: raster.height, frameCount: raster.frameCount, isConverted: true);
+      }
     } catch (error) {
       // Failed decoding still consumed the returned source bytes.
       budget.addBytes(sourceBytes);
       _assertCurrent(request);
       if (error is GalleryExportException) rethrow;
+      if (nativeOptions != null && error is PlatformException) {
+        throw GalleryExportException(switch (error.code) {
+          'unsupported' => GalleryExportProblem.heifUnavailable,
+          'inputDimensions' => GalleryExportProblem.inputDimensionsTooLarge,
+          'outputTooLarge' => GalleryExportProblem.outputTooLarge,
+          _ => GalleryExportProblem.invalidImage,
+        });
+      }
+      if (error is MissingPluginException && nativeOptions != null ||
+          error is GalleryMediaException && isHeifName(request.file.name)) {
+        throw const GalleryExportException(GalleryExportProblem.heifUnavailable);
+      }
       throw const GalleryExportException(GalleryExportProblem.readFailed);
     }
     _assertCurrent(request);
-    budget.add(data, sourceBytes: sourceBytes);
+    budget.add(data, sourceBytes: sourceBytes, sourcePixels: sourcePixels);
     if (data.isSvg) {
       throw const GalleryExportException(GalleryExportProblem.unsupportedImage);
     }
     if (data.bytes.isEmpty) {
       throw const GalleryExportException(GalleryExportProblem.invalidImage);
     }
-    if (data.bytes.length > limits.maxInputBytes) {
+    if (nativeOptions == null && data.bytes.length > limits.maxInputBytes) {
       throw const GalleryExportException(GalleryExportProblem.inputTooLarge);
     }
     _checkDimensions(data.width, data.height, limits.maxInputPixels,
@@ -459,9 +534,9 @@ class _InputBudget {
     }
   }
 
-  void add(GalleryImageData data, {int sourceBytes = 0}) {
+  void add(GalleryImageData data, {int sourceBytes = 0, int? sourcePixels}) {
     addBytes(sourceBytes > 0 ? sourceBytes : data.bytes.length);
-    pixels += data.width * data.height;
+    pixels += sourcePixels ?? data.width * data.height;
     if (pixels > limits.maxTotalInputPixels) {
       exhausted = true;
       throw const GalleryExportException(GalleryExportProblem.inputBudgetExceeded);

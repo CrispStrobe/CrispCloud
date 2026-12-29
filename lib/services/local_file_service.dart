@@ -68,6 +68,12 @@ abstract interface class LocalDirectorySnapshotReader {
   Future<List<FileSystemEntity>?> listDirectorySnapshot(String path);
 }
 
+/// A folder picker for a protected path that returns the folder selected by
+/// the user, including a different folder chosen during directory navigation.
+abstract interface class LocalDirectoryGrantPicker {
+  Future<String?> requestDirectoryGrantForPath(String path);
+}
+
 extension LocalDirectorySnapshots on LocalFileService {
   /// A legacy implementation cannot prove a noninteractive read contract.
   /// Never fall back to its potentially mutating or prompting listDirectory.

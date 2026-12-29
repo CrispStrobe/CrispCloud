@@ -23,6 +23,7 @@ import 'windows_folder_picker.dart';
 import 'ios_file_listing.dart';
 import 'native_system.dart';
 import 'macos_bookmark_service.dart';
+import 'macos_volume_access.dart';
 import '../utils/path_access.dart';
 import '../utils/native_home_directory.dart';
 
@@ -152,6 +153,7 @@ class MacosFileService
     implements
         LocalFileService,
         LocalDirectorySnapshotReader,
+        LocalDirectoryGrantPicker,
         LocalFileSaveReporter,
         ScopedLocalFileOperations,
         LocalMediaFileAccess {
@@ -553,19 +555,23 @@ class MacosFileService
   @override
   Future<bool> ensureAccess(String path) async {
     if (await hasAccessToPath(path)) return true;
-    if (await _needsElevatedRights(path)) return false;
-    // A dangling link (e.g. into an unmounted volume) stays unreadable
-    // whatever folder is granted; never open the picker for it.
-    if (await missingLinkTarget(path) != null) return false;
+    final granted = await requestDirectoryGrantForPath(path);
+    return granted != null && await hasAccessToPath(path);
+  }
+
+  @override
+  Future<String?> requestDirectoryGrantForPath(String path) async {
+    if (await _needsElevatedRights(path)) return null;
+    // A dangling link stays unreadable whatever folder is granted.
+    if (await missingLinkTarget(path) != null) return null;
 
     // Ask for the real target's folder. Re-picking the symlink's parent would
     // grant nothing when the link points into another volume.
     final String accessPath = await _accessPath(path);
-    final granted = await requestDirectoryAccess(
+    if (await missingMacVolume(accessPath) != null) return null;
+    return requestDirectoryAccess(
       initialDirectory: File(accessPath).parent.path,
     );
-    if (granted == null) return false;
-    return hasAccessToPath(path);
   }
 
   @override

@@ -108,6 +108,7 @@ class PanelListingPlaceholder extends ConsumerWidget {
     final navigation = NavigationStrings(context);
     final error = panel.directoryListingError;
     final windowsFolderFailure = error?.cause is WindowsFolderFailure;
+    final unavailableVolume = error?.code == PanelErrorCode.volumeUnavailable;
     final denied =
         error?.code == PanelErrorCode.permissionDenied &&
         panel.directoryStorage?.isLocal == true;
@@ -196,6 +197,15 @@ class PanelListingPlaceholder extends ConsumerWidget {
       );
     } else if (state == PanelListingState.failed ||
         state == PanelListingState.unavailable) {
+      if (unavailableVolume) {
+        actions.add(
+          ElevatedButton.icon(
+            onPressed: panel.pickLocalDirectory,
+            icon: const Icon(Icons.folder_open),
+            label: Text(l.openLocalFolder),
+          ),
+        );
+      }
       actions.add(
         ElevatedButton.icon(
           onPressed: windowsFolderFailure

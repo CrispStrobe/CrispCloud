@@ -826,6 +826,13 @@ jobs:
       - run: flutter config --enable-windows-desktop
       - run: flutter pub get
 
+      - name: Configure native Windows HEIC test
+        run: cmake -S windows -B build/native-heif -DCRISP_HEIF_TEST_ONLY=ON
+      - name: Build native Windows HEIC test
+        run: cmake --build build/native-heif --config Release
+      - name: Test Windows HEIC conversion with installed codecs
+        run: ctest --test-dir build/native-heif -C Release --output-on-failure --no-tests=error
+
       - name: Verify native pane ZIP creation and queue progress
         run: flutter test --no-pub test/archive_zip_creation_live_test.dart
 
@@ -969,10 +976,15 @@ jobs:
           test/distribution_capabilities_test.dart test/terminal_native_assets_test.dart
           test/distribution_host_access_test.dart test/terminal_fallback_test.dart
           test/widget/browser_menu_integration_test.dart
+          test/widget/panel_header_navigation_test.dart test/widget/panel_listing_placeholder_test.dart
+          test/macos_volume_access_test.dart test/gallery_heif_export_test.dart
+          test/widget/file_context_image_conversion_test.dart
           test/widget/browser_menu_command_context_test.dart test/widget/storage_tools_settings_test.dart
           test/auto_update_test.dart test/update_dialog_test.dart test/update_dialog_i18n_test.dart
           test/ssh_agent_test.dart test/ssh_agent_widget_test.dart
           test/terminal_process_test.dart
+      - name: Verify native HEIC conversion and image limits
+        run: bash test/macos_heif_conversion_test.sh
       - name: Check macOS startup smoke test behavior
         run: bash test/macos_startup_smoke_test.sh
       - name: Check native FUSE helper signing

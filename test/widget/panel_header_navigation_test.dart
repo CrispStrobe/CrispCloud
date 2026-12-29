@@ -56,7 +56,7 @@ class _Auth extends ChangeNotifier implements AuthNotifier {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class _Local extends Fake implements LocalFileService, LocalFileSourceIdentity {
+class _Local extends Fake implements LocalFileService, LocalFileSourceIdentity, LocalDirectorySnapshotReader {
   @override
   String currentPath = '/Photos/Projects/Deep';
   @override
@@ -97,6 +97,10 @@ class _Local extends Fake implements LocalFileService, LocalFileSourceIdentity {
         ? token
         : null;
   }
+
+  @override
+  Future<List<FileSystemEntity>?> listDirectorySnapshot(String path) =>
+      listDirectory(path);
 
   @override
   Future<List<FileSystemEntity>?> listDirectory(String path) async {
@@ -743,6 +747,29 @@ void main() {
     await tester.tap(find.text('External drive'));
     await tester.pumpAndSettle();
     expect(panel.currentPath, '/External');
+  });
+
+  testWidgets('refresh replaces the volumes in the Local selector', (
+    tester,
+  ) async {
+    await openLocal();
+    await mount(tester, showSource: true);
+    await tester.tap(find.byType(DropdownButton<String>));
+    await tester.pumpAndSettle();
+    expect(find.text('External drive'), findsOneWidget);
+    Navigator.of(tester.element(find.byType(PanelHeader))).pop();
+    await tester.pumpAndSettle();
+
+    driveEntries = const [
+      DriveEntry(path: '/New', label: 'New drive', icon: Icons.storage),
+    ];
+    await panel.refresh();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(DropdownButton<String>));
+    await tester.pumpAndSettle();
+    expect(find.text('New drive'), findsOneWidget);
+    expect(find.text('External drive'), findsNothing);
   });
 
   testWidgets(
