@@ -36,8 +36,35 @@ target 'Runner' do
 end
 
 post_install do |installer|
+  # Xcode can resolve TOOLCHAIN_DIR to the optional Metal toolchain. Keep
+  # CocoaPods' system and bundle runpaths, never a build machine's Swift path.
+  installer.aggregate_targets.each do |aggregate|
+    next unless aggregate.label == 'Pods-Runner'
+
+    aggregate.xcconfigs.each_key do |configuration|
+      file = aggregate.xcconfig_path(configuration)
+      original = File.read(file)
+      updated = original.lines.map do |line|
+        if line.start_with?('LD_RUNPATH_SEARCH_PATHS =', 'LIBRARY_SEARCH_PATHS =')
+          line = line.gsub(' "${TOOLCHAIN_DIR}/usr/lib/swift/${PLATFORM_NAME}"', '')
+                     .gsub(' $(TOOLCHAIN_DIR)/usr/lib/swift/$(PLATFORM_NAME)/', '')
+        end
+        line
+      end.join
+      File.write(file, updated) unless original == updated
+    end
+  end
+
   installer.pods_project.targets.each do |target|
     flutter_additional_macos_build_settings(target)
+    if target.name == 'cryptography_flutter'
+      # 2.3.4 includes its privacy plist in the sources glob.
+      sources = target.source_build_phase
+      sources.files_references.select { |ref| ref.path.end_with?('PrivacyInfo.xcprivacy') }.each do |ref|
+        sources.remove_file_reference(ref)
+        target.resources_build_phase.add_file_reference(ref, true)
+      end
+    end
     next unless target.name == 'super_native_extensions'
 
     # CargoKit runs stable Cargo, but Cargo can still find a different rustc

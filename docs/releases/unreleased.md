@@ -6,6 +6,8 @@
   minimum required by the bundled native libraries. macOS 12 is no longer supported.
 - Mac builds check the Rust objects in the native extensions library before
   linking to catch dependencies that require a newer macOS release.
+- Both Mac editions drop developer toolchain paths from the app and its
+  extensions and bundle the cryptography plugin's privacy manifest.
 - Store builds use the built-in local terminal, including on iOS. Use SSH
   for a full remote shell. Local Dash scripts on iOS are no longer supported.
 - The direct Mac edition retains the host terminal, external tools, CLI
