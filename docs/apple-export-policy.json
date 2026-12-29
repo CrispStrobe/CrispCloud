@@ -15,7 +15,7 @@
   },
   "inventory_sha256": "ba4829d2ba19310dbe7b60fd9ad39f5c0f62affa764b03b717a0b6e9c1a2cafb",
   "pubspec_lock_sha256": "26e29ec76f447ff535b1a4dca4451ae327ef691bf9c8f15495392b7cb4b5ca0e",
-  "reviewed_source_sha256": "18af1a87c8bcf720b272d1f1d6735d481e7b8bb35e487fd574b3a6b6fe5170b5",
+  "reviewed_source_sha256": "3377eabf3cdc66e0c8f1ac6956730f1b639b3f317ca7a30e658d2eced5842245",
   "testflight": {
     "distribution_review": "no_france",
     "reference": "Reviewed external group b044f8c9-394b-47dd-a470-796fd052580a is invitation-only (publicLinkEnabled=false) and contains exactly the project owner (cstr+beta@mailbox.org), who is outside France. The previous public-link group 2649c41c-6c58-4dfd-b07a-03b2f537e73f had its public link disabled on 2026-11-08 and is not used for this release. On 2026-11-15 the existing internal group 66ef90c0-2fa6-4621-a976-c61f6573e1ca also contained exactly the same reviewed project owner. The internal tester resource ID is pinned below and membership is rechecked before assignment; this adds no recipients or public links.",
@@ -99,7 +99,8 @@
       "Eligible local copies with disk preallocation can share queue slots. Each file retains its private stage and byte-count checks. Verification and encryption behavior are unchanged.",
       "CrispOffice 300b9577322be8593208eac6dce2bde45f568d20 adds spreadsheet edit-protection password verification for Office and ODS formats. The crypto inventory records the verifier paths. Nightly publication, workflow pinning and independent Apple promotion retain the existing export checks.",
       "Build 63 updates the app and CLI versions to 1.3.14 and requires the existing Windows live tests on the release commit before uploading Windows assets. Dependencies, cryptographic functionality and signing inputs are unchanged.",
-      "Apple profile separation removes host commands, external packers, native PTY, system mounts, the local SSH agent socket and GitHub update checks from Store execution paths. The iOS native shell and its checksum utilities move to a development-only fixture. The app keeps the built-in sandbox shell, SSH, encrypted archives, backups, vaults, cloud encryption and read-only VeraCrypt handling. No cryptographic primitive or provider dependency was added."
+      "Apple profile separation removes host commands, external packers, native PTY, system mounts, the local SSH agent socket and GitHub update checks from Store execution paths. The iOS native shell and its checksum utilities move to a development-only fixture. The app keeps the built-in sandbox shell, SSH, encrypted archives, backups, vaults, cloud encryption and read-only VeraCrypt handling. No cryptographic primitive or provider dependency was added.",
+      "Both Mac editions now target macOS 13. The Xcode project, CocoaPods platform and signing probe use 13.0. Only the Podfile checksum changed in the lockfile. Release verification reads local Mach-O minimum versions. No cryptographic code or dependency changed. The Store release phase removes a stale embedded PTY framework when switching from a direct build."
     ]
   }
 }

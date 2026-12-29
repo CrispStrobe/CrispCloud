@@ -1,6 +1,7 @@
 import base64
 import importlib.util
 import json
+import os
 from pathlib import Path
 import plistlib
 import subprocess
@@ -19,6 +20,67 @@ def encoded(*values):
 
 
 class ProfileTests(unittest.TestCase):
+    @unittest.skipIf(os.name == 'nt', 'Xcode shell phase')
+    def test_direct_to_store_switch_clears_only_the_embedded_pty(self):
+        root = distribution.ROOT / 'macos'
+        with tempfile.TemporaryDirectory() as d:
+            contents = Path(d) / 'CrispCloud.app/Contents'
+            pty = contents / 'Frameworks/flutter_pty2.framework'
+            other = contents / 'Frameworks/App.framework'
+            source = Path(d) / 'native_assets/flutter_pty2.framework'
+            for framework in (pty, other, source):
+                framework.mkdir(parents=True)
+            for profile, config in [('github', 'Release'), ('appstore', 'Debug'), ('appstore', 'Release')]:
+                env = dict(os.environ, SRCROOT=str(root), TARGET_BUILD_DIR=d,
+                           UNLOCALIZED_RESOURCES_FOLDER_PATH='CrispCloud.app/Contents/Resources',
+                           CONFIGURATION=config, CRISP_BUILD_PROFILE=profile,
+                           DART_DEFINES=encoded('CRISP_DISTRIBUTION=' + profile))
+                subprocess.run(['sh', str(root / 'build_fuse_bridge.sh')], env=env, check=True)
+                self.assertEqual(pty.exists(), profile == 'github' or config == 'Debug')
+                self.assertTrue(other.is_dir())
+                self.assertTrue(source.is_dir())
+
+    def test_project_and_pods_match_supported_minimum(self):
+        root = distribution.ROOT / 'macos'
+        values = [line.split('=')[1].strip(' ;') for line in
+                  (root / 'Runner.xcodeproj/project.pbxproj').read_text().splitlines()
+                  if 'MACOSX_DEPLOYMENT_TARGET =' in line]
+        self.assertEqual(set(values), {distribution.MINIMUM_MACOS})
+        self.assertIn(f"platform :osx, '{distribution.MINIMUM_MACOS}'", (root / 'Podfile').read_text())
+
+    def test_every_architecture_must_support_the_declared_version(self):
+        binary = 'Resources/helper'
+        intel = 'helper (architecture x86_64):\n cmd LC_VERSION_MIN_MACOSX\n version 11.0\n sdk 26.0\n'
+        arm = 'helper (architecture arm64):\n cmd LC_BUILD_VERSION\n platform MACOS\n minos '
+        distribution.check_build_versions(binary, intel + arm + '13.0.0')
+        for value in ('13.0.1', '13.1', '14.0'):
+            with self.assertRaisesRegex(ValueError, 'helper .*arm64.*requires'):
+                distribution.check_build_versions(binary, intel + arm + value)
+        for invalid in ('', 'platform IOS\n minos 13.0', 'platform MACOS\n minos invalid'):
+            with self.assertRaisesRegex(ValueError, 'missing macOS'):
+                distribution.check_build_versions(binary, invalid)
+
+    def test_rejects_stale_app_minimum_and_newer_nested_helper(self):
+        with tempfile.TemporaryDirectory() as d:
+            app = Path(d)
+            contents = app / 'Contents'
+            main = contents / 'MacOS/CrispCloud'
+            helper = contents / 'PlugIns/Test.appex/Contents/MacOS/helper'
+            for path in (main, helper):
+                path.parent.mkdir(parents=True)
+                path.write_bytes(bytes.fromhex('cffaedfe'))
+            for version in ('12.0', '14.0', '13.0'):
+                (contents / 'Info.plist').write_bytes(plistlib.dumps({
+                    'CFBundleExecutable': main.name, 'LSMinimumSystemVersion': version}))
+                if version != '13.0':
+                    with self.assertRaisesRegex(ValueError, 'LSMinimumSystemVersion'):
+                        distribution.check_minimum_macos(app)
+            def vtool(args, **kwargs):
+                return ' platform MACOS\n minos ' + ('14.0' if args[-1] == str(helper) else '13.0')
+            with mock.patch.object(subprocess, 'check_output', side_effect=vtool):
+                with self.assertRaisesRegex(ValueError, 'helper .*requires macOS 14'):
+                    distribution.check_minimum_macos(app)
+
     def test_store_refuses_optional_copyleft_helper(self):
         with self.assertRaisesRegex(ValueError, 'exclude FUSE'):
             distribution.validate('appstore', {'CRISP_ENABLE_FUSE': 'true'})
@@ -118,10 +180,10 @@ class ProfileTests(unittest.TestCase):
                 app = root / f'{profile}.app'
                 macos = app / 'Contents/MacOS'
                 macos.mkdir(parents=True)
-                subprocess.run(['clang', str(source), '-o', str(macos / 'fixture')], check=True)
+                subprocess.run(['clang', '-mmacosx-version-min=13.0', str(source), '-o', str(macos / 'fixture')], check=True)
                 (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
                     'CFBundleExecutable': 'fixture', 'CFBundleIdentifier': 'test.crisp.' + profile,
-                    'CFBundlePackageType': 'APPL'}))
+                    'CFBundlePackageType': 'APPL', 'LSMinimumSystemVersion': '13.0'}))
                 distribution.stage(profile, app / 'Contents/Resources', encoded('CRISP_DISTRIBUTION=' + profile))
                 subprocess.run(['codesign', '--force', '--sign', '-', '--entitlements',
                     str(distribution.ROOT / 'macos' / entitlements), str(app)], check=True)

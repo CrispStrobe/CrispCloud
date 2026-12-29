@@ -13,6 +13,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 METADATA = 'CrispDistribution.json'
+MINIMUM_MACOS = '13.0'
 ENTITLEMENTS = {'appstore': 'Runner/Release.entitlements',
                 'github': 'Runner/Direct.entitlements'}
 
@@ -76,6 +77,52 @@ def check_entitlements(profile, entitlements):
         raise ValueError('GitHub app must use direct-distribution entitlements')
 
 
+def version_tuple(value):
+    return tuple(map(int, (value.split('.') + ['0', '0'])[:3]))
+
+
+def check_build_versions(path, output):
+    # vtool lists each slice separately. Older libraries can use
+    # LC_VERSION_MIN_MACOSX instead of LC_BUILD_VERSION.
+    slices = re.split(r'^.*\(architecture ([^)]+)\):\s*$', output, flags=re.M)
+    entries = zip(slices[1::2], slices[2::2]) if len(slices) > 1 else [('native', output)]
+    for arch, item in entries:
+        if re.search(r'^\s*cmd LC_VERSION_MIN_MACOSX\s*$', item, re.M):
+            field = 'version'
+        elif re.search(r'^\s*platform MACOS\s*$', item, re.M):
+            field = 'minos'
+        else:
+            raise ValueError(f'{path} ({arch}): missing macOS build information')
+        version = re.search(rf'^\s*{field}\s+(\d+(?:\.\d+){{0,2}})\s*$', item, re.M)
+        if not version:
+            raise ValueError(f'{path} ({arch}): missing macOS minimum')
+        if version_tuple(version[1]) > version_tuple(MINIMUM_MACOS):
+            raise ValueError(f'{path} ({arch}) requires macOS {version[1]}, above {MINIMUM_MACOS}')
+
+
+def check_minimum_macos(app):
+    contents = app / 'Contents'
+    info = plistlib.loads((contents / 'Info.plist').read_bytes())
+    if info.get('LSMinimumSystemVersion') != MINIMUM_MACOS:
+        raise ValueError(f'LSMinimumSystemVersion must be {MINIMUM_MACOS}')
+    main = contents / 'MacOS' / info['CFBundleExecutable']
+    checked_main = False
+    # Include helpers in Resources and extension executables as well as frameworks.
+    magics = {bytes.fromhex(value) for value in ('feedface', 'feedfacf', 'cafebabe', 'cafebabf')}
+    magics.update({magic[::-1] for magic in magics})
+    for path in contents.rglob('*'):
+        if path.is_symlink() or not path.is_file():
+            continue
+        with path.open('rb') as binary:
+            if binary.read(4) not in magics:
+                continue
+        output = subprocess.check_output(['vtool', '-show-build', str(path)], text=True)
+        check_build_versions(path.relative_to(app), output)
+        checked_main |= path == main
+    if not checked_main:
+        raise ValueError('Missing Mach-O application executable')
+
+
 def verify(profile, app):
     import check_distribution_components as components
     metadata = json.loads((app / 'Contents/Resources' / METADATA).read_text())
@@ -107,6 +154,7 @@ def verify(profile, app):
         entitlements = plistlib.loads(data)
         if entitlements.get('com.apple.security.app-sandbox') or entitlements.get('com.apple.security.inherit'):
             raise ValueError('Direct FUSE helper must not inherit a sandbox')
+    check_minimum_macos(app)
     print(f'Verified signed {profile} macOS app (FUSE: {enabled})')
 
 
