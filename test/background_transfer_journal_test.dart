@@ -209,9 +209,11 @@ void main() {
 
   test('active runs remain private; released runs import source-bound recovery evidence', () async {
     final first = await createBackgroundTransferJournalRun(rootPath: root.path);
+    addTearDown(first.close);
     final second = await createBackgroundTransferJournalRun(
       rootPath: root.path,
     );
+    addTearDown(second.close);
     await _save(first, 'first');
     await _save(second, 'second');
     final target = TransferJournal(MemoryTransferJournalStorage());
@@ -227,7 +229,7 @@ void main() {
       rootPath: root.path,
     );
     expect(imported.importedJobs, 1);
-    expect(imported.activeRuns, 1);
+    expect(imported.activeRuns, 1, reason: imported.warnings.join('; '));
     expect(target.jobs.single.status, TransferJobStatus.interrupted);
     expect(target.jobs.single.source!.accountKey, 'first');
     expect(
@@ -251,6 +253,60 @@ void main() {
       )).importedJobs,
       0,
     );
+  });
+
+  test('cleanup of closed runs never skips active siblings', () async {
+    final runs = <BackgroundTransferJournalRun>[];
+    for (var index = 0; index < 24; index++) {
+      final run = await createBackgroundTransferJournalRun(rootPath: root.path);
+      runs.add(run);
+      addTearDown(run.close);
+      await _save(run, 'run-$index');
+    }
+    final target = TransferJournal(MemoryTransferJournalStorage());
+    final closed = <int>{
+      for (var index = 0; index < runs.length; index += 2) index,
+    };
+    for (final index in closed) {
+      await runs[index].close();
+    }
+    final first = await importBackgroundTransferJournals(
+      target,
+      rootPath: root.path,
+    );
+    expect(first.warnings, isEmpty);
+    expect(first.importedJobs, closed.length);
+    expect(first.activeRuns, runs.length - closed.length);
+    expect(
+      target.jobs.map((job) => job.source!.accountKey).toSet(),
+      closed.map((index) => 'run-$index').toSet(),
+    );
+    for (var index = 0; index < runs.length; index++) {
+      final directory = Directory(runs[index].directoryPath);
+      expect(await directory.exists(), !closed.contains(index));
+      if (!closed.contains(index)) {
+        expect(
+          await File(p.join(directory.path, 'journal.jsonl')).exists(),
+          isTrue,
+        );
+        await runs[index].close();
+      }
+    }
+    final second = await importBackgroundTransferJournals(
+      target,
+      rootPath: root.path,
+    );
+    expect(second.warnings, isEmpty);
+    expect(second.importedJobs, runs.length - closed.length);
+    expect(second.activeRuns, 0);
+    expect(target.jobs, hasLength(runs.length));
+    expect(await root.list().toList(), isEmpty);
+    final again = await importBackgroundTransferJournals(
+      target,
+      rootPath: root.path,
+    );
+    expect(again.importedJobs, 0);
+    expect(again.activeRuns, 0);
   });
 
   test('closing a run drains checkpoints and forbids later writes', () async {

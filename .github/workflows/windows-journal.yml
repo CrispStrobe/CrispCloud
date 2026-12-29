@@ -1,0 +1,46 @@
+name: Windows background journal qualification
+
+on:
+  push:
+    branches: ['integration/windows-journal-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-journal-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  journal:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ebook-rust
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.8'
+          cache: true
+      - name: Resolve dependencies
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.GH_PAT || github.token }}
+        run: |
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/.insteadOf"
+          export GIT_CONFIG_VALUE_0=https://github.com/
+          flutter pub get --enforce-lockfile
+      - name: Exercise Windows leases and interleaved cleanup
+        shell: pwsh
+        run: |
+          flutter test --no-pub --reporter expanded test/background_transfer_journal_test.dart test/transfer_journal_storage_io_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Journal regression tests failed.' }
+          for ($i = 1; $i -le 3; $i++) {
+            flutter test --no-pub --reporter expanded test/background_transfer_journal_test.dart --plain-name 'cleanup of closed runs never skips active siblings'
+            if ($LASTEXITCODE -ne 0) { throw "Journal stress repetition $i failed." }
+          }

@@ -147,10 +147,20 @@ Future<BackgroundJournalImport> importBackgroundTransferJournals(
   var imported = 0;
   var active = 0;
   final warnings = <String>[];
-  await for (final entity in root.list(followLinks: false)) {
-    if (entity is! Directory || !p.basename(entity.path).startsWith('run-')) {
-      continue;
-    }
+  // Snapshot candidate directories before importing/removing any of them.
+  // Directory.list is not a stable enumeration while its parent is mutated;
+  // in particular an active sibling may be missed after deleting a closed run
+  // on Windows. New runs are picked up by the next scan. Revalidate each
+  // candidate and acquire its native lease below, as before.
+  final candidates = await root
+      .list(followLinks: false)
+      .where(
+        (entity) =>
+            entity is Directory && p.basename(entity.path).startsWith('run-'),
+      )
+      .cast<Directory>()
+      .toList();
+  for (final entity in candidates) {
     final journalFile = File(p.join(entity.path, 'journal.jsonl'));
     // Do not follow a substituted journal or run-directory link.
     if (await FileSystemEntity.type(entity.path, followLinks: false) !=

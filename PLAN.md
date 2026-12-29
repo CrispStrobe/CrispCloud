@@ -42,6 +42,12 @@ Qualify using the existing package/installer gate on a Windows-only branch.
 Do not move RC1 or publish unverified binaries; actual Windows execution remains
 the acceptance gate.
 
+Windows journal gate (2026-12-29): after a released run was imported the other
+still-leased run was not counted in the same scan (CI expected one active,
+observed zero). Snapshot candidate directories before cleanup can mutate the
+parent enumeration; retain regular-file, native-lease, and receipt checks.
+Exercise mixed active/closed runs and repeat only the affected Windows tests.
+
 | Area | Priority |
 | --- | --- |
 | **Release** | Keep macOS/iOS TestFlight and desktop builds reproducible; verify signed bundles and vendor pins |
