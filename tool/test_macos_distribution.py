@@ -1,6 +1,7 @@
 import base64
 import importlib.util
 import json
+import os
 from pathlib import Path
 import plistlib
 import subprocess
@@ -19,6 +20,26 @@ def encoded(*values):
 
 
 class ProfileTests(unittest.TestCase):
+    @unittest.skipIf(os.name == 'nt', 'Xcode shell phase')
+    def test_direct_to_store_switch_clears_only_the_embedded_pty(self):
+        root = distribution.ROOT / 'macos'
+        with tempfile.TemporaryDirectory() as d:
+            contents = Path(d) / 'CrispCloud.app/Contents'
+            pty = contents / 'Frameworks/flutter_pty2.framework'
+            other = contents / 'Frameworks/App.framework'
+            source = Path(d) / 'native_assets/flutter_pty2.framework'
+            for framework in (pty, other, source):
+                framework.mkdir(parents=True)
+            for profile, config in [('github', 'Release'), ('appstore', 'Debug'), ('appstore', 'Release')]:
+                env = dict(os.environ, SRCROOT=str(root), TARGET_BUILD_DIR=d,
+                           UNLOCALIZED_RESOURCES_FOLDER_PATH='CrispCloud.app/Contents/Resources',
+                           CONFIGURATION=config, CRISP_BUILD_PROFILE=profile,
+                           DART_DEFINES=encoded('CRISP_DISTRIBUTION=' + profile))
+                subprocess.run(['sh', str(root / 'build_fuse_bridge.sh')], env=env, check=True)
+                self.assertEqual(pty.exists(), profile == 'github' or config == 'Debug')
+                self.assertTrue(other.is_dir())
+                self.assertTrue(source.is_dir())
+
     def test_project_and_pods_match_supported_minimum(self):
         root = distribution.ROOT / 'macos'
         values = [line.split('=')[1].strip(' ;') for line in
