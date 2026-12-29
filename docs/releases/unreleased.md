@@ -2,6 +2,8 @@
 
 ## Apple distribution profiles
 
+- Both Mac editions now require macOS 13 Ventura or later. This matches the
+  minimum required by the bundled native libraries. macOS 12 is no longer supported.
 - Store builds use the built-in local terminal, including on iOS. Use SSH
   for a full remote shell. Local Dash scripts on iOS are no longer supported.
 - The direct Mac edition retains the host terminal, external tools, CLI

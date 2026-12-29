@@ -123,6 +123,7 @@ limits are in [provider setup](docs/PROVIDER_SETUP.md).
 
 ## Apple editions in development
 
+Both Mac editions require macOS 13 Ventura or later.
 The Mac App Store and TestFlight builds use a sandboxed terminal, system
 folder grants and Finder locations. The direct Mac download adds a native
 shell, external tools and optional filesystem mounts. Both editions keep

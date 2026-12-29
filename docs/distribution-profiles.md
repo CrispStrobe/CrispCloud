@@ -33,6 +33,12 @@ desktop tools. Browser and mobile builds have no general host command runner.
 
 ## Build and verification
 
+Both editions require macOS 13 Ventura or later. Flutter 3.47.8 targets
+macOS 13 for native assets. The release verifier checks the app's declared
+minimum and reads every architecture of bundled Mach-O files with vtool.
+A new framework requiring a later system will fail verification. Review
+the dependency before changing the supported minimum.
+
 Local Mac development uses `bash tool/build_macos_local.sh --debug` or
 `bash tool/build_macos_local.sh --release`. These sign and verify the
 sandboxed app with the installed development identity. For a locally signed
