@@ -80,7 +80,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Local copy acceptance failed' }
           python tool/verify_live_tests.py local-copy.json `
             'local pane copy streams three files before publishing any' `
-            'one local folder selection streams three children before publishing any'
+            'one local folder selection streams three children before publishing any' `
+            'local folder merges stream three children and preserve existing files'
 
       - name: Ensure parallel folder drops respect active child paths
         if: matrix.fixture == 'parallel uploads'
@@ -88,9 +89,10 @@ jobs:
         run: |
           $case = 'separate folder drops share the parent but protect every descendant'
           $late = 'a late folder conflict drains earlier copies and skip protects children'
-          flutter test --no-pub --reporter expanded --file-reporter json:folders.json --name "$case|$late" test/transfer_job_management_test.dart
+          $mixed = 'mixed selection overlaps a merge but drains before a file conflict'
+          flutter test --no-pub --reporter expanded --file-reporter json:folders.json --name "$case|$late|$mixed" test/transfer_job_management_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'Folder reservation checks failed' }
-          python tool/verify_live_tests.py folders.json "$case" "$late"
+          python tool/verify_live_tests.py folders.json "$case" "$late" "$mixed"
 
       - name: Check native file publication during pauses, cancellation and competing writes
         if: matrix.fixture == 'local copies'

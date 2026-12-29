@@ -84,11 +84,12 @@ Another job targeting `Photos/cover.jpg` waits for the `Photos` job to finish.
 Mixed file and folder selections, existing targets and recovery plans keep
 the broader reservation on the destination.
 
-In a single copy of new folders, a free slot can create the next directory
-while earlier files are still transferring. Each child waits for its own
-directory. This lets several small folders use all available slots without
-changing the order of the selection. A late conflict waits for active
-copies before prompting. Skipping a directory skips all its children.
+Within a single job, new files can transfer together even when the selection
+mixes loose files and folders. A spare slot can create a directory or merge
+one reviewed during preview while earlier files are still transferring.
+Existing files and folder decisions wait for active transfers to finish.
+Each child waits for its own directory. Skipping a directory skips all its
+children.
 
 Moves, metadata preservation, verified delta copies, preallocation,
 per-operation rate limiting and entries with recovery state stay sequential.

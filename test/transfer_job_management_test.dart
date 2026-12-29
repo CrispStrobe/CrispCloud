@@ -888,6 +888,59 @@ void main() {
   );
 
   test(
+    'mixed selection overlaps a merge but drains before a file conflict',
+    () async {
+      final source = _ParallelBackend('source')
+        ..file('/loose', 'a')
+        ..file('/album/new', 'b')
+        ..file('/taken', 'c');
+      final target = _ParallelBackend('target')
+        ..file('/target/album/keep', 'original')
+        ..file('/target/taken', 'occupied');
+      final plan = await _plan(
+        source,
+        target,
+        selected: ['/loose', '/album', '/taken'],
+      );
+      expect(plan.hasIsolatedFolderTargets, isFalse);
+      expect(plan.hasFixedFileTargets, isFalse);
+      final transfers = await _notifier(
+        TransferJournal(MemoryTransferJournalStorage()),
+      );
+      await transfers.setConcurrency(2);
+      final first = target.blockWrite('/target/loose');
+      final second = target.blockWrite('/target/album/new');
+      final decisions = <String>[];
+      final run = transfers.runFileOperation(
+        plan,
+        control: FileOperationControl(),
+        resolveConflict: (entry, existing) async {
+          expect(target.bytes['/target/loose'], utf8.encode('a'));
+          expect(target.bytes['/target/album/new'], utf8.encode('b'));
+          decisions.add(entry.source.name);
+          return FileConflictDecision.skip;
+        },
+      );
+      try {
+        await Future.wait([
+          target.writing('/target/loose'),
+          target.writing('/target/album/new'),
+        ]).timeout(const Duration(seconds: 5));
+        expect(transfers.usedSlots, 2);
+        expect(decisions, isEmpty);
+      } finally {
+        first.complete();
+        second.complete();
+        await run;
+      }
+      expect(decisions, ['taken']);
+      expect(target.bytes['/target/album/keep'], utf8.encode('original'));
+      expect(target.bytes['/target/taken'], utf8.encode('occupied'));
+      expect(transfers.usedSlots, 0);
+    },
+  );
+
+  test(
     'a late folder conflict drains earlier copies and skip protects children',
     () async {
       final source = _ParallelBackend('source')

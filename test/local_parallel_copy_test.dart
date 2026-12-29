@@ -41,9 +41,13 @@ class _GatedLocal extends LocalOperationBackend {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  for (final folders in [false, true]) {
+  for (final mode in ['files', 'folders', 'merge']) {
+    final folders = mode != 'files';
+    final merge = mode == 'merge';
     test(
-      folders
+      merge
+          ? 'local folder merges stream three children and preserve existing files'
+          : folders
           ? 'one local folder selection streams three children before publishing any'
           : 'local pane copy streams three files before publishing any',
       () async {
@@ -64,6 +68,13 @@ void main() {
           final file = folders
               ? File(p.join(root, 'folder $i', 'sub', 'résumé.bin'))
               : File(p.join(root, 'résumé $i.bin'));
+          if (merge) {
+            final keep = File(
+              p.join(output.path, 'folder $i', 'sub', 'keep.txt'),
+            );
+            await keep.parent.create(recursive: true);
+            await keep.writeAsString('keep $i');
+          }
           await file.parent.create(recursive: true);
           await file.writeAsBytes(Uint8List(1048577 + i)..[0] = i);
           files.add(
@@ -83,6 +94,10 @@ void main() {
           ),
         );
         expect(plan.errors, isEmpty);
+        if (merge) {
+          expect(plan.entries.where((e) => e.existing != null), hasLength(8));
+          expect(plan.hasIsolatedFolderTargets, isFalse);
+        }
         final journal = TransferJournal(MemoryTransferJournalStorage());
         final container = ProviderContainer(
           overrides: [transferJournalProvider.overrideWithValue(journal)],
@@ -117,6 +132,14 @@ void main() {
         );
         expect(queue.usedSlots, 0);
         expect(await output.list().length, files.length);
+        if (merge) {
+          for (var i = 0; i < files.length; i++) {
+            final keep = File(
+              p.join(output.path, 'folder $i', 'sub', 'keep.txt'),
+            );
+            expect(await keep.readAsString(), 'keep $i');
+          }
+        }
         for (final item in files) {
           final relative = relativePath(item);
           expect(

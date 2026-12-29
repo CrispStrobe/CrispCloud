@@ -28,6 +28,7 @@ Running batches share spare slots, and paused jobs show how many they still
 reserve. After **Start Copy** accepts a drop from Windows Explorer, the pane
 is ready for another drop. New folders can upload together to the same
 existing cloud folder, whether you drop them together or separately.
+With **Merge**, new files in existing folders can also transfer in parallel.
 Copies between local panes also share the available slots. Choose **Job
 actions → Show files** to follow each active file.
 See [queue limits](docs/transfer-queue.md#scheduling-and-parallelism).
@@ -153,7 +154,7 @@ platform. Stable releases and App Store distribution remain separate.
 ## Tests
 
 Run [Windows live tests](.github/workflows/windows-live.yml) from GitHub
-Actions to check two 7 GiB ZIP cases, seven concurrent upload scenarios and
+Actions to check two 7 GiB ZIP cases, eight concurrent upload scenarios and
 parallel local copies. The job summaries list the verified live tests.
 
 ```bash

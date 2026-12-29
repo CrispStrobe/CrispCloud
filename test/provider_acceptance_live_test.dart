@@ -360,6 +360,7 @@ enum _UploadScenario {
   independentDrops('four independent native drops'),
   folderDrops('four independent folder drops'),
   folderSelection('one drop containing four folders'),
+  folderMerge('one drop merging four existing folders'),
   competingBatches('two batches sharing an increase from two to four slots');
 
   const _UploadScenario(this.description);
@@ -485,7 +486,9 @@ Future<void> _nextcloudParallelUpload(
   _ProviderFixture fixture,
   _UploadScenario scenario,
 ) async {
+  final merge = scenario == _UploadScenario.folderMerge;
   final folderDrops =
+      merge ||
       scenario == _UploadScenario.folderDrops ||
       scenario == _UploadScenario.folderSelection;
   final separateDrops =
@@ -516,6 +519,17 @@ Future<void> _nextcloudParallelUpload(
     sourceFiles.add(file);
   }
   final target = sandbox.backend;
+  if (merge) {
+    for (var index = 0; index < fileCount; index++) {
+      final folder = '${sandbox.path}/folder $index';
+      await sandbox.client.createFolderPath(folder);
+      await sandbox.client.uploadFile(
+        Uint8List.fromList([index]),
+        'keep.bin',
+        folder,
+      );
+    }
+  }
   final plans = <FileOperationPlan>[];
   final selections = switch (scenario) {
     _UploadScenario.independentDrops || _UploadScenario.folderDrops => [
@@ -552,6 +566,13 @@ Future<void> _nextcloudParallelUpload(
     );
     expect(plan.canExecute, isTrue, reason: plan.errors.join(', '));
     expect(plan.entries, hasLength(files.length * (folderDrops ? 2 : 1)));
+    if (merge) {
+      expect(
+        plan.entries.where((e) => e.existing != null),
+        hasLength(fileCount),
+      );
+      expect(plan.hasIsolatedFolderTargets, isFalse);
+    }
     if (selections.length > 1) {
       expect(plan.options.fileConflict, FileConflictPolicy.ask);
     }
@@ -659,7 +680,16 @@ Future<void> _nextcloudParallelUpload(
     for (final folder in remote) {
       expect(folder.isFolder, isTrue);
       final children = await target.list(folder.path!);
-      expect(children.single.name, 'same name.bin');
+      expect(
+        children.map((child) => child.name),
+        unorderedEquals(['same name.bin', if (merge) 'keep.bin']),
+      );
+      if (merge) {
+        expect(
+          await sandbox.client.downloadFileBytes('${folder.path}/keep.bin'),
+          [int.parse(folder.name.split(' ').last)],
+        );
+      }
     }
   } else {
     expect(remote.map((item) => item.name), unorderedEquals(contents.keys));

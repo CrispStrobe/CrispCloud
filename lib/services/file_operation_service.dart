@@ -360,18 +360,18 @@ class FileOperationPlan {
   final String targetDirectory;
   bool _targetDirectoryExisted = false;
 
-  bool get _hasFreshTargets =>
+  bool get _canPipelineCopy =>
       _targetDirectoryExisted &&
       options.kind == FileOperationKind.copy &&
       !options.requestsMetadataPreservation &&
       destination.supportsConcurrentWrites &&
       entries.isNotEmpty &&
       entries.every(
-        (entry) =>
-            entry.source.isSymlink != true &&
-            entry.recovery == null &&
-            entry.existing == null,
+        (entry) => entry.source.isSymlink != true && entry.recovery == null,
       );
+
+  bool get _hasFreshTargets =>
+      _canPipelineCopy && entries.every((entry) => entry.existing == null);
 
   /// A file conflict can ask for a different name in the shared parent.
   bool get hasFixedFileTargets =>
@@ -388,13 +388,17 @@ class FileOperationPlan {
   /// A folder can only merge, skip or cancel. Its descendants, including
   /// any alternate file names, stay inside the reserved top-level subtree.
   /// Mixed selections and plans missing a parent retain the broader claim.
-  bool get hasIsolatedFolderTargets {
-    if (!_hasFreshTargets || !entries.first.source.isFolder) return false;
+  bool get hasIsolatedFolderTargets =>
+      _hasFreshTargets && _parentsBeforeChildren(foldersOnly: true);
+
+  // Admission keeps a broad claim for mixed selections and existing targets.
+  // Within that claim, a file can start once its reviewed parents are ready.
+  bool _parentsBeforeChildren({bool foldersOnly = false}) {
     final folders = <String>{};
     for (final entry in entries) {
       final parent = destination.paths.dirname(entry.destination);
       if (destination.samePath(parent, targetDirectory)) {
-        if (!entry.source.isFolder) return false;
+        if (foldersOnly && !entry.source.isFolder) return false;
       } else if (!folders.contains(destination.destinationPathKey(parent))) {
         return false;
       }
@@ -1462,7 +1466,15 @@ class FileOperationService {
         }
         var existing = await target.stat(entry.destination);
         _checkSources(source, target);
-        if (existing != null && deferConflict != null) {
+        // Only a reviewed, automatic directory merge can proceed alongside
+        // earlier streams. Revalidate it below just as for a serial merge.
+        final automaticMerge =
+            entry.source.isFolder &&
+            options.directoryConflict == DirectoryConflictPolicy.merge &&
+            entry.existing?.isFolder == true &&
+            existing?.isFolder == true &&
+            existing?.isSymlink != true;
+        if (existing != null && deferConflict != null && !automaticMerge) {
           // A target appeared since preview. Drain other writes before any
           // dialog, apply-to-all decision, rename, backup or replacement.
           deferConflict();
@@ -2109,12 +2121,14 @@ class FileOperationService {
     // Same-account cloud copies may use provider-native operations whose
     // concurrency contract differs from streaming reads and writes. Local
     // copies have private stages and planning rejects source/target cycles.
-    final freshFolders =
-        tryBorrowCopySlot != null && plan.hasIsolatedFolderTargets;
+    final orderedCopy =
+        tryBorrowCopySlot != null &&
+        plan._canPipelineCopy &&
+        plan._parentsBeforeChildren();
     final localCopies =
         source.identity == target.identity &&
         target.storageReference?.isLocal == true &&
-        (freshFolders || plan.hasFixedFileTargets);
+        orderedCopy;
     final canOverlap =
         tryBorrowCopySlot != null &&
         (canStatSourceForRead || localCopies) &&
@@ -2152,15 +2166,19 @@ class FileOperationService {
 
       final parent = target.paths.dirname(entry.destination);
       final deferred = <int>[];
-      // Plans list parents before children. Use a spare slot to create the
+      // Use a spare slot to create or merge the
       // next folder alongside earlier file streams, then wait for that folder
       // before admitting any descendant. Late conflicts still drain the
       // window before prompting, including decisions to skip a whole subtree.
       var creatingFolder = false;
       bool ready(FileOperationEntry next) {
-        if (next.source.isFolder) return freshFolders;
+        if (next.source.isFolder) {
+          return orderedCopy &&
+              (next.existing == null ||
+                  options.directoryConflict == DirectoryConflictPolicy.merge);
+        }
         return independent(next) &&
-            (freshFolders ||
+            (orderedCopy ||
                 target.samePath(
                   parent,
                   target.paths.dirname(next.destination),

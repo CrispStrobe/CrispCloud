@@ -24,6 +24,7 @@ UPLOAD_CASES = [
         "four independent native drops",
         "four independent folder drops",
         "one drop containing four folders",
+        "one drop merging four existing folders",
         "two batches sharing an increase from two to four slots",
     )
 ]
