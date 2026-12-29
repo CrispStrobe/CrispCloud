@@ -6,12 +6,11 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 
 import 'package:quds_office_engine/quds_office_engine.dart';
+import 'distribution_capabilities.dart';
 import 'installed_office_converter_models.dart';
 import 'installed_office_converter_scripts.dart';
 import 'legacy_powerpoint_document.dart';
 import 'word_conversion_inspection.dart';
-
-bool get _desktop => Platform.isWindows || Platform.isLinux || Platform.isMacOS;
 
 /// Probes existing applications only. No installation, downloads, preference
 /// changes, COM application startup, or AppleEvents occur during discovery.
@@ -19,7 +18,7 @@ Future<List<InstalledOfficeInstallation>> discoverInstalledOfficeConverters({
   String? libreOfficeExecutable,
   Duration probeTimeout = const Duration(seconds: 8),
 }) async {
-  if (!_desktop) return const [];
+  if (!currentDistribution.canUseExternalTools) return const [];
   final found = <InstalledOfficeInstallation>[];
   if (Platform.isWindows) {
     final powershell = _windowsPowerShell();
@@ -111,7 +110,7 @@ Future<InstalledOfficeConversionResult> convertWithInstalledOffice({
   InstalledOfficeOutput output = InstalledOfficeOutput.docx,
   Duration timeout = kInstalledOfficeDefaultTimeout,
 }) async {
-  if (!_desktop) {
+  if (!currentDistribution.canUseExternalTools) {
     throw const InstalledOfficeConversionException(
       InstalledOfficeConversionErrorCode.unsupportedPlatform,
     );

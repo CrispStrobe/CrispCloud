@@ -479,13 +479,17 @@ class _SshConnectDialogState extends State<SshTerminalConnectDialog> {
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                  DropdownMenuItem(
-                    value: SshTerminalAuthentication.agent,
-                    child: Text(
-                      context.sshAgentTr('SSH agent'),
-                      overflow: TextOverflow.ellipsis,
+                  // Keep an imported agent profile visible so the user can
+                  // deliberately change it to a supported authentication mode.
+                  if (_agentSupported ||
+                      _authentication == SshTerminalAuthentication.agent)
+                    DropdownMenuItem(
+                      value: SshTerminalAuthentication.agent,
+                      child: Text(
+                        context.sshAgentTr('SSH agent'),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                  ),
                 ],
                 onChanged: _selectAuthentication,
               ),

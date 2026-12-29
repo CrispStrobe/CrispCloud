@@ -407,7 +407,9 @@ extension _BrowserCommands on _FileBrowserScreenState {
     route('multiCloud', context.commanderTr('Multi-Cloud...'), 'multi_cloud');
     add(
       'mount',
-      context.commanderTr('Mount...'),
+      currentDistribution.isMacAppStore
+          ? MountDialogStrings(context).text('finderTitle')
+          : context.commanderTr('Mount...'),
       () => showMountDialog(context),
       available: () => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS,
     );
@@ -520,6 +522,7 @@ extension _BrowserCommands on _FileBrowserScreenState {
         );
       }
     }
+    commands.removeWhere((key, _) => !browserCommandAllowed(key));
     return commands;
   }
 

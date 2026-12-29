@@ -1,11 +1,9 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
-
 import '../widgets/terminal_process_stub.dart'
     if (dart.library.io) '../widgets/terminal_process_native.dart'
     as local;
-import 'macos_app_store.dart';
+import 'distribution_capabilities.dart';
 import 'local_file_service.dart';
 import 'sandbox_shell.dart';
 import 'sandbox_shell_connection.dart';
@@ -13,7 +11,6 @@ import 'ssh_terminal_service.dart';
 import 'ssh_port_forwarding.dart';
 import 'terminal_connection.dart';
 import 'terminal_forwarding_connection.dart';
-import 'ios_terminal_connection.dart';
 
 typedef HostShellStarter = Future<local.ShellProcess?> Function(
   String directory, {
@@ -134,20 +131,9 @@ Future<TerminalConnection> openLocalTerminal(
   int columns,
   int rows, {
   HostShellStarter? startHostShell,
-  LocalTerminalOpener? startIosShell,
 }) async {
-  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
-    // Native startup errors are actionable (including a busy engine). Do not
-    // silently substitute a different interpreter after a failed iOS start.
-    return (startIosShell ?? IosTerminalConnection.open)(
-      directory,
-      columns,
-      rows,
-    );
-  }
   Object? hostFailure;
-  final appStore = isMacAppStoreBuild();
-  if (!appStore) {
+  if (currentDistribution.canSpawnHostProcesses) {
     try {
       final process = await (startHostShell ?? local.startShell)(
         directory,
@@ -165,7 +151,7 @@ Future<TerminalConnection> openLocalTerminal(
   // platform without weakening the sandbox. Real host shells remain available
   // in an unsandboxed desktop build and real remote shells over SSH.
   final shell = await SandboxShell.create(startPath: directory);
-  if (appStore) {
+  if (currentDistribution.isAppleStore) {
     shell.startupNotice =
         'This App Store build uses the built-in sandbox shell. '
         'Use SSH for a full remote shell.';

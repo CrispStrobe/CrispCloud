@@ -16,6 +16,33 @@ void main() {
     authentication: SshTerminalAuthentication.agent,
   );
 
+  testWidgets('unsupported agents are omitted from new SSH profiles', (
+    tester,
+  ) async {
+    await _open(tester, supported: false, available: false);
+    await tester.tap(find.byKey(const ValueKey('terminal-ssh-authentication')));
+    await tester.pumpAndSettle();
+    expect(find.text('SSH agent'), findsNothing);
+    expect(find.text('Private key'), findsWidgets);
+    expect(find.text('Password'), findsWidgets);
+  });
+
+  testWidgets('a saved unsupported agent profile cannot silently connect', (
+    tester,
+  ) async {
+    final values = await _open(
+      tester,
+      initial: agentConfig,
+      supported: false,
+      available: false,
+    );
+    await tester.tap(find.text('Connect'));
+    await tester.pumpAndSettle();
+    expect(values, isEmpty);
+    expect(find.text(SshAgentException.unsupported), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'agent authentication has no password or private-key fields and forwarding defaults off',
     (tester) async {

@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:crisp_cloud/models/file_item.dart';
 import 'package:crisp_cloud/services/cloud_storage_interface.dart';
-import 'package:crisp_cloud/services/ios_terminal_connection.dart';
 import 'package:crisp_cloud/services/terminal_connection.dart';
 import 'package:crisp_cloud/services/terminal_workspace_service.dart';
 import 'package:path/path.dart' as p;
@@ -15,7 +14,23 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'support/ios_terminal_connection.dart';
 import 'support/workflow_fake_client.dart';
+
+// Explicitly exercise the standalone adapter against the mocked channel.
+// Production iOS local sessions always use the built-in Dart shell.
+Future<TerminalConnection> _openMockNativeTerminal(
+  LocalFileService files,
+  String directory,
+  int columns,
+  int rows,
+) => openScopedLocalTerminal(
+  files,
+  directory,
+  columns,
+  rows,
+  opener: IosTerminalConnection.open,
+);
 
 class _ScopedFiles extends Fake
     implements LocalFileService, ScopedLocalFileOperations {
@@ -205,7 +220,7 @@ void main() {
     final session = TerminalSession();
     addTearDown(session.dispose);
     await session.connect(
-      (columns, rows) => openScopedLocalTerminal(
+      (columns, rows) => _openMockNativeTerminal(
         files,
         '/Documents/project/files',
         columns,
@@ -229,7 +244,7 @@ void main() {
     final native = _NativeCleanupHarness(messenger);
     addTearDown(native.dispose);
     final files = _ScopedFiles();
-    final connection = await openScopedLocalTerminal(
+    final connection = await _openMockNativeTerminal(
       files,
       '/Documents/retry/files',
       80,
@@ -288,7 +303,7 @@ void main() {
     final native = _NativeCleanupHarness(messenger);
     addTearDown(native.dispose);
     final files = _ScopedFiles();
-    final connection = await openScopedLocalTerminal(
+    final connection = await _openMockNativeTerminal(
       files,
       '/Documents/read-error/files',
       80,
@@ -356,7 +371,7 @@ void main() {
       session.dispose();
     });
     Future<TerminalConnection> open(int columns, int rows) =>
-        openScopedLocalTerminal(files, '/Documents/owned/files', columns, rows);
+        _openMockNativeTerminal(files, '/Documents/owned/files', columns, rows);
     await session.connect(open, kind: TerminalSessionKind.ios);
     await native.reading['cleanup-review-1']!.future;
 
@@ -391,7 +406,7 @@ void main() {
         ..closeGate = Completer<void>();
       addTearDown(native.dispose);
       final files = _ScopedFiles();
-      final first = await openScopedLocalTerminal(
+      final first = await _openMockNativeTerminal(
         files,
         '/Documents/closing/files',
         80,
@@ -442,7 +457,7 @@ void main() {
       session.dispose();
     });
     await session.connect(
-      (columns, rows) => openScopedLocalTerminal(
+      (columns, rows) => _openMockNativeTerminal(
         files,
         '/Documents/disposing/files',
         columns,
@@ -484,7 +499,7 @@ void main() {
         session.dispose();
       });
       await session.connect(
-        (columns, rows) => openScopedLocalTerminal(
+        (columns, rows) => _openMockNativeTerminal(
           files,
           '/Documents/old/files',
           columns,
@@ -505,12 +520,11 @@ void main() {
       native.beforeStart = (_) {
         expect(native.outputs['cleanup-review-1']!.isCompleted, isTrue);
       };
-      next = await openScopedLocalTerminal(
+      next = await _openMockNativeTerminal(
         files,
         '/Documents/new/files',
         80,
         24,
-        opener: IosTerminalConnection.open,
       ).timeout(const Duration(seconds: 3));
       nextOutput = next.output.listen((_) {});
       await native.reading['cleanup-review-2']!.future;

@@ -1524,7 +1524,24 @@
     "packages/quds_office_editor/lib/src/embed/word_zotero_strings.dart",
     "packages/quds_office_editor/lib/src/embed/word_zotero_transfer.dart",
     "packages/quds_office_engine/lib/src/word/serial/word_watermark_io.dart",
-    "packages/quds_office_engine/lib/src/zotero/portable_library.dart"
+    "packages/quds_office_engine/lib/src/zotero/portable_library.dart",
+    "ios/Podfile",
+    "packages/crisp_ios_shell/pubspec.yaml",
+    "packages/flutter_pty2/hook/build.dart",
+    "packages/flutter_pty2/lib/src/pty.dart",
+    "lib/services/distribution_capabilities.dart",
+    "lib/services/ssh_agent_io.dart",
+    "lib/services/ssh_agent.dart",
+    "lib/services/auto_update_service.dart",
+    "lib/services/automation_engine.dart",
+    "lib/services/command_entry_service.dart",
+    "lib/services/toolbar_command_runner.dart",
+    "lib/services/fuse_mount_service.dart",
+    "lib/services/external_terminal_service.dart",
+    "lib/widgets/terminal_process_native.dart",
+    "lib/services/installed_office_converter_io.dart",
+    "tool/build_macos_local.sh",
+    "tool/build_macos_release.sh"
   ],
   "technical_review_notes": [
     "CrisperBooks is consumed from a single immutable Git revision with its complete tracked tree and the exact package roots independently verified after Pub resolution. It includes the compressed browser Kindle converter, memory-only WASI source and local platform speech controls. Browser source/tests and native parity controls remain separate from binary distribution approval. The WASI shim has crypto.getRandomValues and a Math.random fallback, which is not treated as a secure RNG. Archive integration and syntax/UI changes add no cipher or credential store.",
@@ -1547,7 +1564,8 @@
     "2026-11-18 incremental W7 source/dependency review: lock adds only local quds_proofing_spacy; existing locked versions/hashes are unchanged. Existing credential/encryption paths and policy decision fields are unchanged. Added source fingerprint coverage includes the SHA-256 identity backends, local settings/worker entrypoint and signed CI driver; no submission, release or distribution action.",
     "2026-11-18 Linux build compatibility: an authenticated flutter_secure_storage_linux1.2.3 JSON header overlay removes exactly four deprecated literal-operator separators. Existing warning strictness, dependency versions, function bodies and crypto implementations are unchanged. Mutation is restricted to owned Linux CI/package cache and rejects unknown source bytes.",
     "Build 62 removes the unused AppState encryption wrapper entry point and the provider and nested dependencies. File and panel code moves into Dart parts. The active storage encryption and credential services are unchanged. The portable Zotero reader checks stored attachments with SHA-256 from the existing crypto dependency.",
-    "SFTP startup uses the existing verified SSH session and REALPATH for the login directory. Optional start paths use the existing storage identity digest and device preferences. Restore and sync checks retain the original account. Windows packaging optionally uses Authenticode with a pinned certificate. Release verification and source downloads use SHA-256. No new in-app cryptographic algorithm or dependency was added."
+    "SFTP startup uses the existing verified SSH session and REALPATH for the login directory. Optional start paths use the existing storage identity digest and device preferences. Restore and sync checks retain the original account. Windows packaging optionally uses Authenticode with a pinned certificate. Release verification and source downloads use SHA-256. No new in-app cryptographic algorithm or dependency was added.",
+    "Apple profile separation removes host commands, external packers, native PTY, system mounts, the local SSH agent socket and GitHub update checks from Store execution paths. The iOS native shell and its checksum utilities move to a development-only fixture. The app keeps the built-in sandbox shell, SSH, encrypted archives, backups, vaults, cloud encryption and read-only VeraCrypt handling. No cryptographic primitive or provider dependency was added."
   ],
   "external_source_manifests": [
     "docs/ebook-source-manifest.json"

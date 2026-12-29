@@ -102,11 +102,6 @@ jobs:
         with:
           ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
-      - name: Cache pinned iOS shell sources
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: packages/crisp_ios_shell/.build/downloads
-          key: ios-shell-sources-${{ hashFiles('packages/crisp_ios_shell/tool/sources.json') }}
 
       - name: Select the newest Xcode 27 and require the iOS 27 SDK
         run: |
@@ -348,6 +343,8 @@ jobs:
           SHEXT="$APP/PlugIns/ShareExtension.appex"
           if [ -d "$SHEXT" ]; then resign "$SHEXT"; fi
           resign "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          python3 tool/check_distribution_components.py --signed-ios-app "$APP"
           # Fail loud if the group didn't make it into the signed .appex.
           codesign -d --entitlements - --xml "$EXT" 2>/dev/null | grep -q "$GROUP" \
             || { echo "::error::app group still missing from the .appex after re-sign"; exit 1; }
@@ -355,6 +352,9 @@ jobs:
           RESIGNED="$RUNNER_TEMP/CrispCloud-resigned.ipa"
           ( cd "$WORK" && zip -qr "$RESIGNED" Payload )
           echo "IPA=$RESIGNED" >> "$GITHUB_ENV"
+
+      - name: Check distribution component boundary
+        run: python3 tool/check_distribution_components.py --apple-store --artifact "$IPA"
 
       - name: Verify the SDK recorded in the exported iOS executable
         run: |
@@ -394,9 +394,6 @@ jobs:
             ${{ env.IPA }}
             build/export-compliance/
           if-no-files-found: error
-
-      - name: Check distribution component boundary
-        run: python3 tool/check_distribution_components.py --artifact "$IPA"
 
       - name: Upload to App Store Connect
         if: ${{ github.event_name == 'push' || inputs.dry_run == false }}

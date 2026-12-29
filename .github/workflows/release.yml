@@ -600,11 +600,6 @@ jobs:
       HAS_APPSTORE_KEY: 'false'
     steps:
       - uses: actions/checkout@v5
-      - name: Cache pinned iOS shell sources
-        uses: actions/cache@v5
-        with:
-          path: packages/crisp_ios_shell/.build/downloads
-          key: ios-shell-sources-${{ hashFiles('packages/crisp_ios_shell/tool/sources.json') }}
 
       - name: Select Xcode 26.3 on macOS
         if: runner.os == 'macOS'
@@ -638,7 +633,7 @@ jobs:
       - run: flutter pub get
 
       - name: Build iOS (migrate plugins, no codesign)
-        run: flutter build ios --release --no-codesign --dart-define=APP_VERSION="${{ needs.create-release.outputs.app_version }}" --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
+        run: flutter build ios --release --dart-define=CRISP_DISTRIBUTION=appstore --dart-define=CRISP_ENABLE_FUSE=false --no-codesign --dart-define=APP_VERSION="${{ needs.create-release.outputs.app_version }}" --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
 
       # Every stable release requires the unsigned app ZIP, independently of
       # the optional signed archive/export path. Stage it before any signing.
@@ -650,7 +645,7 @@ jobs:
             echo "::error::Expected one complete unsigned iOS app bundle"
             exit 1
           fi
-          python3 tool/check_distribution_components.py --artifact "${apps[0]}"
+          python3 tool/check_distribution_components.py --apple-store --artifact "${apps[0]}"
           cd build/ios/iphoneos
           zip -r -y "$GITHUB_WORKSPACE/crispcloud-ios-nosign.zip" "${apps[0]##*/}"
 
@@ -713,7 +708,7 @@ jobs:
           </dict>
           </plist>
           PLIST
-          PATH="/usr/bin:$PATH" flutter build ipa --release \
+          PATH="/usr/bin:$PATH" flutter build ipa --release --dart-define=CRISP_DISTRIBUTION=appstore --dart-define=CRISP_ENABLE_FUSE=false \
             --dart-define=APP_VERSION="${{ needs.create-release.outputs.app_version }}" --dart-define=GIT_HASH="$(git rev-parse --short HEAD)" \
             --export-options-plist=/tmp/ExportOptions.plist || true
           # Verify the archive was created
@@ -734,7 +729,7 @@ jobs:
 
       - name: Check distribution component boundary
         if: env.HAS_APPSTORE_KEY == 'true'
-        run: python3 tool/check_distribution_components.py --artifact build/ios/export/Runner.ipa
+        run: python3 tool/check_distribution_components.py --apple-store --artifact build/ios/export/Runner.ipa
 
       - name: Validate IPA
         if: env.HAS_APPSTORE_KEY == 'true'

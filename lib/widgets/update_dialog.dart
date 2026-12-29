@@ -20,6 +20,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../providers/update_provider.dart';
 import '../services/auto_update_service.dart';
+import '../services/distribution_capabilities.dart';
 import '../l10n/update_dialog_strings.dart';
 
 // ---------------------------------------------------------------------------
@@ -28,6 +29,7 @@ import '../l10n/update_dialog_strings.dart';
 
 /// Opens the [UpdateDialog] over [context].
 Future<void> showUpdateDialog(BuildContext context) {
+  if (!currentDistribution.canUseExternalUpdater) return Future<void>.value();
   return showDialog<void>(
     context: context,
     builder: (_) => const UpdateDialog(),
@@ -51,6 +53,9 @@ class UpdateDialog extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    if (!currentDistribution.canUseExternalUpdater) {
+      return const SizedBox.shrink();
+    }
     final strings = UpdateDialogStrings(context);
     final checkAsync = ref.watch(updateCheckProvider);
     final channel = ref.watch(updateChannelProvider);

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
+import '../services/distribution_capabilities.dart';
 import '../l10n/app_localizations.dart';
 import '../l10n/command_entry_strings.dart';
 import '../models/file_item.dart';
@@ -149,6 +150,7 @@ CommandEntryContext captureCommandEntryContext(WidgetRef ref) {
 }
 
 Future<void> showCommandEntryDialog(BuildContext context, WidgetRef ref) async {
+  if (!currentDistribution.canSpawnHostProcesses) return;
   CommandEntryContext? captured;
   try {
     captured = captureCommandEntryContext(ref);

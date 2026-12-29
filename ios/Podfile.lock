@@ -4,9 +4,6 @@ PODS:
     - FlutterMacOS
   - crisp_ios_files (0.1.0):
     - Flutter
-  - crisp_ios_shell (0.1.0):
-    - crisp_ios_files
-    - Flutter
   - cryptography_flutter (0.0.1):
     - Flutter
   - dart_pdf_printing (0.1.0):
@@ -122,7 +119,6 @@ PODS:
 DEPENDENCIES:
   - crisp_audio (from `.symlinks/plugins/crisp_audio/darwin`)
   - crisp_ios_files (from `.symlinks/plugins/crisp_ios_files/ios`)
-  - crisp_ios_shell (from `.symlinks/plugins/crisp_ios_shell/ios`)
   - cryptography_flutter (from `.symlinks/plugins/cryptography_flutter/ios`)
   - dart_pdf_printing (from `.symlinks/plugins/dart_pdf_printing/ios`)
   - file_picker (from `.symlinks/plugins/file_picker/ios`)
@@ -159,8 +155,6 @@ EXTERNAL SOURCES:
     :path: ".symlinks/plugins/crisp_audio/darwin"
   crisp_ios_files:
     :path: ".symlinks/plugins/crisp_ios_files/ios"
-  crisp_ios_shell:
-    :path: ".symlinks/plugins/crisp_ios_shell/ios"
   cryptography_flutter:
     :path: ".symlinks/plugins/cryptography_flutter/ios"
   dart_pdf_printing:
@@ -207,7 +201,6 @@ EXTERNAL SOURCES:
 SPEC CHECKSUMS:
   crisp_audio: c1b02b155da73f43c566acddb8e2a9e0e1b2ecee
   crisp_ios_files: f52dd24d6450b4b3410d72835437d4c9bd28c54f
-  crisp_ios_shell: eb05db6a0e4f7c5410abc2a32c6cabbf86437e21
   cryptography_flutter: 4868d92d3e47f91f0bc321e63e6fa0387f365f11
   dart_pdf_printing: 14c296c5ee893f524958ce590ded56b92281eaca
   DKImagePickerController: 946cec48c7873164274ecc4624d19e3da4c1ef3c
@@ -236,6 +229,6 @@ SPEC CHECKSUMS:
   video_player_avfoundation: 3453f792138786248960ca029747fcd9f318ef52
   workmanager_apple: 904529ae31e97fc5be632cf628507652294a0778
 
-PODFILE CHECKSUM: e8233390625481d9eddbeec1afee1bddf47ef899
+PODFILE CHECKSUM: 55b8493fd898babd30460a84998329d2126dab6a
 
 COCOAPODS: 1.17.0

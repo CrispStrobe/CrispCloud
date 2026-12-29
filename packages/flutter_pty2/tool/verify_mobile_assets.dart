@@ -8,8 +8,11 @@ Future<void> verifyIosAssets() => _verifyNoAssets(OS.iOS);
 
 Future<void> verifyAndroidAssets() => _verifyNoAssets(OS.android);
 
+Future<void> verifyMacStoreAssets() => _verifyNoAssets(OS.macOS);
+
 Future<void> _verifyNoAssets(OS platform) => testCodeBuildHook(
   mainMethod: build_hook.main,
+  linkingEnabled: platform == OS.macOS,
   targetOS: platform,
   targetArchitecture: Architecture.arm64,
   check: (input, output) {
@@ -22,4 +25,5 @@ Future<void> _verifyNoAssets(OS platform) => testCodeBuildHook(
 Future<void> main() async {
   await verifyIosAssets();
   await verifyAndroidAssets();
+  await verifyMacStoreAssets();
 }

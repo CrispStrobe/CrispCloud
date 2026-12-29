@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../services/distribution_capabilities.dart';
 import '../models/command_extension.dart';
 import '../models/panel_side.dart';
 import '../providers/command_extension_provider.dart';
@@ -43,33 +44,39 @@ class FileCommandToolbar extends ConsumerWidget {
         padding: const EdgeInsets.symmetric(horizontal: 6),
         child: Row(
           children: [
-            for (final command in commands)
-              TextButton.icon(
-                key: ValueKey('custom-toolbar-${command.id}'),
-                icon: const Icon(Icons.terminal, size: 18),
-                label: Text(command.label),
-                onPressed: command.requiresReview
-                    ? () => showCustomCommandsDialog(context, ref, side)
-                    : () => showCustomCommandRunDialog(
-                        context,
-                        ref,
-                        side,
-                        command,
-                      ),
-              ),
-            for (final action in actions)
-              Tooltip(
-                message: action.extensionName,
-                child: TextButton.icon(
-                  key: ValueKey(
-                    'extension-toolbar-${action.extensionId}-${action.command.id}',
-                  ),
-                  icon: const Icon(Icons.extension, size: 18),
-                  label: Text(action.command.label),
-                  onPressed: () =>
-                      showCommandExtensionRunDialog(context, ref, side, action),
+            if (currentDistribution.canUseExternalTools)
+              for (final command in commands)
+                TextButton.icon(
+                  key: ValueKey('custom-toolbar-${command.id}'),
+                  icon: const Icon(Icons.terminal, size: 18),
+                  label: Text(command.label),
+                  onPressed: command.requiresReview
+                      ? () => showCustomCommandsDialog(context, ref, side)
+                      : () => showCustomCommandRunDialog(
+                          context,
+                          ref,
+                          side,
+                          command,
+                        ),
                 ),
-              ),
+            if (currentDistribution.canUseExternalTools)
+              for (final action in actions)
+                Tooltip(
+                  message: action.extensionName,
+                  child: TextButton.icon(
+                    key: ValueKey(
+                      'extension-toolbar-${action.extensionId}-${action.command.id}',
+                    ),
+                    icon: const Icon(Icons.extension, size: 18),
+                    label: Text(action.command.label),
+                    onPressed: () => showCommandExtensionRunDialog(
+                      context,
+                      ref,
+                      side,
+                      action,
+                    ),
+                  ),
+                ),
             for (final button in buttons)
               Tooltip(
                 message: button.tooltip,

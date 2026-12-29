@@ -1,4 +1,5 @@
 import 'package:crisp_link_safety_flutter/crisp_link_safety_flutter.dart';
+
 import 'notification_settings.dart';
 import 'pdf_open_settings.dart';
 import 'storage_tools_settings.dart';
@@ -19,6 +20,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../services/distribution_capabilities.dart';
 import '../l10n/app_localizations.dart';
 import '../l10n/settings_strings.dart';
 
@@ -229,21 +231,23 @@ class _GeneralSection extends ConsumerWidget {
           title: Text(WorkspaceUxStrings(context).text('customize')),
           onTap: () => showKeyboardShortcutSettings(context),
         ),
-        ListTile(
-          leading: const Icon(Icons.terminal),
-          title: Text(CommanderStrings.translate(context, 'Custom commands')),
-          onTap: () => showCustomCommandsDialog(
-            context,
-            ref,
-            ref.read(activePanelProvider),
+        if (currentDistribution.canUseExternalTools)
+          ListTile(
+            leading: const Icon(Icons.terminal),
+            title: Text(CommanderStrings.translate(context, 'Custom commands')),
+            onTap: () => showCustomCommandsDialog(
+              context,
+              ref,
+              ref.read(activePanelProvider),
+            ),
           ),
-        ),
-        ListTile(
-          key: const ValueKey('settings-external-terminal'),
-          leading: const Icon(Icons.open_in_new),
-          title: Text(ExternalTerminalStrings(context).text('title')),
-          onTap: () => showExternalTerminalDialog(context, ref),
-        ),
+        if (currentDistribution.canUseExternalTools)
+          ListTile(
+            key: const ValueKey('settings-external-terminal'),
+            leading: const Icon(Icons.open_in_new),
+            title: Text(ExternalTerminalStrings(context).text('title')),
+            onTap: () => showExternalTerminalDialog(context, ref),
+          ),
         ListTile(
           key: const ValueKey('settings-extensions'),
           leading: const Icon(Icons.extension),
@@ -555,8 +559,7 @@ class _DateTimeFormatTileState extends ConsumerState<_DateTimeFormatTile> {
             ),
             onChanged: (_) => setState(() {
               // Clear the error as soon as the typed pattern becomes usable.
-              if (_invalid &&
-                  isValidDateTimePattern(_controller.text.trim())) {
+              if (_invalid && isValidDateTimePattern(_controller.text.trim())) {
                 _invalid = false;
               }
             }),

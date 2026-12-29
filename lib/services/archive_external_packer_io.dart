@@ -14,6 +14,7 @@ import 'archive_external_packer_metadata_io.dart';
 import 'archive_viewer_service.dart';
 import 'archive_write_model.dart';
 import 'command_entry_service.dart';
+import 'distribution_capabilities.dart';
 import 'local_file_service.dart';
 import 'native_journal_lease.dart';
 import 'native_system.dart';
@@ -922,6 +923,9 @@ class _DigestSink implements Sink<Digest> {
 Future<ArchiveExternalPackerProcessResult> runArchiveExternalPackerProcess(
   ArchiveExternalPackerInvocation invocation,
 ) async {
+  if (!currentDistribution.canUseExternalTools) {
+    _fail(ArchiveExternalPackerFailure.unsupportedPlatform);
+  }
   _check(invocation.isCancelled);
   PtySession? session;
   StreamSubscription<Uint8List>? subscription;

@@ -1,8 +1,9 @@
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
+
+import 'distribution_capabilities.dart';
 
 typedef CrispOfficeOpenRunner = Future<ProcessResult> Function(
   String executable,
@@ -17,8 +18,10 @@ typedef CrispOfficeOpenRunner = Future<ProcessResult> Function(
 class CrispOfficeLauncher {
   CrispOfficeLauncher({bool? supported, CrispOfficeOpenRunner? run})
     : supported =
-          supported ??
-          (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS),
+          (supported == true && run != null) ||
+          (supported != false &&
+              currentDistribution.platform == 'macos' &&
+              currentDistribution.canUseExternalTools),
       _run =
           run ??
           ((executable, arguments) => Process.run(executable, arguments));

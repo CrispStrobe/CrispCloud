@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 VERSION="$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | head -1)"
 GIT_HASH="$(git rev-parse --short HEAD)"
 
-exec flutter build macos --release \
+exec python3 tool/macos_distribution.py build --profile appstore -- \
   --dart-define=APP_VERSION="$VERSION" \
   --dart-define=GIT_HASH="$GIT_HASH" \
   "$@"

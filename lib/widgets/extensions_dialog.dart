@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../services/distribution_capabilities.dart';
 import '../l10n/extension_translations.dart';
 import '../models/command_extension.dart';
 import '../models/custom_toolbar_command.dart';
@@ -371,27 +372,29 @@ class _ExtensionsDialogState extends ConsumerState<ExtensionsDialog> {
         height: math.min(560, MediaQuery.sizeOf(context).height * .55),
         child: ListView(
           children: [
-            Text(context.extensionTr('Command extensions')),
-            Text(
-              context.extensionTr(
-                'Programs run only after you review and start an action.',
-              ),
-            ),
-            if (_busy) const LinearProgressIndicator(),
-            if (_error ?? store.loadError case final error?)
-              SelectableText(
-                error,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-            if (store.installed.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                child: Text(
-                  context.extensionTr('No command extensions installed.'),
+            if (currentDistribution.canUseExternalTools) ...[
+              Text(context.extensionTr('Command extensions')),
+              Text(
+                context.extensionTr(
+                  'Programs run only after you review and start an action.',
                 ),
               ),
-            for (final entry in store.installed) _commandCard(entry),
-            const Divider(),
+              if (_busy) const LinearProgressIndicator(),
+              if (_error ?? store.loadError case final error?)
+                SelectableText(
+                  error,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              if (store.installed.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  child: Text(
+                    context.extensionTr('No command extensions installed.'),
+                  ),
+                ),
+              for (final entry in store.installed) _commandCard(entry),
+              const Divider(),
+            ],
             Text(context.extensionTr('First-party plugins')),
             Text(
               context.extensionTr(
@@ -405,10 +408,11 @@ class _ExtensionsDialogState extends ConsumerState<ExtensionsDialog> {
         ),
       ),
       actions: [
-        TextButton(
-          onPressed: _busy ? null : _import,
-          child: Text(context.extensionTr('Import manifest')),
-        ),
+        if (currentDistribution.canUseExternalTools)
+          TextButton(
+            onPressed: _busy ? null : _import,
+            child: Text(context.extensionTr('Import manifest')),
+          ),
         TextButton(
           onPressed: () => Navigator.pop(context),
           child: Text(context.extensionTr('Close')),

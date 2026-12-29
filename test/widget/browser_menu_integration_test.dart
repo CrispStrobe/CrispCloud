@@ -11,6 +11,7 @@ import 'package:crisp_cloud/providers/providers.dart';
 import 'package:crisp_cloud/screens/file_browser_screen.dart';
 import 'package:crisp_cloud/widgets/windows_platform_menu_bar.dart';
 import 'package:crisp_cloud/screens/screen_dialogs.dart';
+import 'package:crisp_cloud/services/distribution_capabilities.dart';
 import 'package:crisp_cloud/services/browser_menu_store.dart';
 import 'package:crisp_cloud/services/code_editor_menu.dart';
 import 'package:crisp_cloud/services/custom_toolbar_command_service.dart';
@@ -182,9 +183,14 @@ void main() {
       final unknown = widget.layout.nodes.where(
         (node) =>
             node.commandId != null &&
+            browserCommandAllowed(node.commandId) &&
             !widget.commands.containsKey(node.commandId),
       );
       expect(unknown.map((node) => node.commandId), isEmpty);
+      expect(
+        widget.commands.keys.where((id) => !browserCommandAllowed(id)),
+        isEmpty,
+      );
       expect(
         widget.fixedCommands.map((entry) => entry.id),
         containsAll([
@@ -255,6 +261,11 @@ void main() {
       final menu = tester.widget<ConfigurableBrowserMenu>(
         find.byType(ConfigurableBrowserMenu),
       );
+      if (!currentDistribution.canUseExternalTools) {
+        expect(menu.commands.containsKey('workflow:externalComparisonTools'), isFalse);
+        expect(menu.commands.containsKey('workflow:externalCompare'), isFalse);
+        return;
+      }
       final openSettings =
           menu.commands['workflow:externalComparisonTools']!.onSelected!;
       openSettings();
@@ -296,6 +307,11 @@ void main() {
       final menu = tester.widget<ConfigurableBrowserMenu>(
         find.byType(ConfigurableBrowserMenu),
       );
+      if (!currentDistribution.canUseExternalTools) {
+        expect(menu.commands.containsKey('workflow:externalEditingSessions'), isFalse);
+        expect(menu.commands.containsKey('workflow:externalEdit'), isFalse);
+        return;
+      }
       final openSettings =
           menu.commands['workflow:externalEditingSessions']!.onSelected!;
       openSettings();

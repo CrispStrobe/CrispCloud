@@ -174,7 +174,7 @@ jobs:
         run: python3 tool/check_media_video_exports.py build/media-review/native-video.log --output-dir build/media-review/video-exports
       - name: Verify iOS plugin linking without signing
         if: success() || failure()
-        run: flutter build ios --debug --no-codesign
+        run: flutter build ios --debug --dart-define=CRISP_DISTRIBUTION=appstore --dart-define=CRISP_ENABLE_FUSE=false --no-codesign
       - uses: actions/upload-artifact@v4
         if: always()
         with:

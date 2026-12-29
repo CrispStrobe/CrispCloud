@@ -16,6 +16,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../l10n/theme_update_strings.dart';
 import '../providers/update_provider.dart';
 import '../services/auto_update_service.dart';
+import '../services/distribution_capabilities.dart';
 import 'update_dialog.dart';
 
 // ---------------------------------------------------------------------------
@@ -61,6 +62,9 @@ class UpdateBanner extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    if (!currentDistribution.canUseExternalUpdater) {
+      return const SizedBox.shrink();
+    }
     final checkAsync = ref.watch(updateCheckProvider);
     final channel = ref.watch(updateChannelProvider);
     final dismissed = ref.watch(_dismissedVersionsProvider);

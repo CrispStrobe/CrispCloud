@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crisp_cloud/services/distribution_capabilities.dart';
 import 'package:crisp_cloud/services/installed_office_converter.dart';
 import 'package:crisp_cloud/services/installed_office_converter_scripts.dart';
 import 'package:crisp_cloud/services/installed_office_converter_stub.dart'
@@ -451,5 +452,5 @@ $body
         await expectWorkspaceDeleted();
       },
     );
-  }, skip: Platform.isWindows || !(Platform.isLinux || Platform.isMacOS));
+  }, skip: Platform.isWindows || !currentDistribution.canUseExternalTools);
 }

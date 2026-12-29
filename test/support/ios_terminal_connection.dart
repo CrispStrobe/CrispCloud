@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:crisp_ios_shell/crisp_ios_shell.dart';
 
-import 'terminal_connection.dart';
+import 'package:crisp_cloud/services/terminal_connection.dart';
 
 typedef IosShellStarter = Future<IosShellSession> Function({
   required String workingDirectory,
@@ -10,7 +10,7 @@ typedef IosShellStarter = Future<IosShellSession> Function({
   int rows,
 });
 
-/// Connects the bundled Dash runtime to the existing xterm/session boundary.
+/// Test-only adapter for exercising the standalone Dash plugin lifecycle.
 /// Directory grants are owned by openScopedLocalTerminal until native exit.
 class IosTerminalConnection
     implements TerminalConnection, TerminalConnectionMetadata {

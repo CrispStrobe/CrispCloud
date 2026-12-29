@@ -9,11 +9,14 @@ import 'package:flutter_pty2/src/pty_spawn_options.dart';
 abstract final class Pty {
   /// Spawns a process in a PTY and returns once the native session is ready.
   static Future<PtySession> spawn(PtySpawnOptions options) {
-    // Match hook/build.dart: mobile builds intentionally contain no PTY asset.
-    if (!(Platform.isLinux || Platform.isMacOS || Platform.isWindows)) {
+    // Check before resolving FFI bindings. Apple Store builds have no PTY.
+    const profile = String.fromEnvironment('CRISP_DISTRIBUTION');
+    if (!(Platform.isLinux ||
+        Platform.isWindows ||
+        (Platform.isMacOS && profile == 'github'))) {
       return Future.error(
         const PtyUnsupportedException(
-          'Local PTY shells are available on desktop only. Use SSH on mobile.',
+          'Local PTY shells require a direct desktop build. Use SSH instead.',
         ),
       );
     }

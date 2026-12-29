@@ -1,12 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../utils/async_lock.dart';
-import 'macos_app_store.dart';
+import 'distribution_capabilities.dart';
 
 enum ExternalTerminalFailure {
   unsupported,
@@ -222,18 +221,9 @@ abstract interface class ExternalTerminalHost {
 class NativeExternalTerminalHost implements ExternalTerminalHost {
   const NativeExternalTerminalHost();
   @override
-  String? get platform {
-    if (kIsWeb ||
-        !const {
-          'linux',
-          'macos',
-          'windows',
-        }.contains(Platform.operatingSystem) ||
-        isMacAppStoreBuild()) {
-      return null;
-    }
-    return Platform.operatingSystem;
-  }
+  String? get platform => currentDistribution.canSpawnHostProcesses
+      ? Platform.operatingSystem
+      : null;
 
   @override
   Future<bool> executableAvailable(String path) async {

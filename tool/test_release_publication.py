@@ -211,13 +211,31 @@ class ReleasePublicationTests(unittest.TestCase):
                           f"inputs.platform == '{platform}'", job)
             self.assertNotIn("gh release", job)
 
-    def test_ios_release_caches_only_pinned_source_downloads(self):
-        for workflow in ("ios-release", "release", "app-binaries"):
-            body = (ROOT / f".github/workflows/{workflow}.yml").read_text()
-            step = body.split("- name: Cache pinned iOS shell sources", 1)[1].split("\n      - ", 1)[0]
-            self.assertIn("path: packages/crisp_ios_shell/.build/downloads", step)
-            self.assertIn("hashFiles('packages/crisp_ios_shell/tool/sources.json')", step)
-            self.assertNotIn("Frameworks", step)
+    def test_apple_builds_select_and_verify_their_distribution(self):
+        for workflow in ("ios-release", "release", "app-binaries", "ci", "nightly"):
+            jobs = workflow_jobs(workflow)
+            job = jobs[{"ios-release": "build-upload", "app-binaries": "ios"}.get(workflow, "build-ios")]
+            with self.subTest(workflow=workflow):
+                self.assertIn("--dart-define=CRISP_DISTRIBUTION=appstore", job)
+                self.assertIn("--dart-define=CRISP_ENABLE_FUSE=false", job)
+                self.assertNotIn("crisp_ios_shell", job)
+                self.assertIn("check_distribution_components.py --apple-store --artifact", job)
+                if workflow == "ios-release":
+                    self.assertIn('check_distribution_components.py --signed-ios-app "$APP"', job)
+        for workflow in ("release", "app-binaries", "nightly", "macos-release"):
+            job = workflow_jobs(workflow)[{"macos-release": "build-upload", "app-binaries": "macos"}.get(workflow, "build-macos")]
+            profile = "appstore" if workflow == "macos-release" else "github"
+            with self.subTest(workflow=workflow):
+                self.assertIn(f"macos_distribution.py build --profile {profile}", job)
+                self.assertIn(f"macos_distribution.py verify --profile {profile}", job)
+                if profile == "github":
+                    self.assertIn("--profile github --fuse", job)
+        mac = workflow_jobs("ci")["build-macos"]
+        self.assertIn("profile: [appstore, github]", mac)
+        self.assertIn("fail-fast: false", mac)
+        self.assertIn("test/distribution_capabilities_test.dart", mac)
+        self.assertIn('macos_distribution.py verify --profile "$PROFILE"', mac)
+        self.assertIn("crispcloud-macos-release-${{ matrix.profile }}", mac)
 
     def test_workflow_waits_for_every_platform_and_cli_before_publication(self):
         root = Path(__file__).resolve().parents[1]

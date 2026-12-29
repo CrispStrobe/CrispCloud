@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
+import '../services/distribution_capabilities.dart';
 import '../l10n/commander_strings.dart';
 import '../l10n/command_entry_strings.dart';
 import '../models/command_entry.dart';
@@ -26,10 +27,13 @@ Future<void> showCustomCommandsDialog(
   BuildContext context,
   WidgetRef ref,
   PanelSide side,
-) => showDialog<void>(
-  context: context,
-  builder: (_) => CustomCommandsDialog(side: side),
-);
+) async {
+  if (!currentDistribution.canUseExternalTools) return;
+  await showDialog<void>(
+    context: context,
+    builder: (_) => CustomCommandsDialog(side: side),
+  );
+}
 
 CommandInvocationContext captureCommandContext(WidgetRef ref, PanelSide side) {
   final panel = ref.read(panelProvider(side));
@@ -72,6 +76,7 @@ Future<void> showCustomCommandRunDialog(
   PanelSide side,
   CustomToolbarCommand command,
 ) async {
+  if (!currentDistribution.canUseExternalTools) return;
   try {
     final captured = captureCommandContext(ref, side);
     final service = ref.read(customToolbarCommandServiceProvider);

@@ -1,3 +1,15 @@
 # CrispCloud development notes
 
-See [CrispCloud 1.3.14 (build 63)](1.3.14.md) for the latest changes.
+## Apple distribution profiles
+
+- Store builds use the built-in local terminal, including on iOS. Use SSH
+  for a full remote shell. Local Dash scripts on iOS are no longer supported.
+- The direct Mac edition retains the host terminal, external tools, CLI
+  installation guidance and optional mounts. A saved command or update
+  preference cannot enable those features in a Store build.
+- The sandboxed Mac edition opens Finder locations without showing FUSE
+  controls. Both editions retain built-in encrypted container browsing.
+- CI tests both Mac profiles and checks Apple packages for prohibited helpers.
+
+See [distribution profiles](../distribution-profiles.md) and the
+[1.3.14 release notes](1.3.14.md).

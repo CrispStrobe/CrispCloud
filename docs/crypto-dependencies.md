@@ -325,7 +325,11 @@ key, so the concern is repetition risk from weak/resettable PRNG state, not
 predictability alone. Propagate failure and stop encryption upstream. This
 review did not demonstrate a remote trigger or run native fault-injection tests.
 
-## Embedded iOS shell
+## Historical embedded iOS shell
+
+After 1.3.14 the package is a development dependency for isolated tests.
+Store app builds omit its plugin registration and frameworks. The following
+details describe the original integration and retained test fixture.
 
 The iOS shell introduced in main's PR #23 adds native source, including checksum
 utilities, so it must be included in release provenance. It is not accurate to

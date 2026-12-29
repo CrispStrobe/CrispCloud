@@ -21,6 +21,7 @@ import 'package:flutter/foundation.dart' show kIsWeb, kDebugMode, debugPrint;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'distribution_capabilities.dart';
 import '../utils/nightly_update.dart';
 
 // ---------------------------------------------------------------------------
@@ -356,8 +357,7 @@ class AutoUpdateService {
     UpdateChannel channel = UpdateChannel.stable,
   }) async {
     final platform = _currentPlatform();
-    // Web never updates — deployed via CI.
-    if (platform == 'web') return null;
+    if (!currentDistribution.canUseExternalUpdater) return null;
 
     final releases = await _fetchReleases(channel: channel, platform: platform);
     return _pickRelease(releases, channel: channel, platform: platform);
@@ -374,7 +374,7 @@ class AutoUpdateService {
     UpdateChannel channel = UpdateChannel.stable,
   }) async {
     final platform = _currentPlatform();
-    if (platform == 'web') return null;
+    if (!currentDistribution.canUseExternalUpdater) return null;
 
     final releases = await _fetchReleases(channel: channel, platform: platform,
         skipRollingNightly: !isKnownNightlyCommit(currentCommit));
@@ -427,6 +427,7 @@ class AutoUpdateService {
 
   /// Whether the app should auto-check for updates on startup.
   Future<bool> isAutoCheckEnabled() async {
+    if (!currentDistribution.canUseExternalUpdater) return false;
     final prefs = await SharedPreferences.getInstance();
     return prefs.getBool(_prefKeyAutoCheck) ?? true;
   }
@@ -462,6 +463,9 @@ class AutoUpdateService {
   /// directly to an APK.  On iOS the user is directed to the App Store or
   /// TestFlight.
   String installInstructions(UpdateInfo info) {
+    if (currentDistribution.isAppleStore) {
+      return 'Update via TestFlight or the App Store.';
+    }
     final platform = _currentPlatform();
     switch (platform) {
       case 'linux':

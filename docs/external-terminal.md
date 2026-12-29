@@ -1,5 +1,10 @@
 # External terminal preferences
 
+Available on Windows, Linux and the direct macOS download. App Store and
+TestFlight builds hide the launcher and refuse host process creation even if
+a previous installation saved an executable path. The built-in terminal and
+remote SSH remain available.
+
 Use **Settings → External terminal**, or **Terminal actions → Open folder in
 external terminal**, to choose an installed terminal executable and review the
 folder to open. Preferences are saved separately for macOS, Windows and Linux.

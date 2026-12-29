@@ -11,6 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:crisp_cloud/services/distribution_capabilities.dart';
 import 'package:crisp_cloud/providers/update_provider.dart';
 import 'package:crisp_cloud/services/auto_update_service.dart';
 import 'package:crisp_cloud/widgets/update_banner.dart';
@@ -112,6 +113,18 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
   });
+
+  if (!currentDistribution.canUseExternalUpdater) {
+    testWidgets('neither the release banner nor the dialog renders on Store', (tester) async {
+      await tester.pumpWidget(const ProviderScope(
+        child: MaterialApp(home: Column(children: [UpdateBanner(), UpdateDialog()])),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(TextButton), findsNothing);
+    });
+    return;
+  }
 
   // =========================================================================
   // Basic rendering

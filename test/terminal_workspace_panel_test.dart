@@ -19,6 +19,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/ios_terminal_connection.dart';
 import 'support/workflow_fake_client.dart';
 
 class _Local extends Fake
@@ -180,6 +181,7 @@ void main() {
     shellDirectory = null;
     container = ProviderContainer(
       overrides: [
+        localTerminalOpenerProvider.overrideWithValue(IosTerminalConnection.open),
         authProvider.overrideWith((_) => auth),
         secureStorageProvider.overrideWithValue(InMemorySecureStorage()),
         localFileServiceProvider.overrideWithValue(local),
@@ -244,7 +246,7 @@ void main() {
   }
 
   testWidgets(
-    'stage opens the native shell and reviewed uploads keep the original account',
+    'stage opens the injected shell and reviewed uploads keep the original account',
     (tester) async {
       await mount(tester);
       await action(tester, 'Stage selected files');

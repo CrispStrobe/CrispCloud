@@ -29,7 +29,6 @@ INVENTORY = Path("docs/crypto-inventory.json")
 REQUIRED_PROVIDERS = {"filen_client", "internxt_client"}
 NATIVE_EVIDENCE = (
     "ios/Podfile.lock", "macos/Podfile.lock",
-    "packages/crisp_ios_shell/ios/Resources/BuildProvenance.json",
 )
 # Flutter dependency resolution can regenerate Android's registrant even when
 # building an Apple target. Native dependency locks remain target-specific.
