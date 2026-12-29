@@ -226,11 +226,7 @@ void applySlideStep(
         throw ArgumentError('A presentation must keep at least one slide');
       }
       PmlSections.validate(deck);
-      final index = deck.slides.indexOf(slide);
-      deck.slides.removeAt(index);
-      for (final section in deck.sections) {
-        if (section.startIndex > index) section.startIndex--;
-      }
+      PmlSections.removeSlide(deck, deck.slides.indexOf(slide));
     case 'slideTransition':
       final transitionIssue = slide.transition.source?.unsupportedContext;
       if (transitionIssue != null) {
@@ -288,13 +284,7 @@ int _nextId(Iterable<int> ids, {required int minimum}) {
 
 void _insertSlide(PmlPresentation deck, int index, PmlSlide slide) {
   PmlSections.validate(deck);
-  deck.slides.insert(index, slide);
-  for (final section in deck.sections) {
-    if (section.startIndex > index ||
-        (index != 0 && section.startIndex == index)) {
-      section.startIndex++;
-    }
-  }
+  PmlSections.insertSlide(deck, index, slide);
 }
 
 // The native model exposes flattened group children. VBA Shapes is instead

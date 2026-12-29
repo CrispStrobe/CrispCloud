@@ -38,6 +38,7 @@ import 'word_content_control_io.dart';
 import 'word_drawing_io.dart';
 import 'word_footnote_separator_io.dart';
 import 'word_markup_compatibility.dart';
+import 'word_object_io.dart';
 import 'word_opaque_io.dart';
 import 'word_property_io.dart';
 import 'word_section_io.dart';
@@ -75,6 +76,24 @@ class WordDeserializer {
 
   /// Sections with a header of their own, even if nothing of it is left.
   final Set<WmlSection> _sectionsWithHeader = Set.identity();
+
+  /// The begin or the end of the text of a comment. Both can also stand
+  /// between paragraphs, rows and cells.
+  bool _readCommentBoundary(XmlPullReader reader) {
+    final start = reader.localName == 'commentRangeStart';
+    if (reader.namespaceUri != OfficeNamespaces.w ||
+        !start && reader.localName != 'commentRangeEnd') {
+      return false;
+    }
+    final id = int.tryParse(
+      reader.getAttribute('id', namespaceUri: OfficeNamespaces.w) ?? '',
+    );
+    if (id != null) {
+      _openCommentIds.remove(id);
+      if (start) _openCommentIds.add(id);
+    }
+    return true;
+  }
 
   bool _readMoveBoundary(XmlPullReader reader, String story) {
     if (reader.namespaceUri != OfficeNamespaces.w ||
@@ -220,7 +239,7 @@ class WordDeserializer {
       if (reader.eventType != XmlEventType.startElement) {
         continue;
       }
-      if (_readMoveBoundary(reader, docUri)) {
+      if (_readMoveBoundary(reader, docUri) || _readCommentBoundary(reader)) {
         continue;
       } else if (WordBookmarkIo.isMarker(reader)) {
         _blockMarker(reader);
@@ -653,7 +672,7 @@ class WordDeserializer {
       if (reader.eventType != XmlEventType.startElement) {
         continue;
       }
-      if (_readMoveBoundary(reader, docUri)) {
+      if (_readMoveBoundary(reader, docUri) || _readCommentBoundary(reader)) {
         continue;
       } else if (WordBookmarkIo.isMarker(reader)) {
         _blockMarker(reader);
@@ -997,20 +1016,8 @@ class WordDeserializer {
         paragraph.inlines.addAll(
           _readSimpleField(reader, package, docUri, paragraph),
         );
-      } else if (reader.localName == 'commentRangeStart') {
-        final int? id = int.tryParse(
-          reader.getAttribute('id', namespaceUri: OfficeNamespaces.w) ?? '',
-        );
-        if (id != null && !_openCommentIds.contains(id)) {
-          _openCommentIds.add(id);
-        }
-      } else if (reader.localName == 'commentRangeEnd') {
-        final int? id = int.tryParse(
-          reader.getAttribute('id', namespaceUri: OfficeNamespaces.w) ?? '',
-        );
-        if (id != null) {
-          _openCommentIds.remove(id);
-        }
+      } else if (_readCommentBoundary(reader)) {
+        continue;
       } else if ((reader.localName == 'bookmarkStart' ||
               reader.localName == 'bookmarkEnd') &&
           reader.namespaceUri == OfficeNamespaces.w) {
@@ -1476,11 +1483,18 @@ class WordDeserializer {
           run.text = '';
         }
         (inlines ??= <WmlInline>[]).add(
-          WmlOpaqueInline(
-            content: WordOpaqueIo.read(reader, package, docUri),
-            runPropertiesXml: run.properties.sourcePropertiesXml,
-          ),
+          _readEmbedded(reader, package, docUri, run)!,
         );
+      } else if (reader.localName == 'object' &&
+          reader.namespaceUri == OfficeNamespaces.w) {
+        if (run.text.isNotEmpty) {
+          (inlines ??= <WmlInline>[]).add(
+            WmlRun(text: run.text, properties: run.properties),
+          );
+          run.text = '';
+        }
+        final embedded = _readEmbedded(reader, package, docUri, run);
+        if (embedded != null) (inlines ??= <WmlInline>[]).add(embedded);
       } else if (reader.localName == 'object' ||
           reader.localName == 'drawing' ||
           reader.localName == 'OLEObject') {
@@ -1514,7 +1528,8 @@ class WordDeserializer {
             WmlRun(text: '', inlineVisual: paragraphPicture),
           );
         } else if (_pendingVisuals.length == pendingBefore + 1 &&
-            _pendingVisuals.last.visual.kind == OfficeVisualKind.picture &&
+            (_pendingVisuals.last.visual.kind == OfficeVisualKind.picture ||
+                _pendingVisuals.last.visual.isChart) &&
             !_pendingVisuals.last.visual.isDiagram &&
             _pendingVisuals.last.visual.picture.wrap == PictureWrap.inline) {
           // An inline picture stays in its line of text (settled in
@@ -3289,7 +3304,8 @@ class WordDeserializer {
           namespaceUri: OfficeNamespaces.w,
         );
         table.grid.add(w == null ? 100 : _measurePoints(w));
-      } else if (_readMoveBoundary(reader, docUri)) {
+      } else if (_readMoveBoundary(reader, docUri) ||
+          _readCommentBoundary(reader)) {
         continue;
       } else if (WordBookmarkIo.isMarker(reader)) {
         _blockMarker(reader);
@@ -3854,7 +3870,8 @@ class WordDeserializer {
               reader.getAttribute('hRule', namespaceUri: OfficeNamespaces.w) ==
               'exact';
         }
-      } else if (_readMoveBoundary(reader, docUri)) {
+      } else if (_readMoveBoundary(reader, docUri) ||
+          _readCommentBoundary(reader)) {
         continue;
       } else if (WordBookmarkIo.isMarker(reader)) {
         _blockMarker(reader);
@@ -4019,7 +4036,8 @@ class WordDeserializer {
           ..nativeShadingXml = XmlDocument(
             root: shading,
           ).toXmlString(declaration: false);
-      } else if (_readMoveBoundary(reader, docUri)) {
+      } else if (_readMoveBoundary(reader, docUri) ||
+          _readCommentBoundary(reader)) {
         continue;
       } else if (WordBookmarkIo.isMarker(reader)) {
         _blockMarker(reader);
@@ -4370,6 +4388,8 @@ class WordDeserializer {
     // paragraph's section properties are being parsed.
     final fields = List<(WmlFieldBoundary, bool)>.of(_openFields);
     final toc = Map<WmlFieldBoundary, bool>.identity()..addAll(_tocBoundaries);
+    final comments = List<int>.of(_openCommentIds);
+    _openCommentIds.clear();
     _openFields.clear();
     _tocBoundaries.clear();
     try {
@@ -4381,6 +4401,9 @@ class WordDeserializer {
         preserveInto: preserveInto,
       )..removeWhere(WordWatermarkIo.isGenerated);
     } finally {
+      _openCommentIds
+        ..clear()
+        ..addAll(comments);
       _openFields
         ..clear()
         ..addAll(fields);
@@ -5680,6 +5703,37 @@ class WordDeserializer {
 
   /// RegExp API.
   static final RegExp _cachedPageResult = RegExp(r'^\s*\d+\s*$');
+
+  /// A `w:object` or `w:pict` of [run]: as a picture that keeps it, or as
+  /// something that is not seen, but saved again.
+  WmlInline? _readEmbedded(
+    XmlPullReader reader,
+    OpcPackage package,
+    String docUri,
+    WmlRun run,
+  ) {
+    final element = XmlDocument.readElement(reader);
+    final visual = WordObjectIo.read(element, package, docUri);
+    if (visual != null) {
+      return WmlRun(
+        text: _inlinePictureChar,
+        properties: run.properties.copy(),
+        commentIds: List<int>.of(_openCommentIds),
+        inlineVisual: WmlVisual(visual: visual),
+      );
+    }
+    if (element.localName == 'object') {
+      final xml = XmlDocument(root: element).toXmlString(declaration: false);
+      final object = _readObject(XmlPullReader(xml)..next(), package, docUri);
+      if (object?.embedded != null || element.childElements.length < 2) {
+        return object;
+      }
+    }
+    return WmlOpaqueInline(
+      content: WordOpaqueIo.of(element, package, docUri),
+      runPropertiesXml: run.properties.sourcePropertiesXml,
+    );
+  }
 
   WmlObject? _readObject(
     XmlPullReader reader,

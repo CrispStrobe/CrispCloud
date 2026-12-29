@@ -4447,6 +4447,7 @@ class WordLayoutEngine {
         text: fragment,
         sourceOffset: start,
         balanceLines: false,
+        breakLongWordsFrom: math.min(maxWidth, firstLineWidth),
         hyphenationOffsets: hyphenationFor(fragment, sourceOffset: start),
         widthOf: (cp) => widthAt(cp, start),
         widthAt: widthAt,
@@ -4493,7 +4494,7 @@ class WordLayoutEngine {
                 measureLine: measureRun == null && !hasMeasuredTabs
                     ? null
                     : measuredLine,
-                breakLongWords: fitsNarrowPages || !allowBreak && !measureBody,
+                breakLongWords: fitsNarrowPages || onIntrinsicWidth == null,
                 ligate:
                     displayLabels == null &&
                         measureRun == null &&
@@ -8287,7 +8288,8 @@ class WordLayoutEngine {
       width: width,
       height: height,
       fillColor: visual.isPicture ? null : 'FFFFFF',
-      strokeColor: visual.isPicture ? '' : '8FAADC',
+      // Charts draw their frame themselves.
+      strokeColor: visual.isPicture || visual.isChart ? '' : '8FAADC',
       kind: visual.isDiagram
           ? LaidOutBoxKind.diagram
           : visual.kind == OfficeVisualKind.picture

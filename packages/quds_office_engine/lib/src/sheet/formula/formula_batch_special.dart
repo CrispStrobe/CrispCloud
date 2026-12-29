@@ -136,6 +136,21 @@ abstract final class _BatchSpecial {
       }
     }
     if (firstError != null) return firstError;
+    switch (name) {
+      case 'MAXA':
+        return values.isEmpty ? 0 : values.reduce(math.max);
+      case 'MINA':
+        return values.isEmpty ? 0 : values.reduce(math.min);
+      case 'AVERAGEA' when values.isNotEmpty:
+        // Adding up what is already divided keeps large numbers finite.
+        final sum = values.fold<double>(0, (sum, value) => sum + value);
+        return sum.isFinite
+            ? sum / values.length
+            : values.fold<double>(
+                0,
+                (mean, value) => mean + value / values.length,
+              );
+    }
     final divisor = switch (name) {
       'VARA' || 'STDEVA' => values.length - 1,
       'VARPA' || 'STDEVPA' => values.length,

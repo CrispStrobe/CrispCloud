@@ -290,6 +290,29 @@ abstract final class PmlSections {
     }
   }
 
+  /// Inserts [slide] at [index], into the section of the slide before it.
+  static void insertSlide(
+    PmlPresentation presentation,
+    int index,
+    PmlSlide slide,
+  ) {
+    presentation.slides.insert(index, slide);
+    for (final section in presentation.sections) {
+      if (section.startIndex > index ||
+          index != 0 && section.startIndex == index) {
+        section.startIndex++;
+      }
+    }
+  }
+
+  /// Removes the slide at [index]. Its section stays, even if it is empty.
+  static void removeSlide(PmlPresentation presentation, int index) {
+    presentation.slides.removeAt(index);
+    for (final section in presentation.sections) {
+      if (section.startIndex > index) section.startIndex--;
+    }
+  }
+
   /// Plan an atomic move using the original destination slide's section.
   ///
   /// [to] is the final index after removal/insertion. Every unaffected slide

@@ -1,10 +1,14 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:intl/intl.dart';
+
+import '../../office/office_collation.dart';
 import '../model/sml_analysis.dart';
 import '../model/sml_workbook.dart';
 import 'formula_eval.dart';
 import 'formula_functions.dart';
+import 'typed_cell_input.dart';
 
 /// Enum FormulaTokenKind.
 enum FormulaTokenKind {
@@ -221,11 +225,68 @@ class FormulaContext {
   Object? finiteScalar(Object? value) =>
       value is num && !value.isFinite ? error('#NUM!') : value;
 
-  /// Excel used scalar evaluation for unmarked imported IFNA formulas.
-  bool legacyScalarIfNa = false;
+  /// The formula is of the kind that takes the cell beside it from a range
+  /// where it needs one value, as all did before Excel had dynamic arrays.
+  bool legacyScalar = false;
 
-  /// A scalar result can still require array evaluation of a nested IFNA.
-  bool evaluatedArrayIfNa = false;
+  /// The number, date or time that [text] stands for, as when it is typed into
+  /// a cell.
+  double? textNumber(String text) {
+    final number = _num(text);
+    if (number != null) return number;
+    final typed = readTypedCell(
+      text,
+      locale: workbook.formulaLocale ?? Intl.getCurrentLocale(),
+      uses1904Dates: workbook.uses1904Dates,
+    ).value;
+    return typed is num ? typed.toDouble() : null;
+  }
+
+  /// The formula calculated with each value of a range or an array. Its result
+  /// can still be a single value.
+  bool evaluatedArray = false;
+
+  int _arrayArguments = 0;
+
+  /// Whether a range stands for its cell in the row or column of the formula.
+  bool get intersects => legacyScalar && _arrayArguments == 0;
+
+  /// Notes that the formula needs dynamic arrays.
+  void usedArray({bool always = false}) {
+    if (!legacyScalar && (always || _arrayArguments == 0)) {
+      evaluatedArray = true;
+    }
+  }
+
+  /// Evaluates arguments that are arrays in every kind of formula.
+  T inArrays<T>(T Function() evaluate) {
+    _arrayArguments++;
+    try {
+      return evaluate();
+    } finally {
+      _arrayArguments--;
+    }
+  }
+
+  /// The value of the cell of [range] in the row or column of the formula.
+  Object? _intersection(SmlRange range, SmlWorksheet? target) {
+    if (target == null) return error('#REF!');
+    final SmlCellRef ref;
+    if (range.isSingleCell) {
+      ref = range.start;
+    } else if (range.minCol == range.maxCol &&
+        origin.row >= range.minRow &&
+        origin.row <= range.maxRow) {
+      ref = SmlCellRef(range.minCol, origin.row);
+    } else if (range.minRow == range.maxRow &&
+        origin.col >= range.minCol &&
+        origin.col <= range.maxCol) {
+      ref = SmlCellRef(origin.col, range.minRow);
+    } else {
+      return error('#VALUE!');
+    }
+    return valueOf(ref, onSheet: target);
+  }
 
   /// Depth shared by calls within a formula evaluation.
   int lambdaDepth = 0;
@@ -314,6 +375,38 @@ Object? evaluateArrayOperand(FormulaNode node, FormulaContext ctx) =>
       _ => node.eval(ctx),
     };
 
+/// Evaluates an argument of which one value is needed. An array gives a result
+/// for each of its values.
+Object? evaluateOperand(FormulaNode node, FormulaContext ctx) {
+  if (!ctx.intersects) return evaluateArrayOperand(node, ctx);
+  SmlWorksheet? sheet(String? name) =>
+      name == null ? ctx.sheet : ctx.workbook.sheetByName(name);
+  return switch (node) {
+    RangeNode(:final range, :final sheetName) ||
+    WholeAxisRangeNode(
+      :final range,
+      :final sheetName,
+    ) => ctx._intersection(range, sheet(sheetName)),
+    NamedRangeNode() => switch (node.target(ctx)) {
+      (:final range, :final sheet) => ctx._intersection(range, sheet),
+      null => node.eval(ctx),
+    },
+    _ => node.eval(ctx),
+  };
+}
+
+/// A value that is known already.
+class ValueNode extends FormulaNode {
+  /// ValueNode API.
+  ValueNode(this.value);
+
+  /// value API.
+  final Object? value;
+
+  @override
+  Object? eval(FormulaContext ctx) => value;
+}
+
 /// Class LiteralNode.
 class LiteralNode extends FormulaNode {
   /// LiteralNode API.
@@ -369,6 +462,19 @@ class NamedRangeNode extends FormulaNode {
     final owner = sheetName == null ? current : book.sheetByName(sheetName!);
     if (owner == null) return null;
     return book.definedName(name, onSheet: owner, localOnly: sheetName != null);
+  }
+
+  /// The range that this name stands for, if any.
+  ({SmlRange range, SmlWorksheet? sheet})? target(FormulaContext ctx) {
+    if (sheetName == null) {
+      if (ctx.lets.containsKey(name.toUpperCase())) return null;
+      final table = SmlTable.resolveRef(ctx.sheet, name);
+      if (table != null) return (range: table, sheet: ctx.sheet);
+    }
+    final found = resolve(ctx.workbook, ctx.sheet);
+    return found is SmlNamedRange
+        ? (range: found.range, sheet: ctx.workbook.sheetByName(found.sheetName))
+        : null;
   }
 
   @override
@@ -589,14 +695,18 @@ class BinaryNode extends FormulaNode {
   @override
   /// eval API.
   Object? eval(FormulaContext ctx) {
-    final Object? a = left.eval(ctx);
-    final Object? b = right.eval(ctx);
-    return _evalScalar(a, b, ctx);
+    final a = evaluateOperand(left, ctx);
+    final b = evaluateOperand(right, ctx);
+    return _combine(a, b, ctx);
   }
 
-  Object? evalArray(FormulaContext ctx) {
-    final a = evaluateArrayOperand(left, ctx);
-    final b = evaluateArrayOperand(right, ctx);
+  Object? evalArray(FormulaContext ctx) => _combine(
+    evaluateArrayOperand(left, ctx),
+    evaluateArrayOperand(right, ctx),
+    ctx,
+  );
+
+  Object? _combine(Object? a, Object? b, FormulaContext ctx) {
     if (a is! FormulaSpill && b is! FormulaSpill) {
       return _evalScalar(a, b, ctx);
     }
@@ -618,7 +728,9 @@ class BinaryNode extends FormulaNode {
     final rightWidth = rightRows.first.length;
     final height = math.max(leftRows.length, rightRows.length);
     final width = math.max(leftWidth, rightWidth);
-    ctx.budget?.spendRange(height * width);
+    ctx
+      ..budget?.spendRange(height * width)
+      ..usedArray();
     Object? at(List<List<Object?>> rows, int columns, int r, int c) {
       final row = rows.length == 1 ? 0 : r;
       final column = columns == 1 ? 0 : c;
@@ -656,8 +768,9 @@ class BinaryNode extends FormulaNode {
     if (op == '&') {
       return '${_str(a)}${_str(b)}';
     }
-    if (arrayComparison &&
-        const {'=', '<>', '<', '<=', '>', '>='}.contains(op)) {
+    // Numbers come before texts, even "1", and texts before logical values.
+    if (const {'=', '<>', '<', '<=', '>', '>='}.contains(op) &&
+        (arrayComparison || a is! List && b is! List)) {
       final cmp = _compareArrayOperands(a, b);
       return switch (op) {
         '=' => cmp == 0,
@@ -669,8 +782,10 @@ class BinaryNode extends FormulaNode {
       };
     }
     final arithmetic = const {'+', '-', '*', '/', '^'}.contains(op);
-    final double? na = a == null && (arithmetic || b is! String) ? 0 : _num(a);
-    final double? nb = b == null && (arithmetic || a is! String) ? 0 : _num(b);
+    double? number(Object? value) =>
+        arithmetic && value is String ? ctx.textNumber(value) : _num(value);
+    final na = a == null && (arithmetic || b is! String) ? 0.0 : number(a);
+    final nb = b == null && (arithmetic || a is! String) ? 0.0 : number(b);
     if (na == null || nb == null) {
       if (op == '=' || op == '<>') {
         final bool eq = _str(a) == _str(b);
@@ -727,8 +842,10 @@ class BinaryNode extends FormulaNode {
     return switch ((first, second)) {
       (final num first, final num second) =>
         first == second ? 0 : first.compareTo(second),
-      (final String first, final String second) =>
-        first.toLowerCase().compareTo(second.toLowerCase()),
+      (final String first, final String second) => compareOfficeText(
+        first,
+        second,
+      ),
       (final bool first, final bool second) =>
         first == second ? 0 : (first ? 1 : -1),
       _ => order(first).compareTo(order(second)),
@@ -750,13 +867,15 @@ class UnaryNode extends FormulaNode {
   @override
   /// eval API.
   Object? eval(FormulaContext ctx) {
-    final value = expr.eval(ctx);
-    return _evalScalar(value, ctx);
+    return _each(evaluateOperand(expr, ctx), ctx);
   }
 
-  Object? evalArray(FormulaContext ctx) {
-    final value = evaluateArrayOperand(expr, ctx);
+  Object? evalArray(FormulaContext ctx) =>
+      _each(evaluateArrayOperand(expr, ctx), ctx);
+
+  Object? _each(Object? value, FormulaContext ctx) {
     if (value is! FormulaSpill) return _evalScalar(value, ctx);
+    ctx.usedArray();
     return FormulaSpill([
       for (final row in value.rows)
         [for (final item in row) _evalScalar(item, ctx)],
@@ -767,11 +886,14 @@ class UnaryNode extends FormulaNode {
     final unsupported = FormulaErrorValue.unsupportedIn(value);
     if (unsupported != null) return unsupported;
     if (value is FormulaErrorValue) return value;
-    final double? n = _num(value);
-    if (n == null) {
-      return ctx.error('#VALUE!');
-    }
-    return ctx.finiteScalar(op == '-' ? -n : n);
+    // A plus sign changes nothing, not even a text.
+    if (op == '+') return value;
+    final n = switch (value) {
+      null => 0.0,
+      String() => ctx.textNumber(value),
+      _ => _num(value),
+    };
+    return n == null ? ctx.error('#VALUE!') : ctx.finiteScalar(-n);
   }
 }
 
@@ -865,7 +987,8 @@ double? _num(Object? v) {
     return v ? 1 : 0;
   }
   if (v is String) {
-    return double.tryParse(v);
+    final number = double.tryParse(v);
+    return number != null && number.isFinite ? number : null;
   }
   if (v is List) {
     for (final Object? item in v) {

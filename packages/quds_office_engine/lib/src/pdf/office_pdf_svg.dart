@@ -32,10 +32,7 @@ final class OfficePdfSvg {
   final List<_SvgMark> _marks;
 
   /// Recognizes an SVG whose entire visible content this renderer can paint.
-  static OfficePdfSvg? tryParse(
-    Uint8List bytes, {
-    bool generatedMetafile = false,
-  }) {
+  static OfficePdfSvg? tryParse(Uint8List bytes) {
     if (bytes.isEmpty || bytes.length > 256 * 1024) return null;
     try {
       final text = utf8.decode(bytes);
@@ -159,9 +156,7 @@ final class OfficePdfSvg {
             marks.add(mark);
           }
         } else {
-          marks.add(
-            _shape(element, gradients, 1, generatedMetafile: generatedMetafile),
-          );
+          marks.add(_shape(element, gradients, 1));
         }
         if (marks.length > 512) {
           throw const FormatException('Too many SVG shapes');
@@ -191,14 +186,9 @@ final class OfficePdfSvg {
     canvas.scaleAround(0, 0, sx, sy, precision: 8);
     for (final mark in _marks) {
       final saved =
-          mark.opacity < 1 ||
-          mark.gradient != null ||
-          mark.metafile != null ||
-          mark.translation != null;
+          mark.opacity < 1 || mark.gradient != null || mark.translation != null;
       if (saved) canvas.save();
       if (mark.opacity < 1) canvas.setAlpha(mark.opacity);
-      final metafile = mark.metafile;
-      if (metafile != null) canvas.translate(metafile.x, metafile.y);
       if (mark.translation case final offset?) {
         canvas.translate(offset.x, offset.y);
       }
@@ -229,26 +219,9 @@ final class OfficePdfSvg {
         canvas.clip();
         canvas.paintAxialGradient(gradient);
       } else {
-        final color = mark.color;
-        if (color != null) {
-          canvas.setFillColor(color.toRadixString(16).padLeft(6, '0'));
-        }
-        final stroke = metafile?.stroke;
-        if (stroke != null) {
-          canvas
-            ..setStrokeColor(stroke.toRadixString(16).padLeft(6, '0'))
-            ..setLineWidth(metafile!.strokeWidth)
-            ..setLineCap(1)
-            ..setLineJoin(1)
-            ..resetDash();
-          if (color != null) {
-            canvas.fillAndStroke(evenOdd: mark.evenOdd);
-          } else {
-            canvas.stroke();
-          }
-        } else if (color != null) {
-          canvas.fill(evenOdd: mark.evenOdd);
-        }
+        canvas
+          ..setFillColor(mark.color.toRadixString(16).padLeft(6, '0'))
+          ..fill(evenOdd: mark.evenOdd);
       }
       if (saved) canvas.restore();
     }
@@ -258,38 +231,22 @@ final class OfficePdfSvg {
   static _SvgMark _shape(
     XmlElement e,
     Map<String, PdfAxialGradient> gradients,
-    double opacity, {
-    bool generatedMetafile = false,
-  }) {
+    double opacity,
+  ) {
     if (e.childElements.isNotEmpty) {
       throw const FormatException('Nested SVG shape');
     }
     final fill = e.getAttribute('fill');
     final paint = fill == null ? null : _localPaint.firstMatch(fill);
     final gradient = paint == null ? null : gradients[paint.group(1)];
-    final color = generatedMetafile && fill == 'none'
-        ? null
-        : gradient == null
-        ? _color(fill ?? '#000000')
-        : 0;
-    final metafile = generatedMetafile ? _metafileShape(e) : null;
+    final color = gradient == null ? _color(fill ?? '#000000') : 0;
     final rule = e.getAttribute('fill-rule') ?? 'nonzero';
     if (rule != 'nonzero' && rule != 'evenodd') {
       throw const FormatException('Unsupported SVG fill rule');
     }
-    if (color == null && metafile?.stroke == null) {
-      throw const FormatException('Unpainted SVG shape');
-    }
     switch (e.localName) {
       case 'rect':
-        _attributes(e, {
-          'x',
-          'y',
-          'width',
-          'height',
-          'fill',
-          if (generatedMetafile) ..._metafileAttributes,
-        });
+        _attributes(e, {'x', 'y', 'width', 'height', 'fill'});
         final rect = (
           x: _value(e.getAttribute('x') ?? '0'),
           y: _value(e.getAttribute('y') ?? '0'),
@@ -299,21 +256,9 @@ final class OfficePdfSvg {
         if (rect.w < 0 || rect.h < 0) {
           throw const FormatException('Invalid SVG rectangle');
         }
-        return _SvgMark(
-          color,
-          opacity,
-          rect: rect,
-          gradient: gradient,
-          metafile: metafile,
-        );
+        return _SvgMark(color, opacity, rect: rect, gradient: gradient);
       case 'path':
-        _attributes(e, {
-          'd',
-          'fill',
-          'fill-rule',
-          'transform',
-          if (generatedMetafile) ..._metafileAttributes,
-        });
+        _attributes(e, {'d', 'fill', 'fill-rule', 'transform'});
         if (gradient != null) {
           throw const FormatException('Unsupported SVG path fill');
         }
@@ -322,10 +267,7 @@ final class OfficePdfSvg {
           opacity,
           path: _path(e.getAttribute('d') ?? ''),
           evenOdd: rule == 'evenodd',
-          metafile: metafile,
-          translation: generatedMetafile
-              ? null
-              : _readPathTranslation(e.getAttribute('transform')),
+          translation: _readPathTranslation(e.getAttribute('transform')),
         );
       default:
         throw const FormatException('Unsupported SVG shape');
@@ -339,38 +281,6 @@ final class OfficePdfSvg {
       throw const FormatException('Unsupported SVG path transform');
     }
     return (x: _value(matrix[1]!), y: _value(matrix[2]!));
-  }
-
-  static const _metafileAttributes = {
-    'transform',
-    'stroke',
-    'stroke-width',
-    'stroke-linecap',
-    'stroke-linejoin',
-    'vector-effect',
-    'fill-rule',
-  };
-
-  static _MetafileShape _metafileShape(XmlElement e) {
-    final matrix = RegExp(
-      r'^matrix\(1 0 0 1 ([^ ]+) ([^ ]+)\)$',
-    ).firstMatch(e.getAttribute('transform') ?? '');
-    final vectorEffect = e.getAttribute('vector-effect');
-    if (matrix == null ||
-        e.getAttribute('stroke-linecap') != 'round' ||
-        e.getAttribute('stroke-linejoin') != 'round' ||
-        vectorEffect != null && vectorEffect != 'non-scaling-stroke') {
-      throw const FormatException('Unsupported metafile SVG geometry');
-    }
-    final stroke = e.getAttribute('stroke');
-    final width = _attribute(e, 'stroke-width');
-    if (width <= 0) throw const FormatException('Invalid metafile pen width');
-    return (
-      x: _value(matrix[1]!),
-      y: _value(matrix[2]!),
-      stroke: stroke == 'none' ? null : _color(stroke),
-      strokeWidth: vectorEffect == null ? width : 0,
-    );
   }
 
   static List<_PathStep> _path(String text) {
@@ -448,23 +358,14 @@ final class _SvgMark {
     this.path = const [],
     this.evenOdd = false,
     this.gradient,
-    this.metafile,
     this.translation,
   });
 
-  final int? color;
+  final int color;
   final double opacity;
   final _Bounds? rect;
   final List<_PathStep> path;
   final bool evenOdd;
   final PdfAxialGradient? gradient;
-  final _MetafileShape? metafile;
   final ({double x, double y})? translation;
 }
-
-typedef _MetafileShape = ({
-  double x,
-  double y,
-  int? stroke,
-  double strokeWidth,
-});

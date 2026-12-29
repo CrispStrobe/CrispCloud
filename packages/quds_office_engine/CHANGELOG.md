@@ -4,6 +4,256 @@ All notable changes to `quds_office_engine` are documented here.
 
 ## Unreleased
 
+- Word documents keep their embedded objects, as equations and tables of other programs are. Before,
+  a saved file had only a broken link of them, and other programs did not open it. They are pictures
+  now (`OfficeVisual.object`), seen on pages and in PDF and OpenDocument files, that can be resized,
+  cropped and described. Pictures of old Word documents (`w:pict`) are seen in the same way.
+- A comment that ends between two paragraphs ends there, and no longer goes on to the end of the
+  document and into its headers, which made files that other programs did not open. A comment on
+  several paragraphs is written once.
+- Documents break lines between pictures, between Chinese and Japanese letters, after dashes, and
+  inside of words that are wider than the line. Before, all of them ran off the page. Brackets and
+  punctuation stay with what they belong to.
+- Old Windows pictures (WMF and EMF), as clip art and logos in old files often are, are read as
+  drawings, with shapes, letters, clips and bitmaps, and PDF files draw them so. Instructions that
+  are not known are left out, where before the whole picture was. `OfficeMetafile` has the parts
+  of a drawing and makes an SVG file of it.
+- Old `.xls` files show their WMF, bitmap and TIFF pictures.
+- GIF, BMP, TIFF, WebP, WMF and EMF pictures keep their name and kind in saved files, where some
+  were called PNG or had none. Texts of OpenDocument with such pictures can be opened, and PDF
+  files show them. `OfficeMedia` knows the kinds.
+- Letters of charts on slides and in documents have the color of the file, and one that can be
+  read on the slide if it has none. Charts on dark slides lie on the slide itself, without a
+  white ground, also in ODP files.
+- Charts with one series on slides and in documents have axes, grid lines and a legend, as those
+  with more, and a color for each point if the file wants that.
+- Curved lines of charts are curves on slides, in documents and in stacked charts of sheets, too.
+- Damaged PDF files with a negative or an enormous stream length no longer stop the reader.
+- Charts in ODP and ODT files keep the colors of the theme of their deck or document.
+- OpenDocument texts have charts, too: they are saved as real charts, which LibreOffice can edit,
+  and shown when a file is opened. Before, charts were lost in ODT files, and files with a chart
+  could not be opened.
+- ODT files from the LibreOffice of Ubuntu and Debian can be opened. They were refused because of
+  the way that these name their version.
+- A chart within a line of text stays there in Word files, with the alignment of its paragraph.
+  It was moved below the paragraph when a file was opened, and saved as a broken picture when it
+  came from elsewhere.
+- Charts of ODS files keep the size of the letters at their axes and in their legend.
+- Documents keep their charts when they are saved. Before, a chart lost all series but the
+  first one, its colors and its workbook, even if nothing was changed. `NativeCharts` reads the
+  charts of documents and slides with all series, puts changes of titles, legends, axes,
+  labels, points and kinds into the chart of the file, and leaves the rest as it is.
+- Charts on slides are read as those on sheets are: with all of their series, points, rings,
+  areas, axes and titles, and with the letters of the chart as a whole. Before, only the first
+  series was there. They have no frame and lie on the slide.
+- OpenDocument presentations have real charts in place of tables of numbers, and shapes with
+  their outlines, gradients, dashes, arrows and flips, in place of boxes. Texts keep their runs,
+  gaps, insets and lists, and backgrounds and logos of layouts are on master pages. Hidden
+  slides stay hidden.
+- Legends of charts make room for large letters, and one beside a pie is as wide as its texts.
+- PDF files of slides have the bullets and numbers of lists, right margins, indents of first
+  lines, underlined, struck and raised letters, and titles in the middle of their box if the
+  layout says so. The letters of slide tables and charts are in the embedded fonts, too.
+- `PmlNumbering` reads the numbers of lists on slides, among them Arabic, Hebrew, Chinese and
+  circled ones, and tells what is before each paragraph.
+- PDF files without an embedded font show umlauts, accents, dashes and bullets, also in notes
+  on their pages. Before, these letters were left out.
+- Dashed lines of shapes on slides and sheets (`PmlShape.strokeDashes`) are drawn with their
+  gaps in PDF files, and written into PowerPoint and OpenDocument files.
+- `SmlSheets.copy` takes the text boxes, arrows and other shapes of a sheet along.
+- Text boxes, arrows and other shapes of ODS files are read, with their outlines, gradients,
+  texts and places, and those of all sheets are written into ODS files. Before, their
+  texts were taken for that of the cell under them.
+- `SheetShape.moves` tells what a shape does when columns and rows change.
+- ODS files keep what is in the cells under a merged one, also pictures and comments.
+- PDF files of sheets have shapes under and over pictures and charts as on screen, and fills
+  that can be seen through. Pictures and charts are at their exact place, also from right
+  to left, and go on on the next page if there is no room.
+- Corners, tips and notches of ready-made shapes on slides and sheets are as large as the
+  file says (`PmlShape.guides`), and stay so when it is saved. `PresetPaths.ofShape` gives
+  their outline.
+- Text boxes, arrows and other shapes of old `.xls` files are read, with their texts, colors
+  and outlines, and stay when the file is saved.
+- Letters in colors that an `.xls` file defines itself have these colors, and the usual
+  width of its columns is that of the file.
+- Outlines that a slide or sheet draws itself have their curves and arcs, and more ready-made
+  shapes have their own outline: suns, waves, explosions, bent arrows and others.
+- In PDF files, letters of several sizes in a shape stand on one line, Arabic and Hebrew
+  words among others are in their order, and a space of its own between two words stays.
+- Charts of old `.xls` files are read (`BiffCharts`), also those that are a sheet of
+  their own, which lie on an empty one here.
+- Charts over whole columns (`$B:$B`) are drawn, and those that say so in numbers
+  (`$B$2:$B$1048576`) no longer take all memory.
+- Stacked lines are drawn with all of their series (`OfficeBarChart.stackedLines`), and
+  `SheetChartShape.stackedLines` makes them.
+- Lines over columns can be stacked (`OfficeLineChart.stacking`) and smooth, and categories
+  without names are counted.
+- The title of a chart follows its cell until it is changed (`ChartDisplay.linkedTitle`), and
+  negative slices of pies and rings are drawn, as large as positive ones.
+- `SheetChartShape.pricesWithVolumes` makes charts of prices over the columns of their volumes.
+- Prices are drawn over the columns of their volumes (`OfficeLineChart.stock`), also in `.xls`
+  and ODS files, and a second axis keeps the limits of its file.
+- `SheetShapes.of` reads the text boxes, arrows and other shapes on a sheet, with their
+  place and order, also those in groups. PDF files of sheets have all of them.
+- Stars, braces, clouds, callouts, bent and curved lines, parts of flowcharts and other
+  ready-made shapes of slides have their own outline, not that of a rectangle, and lines
+  have their arrows (`PmlShape.lineStart` and `lineEnd`). In PDF files, too, free outlines
+  keep their size and their holes, and shapes are turned over.
+- Text boxes, arrows and other shapes on a sheet with a chart are no longer lost when it is
+  saved, and all of them move with their cells.
+- Formulas with cells of other files are kept in `.xls` and ODS files, with the values that
+  the file has of these cells, and written to `.xlsx` and ODS files
+  (`SmlWorkbook.externalBooks`). The copies of such cells in ODS files are no sheets any more.
+- `SheetChartShape.bubbles` makes charts with bubbles, of columns with their places and sizes.
+- Bubbles of `.xls` and ODS files keep their sizes, and the points of each series their own
+  places (`LinkedChartPoints`). Series of `.xls` files with a gradient have its color.
+- Protected sheets of a book (`SmlWorkbook.locksStructure`) stay so in ODS files, and
+  `fitGeneralNumber` shortens numbers without a format as PDF files do.
+- `ChartStock` draws charts of prices with lines from the lowest to the highest and
+  boxes from the first to the last one; `SheetChartShape.prices` makes them, also in
+  ODS files.
+- `ChartRadar` draws radar charts with lines, points or areas, in PDF files, too, and
+  `SheetChartShape.radar` and `filledRadar` make them. ODS files keep filled ones.
+- Charts with several series take in numbers of cells that were empty before, and leave
+  out cells that were cleared, also in the saved file. Hidden and filtered rows and
+  columns have no place in them (`SheetChartData.shown`), unless
+  `ChartDisplay.showHidden` is set, as files can say.
+- The names of series follow their cells, and `SheetChartData.shown` leaves out series
+  in hidden columns.
+- The labels of charts have the formats of their cells or axis, so that dates are
+  dates, and lines follow changed labels. New charts take a column of dates for
+  labels, not for numbers.
+- `OfficeBarChart` and `OfficeBarLayout` draw columns with several series, stacks,
+  shares (`ChartStacking`), areas, and lines over columns, in PDF files, too, and
+  pies with a hole (`ChartDisplay.ring`). Charts whose file holds no values take
+  those of the cells.
+- `LegacySheetReader` reads names, borders, alignment, protection, hidden sheets, rows
+  and columns, notes, links, validation, conditional formats, headers, page breaks,
+  filters, array formulas, pictures, rich text, row and column formats, and
+  right-to-left sheets of `.xls` files. Formulas with
+  names, `LN`, `EXP`, `CHOOSE`, `RAND`, financial and add-in functions were wrong or
+  missing. Damaged files always end in `LegacySheetFormatException`.
+- `SmlWorksheet.filters`, `filterAt` and `isRowFiltered` cover the filters of all tables,
+  which are shown and saved together. `SmlTables.addFilter`, `filterOf` and
+  `removeFilter` replace `shareFilter`, and `SmlTable.hadFilter` replaces `sharesFilter`.
+- Pictures with more than 49% of a side cropped, and with edges beyond the picture,
+  stay as they are in saved XLSX, PPTX and DOCX files, and up to 99% in PDF files.
+- `SmlRichString.of` makes a text with several fonts.
+- New XLSX files keep the page breaks of their first sheet, the active sheet and the
+  lock of the workbook.
+- `ChartScatter` and `OfficeBarLayout.dots` draw points, joined points and bubbles,
+  and `OfficeVisual.importedRings` the rings of charts with several.
+- `SheetCharts.insert` puts a chart with a series for each column or row on a sheet,
+  in one of the shapes of `SheetChartShape`.
+  `SheetDrawingIo.changeNativeChart` changes the chart of a file to look as its
+  drawing does and keeps all of its series; saving does so, too.
+- `OfficeTextExtractor` no longer takes the empty rows that fill an ODS sheet to its
+  end for a row of text.
+- ODS files have charts: `OdsSheetWriter` saves them with all of their series, and
+  `OdsSheetReader` reads them as native charts, which XLSX files keep. Pictures keep
+  their place within the cell, and those on the sheet itself are read.
+- `DrawingmlCharts.linked` takes the look of each series (`LinkedSeriesLook`), a
+  second axis, limits, titles of axes and a `ChartDisplay`, and makes radar charts.
+  `SheetDrawingIo.addNativeChart` puts such a chart on a sheet, in new workbooks,
+  too. The titles of axes are no longer added to the title of a chart.
+- `SmlPivotTable` can have a field for its columns, count, average and so on, has
+  totals, and knows its `range`. `refresh` calculates it again from its source,
+  which can be a table by name, and `problem` says why it cannot. XLSX files have
+  it with all of its items, and ODS files have it, too. Those with a source that
+  is no range of the file stay in it when it is saved.
+- `XmlElement.setAttribute` no longer declares a namespace prefix twice.
+- `SmlTable` is saved as a table that Excel knows, with its style, bands, header,
+  totals and filter, and is read from files with all of these. Formulas on every
+  sheet can use `Items[Price]`, `Items[[#Totals],[Price]]` and, within the table,
+  `[@Price]`. They follow renamed headers and tables. `SmlTables` tells what can
+  be a table, and `SmlTableFormats` how its style colors cells.
+- `SmlSparkline` can be a line, columns, or gains and losses, can take its numbers
+  from another sheet, and is saved for Excel and LibreOffice.
+- PDF files show the styles of tables and the sparklines. ODS files have the
+  colors of tables, and formulas with their cells in place of their names.
+- `SmlSheetsEdit` inserts, moves and deletes sheets as one change that can be
+  undone: names of single sheets stay with them, and what refers to a deleted one
+  becomes `#REF!`. `SmlSheets` has free names and full copies of sheets, with
+  charts, pictures, tables, filters, protection and page setup.
+- Saved XLSX files no longer have the content of deleted sheets in them.
+- The color of a tab and fitting on pages can be changed in files that have more
+  properties of the sheet, and colors of the theme are read.
+- `OfficeFind` finds the cells of a sheet by what they show, or by what was typed,
+  and with `inFormulas` by their formulas. Replacing keeps numbers and dates what
+  they are, passes over hidden sheets and results of formulas, and changes one
+  cell of a table on a slide instead of all. `workbookReplacements` lists the
+  changes first.
+- `PmlSections.insertSlide` and `removeSlide` keep sections with their slides.
+- Formulas calculate with every cell of a range. `SUM(A1:A4*B1:B4)`,
+  `SUM(IF(A1:A9>2,A1:A9))` and `SUMPRODUCT(A1:A4*2)` took only the first cell and
+  gave a wrong number. Operators and the functions of one value do so too, and
+  `=A1:A4*2` fills four cells. Formulas from files of older programs keep taking
+  the cell beside them, as `SmlCell.arrayMode` tells.
+- ODS files keep borders, italics, underlines, strikethrough, vertical alignment,
+  rotation, indentation, unlocked cells, the rights and the password of protected
+  sheets, frozen rows, zoom, the direction of a sheet, column groups, page headers
+  with their heights, the pages to fit on, formulas that fill several cells, and
+  number formats with conditions, fractions and exponents. Fonts, sizes and bold
+  type reach Hebrew and Arabic letters, which have properties of their own there.
+- ODS formulas have the names and the grammar of OpenFormula: `LOG10(` was taken
+  for a cell, and array constants, `A:A`, `STDEV.S` and sheet names in other
+  scripts were not understood by LibreOffice.
+- ODS filters keep their values, and LibreOffice can apply them again.
+- XLSX files keep which cells are unlocked, as well as rotation and indentation
+  that were set here. New cells of a file take the format of their row or column.
+- A filter takes a number as one value, whether it was typed as 2 or calculated as
+  2.0, and Excel files have its values as the cells show them, which Excel needs
+  to apply the filter again. Add `SmlAutoFilter.valueOf` and `visibleTexts`, and
+  `SmlWorkbook.shownText`.
+- `LOG10(1000)` is 3, not 2.9999999999999996, which `INT` made 2.
+- `SUMPRODUCT` keeps the places of blank cells and texts. `CHOOSE({1,2},…)`,
+  `INDEX` with several numbers, `ROW(A1:A9)`, and `SUBTOTAL` of an `OFFSET` for
+  each row give several values.
+- Correct `PMT`, `PV` and `FV`, which left out arguments and interest, and the
+  second argument of `CEILING`, `FLOOR`, `TRUNC` and `WEEKDAY`. `EVEN` and `ODD`
+  go away from zero. `2^3^2` is 64. `ROUND(1.005,2)` is 1.01. `IRR` takes a guess.
+- `MEDIAN`, `STDEV`, `VAR`, `PRODUCT`, `SUMSQ` and `AVEDEV` leave out texts and
+  logical values in cells. `1="1"` and `TRUE=1` are false, and `ISBLANK("")` too.
+- Texts with a date, a time, a percentage or a currency count as numbers in
+  `VALUE`, `YEAR` and such functions, and in `"2026-01-05"+1`. Other texts give
+  `#VALUE!` instead of nothing.
+- `applyNumberFormat` knows exponents, fractions, conditions such as `[>=1000]`,
+  text between the digits as in `000-00-0000`, `General` with other text, and `@`
+  for texts. It rounds the 15 digits of a number, not its binary value.
+- `readTypedCell` reads what is typed into a cell as it is written in a region:
+  `1.234,5`, `50 %`, `12 €`, `28.12.2026`. `3-4`, `1/2` and `1.2.3` stay text, and
+  so does a number with an apostrophe before it. `writeTypedCell` gives the text
+  for editing. `FormulaEvaluator.applyInput` uses it where the workbook has a
+  `formulaLocale`.
+- Add `SmlCell.copy`, `assign` and `assignFormat`. Sorting keeps the parts of a
+  text that have a format of their own.
+- `SmlAnalysis.removeDuplicates` keeps the first of equal rows and moves the
+  others up. `region` finds the block of cells around a cell. `sort` takes the
+  formulas along with their rows.
+- `SmlAutoFilter.hideValues` also changes filters that came from an XLSX file.
+  `uniqueValues` has numbers first, then text in the order of a dictionary.
+- Hidden and filtered rows take no room: `rowTop` and `rowAt` agree with
+  `rowHeightAt`. `SmlWorksheet.rowOffsets` gives the places of all rows at once.
+- `GraphemeClusters.after`, `before` and `backspace` find whole characters.
+  `backspace` takes only the last mark of a letter, but the whole of an emoji.
+- `OfficeFind` finds typographic quotation marks, apostrophes, spaces and hyphens
+  with those of a keyboard, and the other way round: `don't` finds `don’t`. A
+  query without letters finds its own signs only. Add `withPlainSigns`.
+- `OfficeFind` has the right places after an `İ`.
+- The formula `PROPER` begins a word after every character other than a letter,
+  as Excel does. `OfficeSpell` does not split words at their marks.
+- `officeTextCase` writes a text in small letters, capitals, or with a capital at
+  the beginning of words or sentences, without changing its length. Greek
+  capitals have no accents, and a sigma at the end of a word is ς.
+- `compareOfficeText` puts words in the order of a dictionary: letters, then
+  their marks, then case. Tables, sheets, formulas, lookups and reports use it.
+- `SmlAnalysis.sort` puts numbers before texts and blank cells last, and equal
+  rows keep their order.
+- Formulas compare texts outside arrays, too: `="a"<"b"` was `#VALUE!`, and
+  `="a"="A"` was false. A text is greater than a number.
+- `OfficeFind` finds Hebrew, Greek, Arabic and Syriac words with more marks than
+  the query has: `שלום` finds `שָׁלוֹם`. `OfficeFindOptions.matchMarks` turns this off.
+  Whole words end at letters of all scripts, not only at ASCII and Arabic ones.
 - Word: a watermark stays one. Each time a document was saved and opened again,
   its header got one more watermark and one more empty line, and removing the
   watermark had no effect. Documents that already have several are repaired when
@@ -1426,6 +1676,53 @@ All notable changes to `quds_office_engine` are documented here.
 - Watermark text rotates as one marked line on every page.
 - Imported DOCX footnote and endnote reference marks render as superscript.
   Notes attach to the page containing the reference glyph.
+- `SmlStructureEdit` inserts and deletes rows and columns with everything that
+  refers to them, and can be undone. The steps `rowsInsert`, `rowsDelete`,
+  `columnsInsert` and `columnsDelete` use it and now accept sheets with tables.
+- Hidden columns take no room: `columnLeft` and `columnAt` pass over them.
+  `SmlWorksheet.columnOffsets` gives the places of all columns at once, and
+  `setColumnHidden` hides and shows them.
+- Saving a protected sheet keeps the hash of its password and what it allows.
+  Before, both were lost. `sheetProtection` with `sheet="0"` protects nothing.
+- `SmlValidationCheck` checks input against data validation with the workbook at
+  hand: lists, limits and rules may be references, names and formulas. What
+  cannot be calculated refuses nothing.
+- Data validation of XLSX files keeps names and formulas as the source of a list,
+  rules for times, rules with a message only, and all ranges of a rule. Lists in
+  the extension of newer Excel versions are read. ODS files get custom rules as
+  they are, where `A1>0` was written before.
+- `FormulaRefShift.cycle` fixes the reference at a place in a formula: `A1`,
+  `$A$1`, `A$1`, `$A1`.
+- `SmlSheetProtection.withPassword`, `needsPassword` and `isPassword` hash and
+  check the passwords of sheets, in the way before Excel 2013 too.
+- `SmlWorksheet.setValidation` replaces the rules of some cells and keeps those of
+  the cells around them, also if they are in the extension of an XLSX file.
+- `SmlSolver.goalSeek` finds falling, curved and touching results, takes the
+  solution next to the present value, and changes nothing if there is none.
+- `OfficeTextEncoding` reads texts of Windows in Western European languages,
+  Greek, Hebrew, Arabic and Persian.
+- `SmlFillSeries` continues cells: numbers with their trend, dates, times, names
+  of days and months in many languages, and numbers within texts.
+- Data validation in ODS files is written as LibreOffice does it. Limits other
+  than numbers, "not equal", dates and lengths of texts were lost or wrong there,
+  and wrong values were never refused. Limits with times, "not between" and
+  formulas are read as well.
+- A rule for many rows stays one rule in ODS files. From 1,001 rows on, such a
+  file could not be opened again, and a rule for a whole column was not saved.
+- Lists that come from cells in ODS files follow these cells, instead of keeping
+  a copy of what was in them.
+- Named ranges in ODS files no longer move along with the cell that uses them,
+  and days that are counted from 1904 stay the same days.
+- Conditional formats from LibreOffice keep their colors, references, dates and
+  all their ranges, and those saved as ODS files work there as well: "not equal",
+  formulas in limits, several ranges, and the steps of scales, bars and icons.
+- `CONCAT`, `DAYS`, `FORMULATEXT`, `IFS`, `NUMBERVALUE`, `SHEET`, `SHEETS`,
+  `STDEV.P`, `STDEV.S`, `SWITCH`, `UNICHAR`, `UNICODE`, `VAR.P`, `VAR.S`, `XOR`
+  and the names in `LET` are saved as Excel expects them. It showed `#NAME?`.
+- LibreOffice sees the filters of Excel files saved here.
+- `CONCAT` joins the cells of a range, `CONCATENATE` gives one text for each.
+  `ISERR` no longer counts `#N/A`, and `AVERAGEA`, `MAXA` and `MINA` count text
+  and logical values in cells.
 
 ## 1.5.0
 

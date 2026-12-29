@@ -228,9 +228,9 @@ class PdfCanvas {
   void closePath() => _buf.writeln('h');
 
   /// clip API.
-  void clip() {
+  void clip({bool evenOdd = false}) {
     endText();
-    _buf.writeln('W n');
+    _buf.writeln(evenOdd ? 'W* n' : 'W n');
   }
 
   /// clipRect API.
@@ -379,7 +379,7 @@ class PdfCanvas {
     _buf.writeln(
       '${_n(horizontalScale, precision: 8)} 0 0 -1 ${_n(x)} ${_n(y)} Tm',
     );
-    _buf.writeln('(${_pdfEscape(text)}) Tj');
+    _buf.writeln('(${escapeLatin(text)}) Tj');
   }
 
   /// Gives an ActualText span a text position when its visible ink is an
@@ -419,7 +419,7 @@ class PdfCanvas {
     _setFont(fontName, fontSize);
     _buf.writeln('1 0 0 -1 ${_n(x)} ${_n(y)} Tm');
     if (glyphIds.isEmpty) {
-      _buf.writeln('(${_pdfEscape(visual ?? logical)}) Tj');
+      _buf.writeln('(${escapeLatin(visual ?? logical)}) Tj');
     } else {
       final String hex = glyphIds
           .map((int id) => id.toRadixString(16).padLeft(4, '0'))
@@ -454,7 +454,7 @@ class PdfCanvas {
   /// The content stream is UTF-8-encoded as ASCII. Bytes above 0x7E must be
   /// octal escapes — stuffing the Dart character (or its UTF-8) into `(…)` is
   /// how `·` becomes `Â·` and Arabic becomes `Ø…`.
-  static String _pdfEscape(String value) {
+  static String escapeLatin(String value) {
     final StringBuffer out = StringBuffer();
     for (final int cp in value.runes) {
       final int? byte = PdfStd14.winAnsiByte(cp);

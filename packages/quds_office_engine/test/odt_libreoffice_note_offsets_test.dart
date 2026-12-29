@@ -149,6 +149,8 @@ void main() {
     _generator,
     'LibreOffice/25.8.3.2\$Windows_X86_64 LibreOffice_project/$_revision',
     'LibreOffice/7.6.7.2\$MacOSX_X86_64 LibreOffice_project/$_revision',
+    // Ubuntu and Debian.
+    'LibreOffice/24.2.7.2\$Linux_X86_64 LibreOffice_project/420\$Build-2',
   ]) {
     test('recognizes stock producer declaration $generator', () async {
       final document = await OdtDocumentReader.readBytes(

@@ -14,6 +14,7 @@ import '../../pdf_stream.dart';
 import '../cos/pdf_cos.dart';
 import '../cos/pdf_cos_write.dart';
 import '../model/pdf_form.dart';
+import '../text/pdf_std14.dart';
 
 /// One COS object body (no `n 0 obj` wrapper) for an appearance bundle.
 class PdfAppearanceObj {
@@ -284,7 +285,11 @@ abstract final class PdfAppearance {
       }
       final escaped = ascii.decode(
         PdfCosWrite.encode(
-          PdfCosString(Uint8List.fromList(latin1.encode(line))),
+          PdfCosString(
+            Uint8List.fromList([
+              for (final rune in line.runes) PdfStd14.winAnsiByte(rune) ?? rune,
+            ]),
+          ),
         ),
       );
       ops.write(
@@ -336,10 +341,7 @@ abstract final class PdfAppearance {
   }) {
     final int fontId = startId;
     final int formId = startId + 1;
-    final String escaped = text
-        .replaceAll('\\', r'\\')
-        .replaceAll('(', r'\(')
-        .replaceAll(')', r'\)');
+    final escaped = PdfCanvas.escapeLatin(text);
     final String ops =
         '${_pdfRgb(colorArgb)} 0 0 ${_n(width)} ${_n(height)} re f\n'
         'BT /F2 ${_n(fontSize)} Tf 0 0 0 rg 1 0 0 -1 2 ${_n(height - 3)} Tm '
@@ -349,7 +351,10 @@ abstract final class PdfAppearance {
       objects: <PdfAppearanceObj>[
         PdfAppearanceObj(
           fontId,
-          utf8.encode('<</Type /Font/Subtype /Type1/BaseFont /Helvetica>>'),
+          ascii.encode(
+            '<</Type /Font/Subtype /Type1/BaseFont /Helvetica'
+            '/Encoding /WinAnsiEncoding>>',
+          ),
         ),
         PdfAppearanceObj(
           formId,
@@ -557,14 +562,9 @@ abstract final class PdfAppearance {
         '${_n(cx + k)} ${_n(cy - r)} ${_n(cx + r)} ${_n(cy - k)} ${_n(cx + r)} ${_n(cy)} c';
   }
 
-  static bool _winAnsiOnly(String text) {
-    for (final int cp in text.runes) {
-      if (cp > 255) {
-        return false;
-      }
-    }
-    return true;
-  }
+  static bool _winAnsiOnly(String text) => text.runes.every(
+    (rune) => rune < 0x20 || PdfStd14.winAnsiByte(rune) != null,
+  );
 
   static String _inkFor(int argb) {
     final int r = (argb >> 16) & 0xFF;

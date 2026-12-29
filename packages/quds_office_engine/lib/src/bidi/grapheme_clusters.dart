@@ -61,6 +61,39 @@ abstract final class GraphemeClusters {
     return starts;
   }
 
+  /// The end of the character that is at [offset] or begins there.
+  static int after(String text, int offset) {
+    if (offset >= text.length) return text.length;
+    final at = offset < 0 ? 0 : offset;
+    return text.length - CharacterRange.at(text, at, at + 1).stringAfterLength;
+  }
+
+  /// The start of the character that ends at or reaches over [offset].
+  static int before(String text, int offset) {
+    if (offset <= 0) return 0;
+    final at = offset > text.length ? text.length : offset;
+    return CharacterRange.at(text, at - 1, at).stringBeforeLength;
+  }
+
+  /// Where Backspace at [offset] begins to delete: the last mark or joiner of
+  /// a letter, as in Word, or else the whole character. An emoji is one, with
+  /// everything that belongs to it.
+  static int backspace(String text, int offset) {
+    final start = before(text, offset);
+    final at = offset > text.length ? text.length : offset;
+    if (at - start < 2) return start;
+    final unit = text.codeUnitAt(at - 1);
+    final last = unit & 0xFC00 == 0xDC00 && at - 2 > start ? at - 2 : at - 1;
+    return last > start &&
+            _letter.hasMatch(text.substring(start, at)) &&
+            _mark.hasMatch(text.substring(last, at))
+        ? last
+        : start;
+  }
+
+  static final _letter = RegExp(r'^[\p{L}\u25CC]', unicode: true);
+  static final _mark = RegExp(r'^[\p{M}\u200C-\u200F]$', unicode: true);
+
   /// Returns the cluster index containing logical UTF-16 [offset].
   static int indexAt(List<GraphemeCluster> clusters, int offset) {
     for (int i = 0; i < clusters.length; i++) {

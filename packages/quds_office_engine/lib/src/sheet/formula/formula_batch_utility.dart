@@ -347,10 +347,16 @@ abstract final class _BatchUtility {
       4 => numbers.reduce(math.max),
       5 => numbers.reduce(math.min),
       6 => numbers.reduce((a, b) => a * b),
-      7 || 8 => FormulaFunctions._stdev(numbers, operation == 8),
+      7 || 8 => FormulaFunctions._statistic(
+        operation == 7 ? 'STDEV' : 'STDEVP',
+        numbers,
+      ),
       9 => numbers.reduce((a, b) => a + b),
-      10 || 11 => FormulaFunctions._variance(numbers, operation == 11),
-      12 => FormulaFunctions._median(numbers),
+      10 || 11 => FormulaFunctions._statistic(
+        operation == 10 ? 'VAR' : 'VARP',
+        numbers,
+      ),
+      12 => FormulaFunctions._statistic('MEDIAN', numbers),
       _ => FormulaFunctions._mode([LiteralNode(null)], [numbers], ctx),
     };
   }

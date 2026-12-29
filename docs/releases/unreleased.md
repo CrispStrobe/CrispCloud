@@ -3,6 +3,19 @@
 These changes are on the Windows test branch. For current downloads, see the
 [1.3.13 release notes](1.3.13.md).
 
+## Nightly builds and CrispOffice
+
+- CrispOffice advances to `300b9577322be8593208eac6dce2bde45f568d20`.
+  This includes changes to spreadsheet tables, validation and sheet
+  protection, presentation charts and Word document editing.
+- Windows packages must launch from the extracted ZIP and pass parallel
+  transfer and large archive checks before promotion.
+- Each nightly lists verified downloads by platform and labels any earlier
+  revision. Missing targets are checked twice daily. The in-app updater
+  recognizes versioned nightlies and can find stable releases on later pages.
+- Daily sibling checks prepare independent review branches. TestFlight
+  promotion has its own approval step for iOS and macOS.
+
 ## ZIP creation on Windows
 
 Creating an archive from a file pane could stop before packing because

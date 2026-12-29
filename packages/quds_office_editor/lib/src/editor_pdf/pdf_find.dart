@@ -129,7 +129,9 @@ final class PdfFind {
     return _pageText[runs] ??= _foldRuns(runs);
   }
 
-  /// Case-fold and map Arabic presentation forms to isolated letters.
+  /// Case-fold, take off the marks of Hebrew, Greek, Arabic and Syriac, and map
+  /// presentation forms and ligatures to their letters, and typographic signs to
+  /// those of a keyboard.
   static String fold(String text) {
     final buffer = StringBuffer();
     _writeFolded(text, buffer);
@@ -223,51 +225,77 @@ void _writeFolded(
   void Function(int start, int end, int length)? record,
 ]) {
   var offset = 0;
+  // Whether the letter before keeps its marks, as the Latin ones do.
+  var keepsMarks = false;
   for (final cp in text.runes) {
     final end = offset + (cp > 0xFFFF ? 2 : 1);
-    if (!_isMark(cp) && cp != 0x0640 && cp != 0x200C && cp != 0x200D) {
-      final alef = _lamAlef(cp);
-      if (alef >= 0) {
-        buffer?.writeCharCode(0x0644);
-        buffer?.writeCharCode(_foldLetter(alef));
-        record?.call(offset, end, 2);
-      } else {
-        final letter = _foldLetter(cp);
-        buffer?.writeCharCode(letter);
-        record?.call(offset, end, letter > 0xFFFF ? 2 : 1);
+    if (cp >= 0x0300 && cp <= 0x036F) {
+      if (keepsMarks) {
+        buffer?.writeCharCode(cp);
+        record?.call(offset, end, 1);
       }
+    } else if (!_isMark(cp) && cp != 0x0640 && cp != 0x200C && cp != 0x200D) {
+      final letters = cp < 0x80 ? null : _folded[cp] ??= _foldLetters(cp);
+      if (letters != null) {
+        buffer?.write(letters);
+        record?.call(offset, end, letters.length);
+      } else {
+        buffer?.writeCharCode(cp >= 0x41 && cp <= 0x5A ? cp + 0x20 : cp);
+        record?.call(offset, end, 1);
+      }
+      keepsMarks = letters == null || !hasOptionalMarks(letters);
     }
     offset = end;
   }
 }
 
-int _foldLetter(int cp) {
-  var base = ArabicShaper.nominal(cp);
-  base = switch (base) {
-    0x0622 || 0x0623 || 0x0625 || 0x0671 => 0x0627,
-    0x0649 => 0x064A,
-    _ => base,
+final _folded = <int, String>{};
+
+/// The character [cp] as the search compares it: a small letter without
+/// Hebrew, Greek, Arabic or Syriac marks, and ligatures as their letters.
+String _foldLetters(int cp) {
+  final ligature = _ligatures[cp];
+  if (ligature != null) return ligature;
+  if (_isLamAlef(cp)) return '\u0644\u0627';
+  final nominal = ArabicShaper.nominal(cp);
+  final letter = String.fromCharCode(nominal == 0x0649 ? 0x064A : nominal);
+  final lower = withPlainSigns(withoutOptionalMarks(letter)).toLowerCase();
+  // The final sigma is a sigma. İ would become two characters.
+  return switch (lower) {
+    'ς' => 'σ',
+    _ => lower.length == letter.length ? lower : letter,
   };
-  if (base >= 0x41 && base <= 0x5A) {
-    return base + 0x20;
-  }
-  return base;
 }
+
+/// Printed forms that a search types as letters, with the long s.
+const _ligatures = {
+  0x017F: 's',
+  0xFB00: 'ff',
+  0xFB01: 'fi',
+  0xFB02: 'fl',
+  0xFB03: 'ffi',
+  0xFB04: 'ffl',
+  0xFB05: 'st',
+  0xFB06: 'st',
+};
 
 bool _isMark(int cp) {
-  return (cp >= 0x064B && cp <= 0x065F) ||
+  return (cp >= 0x0591 && cp <= 0x05BD) ||
+      cp == 0x05BF ||
+      cp == 0x05C1 ||
+      cp == 0x05C2 ||
+      cp == 0x05C4 ||
+      cp == 0x05C5 ||
+      cp == 0x05C7 ||
+      cp == 0xFB1E ||
+      (cp >= 0x0610 && cp <= 0x061A) ||
+      (cp >= 0x064B && cp <= 0x065F) ||
       cp == 0x0670 ||
       (cp >= 0x06D6 && cp <= 0x06ED) ||
-      (cp >= 0x08D3 && cp <= 0x08FF);
+      cp == 0x0711 ||
+      (cp >= 0x0730 && cp <= 0x074A) ||
+      (cp >= 0x08CA && cp <= 0x08FF);
 }
 
-/// Lam-Alef ligature → the alef it combines with, or -1.
-int _lamAlef(int cp) {
-  return switch (cp) {
-    0xFEF5 || 0xFEF6 => 0x0622,
-    0xFEF7 || 0xFEF8 => 0x0623,
-    0xFEF9 || 0xFEFA => 0x0625,
-    0xFEFB || 0xFEFC => 0x0627,
-    _ => -1,
-  };
-}
+/// The ligatures of lam with an alef, with or without hamza or madda.
+bool _isLamAlef(int cp) => cp >= 0xFEF5 && cp <= 0xFEFC;

@@ -1,0 +1,24 @@
+name: Nightly health
+
+on:
+  schedule:
+    - cron: '49 14 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Check scheduler heartbeat and stale downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tool/nightly_health.py

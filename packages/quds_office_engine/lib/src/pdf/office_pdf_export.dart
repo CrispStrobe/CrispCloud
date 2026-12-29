@@ -13,24 +13,30 @@ import '../fonts/office_typeface.dart';
 import '../fonts/sbix_bitmap_font.dart';
 import '../fonts/sfnt_parser.dart';
 import '../opc/opc_archive.dart';
-import '../opc/relationships.dart';
 import '../opc/repair/office_repair.dart';
 import '../opc/zip/crc32.dart';
 import '../sheet/formula/formula_eval.dart';
 import '../sheet/model/sml_analysis.dart' show SmlConditionalKind;
 import '../sheet/model/sml_conditional_format.dart';
+import '../sheet/model/sml_sparkline.dart';
+import '../sheet/model/sml_table_formats.dart';
 import '../sheet/model/sml_workbook.dart';
 import '../sheet/serial/sheet_print_controls.dart';
 import '../sheet/serial/sheet_print_pictures.dart';
 import '../sheet/serial/sheet_print_shapes.dart';
 import '../sheet/serial/sheet_serial.dart';
+import '../sheet/serial/sheet_shapes.dart';
 import '../sheet/shared_strings.dart';
 import '../sheet/styles/sml_styles.dart';
+import '../slide/model/pml_numbering.dart';
 import '../slide/model/pml_presentation.dart';
 import '../slide/serial/slide_serial.dart';
+import '../slide/shapes/line_ends.dart';
+import '../slide/shapes/preset_paths.dart';
 import '../visual/drawingml_visual_io.dart';
 import '../visual/office_emf_bitmap.dart';
 import '../visual/office_visual.dart';
+import '../visual/sheet_chart_data.dart';
 import '../word/layout/word_layout.dart';
 import '../word/math/omml_layout.dart';
 import '../word/model/wml_document.dart';
@@ -40,7 +46,6 @@ import '../word/model/word_toc.dart';
 import '../word/model/word_tree.dart';
 import '../word/properties/wml_properties.dart';
 import '../word/serial/word_deserializer.dart';
-import '../xml/namespaces.dart';
 import '../xml/xml_node.dart';
 import 'file/text/pdf_std14.dart';
 import 'office_pdf_visuals.dart';
@@ -281,13 +286,20 @@ abstract final class OfficePdfExport {
     final Set<int> cps = <int>{0x2b, 0x2d, 0x2e, 0x2c};
     final printShapesBySheet = <SmlWorksheet, List<SheetPrintShape>>{};
     for (final sheet in printSheets) {
-      final printShapes = SheetPrintShape.read(
-        sheet.sourceDrawingAttachment?.part,
-        book.styles?.themeColors ?? const [],
-        themeFonts: book.styles?.themeFontFamilies ?? const {},
+      final printShapes = SheetPrintShape.withAll(
+        SheetPrintShape.read(
+          sheet.sourceDrawingAttachment?.part,
+          book.styles?.themeColors ?? const [],
+          themeFonts: book.styles?.themeFontFamilies ?? const {},
+        ),
+        SheetShapes.of(book, sheet),
+        sheet,
       );
       printShapesBySheet[sheet] = printShapes;
       for (final shape in printShapes) {
+        if (shape.drawn case final drawn?) {
+          _collectShaped(drawn.shape.text, cps);
+        }
         final textbox = shape.textbox;
         if (textbox == null) continue;
         for (final paragraph in textbox.paragraphs) {
@@ -301,39 +313,8 @@ abstract final class OfficePdfExport {
         _collectShaped(_sheetDisplay(book, sheet, cell).text, cps);
       }
       for (final SmlDrawing drawing in sheet.drawings) {
-        _collectShaped(drawing.visual.title, cps);
-        if (drawing.visual.importedLineChart case final chart?) {
-          for (final value in chart.axisTicks) {
-            _collectShaped(
-              chart.axisLabel(value, locale: book.formulaLocale),
-              cps,
-            );
-          }
-          for (final index in chart.labelIndices) {
-            _collectShaped(chart.categories[index], cps);
-          }
-          for (final series in chart.series) {
-            _collectShaped(series.name, cps);
-          }
-          _collectShaped(drawing.visual.chart.categoryTitle, cps);
-        }
-        if (drawing.visual.importedBarChart case final chart?) {
-          for (final label in chart.axisLabels(
-            chart.axisTicks,
-            localeOverride: book.formulaLocale,
-          )) {
-            _collectShaped(label, cps);
-          }
-          for (final label in chart.categories) {
-            _collectShaped(label, cps);
-          }
-          for (final series in chart.series) {
-            _collectShaped(series.name, cps);
-          }
-        }
-        for (final point in drawing.visual.points) {
-          _collectShaped(point.label, cps);
-        }
+        final visual = SheetChartData.shown(book, sheet, drawing);
+        _collectVisual(visual, cps, locale: book.formulaLocale);
       }
     }
     for (int i = 0; i < 26; i++) {
@@ -470,24 +451,18 @@ abstract final class OfficePdfExport {
     final bool pair = slidesPerPage == 2;
     final double pageW = notes || pair ? 595.28 : slideW;
     final double pageH = notes || pair ? 841.89 : slideH;
-    final Set<int> cps = <int>{};
+    final cps = <int>{...'0123456789.,-+% '.codeUnits};
     for (final PmlSlide slide in deck.slides) {
       _collectShaped(slide.notes, cps);
       for (final PmlShape shape in <PmlShape>[
         ...slide.backgroundShapes,
         ...slide.shapes,
       ]) {
-        _collectShaped(deck.resolveText(shape, slide), cps);
-        if (shape.visual != null) {
-          _collectShaped(shape.visual!.title, cps);
-          for (final point in shape.visual!.points) {
-            _collectShaped(point.label, cps);
-          }
-        }
+        _collectSlideShape(shape, deck.resolveText(shape, slide), cps);
       }
     }
     for (final PmlShape shape in deck.master.shapes) {
-      _collectShaped(shape.text, cps);
+      _collectSlideShape(shape, shape.text, cps);
     }
     final _FontPack pack = _FontPack.build(set, cps);
     final PdfDocument pdf = PdfDocument(title: title);
@@ -528,7 +503,7 @@ abstract final class OfficePdfExport {
         sink.canvas.translateScale(ox, oy, scale);
       }
       sink.canvas.fillRect(0, 0, slideW, slideH, _slideBackground(deck, slide));
-      for (final PmlShape shape in _slideBackgroundShapes(deck, slide)) {
+      for (final PmlShape shape in deck.shapesBehind(slide)) {
         _paintShape(sink, deck, slide, shape);
       }
       for (final PmlShape shape in slide.shapes) {
@@ -568,7 +543,7 @@ abstract final class OfficePdfExport {
         }
       }
 
-      linkShapes(_slideBackgroundShapes(deck, slide), scaled: notes);
+      linkShapes(deck.shapesBehind(slide), scaled: notes);
       linkShapes(slide.shapes, scaled: notes);
       if (notes) {
         sink.drawText(
@@ -650,7 +625,7 @@ abstract final class OfficePdfExport {
           slideH,
           _slideBackground(deck, slide),
         );
-        for (final PmlShape shape in _slideBackgroundShapes(deck, slide)) {
+        for (final PmlShape shape in deck.shapesBehind(slide)) {
           _paintShape(sink, deck, slide, shape);
         }
         for (final PmlShape shape in slide.shapes) {
@@ -674,7 +649,7 @@ abstract final class OfficePdfExport {
           }
         }
 
-        linkShapes(_slideBackgroundShapes(deck, slide));
+        linkShapes(deck.shapesBehind(slide));
         linkShapes(slide.shapes);
         sink.drawText(
           '${index + 1} / ${deck.slides.length}',
@@ -1030,6 +1005,8 @@ abstract final class OfficePdfExport {
       visual,
       sink.images,
       drawText: sink.drawText,
+      measureChartText: sink.measureChartText,
+      drawChartText: sink.drawChartText,
       nextImageName: sink.nextImageName,
       resolvePicture: sink.resolvePicture,
     );
@@ -1481,19 +1458,17 @@ abstract final class OfficePdfExport {
     final band = setup == null ? 18.0 : 0.0;
     final headingH = showHeadings ? 14.0 : 0.0;
 
-    final filter = switch (sheet.autoFilter) {
-      final active? when active.enabled => active,
-      _ => null,
-    };
+    final filters = [
+      for (final filter in sheet.filters)
+        if (filter.enabled) filter,
+    ];
     final filteredRows = <int, bool>{};
     bool rowHidden(int row) =>
         sheet.isRowHidden(row) ||
-        (filter != null &&
-            row > filter.range.minRow &&
-            row <= filter.range.maxRow &&
+        (filters.isNotEmpty &&
             filteredRows.putIfAbsent(
               row,
-              () => filter.isRowHidden(sheet, row),
+              () => filters.any((filter) => filter.isRowHidden(sheet, row)),
             ));
 
     final authoredRows =
@@ -1571,7 +1546,25 @@ abstract final class OfficePdfExport {
         firstRowStyle != null &&
         book.styles?.familyAt(firstRowStyle)?.trim().toLowerCase() == 'arial' &&
         book.styles?.sizeAt(firstRowStyle) == 14;
-    final tables = _printTables(book.package, sheet.sourcePartUri, book.styles);
+    final tables = _printTables(sheet, book.package, book.styles);
+    final tableFormats = SmlTableFormats(sheet, book.styles);
+    final tableCells = <SmlCell, SmlCell>{};
+    final sparklines = {
+      for (final line in sheet.sparklines.reversed)
+        (line.anchor.col, line.anchor.row): line,
+    };
+    // The cell as a table colors its text.
+    SmlCell? inTable(SmlCell? cell) {
+      if (cell == null || tableFormats.isEmpty) return cell;
+      final text = tableFormats.textOf(cell);
+      if (text == null) return cell;
+      return tableCells[cell] ??= () {
+        final copy = cell.copy()..fontBold = text.bold;
+        if (text.color.isNotEmpty) copy.fontRgb = text.color;
+        return copy;
+      }();
+    }
+
     final themeColors = book.styles?.themeColors ?? const <String>[];
     final mediumAccent = SmlStyleSheet.resolveColor(
       theme: '4',
@@ -1717,7 +1710,8 @@ abstract final class OfficePdfExport {
         }
       }
       for (final drawing in sheet.drawings) {
-        if (nativeOneCellPicture(drawing)) {
+        final end = drawing.twoCellEnd;
+        if (end == null) {
           final x = sheet.columnLeft(drawing.col) + drawing.offsetX;
           final y = sheet.rowTop(drawing.row) + drawing.offsetY;
           include(
@@ -1728,16 +1722,11 @@ abstract final class OfficePdfExport {
           );
           continue;
         }
-        final end = drawing.twoCellEnd;
         include(
           drawing.col,
           drawing.row,
-          end == null
-              ? drawing.col + 4
-              : math.max(drawing.col, end.col - (end.colEmu == 0 ? 1 : 0)),
-          end == null
-              ? drawing.row + 8
-              : math.max(drawing.row, end.row - (end.rowEmu == 0 ? 1 : 0)),
+          math.max(drawing.col, end.col - (end.colEmu == 0 ? 1 : 0)),
+          math.max(drawing.row, end.row - (end.rowEmu == 0 ? 1 : 0)),
         );
       }
       for (final shape in printShapes) {
@@ -1767,6 +1756,9 @@ abstract final class OfficePdfExport {
             control.end.row - (control.end.rowEmu == 0 ? 1 : 0),
           ),
         );
+      }
+      for (final (col, row) in sparklines.keys) {
+        include(col, row, col, row);
       }
       for (final table in tables) {
         include(
@@ -2385,11 +2377,13 @@ abstract final class OfficePdfExport {
           return table.medium ? mediumAccent : '';
         }
         final bodyOffset = offset - (table.hasHeader ? 1 : 0);
+        if (table.hasTotals && row == range.maxRow) return '';
         if (table.stripeRows && bodyOffset.isEven) {
           return table.medium ? mediumStripe : 'D9D9D9';
         }
+        return '';
       }
-      return '';
+      return tableFormats.fillAt(col, row);
     }
 
     String cellFill(int col, int row, SmlCell? cell) =>
@@ -5916,10 +5910,7 @@ abstract final class OfficePdfExport {
     final rowOffsets = <double>[0];
     if (printControls.isNotEmpty ||
         printShapes.isNotEmpty ||
-        sheet.drawings.any(
-          (drawing) =>
-              drawing.twoCellEnd != null || nativeOneCellPicture(drawing),
-        )) {
+        sheet.drawings.isNotEmpty) {
       for (final height in rowPts) {
         rowOffsets.add(rowOffsets.last + height);
       }
@@ -5986,6 +5977,10 @@ abstract final class OfficePdfExport {
       return markerY(end, collapseHiddenInset: true);
     }
 
+    final shapesUnder = {
+      for (final shape in SheetShapes.of(book, sheet))
+        shape.anchor: shape.below,
+    };
     final shapeFrames = printShapes.map((shape) {
       final left = markerX(shape.start);
       final right = markerX(shape.end);
@@ -6015,7 +6010,6 @@ abstract final class OfficePdfExport {
     final picturesWithProjectedStart = <SmlDrawing>{};
     for (final drawing in sheet.drawings) {
       final end = drawing.twoCellEnd;
-      if (end == null && !nativeOneCellPicture(drawing)) continue;
       final projectChart = projectScaledChartAnchors && drawing.visual.isChart;
       final x =
           markerPosition(drawing.col, minCol, columnOffsets, sheet.columnLeft) +
@@ -6493,6 +6487,9 @@ abstract final class OfficePdfExport {
         if (anchor != null && reservesPrintPage(anchor)) {
           mark(merge.c1, merge.r1);
         }
+      }
+      for (final (col, row) in sparklines.keys) {
+        mark(col, row);
       }
       for (final table in tables) {
         mark(table.range.maxCol, table.lastMarkedRow);
@@ -7273,6 +7270,50 @@ abstract final class OfficePdfExport {
 
         final overflowBoundaries = <int, Set<int>>{};
 
+        void paintSparkline(
+          SmlSparkline line,
+          double x,
+          double y,
+          double width,
+          double height,
+        ) {
+          final shape = line.shape(line.samples(sheet, book));
+          final inset = 2 * scale;
+          final (left, foot) = (x + inset, y + height - inset);
+          final (w, h) = (width - 2 * inset, height - 2 * inset);
+          if (w <= 0 || h <= 0) return;
+          for (final bar in shape.bars) {
+            sink.canvas.fillRect(
+              left + bar.left * w,
+              foot - bar.top * h,
+              (bar.right - bar.left) * w,
+              (bar.top - bar.bottom) * h,
+              bar.below ? line.negativeRgb ?? line.colorRgb : line.colorRgb,
+            );
+          }
+          if (shape.points.isEmpty) return;
+          sink.canvas
+            ..setStrokeColor(line.colorRgb)
+            ..setLineWidth(0.75 * scale);
+          for (final (index, point) in shape.points.indexed) {
+            final (px, py) = (left + point.x * w, foot - point.y * h);
+            index == 0
+                ? sink.canvas.moveTo(px, py)
+                : sink.canvas.lineTo(px, py);
+          }
+          sink.canvas.stroke();
+          if (!line.markers && shape.points.length > 1) return;
+          for (final point in shape.points) {
+            sink.canvas.fillRect(
+              left + point.x * w - scale,
+              foot - point.y * h - scale,
+              2 * scale,
+              2 * scale,
+              line.colorRgb,
+            );
+          }
+        }
+
         void paintTableRules(int firstRow, int lastRow, double originY) {
           for (final style in tables) {
             final table = style.range;
@@ -7370,7 +7411,31 @@ abstract final class OfficePdfExport {
                 }
               }
             }
-            if (!style.hasBuiltInRules) continue;
+            if (!style.hasBuiltInRules) {
+              if (!style.hasRules || continuesRule) continue;
+              var y = originY;
+              for (
+                var row = firstRow;
+                row <= math.min(lastRow, table.maxRow);
+                row++
+              ) {
+                final height = rowHAt(row);
+                if (height <= 0) continue;
+                if (row >= table.minRow) {
+                  final lines = tableFormats.linesAt(table.minCol, row);
+                  for (final (color, at) in [
+                    (lines.top, y),
+                    (lines.bottom, y + height),
+                  ]) {
+                    if (color.isNotEmpty && at < pageH - bottom) {
+                      sink.canvas.fillRect(x, at, endX - x, scale, color);
+                    }
+                  }
+                }
+                y += height;
+              }
+              continue;
+            }
             if (style.medium) {
               if (continuesRule) continue;
               var y = originY;
@@ -7634,7 +7699,7 @@ abstract final class OfficePdfExport {
               final x = rtl
                   ? colX(anchor) + colWAt(anchor) - spanW
                   : colX(anchor);
-              final SmlCell? stored = sheet.rows[anchorRow]?.cells[anchor];
+              final stored = inTable(sheet.rows[anchorRow]?.cells[anchor]);
               final conditional = conditionalFormats.resolve(
                 SmlCellRef(anchor, anchorRow),
               );
@@ -7689,6 +7754,9 @@ abstract final class OfficePdfExport {
                     (merge?.c1 ?? c) + 1,
                   ),
                 );
+                if (sparklines[(anchor, anchorRow)] case final line?) {
+                  paintSparkline(line, x, y, spanW, spanH);
+                }
               }
               if (splitMerge || splitMergeRows) sink.canvas.restore();
               final shown = stored == null
@@ -8384,7 +8452,7 @@ abstract final class OfficePdfExport {
                       // before General switches to an exponent.
                       available += scale;
                     } else {
-                      final fitted = _fitSheetGeneralNumber(
+                      final fitted = fitGeneralNumber(
                         shown.text,
                         separator,
                         // Wrapped General cells allow more fitting
@@ -10294,7 +10362,141 @@ abstract final class OfficePdfExport {
           paintCellBorders(bandStartAbs, bandEndAbs, bodyY, differential: true);
         }
 
-        for (final SmlDrawing drawing in sheet.drawings) {
+        void paintPrintShapes(
+          int firstRow,
+          int lastRow,
+          double yOffset,
+          int? drawing,
+        ) {
+          // Excel's drawing layer starts at the snapped page margin, one
+          // point before the inner cell-grid origin in an unscaled print.
+          final nativeOrigin =
+              useGridOrigin &&
+              !rtl &&
+              scale == 1 &&
+              !setup.centerHorizontally &&
+              !setup.centerVertically &&
+              options.marginOverride == null;
+          final nearEdge = nativeOrigin ? gridLeft - 1 : gridLeft;
+          final bandTop = nativeOrigin ? yOffset.floorToDouble() : yOffset;
+          final firstOffset = rowOffsets[firstRow - minRow];
+          final bandBottom = math.min(
+            pageH - bottom,
+            bandTop + rowOffsets[lastRow - minRow + 1] - firstOffset,
+          );
+          final clipLeft = nativeOrigin ? printedLeft - 1 : printedLeft;
+          // A wide column may extend the cell grid to the printer's
+          // imageable edge. Worksheet shapes still stop at the print margin.
+          final clipRight = oversizedNativeBand
+              ? math.min(
+                  printedLeft + printedWidth,
+                  (pageW - right).roundToDouble(),
+                )
+              : printedLeft + printedWidth;
+          if (clipRight <= clipLeft || bandBottom <= bandTop) return;
+          final halfStroke = scale / 2;
+          for (final frame in shapeFrames) {
+            final under = shapesUnder[frame.shape.anchor];
+            if (drawing == null
+                ? (under ?? sheet.drawings.length) < sheet.drawings.length
+                : under != drawing) {
+              continue;
+            }
+            final width = frame.right - frame.left;
+            final height = frame.bottom - frame.top;
+            final line =
+                frame.shape.preset == SheetPrintShapePreset.line ||
+                frame.shape.drawn != null;
+            if (width < 0 ||
+                height < 0 ||
+                (line
+                    ? width == 0 && height == 0
+                    : width == 0 || height == 0)) {
+              continue;
+            }
+            final x = rtl
+                ? gridRight + bandOffset - frame.right
+                : nearEdge + frame.left - bandOffset;
+            final y = bandTop + frame.top - firstOffset;
+            // Keep the entire stroke, even when a connector has a
+            // zero-height anchor or a brace crosses a page boundary.
+            if (x + width + halfStroke <= clipLeft ||
+                x - halfStroke >= clipRight ||
+                y + height + halfStroke <= bandTop ||
+                y - halfStroke >= bandBottom) {
+              continue;
+            }
+            sink.canvas.save();
+            sink.canvas.clipRect(
+              clipLeft,
+              bandTop,
+              clipRight - clipLeft,
+              // Tips and thick lines at the end of the sheet go beyond it.
+              (frame.shape.drawn != null && lastRow == maxRow
+                      ? pageH - bottom
+                      : bandBottom) -
+                  bandTop,
+            );
+            if (frame.shape.picture case final picture?) {
+              OfficePdfVisuals.paint(
+                sink.canvas,
+                x,
+                y,
+                width,
+                height,
+                picture,
+                sink.images,
+                drawText: sink.drawText,
+                nextImageName: sink.nextImageName,
+                resolvePicture: sink.resolvePicture,
+              );
+            } else if (frame.shape.drawn case final drawn?) {
+              final box = drawn.box(x, y, width, height);
+              if (box != null) {
+                _paintDrawnShape(sink, drawn.shape, box, scale, reflect: rtl);
+              }
+            } else if (frame.shape.textbox case final textbox?) {
+              _paintSheetTextbox(
+                sink,
+                textbox,
+                x,
+                y,
+                width,
+                height,
+                scale,
+                grouped: frame.shape.groupFrame != null,
+                pageTop: bandTop,
+                pageBottom: bandBottom,
+                pageLeft: clipLeft,
+                pageRight: clipRight,
+              );
+            } else {
+              _paintSheetShape(
+                sink.canvas,
+                frame.shape,
+                x,
+                y,
+                width,
+                height,
+                scale: scale,
+                reflect: rtl,
+              );
+            }
+            sink.canvas.restore();
+          }
+        }
+
+        // Those right under a picture or chart, or else those above all.
+        void paintShapesUnder(int? drawing) {
+          if (shapeFrames.isEmpty) return;
+          if (repeatsTitles) {
+            paintPrintShapes(titleR0, titleR1, gridY + headingH, drawing);
+          }
+          paintPrintShapes(bandStartAbs, bandEndAbs, bodyY, drawing);
+        }
+
+        for (final (index, drawing) in sheet.drawings.indexed) {
+          paintShapesUnder(index);
           final native = nativeDrawings[drawing];
           if (native != null) {
             // These native charts use the drawing margin before the inner
@@ -10443,7 +10645,7 @@ abstract final class OfficePdfExport {
               drawing.visual.isPicture
                   ? height / scale
                   : math.max(40, height / scale),
-              drawing.visual,
+              SheetChartData.shown(book, sheet, drawing),
               sink.images,
               drawText: sink.drawText,
               measureChartText: sink.measureChartText,
@@ -10490,7 +10692,7 @@ abstract final class OfficePdfExport {
             y,
             drawing.visual.width.clamp(40, math.max(40, remainW - 4)),
             drawing.visual.height.clamp(40, math.max(40, remainH - 4)),
-            drawing.visual,
+            SheetChartData.shown(book, sheet, drawing),
             sink.images,
             drawText: sink.drawText,
             measureChartText: sink.measureChartText,
@@ -10502,111 +10704,7 @@ abstract final class OfficePdfExport {
           );
           sink.canvas.restore();
         }
-        void paintPrintShapes(int firstRow, int lastRow, double yOffset) {
-          if (shapeFrames.isEmpty) return;
-          // Excel's drawing layer starts at the snapped page margin, one
-          // point before the inner cell-grid origin in an unscaled print.
-          final nativeOrigin =
-              useGridOrigin &&
-              !rtl &&
-              scale == 1 &&
-              !setup.centerHorizontally &&
-              !setup.centerVertically &&
-              options.marginOverride == null;
-          final nearEdge = nativeOrigin ? gridLeft - 1 : gridLeft;
-          final bandTop = nativeOrigin ? yOffset.floorToDouble() : yOffset;
-          final firstOffset = rowOffsets[firstRow - minRow];
-          final bandBottom = math.min(
-            pageH - bottom,
-            bandTop + rowOffsets[lastRow - minRow + 1] - firstOffset,
-          );
-          final clipLeft = nativeOrigin ? printedLeft - 1 : printedLeft;
-          // A wide column may extend the cell grid to the printer's
-          // imageable edge. Worksheet shapes still stop at the print margin.
-          final clipRight = oversizedNativeBand
-              ? math.min(
-                  printedLeft + printedWidth,
-                  (pageW - right).roundToDouble(),
-                )
-              : printedLeft + printedWidth;
-          if (clipRight <= clipLeft || bandBottom <= bandTop) return;
-          final halfStroke = scale / 2;
-          for (final frame in shapeFrames) {
-            final width = frame.right - frame.left;
-            final height = frame.bottom - frame.top;
-            final line = frame.shape.preset == SheetPrintShapePreset.line;
-            if (width < 0 ||
-                height < 0 ||
-                (line
-                    ? width == 0 && height == 0
-                    : width == 0 || height == 0)) {
-              continue;
-            }
-            final x = rtl
-                ? gridRight + bandOffset - frame.right
-                : nearEdge + frame.left - bandOffset;
-            final y = bandTop + frame.top - firstOffset;
-            // Keep the entire stroke, even when a connector has a
-            // zero-height anchor or a brace crosses a page boundary.
-            if (x + width + halfStroke <= clipLeft ||
-                x - halfStroke >= clipRight ||
-                y + height + halfStroke <= bandTop ||
-                y - halfStroke >= bandBottom) {
-              continue;
-            }
-            sink.canvas.save();
-            sink.canvas.clipRect(
-              clipLeft,
-              bandTop,
-              clipRight - clipLeft,
-              bandBottom - bandTop,
-            );
-            if (frame.shape.picture case final picture?) {
-              OfficePdfVisuals.paint(
-                sink.canvas,
-                x,
-                y,
-                width,
-                height,
-                picture,
-                sink.images,
-                drawText: sink.drawText,
-                nextImageName: sink.nextImageName,
-                resolvePicture: sink.resolvePicture,
-              );
-            } else if (frame.shape.textbox case final textbox?) {
-              _paintSheetTextbox(
-                sink,
-                textbox,
-                x,
-                y,
-                width,
-                height,
-                scale,
-                grouped: frame.shape.groupFrame != null,
-                pageTop: bandTop,
-                pageBottom: bandBottom,
-                pageLeft: clipLeft,
-                pageRight: clipRight,
-              );
-            } else {
-              _paintSheetShape(
-                sink.canvas,
-                frame.shape,
-                x,
-                y,
-                width,
-                height,
-                scale: scale,
-                reflect: rtl,
-              );
-            }
-            sink.canvas.restore();
-          }
-        }
-
-        if (repeatsTitles) paintPrintShapes(titleR0, titleR1, gridY + headingH);
-        paintPrintShapes(bandStartAbs, bandEndAbs, bodyY);
+        paintShapesUnder(null);
 
         void paintControls(int firstRow, int lastRow, double yOffset) {
           if (controlFrames.isEmpty) return;
@@ -11160,6 +11258,37 @@ abstract final class OfficePdfExport {
     }
   }
 
+  /// Draws a shape of a sheet as those of slides are.
+  static void _paintDrawnShape(
+    _PageSink sink,
+    PmlShape shape,
+    ({double left, double top, double width, double height}) box,
+    double scale, {
+    required bool reflect,
+  }) {
+    int units(double points) => (points * 12700).round();
+    final transform = shape.transform;
+    final shown = shape.copy()
+      ..transform = PmlTransform(
+        x: units(box.left),
+        y: units(box.top),
+        cx: units(box.width / scale),
+        cy: units(box.height / scale),
+        rot: transform.rot,
+        // Lines lead from cell to cell.
+        flipH:
+            transform.flipH !=
+            (reflect && shape.preset == PmlShapePreset.connector),
+        flipV: transform.flipV,
+      );
+    final deck = PmlPresentation();
+    sink.canvas
+      ..save()
+      ..scaleAround(box.left, box.top, scale, scale);
+    _paintShape(sink, deck, PmlSlide(id: 1), shown);
+    sink.canvas.restore();
+  }
+
   static void _paintSheetShape(
     PdfCanvas canvas,
     SheetPrintShape shape,
@@ -11250,68 +11379,55 @@ abstract final class OfficePdfExport {
   static final _invalidSheetUrlCharacter = RegExp(r'[\x00-\x20\x7f\\]');
 
   static List<_WorksheetPrintTable> _printTables(
+    SmlWorksheet sheet,
     OpcPackage? package,
-    String? sheetUri,
     SmlStyleSheet? styles,
   ) {
-    if (package == null || sheetUri == null) return const [];
-    final relationships = package.relationshipsFor(sheetUri);
-    final ranges = <_WorksheetPrintTable>[];
-    for (final link in relationships.byType('${OfficeNamespaces.r}/table')) {
-      if (link.targetMode != RelationshipTargetMode.internal) continue;
-      final part = package.getPart(relationships.resolve(link));
-      if (part == null || part.length > 1024 * 1024) continue;
-      final table = XmlDocument.parse(part.readText()).root;
-      final style = table?.firstChild(
-        'tableStyleInfo',
-        namespaceUri: OfficeNamespaces.x,
-      );
-      final reference = table?.getAttribute('ref');
-      final name = style?.getAttribute('name');
-      final hasBuiltInRules =
-          name == 'TableStyleLight1' || name == 'TableStyleMedium2';
-      final borderId = int.tryParse(
-        table?.getAttribute('tableBorderDxfId') ?? '',
-      );
+    final tables = <_WorksheetPrintTable>[];
+    for (final table in sheet.tables) {
+      final uri = table.sourcePartUri;
+      final part = uri == null ? null : package?.getPart(uri);
+      final borderId = part == null || part.length > 1024 * 1024
+          ? null
+          : int.tryParse(
+              XmlDocument.parse(
+                    part.readText(),
+                  ).root?.getAttribute('tableBorderDxfId') ??
+                  '',
+            );
       final outline = borderId == null
           ? null
           : styles?.differentialBordersAt(borderId);
-      if (reference == null ||
-          (!hasBuiltInRules &&
-              outline?.top == null &&
-              outline?.bottom == null &&
-              outline?.left == null &&
-              outline?.right == null)) {
+      final hasRules = table.look(styles?.themeColors ?? const []) != null;
+      if (!hasRules &&
+          outline?.top == null &&
+          outline?.bottom == null &&
+          outline?.left == null &&
+          outline?.right == null) {
         continue;
       }
-      try {
-        final range = SmlRange.parse(reference);
-        if (range.minCol >= 0 &&
-            range.minRow >= 0 &&
-            range.maxCol < SmlWorksheet.excelColumnCount &&
-            range.maxRow < SmlWorksheet.excelRowCount) {
-          final stripes = style?.getAttribute('showRowStripes');
-          ranges.add((
-            range: range,
-            hasBuiltInRules: hasBuiltInRules,
-            outline: outline,
-            lastMarkedRow:
-                hasBuiltInRules ||
-                    outline?.bottom != null ||
-                    outline?.left != null ||
-                    outline?.right != null
-                ? range.maxRow
-                : range.minRow,
-            hasHeader: table?.getAttribute('headerRowCount') != '0',
-            medium: name == 'TableStyleMedium2',
-            stripeRows: stripes == '1' || stripes == 'true',
-          ));
-        }
-      } on FormatException {
-        // Ignore the rule of an optional table with an invalid range.
-      }
+      final range = table.range;
+      tables.add((
+        range: range,
+        hasBuiltInRules:
+            table.styleName == 'TableStyleLight1' ||
+            table.styleName == 'TableStyleMedium2',
+        hasRules: hasRules,
+        outline: outline,
+        lastMarkedRow:
+            hasRules ||
+                outline?.bottom != null ||
+                outline?.left != null ||
+                outline?.right != null
+            ? range.maxRow
+            : range.minRow,
+        hasHeader: table.headerRow,
+        hasTotals: table.totalsRow,
+        medium: table.styleName == 'TableStyleMedium2',
+        stripeRows: table.bandedRows,
+      ));
     }
-    return ranges;
+    return tables;
   }
 
   static String? _worksheetWebLink(String? target) {
@@ -11429,61 +11545,6 @@ abstract final class OfficePdfExport {
   }
 
   static final _sheetGeneralInteger = RegExp(r'^-?\d+$');
-  static final _sheetGeneralDecimal = RegExp(r'^-?[0-9]+\.(\d+)$');
-  static final _sheetFractionZeros = RegExp(r'\.?0+$');
-
-  static String _fitSheetGeneralNumber(
-    String text,
-    String separator,
-    double available,
-    double Function(String) measure, {
-    required bool scientific,
-  }) {
-    final invariant = text.replaceFirst(separator, '.');
-    final value = double.tryParse(invariant);
-    if (value == null || !value.isFinite || value == 0) return text;
-    // Keep as much precision as the column allows. Print formatting leaves
-    // the stored value intact.
-    final decimal = scientific
-        ? null
-        : _sheetGeneralDecimal.firstMatch(invariant);
-    if (decimal != null) {
-      for (var digits = decimal[1]!.length - 1; digits >= 0; digits--) {
-        final fixed = value.toStringAsFixed(digits);
-        final trimmed = digits == 0
-            ? fixed
-            : fixed.replaceFirst(_sheetFractionZeros, '');
-        if (trimmed == '0' || trimmed == '-0') break;
-        final candidate = trimmed.replaceFirst('.', separator);
-        if (measure(candidate) <= available + 1e-9) return candidate;
-      }
-    }
-    // General uses at most six significant digits in scientific notation.
-    // Narrow cells can reduce that precision further to fit the exponent.
-    for (var digits = 5; digits >= 0; digits--) {
-      final candidate = _sheetScientificNumber(value, separator, digits);
-      // Excel reserves the wider exponent sign when choosing precision.
-      final fitLabel = candidate.replaceFirst('E-', 'E+');
-      if (measure(fitLabel) <= available + 1e-9) return candidate;
-    }
-    return text;
-  }
-
-  static String _sheetScientificNumber(
-    num value,
-    String separator,
-    int fractionDigits,
-  ) {
-    final parts = value.toStringAsExponential(fractionDigits).split('e');
-    final coefficient = fractionDigits == 0
-        ? parts.first
-        : parts.first.replaceFirst(_sheetFractionZeros, '');
-    final exponent = int.parse(parts.last);
-    final sign = exponent < 0 ? '-' : '+';
-    final magnitude = exponent.abs().toString().padLeft(2, '0');
-    return '${coefficient.replaceFirst('.', separator)}E$sign$magnitude';
-  }
-
   static final _unwrappedPrintControls = RegExp(r'[\r\n\u200B]');
   static final _westernPrintControls = RegExp(r'[\r\n\u200B\u200E]');
   static final _trailingLineBreaks = RegExp(r'(?:\r?\n)+$');
@@ -11605,43 +11666,42 @@ abstract final class OfficePdfExport {
         shape.visual!,
         sink.images,
         drawText: sink.drawText,
+        measureChartText: sink.measureChartText,
+        drawChartText: sink.drawChartText,
         nextImageName: sink.nextImageName,
         resolvePicture: sink.resolvePicture,
       );
     } else {
       // A connector is a single stroke. Its legacy fill color is a fallback
       // only when no authored stroke exists, never a second wider underlay.
+      final flipped =
+          shape.preset != PmlShapePreset.connector &&
+          (shape.transform.flipH || shape.transform.flipV);
+      if (flipped) {
+        sink.canvas
+          ..save()
+          ..scaleAround(
+            x + w / 2,
+            y + h / 2,
+            shape.transform.flipH ? -1 : 1,
+            shape.transform.flipV ? -1 : 1,
+          );
+      }
       if (shape.preset != PmlShapePreset.connector ||
           shape.strokeColor.isEmpty) {
-        _fillPreset(
-          sink.canvas,
-          shape.preset,
-          x,
-          y,
-          w,
-          h,
-          shape.fillColor,
-          shape.path,
-          shape.transform.flipH,
-          shape.transform.flipV,
-          gradient: shape.gradient,
-        );
+        final clear = shape.fillOpacity < 1;
+        if (clear) {
+          sink.canvas
+            ..save()
+            ..setAlpha(shape.fillOpacity);
+        }
+        _fillPreset(sink.canvas, shape, x, y, w, h);
+        if (clear) sink.canvas.restore();
       }
       if (shape.strokeColor.isNotEmpty) {
-        _strokePreset(
-          sink.canvas,
-          shape.preset,
-          x,
-          y,
-          w,
-          h,
-          shape.strokeColor,
-          shape.strokeWidth <= 0 ? 1 : shape.strokeWidth,
-          shape.path,
-          shape.transform.flipH,
-          shape.transform.flipV,
-        );
+        _strokePreset(sink.canvas, shape, x, y, w, h);
       }
+      if (flipped) sink.canvas.restore();
       final String text = deck.resolveText(shape, slide);
       if (text.isNotEmpty && shape.textScale > 0) {
         final List<PmlTextParagraph> paragraphs = shape.resolvedRichText;
@@ -11680,57 +11740,61 @@ abstract final class OfficePdfExport {
     sink.canvas.restore();
   }
 
-  static void _paintGradient(
+  /// The path of a free outline or a callout, or false for other shapes.
+  static bool _outline(
     PdfCanvas canvas,
-    PmlShapePreset preset,
+    PmlShape shape,
     double x,
     double y,
     double w,
     double h,
-    PmlGradientFill gradient,
-    List<PmlPathPoint> path,
   ) {
+    var (path, width, height) = (shape.path, shape.pathWidth, shape.pathHeight);
+    if (PresetPaths.ofShape(shape, w, h) case final own?) {
+      (path, width, height) = (
+        own,
+        math.max(1, (w * 12700).round()),
+        math.max(1, (h * 12700).round()),
+      );
+    } else if (shape.preset != PmlShapePreset.freeform) {
+      return false;
+    }
+    if (path.length < 2) return false;
+    final sx = width != null && width > 0 ? w / width : 1 / 12700;
+    final sy = height != null && height > 0 ? h / height : 1 / 12700;
+    for (final (index, point) in path.indexed) {
+      if (point.close) {
+        canvas.closePath();
+      } else if (index == 0 || point.move) {
+        canvas.moveTo(x + point.x * sx, y + point.y * sy);
+      } else {
+        canvas.lineTo(x + point.x * sx, y + point.y * sy);
+      }
+    }
+    if (width == null) canvas.closePath();
+    return true;
+  }
+
+  static void _paintGradient(
+    PdfCanvas canvas,
+    PmlShape shape,
+    double x,
+    double y,
+    double w,
+    double h,
+  ) {
+    final gradient = shape.gradient!;
     canvas.save();
-    switch (preset) {
+    final outlined = _outline(canvas, shape, x, y, w, h);
+    switch (shape.preset) {
+      case _ when outlined:
+        break;
       case PmlShapePreset.rect:
         canvas.rect(x, y, w, h);
-      case PmlShapePreset.roundRect:
-        canvas.roundedRect(x, y, w, h, math.min(8, math.min(w, h) / 4));
       case PmlShapePreset.ellipse:
         canvas.ellipse(x, y, w, h);
-      case PmlShapePreset.triangle:
-        canvas.moveTo(x + w / 2, y);
-        canvas.lineTo(x + w, y + h);
-        canvas.lineTo(x, y + h);
-        canvas.closePath();
-      case PmlShapePreset.diamond:
-      case PmlShapePreset.hexagon:
-      case PmlShapePreset.pentagon:
-      case PmlShapePreset.homePlate:
-      case PmlShapePreset.chevron:
-      case PmlShapePreset.parallelogram:
-      case PmlShapePreset.trapezoid:
-        _shapePath(canvas, preset, x, y, w, h);
-      case PmlShapePreset.downArrow:
-        _arrowPath(canvas, x, y, w, h, _ArrowDirection.down);
-      case PmlShapePreset.upArrow:
-        _arrowPath(canvas, x, y, w, h, _ArrowDirection.up);
-      case PmlShapePreset.leftArrow:
-        _arrowPath(canvas, x, y, w, h, _ArrowDirection.left);
-      case PmlShapePreset.rightArrow:
-        _arrowPath(canvas, x, y, w, h, _ArrowDirection.right);
-      case PmlShapePreset.connector:
+      default:
         canvas.rect(x, y, w, h);
-      case PmlShapePreset.freeform:
-        if (path.length >= 2) {
-          canvas.moveTo(x + path.first.x / 12700, y + path.first.y / 12700);
-          for (final point in path.skip(1)) {
-            canvas.lineTo(x + point.x / 12700, y + point.y / 12700);
-          }
-          canvas.closePath();
-        } else {
-          canvas.rect(x, y, w, h);
-        }
     }
     canvas.clip();
     final double angle = gradient.angleDegrees;
@@ -11798,199 +11862,65 @@ abstract final class OfficePdfExport {
     return stops.last.color;
   }
 
-  static void _shapePath(
-    PdfCanvas canvas,
-    PmlShapePreset preset,
-    double x,
-    double y,
-    double w,
-    double h,
-  ) {
-    switch (preset) {
-      case PmlShapePreset.diamond:
-        canvas.moveTo(x + w / 2, y);
-        canvas.lineTo(x + w, y + h / 2);
-        canvas.lineTo(x + w / 2, y + h);
-        canvas.lineTo(x, y + h / 2);
-      case PmlShapePreset.hexagon:
-        canvas.moveTo(x + w * 0.25, y);
-        canvas.lineTo(x + w * 0.75, y);
-        canvas.lineTo(x + w, y + h / 2);
-        canvas.lineTo(x + w * 0.75, y + h);
-        canvas.lineTo(x + w * 0.25, y + h);
-        canvas.lineTo(x, y + h / 2);
-      case PmlShapePreset.pentagon:
-        // A regular pentagon normalized to its bounding rectangle.
-        final double inset = (3 - math.sqrt(5)) / 4;
-        canvas.moveTo(x, y + h * inset * 2);
-        canvas.lineTo(x + w / 2, y);
-        canvas.lineTo(x + w, y + h * inset * 2);
-        canvas.lineTo(x + w * (1 - inset), y + h);
-        canvas.lineTo(x + w * inset, y + h);
-      case PmlShapePreset.homePlate:
-        final double head = math.min(w, h) / 2;
-        canvas.moveTo(x, y);
-        canvas.lineTo(x + w - head, y);
-        canvas.lineTo(x + w, y + h / 2);
-        canvas.lineTo(x + w - head, y + h);
-        canvas.lineTo(x, y + h);
-      case PmlShapePreset.chevron:
-        canvas.moveTo(x, y);
-        canvas.lineTo(x + w * 0.75, y);
-        canvas.lineTo(x + w, y + h / 2);
-        canvas.lineTo(x + w * 0.75, y + h);
-        canvas.lineTo(x, y + h);
-        canvas.lineTo(x + w * 0.25, y + h / 2);
-      case PmlShapePreset.parallelogram:
-        canvas.moveTo(x + w * 0.25, y);
-        canvas.lineTo(x + w, y);
-        canvas.lineTo(x + w * 0.75, y + h);
-        canvas.lineTo(x, y + h);
-      case PmlShapePreset.trapezoid:
-        canvas.moveTo(x + w * 0.2, y);
-        canvas.lineTo(x + w * 0.8, y);
-        canvas.lineTo(x + w, y + h);
-        canvas.lineTo(x, y + h);
-      case PmlShapePreset.rect:
-      case PmlShapePreset.roundRect:
-      case PmlShapePreset.ellipse:
-      case PmlShapePreset.triangle:
-      case PmlShapePreset.connector:
-      case PmlShapePreset.freeform:
-      case PmlShapePreset.downArrow:
-      case PmlShapePreset.upArrow:
-      case PmlShapePreset.leftArrow:
-      case PmlShapePreset.rightArrow:
-        canvas.rect(x, y, w, h);
-    }
-    canvas.closePath();
-  }
-
-  static void _arrowPath(
-    PdfCanvas canvas,
-    double x,
-    double y,
-    double w,
-    double h,
-    _ArrowDirection direction,
-  ) {
-    final bool vertical =
-        direction == _ArrowDirection.down || direction == _ArrowDirection.up;
-    final double shaft = (vertical ? w : h) * 0.48;
-    final double head = (vertical ? h : w) * 0.48;
-    void point(double px, double py) => canvas.lineTo(px, py);
-    void move(double px, double py) => canvas.moveTo(px, py);
-    switch (direction) {
-      case _ArrowDirection.down:
-        final double left = x + (w - shaft) / 2;
-        final double bottom = y + h - head;
-        move(left, y);
-        point(left + shaft, y);
-        point(left + shaft, bottom);
-        point(x + w, bottom);
-        point(x + w / 2, y + h);
-        point(x, bottom);
-        point(left, bottom);
-      case _ArrowDirection.up:
-        final double left = x + (w - shaft) / 2;
-        final double top = y + head;
-        move(left, y + h);
-        point(left + shaft, y + h);
-        point(left + shaft, top);
-        point(x + w, top);
-        point(x + w / 2, y);
-        point(x, top);
-        point(left, top);
-      case _ArrowDirection.left:
-        final double top = y + (h - shaft) / 2;
-        final double right = x + w - head;
-        move(x + w, top);
-        point(x + w, top + shaft);
-        point(right, top + shaft);
-        point(right, y + h);
-        point(x, y + h / 2);
-        point(right, y);
-        point(right, top);
-      case _ArrowDirection.right:
-        final double top = y + (h - shaft) / 2;
-        final double left = x + head;
-        move(x, top);
-        point(x, top + shaft);
-        point(left, top + shaft);
-        point(left, y + h);
-        point(x + w, y + h / 2);
-        point(left, y);
-        point(left, top);
-    }
-    canvas.closePath();
-  }
-
   static void _strokePreset(
     PdfCanvas canvas,
-    PmlShapePreset preset,
+    PmlShape shape,
     double x,
     double y,
     double w,
     double h,
-    String stroke,
-    double width,
-    List<PmlPathPoint> path,
-    bool flipH,
-    bool flipV,
   ) {
-    canvas.setStrokeColor(stroke);
+    final width = shape.strokeWidth <= 0 ? 1.0 : shape.strokeWidth;
+    canvas.setStrokeColor(shape.strokeColor);
     canvas.setLineWidth(width.clamp(0.25, 8.0));
-    switch (preset) {
-      case PmlShapePreset.roundRect:
-        canvas.roundedRect(x, y, w, h, 8);
-        canvas.stroke();
+    final dashed = shape.strokeDashes.any((length) => length > 0);
+    if (dashed) {
+      canvas.setDash([for (final length in shape.strokeDashes) length * width]);
+    }
+    _strokeLine(canvas, shape, x, y, w, h);
+    if (dashed) canvas.resetDash();
+  }
+
+  static void _strokeLine(
+    PdfCanvas canvas,
+    PmlShape shape,
+    double x,
+    double y,
+    double w,
+    double h,
+  ) {
+    final (flipH, flipV) = (shape.transform.flipH, shape.transform.flipV);
+    if (endedLine(shape, x, y, w, h) case (:final line, :final ends)?) {
+      void draw(List<(double, double)> points) {
+        canvas.moveTo(points.first.$1, points.first.$2);
+        for (final (x, y) in points.skip(1)) {
+          canvas.lineTo(x, y);
+        }
+      }
+
+      draw(line);
+      canvas.stroke();
+      canvas.setFillColor(shape.strokeColor);
+      for (final end in ends) {
+        draw(end);
+        canvas.closePath();
+        canvas.fill();
+      }
+      return;
+    }
+    if (_outline(canvas, shape, x, y, w, h)) {
+      canvas.stroke();
+      return;
+    }
+    switch (shape.preset) {
       case PmlShapePreset.ellipse:
         canvas.ellipse(x, y, w, h);
-        canvas.stroke();
-      case PmlShapePreset.triangle:
-        canvas.moveTo(x + w / 2, y);
-        canvas.lineTo(x + w, y + h);
-        canvas.lineTo(x, y + h);
-        canvas.closePath();
         canvas.stroke();
       case PmlShapePreset.connector:
         canvas.moveTo(flipH ? x + w : x, flipV ? y + h : y);
         canvas.lineTo(flipH ? x : x + w, flipV ? y : y + h);
         canvas.stroke();
-      case PmlShapePreset.downArrow:
-        _arrowPath(canvas, x, y, w, h, _ArrowDirection.down);
-        canvas.stroke();
-      case PmlShapePreset.upArrow:
-        _arrowPath(canvas, x, y, w, h, _ArrowDirection.up);
-        canvas.stroke();
-      case PmlShapePreset.leftArrow:
-        _arrowPath(canvas, x, y, w, h, _ArrowDirection.left);
-        canvas.stroke();
-      case PmlShapePreset.rightArrow:
-        _arrowPath(canvas, x, y, w, h, _ArrowDirection.right);
-        canvas.stroke();
-      case PmlShapePreset.diamond:
-      case PmlShapePreset.hexagon:
-      case PmlShapePreset.pentagon:
-      case PmlShapePreset.homePlate:
-      case PmlShapePreset.chevron:
-      case PmlShapePreset.parallelogram:
-      case PmlShapePreset.trapezoid:
-        _shapePath(canvas, preset, x, y, w, h);
-        canvas.stroke();
-      case PmlShapePreset.freeform:
-        if (path.length >= 2) {
-          canvas.moveTo(x + path.first.x / 12700, y + path.first.y / 12700);
-          for (int i = 1; i < path.length; i++) {
-            canvas.lineTo(x + path[i].x / 12700, y + path[i].y / 12700);
-          }
-          canvas.closePath();
-          canvas.stroke();
-        } else {
-          canvas.rect(x, y, w, h);
-          canvas.stroke();
-        }
-      case PmlShapePreset.rect:
+      default:
         canvas.rect(x, y, w, h);
         canvas.stroke();
     }
@@ -12043,39 +11973,30 @@ abstract final class OfficePdfExport {
 
   static void _fillPreset(
     PdfCanvas canvas,
-    PmlShapePreset preset,
+    PmlShape shape,
     double x,
     double y,
     double w,
     double h,
-    String fill,
-    List<PmlPathPoint> path,
-    bool flipH,
-    bool flipV, {
-    PmlGradientFill? gradient,
-  }) {
-    if (gradient != null &&
-        gradient.stops.length >= 2 &&
-        preset != PmlShapePreset.connector) {
-      _paintGradient(canvas, preset, x, y, w, h, gradient, path);
+  ) {
+    final fill = shape.fillColor;
+    final (flipH, flipV) = (shape.transform.flipH, shape.transform.flipV);
+    if ((shape.gradient?.stops.length ?? 0) >= 2 &&
+        shape.preset != PmlShapePreset.connector) {
+      _paintGradient(canvas, shape, x, y, w, h);
       return;
     }
     if (fill.isEmpty) {
       return;
     }
     canvas.setFillColor(fill);
-    switch (preset) {
-      case PmlShapePreset.roundRect:
-        canvas.roundedRect(x, y, w, h, 8);
-        canvas.fill();
+    if (_outline(canvas, shape, x, y, w, h)) {
+      canvas.fill();
+      return;
+    }
+    switch (shape.preset) {
       case PmlShapePreset.ellipse:
         canvas.ellipse(x, y, w, h);
-        canvas.fill();
-      case PmlShapePreset.triangle:
-        canvas.moveTo(x + w / 2, y);
-        canvas.lineTo(x + w, y + h);
-        canvas.lineTo(x, y + h);
-        canvas.closePath();
         canvas.fill();
       case PmlShapePreset.connector:
         canvas.setStrokeColor(fill);
@@ -12083,63 +12004,10 @@ abstract final class OfficePdfExport {
         canvas.moveTo(flipH ? x + w : x, flipV ? y + h : y);
         canvas.lineTo(flipH ? x : x + w, flipV ? y : y + h);
         canvas.stroke();
-      case PmlShapePreset.downArrow:
-        _arrowPath(canvas, x, y, w, h, _ArrowDirection.down);
-        canvas.fill();
-      case PmlShapePreset.upArrow:
-        _arrowPath(canvas, x, y, w, h, _ArrowDirection.up);
-        canvas.fill();
-      case PmlShapePreset.leftArrow:
-        _arrowPath(canvas, x, y, w, h, _ArrowDirection.left);
-        canvas.fill();
-      case PmlShapePreset.rightArrow:
-        _arrowPath(canvas, x, y, w, h, _ArrowDirection.right);
-        canvas.fill();
-      case PmlShapePreset.diamond:
-      case PmlShapePreset.hexagon:
-      case PmlShapePreset.pentagon:
-      case PmlShapePreset.homePlate:
-      case PmlShapePreset.chevron:
-      case PmlShapePreset.parallelogram:
-      case PmlShapePreset.trapezoid:
-        _shapePath(canvas, preset, x, y, w, h);
-        canvas.fill();
-      case PmlShapePreset.freeform:
-        if (path.length >= 2) {
-          canvas.moveTo(x + path.first.x / 12700, y + path.first.y / 12700);
-          for (int i = 1; i < path.length; i++) {
-            canvas.lineTo(x + path[i].x / 12700, y + path[i].y / 12700);
-          }
-          canvas.closePath();
-          canvas.fill();
-        } else {
-          canvas.rect(x, y, w, h);
-          canvas.fill();
-        }
-      case PmlShapePreset.rect:
+      default:
         canvas.rect(x, y, w, h);
         canvas.fill();
     }
-  }
-
-  static List<PmlShape> _slideBackgroundShapes(
-    PmlPresentation deck,
-    PmlSlide slide,
-  ) {
-    // Resolved decorations already exclude hidden master shapes. Layout
-    // decorations remain visible even when the slide hides its master.
-    if (slide.backgroundShapesResolved || slide.backgroundShapes.isNotEmpty) {
-      if (slide.inheritsMasterBackground && deck.master.hasAuthoredBackground) {
-        // Direct master edits take effect before a native save, without
-        // deleting imported snapshots or overriding local slide/layout fills.
-        return [
-          for (final shape in slide.backgroundShapes)
-            if (!shape.isBackgroundFill) shape,
-        ];
-      }
-      return slide.backgroundShapes;
-    }
-    return slide.showMasterShapes ? deck.master.shapes : const <PmlShape>[];
   }
 
   static String _slideBackground(PmlPresentation deck, PmlSlide slide) {
@@ -12218,29 +12086,29 @@ abstract final class OfficePdfExport {
       }
     }
     final double sizeScale = fitScale * shape.textScale;
-    double paragraphHeight(
-      PmlTextParagraph paragraph,
-      double top, {
-      bool paint = false,
-    }) => _paintRichParagraph(
-      sink,
-      shape,
-      paragraph,
-      x + insets.left,
-      top,
-      width,
-      fallbackSize,
-      fallbackColor,
-      sizeScale,
-      paint: paint,
-    );
-    final double total = paragraphs.fold<double>(
-      0,
-      (height, paragraph) => height + paragraphHeight(paragraph, 0),
-    );
-    double cy = y + insets.textTop(h, total, shape.textAnchor);
-    for (final PmlTextParagraph paragraph in paragraphs) {
-      cy += paragraphHeight(paragraph, cy, paint: true);
+    final markers = PmlNumbering.markersOf(paragraphs);
+    double paragraphHeight(int index, double top, {bool paint = false}) =>
+        _paintRichParagraph(
+          sink,
+          shape,
+          paragraphs[index],
+          markers[index],
+          x + insets.left,
+          top,
+          width,
+          fallbackSize,
+          fallbackColor,
+          sizeScale,
+          first: index == 0,
+          paint: paint,
+        );
+    final total = [
+      for (var index = 0; index < paragraphs.length; index++)
+        paragraphHeight(index, 0),
+    ].fold(0.0, (height, own) => height + own);
+    var cy = y + insets.textTop(h, total, shape.displayTextAnchor);
+    for (var index = 0; index < paragraphs.length; index++) {
+      cy += paragraphHeight(index, cy, paint: true);
     }
   }
 
@@ -12249,16 +12117,37 @@ abstract final class OfficePdfExport {
   static double _paintRichParagraph(
     _PageSink sink,
     PmlShape shape,
-    PmlTextParagraph paragraph,
+    PmlTextParagraph source,
+    String? marker,
     double x,
     double y,
     double width,
     double fallbackSize,
     String fallbackColor,
     double sizeScale, {
+    required bool first,
     required bool paint,
   }) {
+    var paragraph = source;
     final PmlTextRun? run = _firstRichRun(paragraph);
+    final symbol = marker == null || paragraph.numbering != null
+        ? null
+        : PmlNumbering.symbol(marker, paragraph.bulletFont);
+    final markerFont = symbol == null ? paragraph.bulletFont : null;
+    if (marker != null && paragraph.indentPt == 0) {
+      // Without a place of its own, it is the beginning of the text.
+      paragraph = paragraph.copy()
+        ..runs.insert(
+          0,
+          PmlTextRun(
+            text: symbol ?? marker,
+            fontSizePt: run?.fontSizePt ?? 0,
+            bold: paragraph.numbering != null && (run?.bold ?? false),
+            color: paragraph.bulletColor ?? run?.color ?? '',
+            fontFamily: markerFont ?? run?.fontFamily ?? '',
+          ),
+        );
+    }
     final String text = _paragraphText(paragraph);
     final double unscaledSize = (run?.fontSizePt ?? 0) > 0
         ? run!.fontSizePt
@@ -12286,14 +12175,50 @@ abstract final class OfficePdfExport {
       italic: italic,
       family: family,
     );
-    final double cy = y + paragraph.spaceBeforePt;
+    final natural = size * 1.2;
+    final before = first
+        ? 0.0
+        : paragraph.spaceBeforePt + natural * paragraph.spaceBeforeLineRatio;
+    final double cy = y + before;
     final double px = x + paragraph.marginLeftPt;
-    final double maxWidth = math.max(8, width - paragraph.marginLeftPt);
+    final double maxWidth = math.max(
+      8,
+      width - paragraph.marginLeftPt - paragraph.marginRightPt,
+    );
     final _TextAlign align = switch (paragraph.align) {
       PmlTextAlign.center => _TextAlign.center,
       PmlTextAlign.right => _TextAlign.right,
-      PmlTextAlign.left || PmlTextAlign.justify => _TextAlign.left,
+      PmlTextAlign.left || PmlTextAlign.justify =>
+        paragraph.rightToLeft ? _TextAlign.right : _TextAlign.left,
     };
+    if (paint && marker != null && paragraph.indentPt != 0) {
+      final label = symbol ?? marker;
+      final labelBold = paragraph.numbering != null && bold;
+      final labelFamily = markerFont ?? family;
+      final labelWidth = sink.measureStyled(
+        label,
+        size,
+        bold: labelBold,
+        family: labelFamily,
+      );
+      // It hangs before the text, and never reaches into it.
+      final hang = paragraph.indentPt < 0
+          ? math.min(paragraph.indentPt, -labelWidth - size * .1)
+          : paragraph.indentPt;
+      sink.drawText(
+        label,
+        paragraph.rightToLeft
+            ? x + width - paragraph.marginRightPt - hang - labelWidth
+            : px + hang,
+        cy + size,
+        size,
+        paragraph.bulletColor ?? color,
+        bold: labelBold,
+        family: labelFamily,
+        baseLevel: paragraph.rightToLeft ? 1 : 0,
+      );
+    }
+    final firstIndent = marker == null ? paragraph.indentPt : 0.0;
     double height;
     if (text.trim().isEmpty) {
       height = lineAdvance;
@@ -12349,7 +12274,7 @@ abstract final class OfficePdfExport {
         cx = math.min(px + maxWidth, px + ((offset / tab).floor() + 1) * tab);
       }
       height = lines * lineAdvance;
-    } else if (_hasMixedRichStyles(paragraph)) {
+    } else if (firstIndent != 0 || _hasMixedRichStyles(paragraph)) {
       height = _paintStyledParagraph(
         sink,
         paragraph,
@@ -12361,6 +12286,7 @@ abstract final class OfficePdfExport {
         fallbackColor,
         sizeScale,
         shape,
+        firstIndent: firstIndent,
         paint: paint,
       );
     } else {
@@ -12392,13 +12318,17 @@ abstract final class OfficePdfExport {
       }
       height = lines * lineAdvance;
     }
-    return paragraph.spaceBeforePt + height + paragraph.spaceAfterPt;
+    return before +
+        height +
+        paragraph.spaceAfterPt +
+        natural * paragraph.spaceAfterLineRatio;
   }
 
   static bool _hasMixedRichStyles(PmlTextParagraph paragraph) {
     String? first;
     for (final PmlTextRun run in paragraph.runs) {
       if (run.text.trim().isEmpty) continue;
+      if (run.underline || run.strike || run.baseline != 0) return true;
       final String key =
           '${run.fontSizePt}|${run.bold}|${run.italic}|${run.color}|${run.fontFamily}';
       if (first == null) {
@@ -12421,18 +12351,21 @@ abstract final class OfficePdfExport {
     String fallbackColor,
     double sizeScale,
     PmlShape shape, {
+    double firstIndent = 0,
     bool paint = true,
   }) {
     final List<_RichWord> words = <_RichWord>[];
     var segments = <_RichSegment>[];
     var spaceBefore = false;
+    PmlTextRun? spaceRun;
+    PmlTextRun? pendingRun;
     var pendingSpace = false;
     var pendingBreak = false;
     for (final PmlTextRun run in paragraph.runs) {
       // The paragraph fallback is already scaled by the caller.
-      final double size = run.fontSizePt > 0
-          ? run.fontSizePt * sizeScale
-          : fallbackSize;
+      final double size =
+          (run.fontSizePt > 0 ? run.fontSizePt * sizeScale : fallbackSize) *
+          (run.baseline == 0 ? 1 : 2 / 3);
       final String color = run.color.isEmpty ? fallbackColor : run.color;
       final bool bold =
           run.bold &&
@@ -12441,7 +12374,7 @@ abstract final class OfficePdfExport {
         final String ch = String.fromCharCode(cp);
         if (ch == '\n') {
           if (segments.isNotEmpty) {
-            words.add(_RichWord(segments, spaceBefore, pendingBreak));
+            words.add(_RichWord(segments, spaceBefore, pendingBreak, spaceRun));
             segments = <_RichSegment>[];
           }
           pendingBreak = true;
@@ -12450,15 +12383,17 @@ abstract final class OfficePdfExport {
         }
         if (ch.trim().isEmpty) {
           if (segments.isNotEmpty) {
-            words.add(_RichWord(segments, spaceBefore, pendingBreak));
+            words.add(_RichWord(segments, spaceBefore, pendingBreak, spaceRun));
             segments = <_RichSegment>[];
             pendingBreak = false;
           }
           pendingSpace = true;
+          pendingRun = run;
           continue;
         }
         if (segments.isEmpty) {
           spaceBefore = pendingSpace;
+          spaceRun = pendingRun;
           pendingSpace = false;
         }
         if (segments.isNotEmpty &&
@@ -12468,7 +12403,8 @@ abstract final class OfficePdfExport {
               bold,
               run.italic,
               run.fontFamily,
-            )) {
+            ) &&
+            _sameLines(segments.last.run, run)) {
           segments.last.text += ch;
         } else {
           segments.add(
@@ -12479,11 +12415,12 @@ abstract final class OfficePdfExport {
               bold: bold,
               italic: run.italic,
               family: run.fontFamily,
+              run: run,
             ),
           );
         }
         if (ch == '-') {
-          words.add(_RichWord(segments, spaceBefore, pendingBreak));
+          words.add(_RichWord(segments, spaceBefore, pendingBreak, spaceRun));
           segments = <_RichSegment>[];
           pendingBreak = false;
           spaceBefore = false;
@@ -12491,7 +12428,7 @@ abstract final class OfficePdfExport {
       }
     }
     if (segments.isNotEmpty) {
-      words.add(_RichWord(segments, spaceBefore, pendingBreak));
+      words.add(_RichWord(segments, spaceBefore, pendingBreak, spaceRun));
     }
     if (words.isEmpty) return 0;
 
@@ -12516,7 +12453,8 @@ abstract final class OfficePdfExport {
             )
           : 0;
       final double wordWidth = gap + word.width(sink);
-      if (line.isNotEmpty && lineWidth + wordWidth > maxWidth) {
+      final room = lines.isEmpty ? maxWidth - firstIndent : maxWidth;
+      if (line.isNotEmpty && lineWidth + wordWidth > room) {
         lines.add(line);
         line = <_RichWord>[];
         lineWidth = 0;
@@ -12564,45 +12502,135 @@ abstract final class OfficePdfExport {
       } else if (align == _TextAlign.right) {
         cx += maxWidth - width;
       }
-      for (final _RichWord word in current) {
-        final _RichSegment? first = word.segments.isEmpty
-            ? null
-            : word.segments.first;
-        if (word.spaceBefore && first != null) {
-          cx += sink.spaceWidth(
-            first.size,
-            bold: first.bold,
-            italic: first.italic,
-            family: first.family,
-          );
-        }
-        for (final _RichSegment segment in word.segments) {
-          if (paint) {
-            sink.drawText(
-              segment.text,
-              cx,
-              cy + segment.size,
-              segment.size,
-              segment.color,
-              bold: segment.bold,
-              italic: segment.italic,
-              family: segment.family.isEmpty ? null : segment.family,
-              baseLevel: paragraph.rightToLeft ? 1 : 0,
-            );
-          }
-          cx += sink.measureStyled(
-            segment.text,
+      if (identical(current, lines.first)) {
+        cx += switch (align) {
+          _TextAlign.center => firstIndent / 2,
+          _TextAlign.right => paragraph.rightToLeft ? -firstIndent : 0,
+          _ => firstIndent,
+        };
+      }
+      // Letters of all sizes stand on one line.
+      final baseline =
+          cy +
+          current
+              .expand((word) => word.segments)
+              .fold(0.0, (size, segment) => math.max(size, segment.size));
+      for (final (:segment, :run, :text, :level) in _inVisualOrder(
+        current,
+        paragraph.rightToLeft ? 1 : 0,
+      )) {
+        final family = segment.family.isEmpty ? null : segment.family;
+        final advance = text == null
+            ? sink.spaceWidth(
+                segment.size,
+                bold: segment.bold,
+                italic: segment.italic,
+                family: segment.family,
+              )
+            : sink.measureStyled(
+                text,
+                segment.size,
+                bold: segment.bold,
+                italic: segment.italic,
+                family: segment.family,
+                baseLevel: level & 1,
+              );
+        final raised = baseline - segment.size * 1.5 * (run?.baseline ?? 0);
+        if (paint && text != null) {
+          sink.drawText(
+            text,
+            cx,
+            raised,
             segment.size,
+            segment.color,
             bold: segment.bold,
             italic: segment.italic,
-            family: segment.family,
-            baseLevel: paragraph.rightToLeft ? 1 : 0,
+            family: family,
+            baseLevel: level & 1,
           );
         }
+        if (paint && run != null) {
+          for (final (drawn, offset) in [
+            (run.underline, .12),
+            (run.strike, -.28),
+          ]) {
+            if (!drawn) continue;
+            sink.canvas
+              ..setStrokeColor(segment.color)
+              ..setLineWidth(segment.size / 18)
+              ..moveTo(cx, raised + segment.size * offset)
+              ..lineTo(cx + advance, raised + segment.size * offset)
+              ..stroke();
+          }
+        }
+        cx += advance;
       }
       cy += height;
     }
     return cy - y;
+  }
+
+  static bool _sameLines(PmlTextRun? a, PmlTextRun b) =>
+      a != null &&
+      a.underline == b.underline &&
+      a.strike == b.strike &&
+      a.baseline == b.baseline;
+
+  /// The words of a line from left to right, which is not the way they are read
+  /// if some of them are in Arabic or Hebrew. Pieces without a text are spaces.
+  static List<
+    ({_RichSegment segment, PmlTextRun? run, String? text, int level})
+  >
+  _inVisualOrder(List<_RichWord> line, int baseLevel) {
+    final letters = <int>[];
+    final owners = <_RichSegment>[];
+    final spaces = <bool>[];
+    final runs = <PmlTextRun?>[];
+    for (final (index, word) in line.indexed) {
+      if (word.segments.isEmpty) continue;
+      if (word.spaceBefore && index > 0) {
+        letters.add(0x20);
+        owners.add(word.segments.first);
+        spaces.add(true);
+        runs.add(word.spaceRun);
+      }
+      for (final segment in word.segments) {
+        for (final letter in segment.text.runes) {
+          letters.add(letter);
+          owners.add(segment);
+          spaces.add(false);
+          runs.add(segment.run);
+        }
+      }
+    }
+    final levels = Uax9Bidi.embeddingLevels(letters, baseLevel: baseLevel);
+    final pieces =
+        <({_RichSegment segment, PmlTextRun? run, String? text, int level})>[];
+    for (var at = 0; at < letters.length;) {
+      var end = at + 1;
+      while (!spaces[at] &&
+          end < letters.length &&
+          !spaces[end] &&
+          identical(owners[end], owners[at]) &&
+          levels[end] == levels[at]) {
+        end++;
+      }
+      pieces.add((
+        segment: owners[at],
+        run: runs[at],
+        text: spaces[at]
+            ? null
+            : String.fromCharCodes(letters.sublist(at, end)),
+        level: levels[at],
+      ));
+      at = end;
+    }
+    return [
+      for (final index in Uax9Bidi.visualOrder([
+        for (final piece in pieces) piece.level,
+      ]))
+        pieces[index],
+    ];
   }
 
   static PmlTextRun? _firstRichRun(PmlTextParagraph paragraph) {
@@ -12715,6 +12743,63 @@ abstract final class OfficePdfExport {
     }
   }
 
+  /// The letters of a chart, or of the title of a picture.
+  static void _collectVisual(
+    OfficeVisual visual,
+    Set<int> cps, {
+    String? locale,
+  }) {
+    _collectShaped(visual.title, cps);
+    if (visual.importedLineChart case final chart?) {
+      for (final value in chart.axisTicks) {
+        _collectShaped(chart.axisLabel(value, locale: locale), cps);
+      }
+      for (final index in chart.labelIndices) {
+        _collectShaped(chart.categories[index], cps);
+      }
+      for (final series in chart.series) {
+        _collectShaped(series.name, cps);
+      }
+      _collectShaped(visual.chart.categoryTitle, cps);
+    }
+    if (visual.importedBarChart case final chart?) {
+      for (final label in chart.axisLabels(
+        chart.axisTicks,
+        localeOverride: locale,
+      )) {
+        _collectShaped(label, cps);
+      }
+      for (final label in chart.categories) {
+        _collectShaped(label, cps);
+      }
+      for (final series in chart.series) {
+        _collectShaped(series.name, cps);
+      }
+    }
+    for (final point in visual.points) {
+      _collectShaped(point.label, cps);
+    }
+  }
+
+  /// The letters of a shape on a slide, also those before its paragraphs and
+  /// in its table.
+  static void _collectSlideShape(PmlShape shape, String text, Set<int> cps) {
+    _collectShaped(text, cps);
+    final paragraphs = shape.resolvedRichText;
+    for (final (index, marker) in PmlNumbering.markersOf(paragraphs).indexed) {
+      if (marker == null) continue;
+      _collectShaped(marker, cps);
+      final symbol = PmlNumbering.symbol(marker, paragraphs[index].bulletFont);
+      if (symbol != null) _collectShaped(symbol, cps);
+    }
+    for (final row in shape.table?.rows ?? const <List<PmlTableCell>>[]) {
+      for (final cell in row) {
+        _collectShaped(cell.text, cps);
+      }
+    }
+    if (shape.visual case final visual?) _collectVisual(visual, cps);
+  }
+
   static void _collectShaped(String text, Set<int> cps) {
     if (text.isEmpty) {
       return;
@@ -12738,7 +12823,9 @@ abstract final class OfficePdfExport {
 typedef _WorksheetPrintTable = ({
   SmlRange range,
   bool hasHeader,
+  bool hasTotals,
   bool hasBuiltInRules,
+  bool hasRules,
   bool medium,
   bool stripeRows,
   SmlCellBorders? outline,
@@ -12753,8 +12840,6 @@ typedef _WorksheetPrintPlan = ({
 
 enum _ColumnPrintRowPitch { standard, arial, fallback }
 
-enum _ArrowDirection { down, up, left, right }
-
 class _RichSegment {
   _RichSegment({
     required this.text,
@@ -12763,6 +12848,7 @@ class _RichSegment {
     required this.bold,
     required this.italic,
     required this.family,
+    this.run,
   });
 
   String text;
@@ -12771,6 +12857,9 @@ class _RichSegment {
   final bool bold;
   final bool italic;
   final String family;
+
+  /// Where the text is from, with its lines and its height over the others.
+  final PmlTextRun? run;
 
   bool matches(
     double size,
@@ -12787,11 +12876,14 @@ class _RichSegment {
 }
 
 class _RichWord {
-  _RichWord(this.segments, this.spaceBefore, this.breakBefore);
+  _RichWord(this.segments, this.spaceBefore, this.breakBefore, [this.spaceRun]);
 
   final List<_RichSegment> segments;
   final bool spaceBefore;
   final bool breakBefore;
+
+  /// Where the space before is from.
+  final PmlTextRun? spaceRun;
 
   double get size => segments.isEmpty ? 0 : segments.first.size;
 

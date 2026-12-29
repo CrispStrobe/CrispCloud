@@ -4,6 +4,7 @@ import 'formula_ast.dart';
 import 'formula_eval.dart';
 import 'formula_functions.dart';
 import 'formula_spill_placement.dart';
+import 'formula_tables.dart';
 
 /// Dependency-aware recalculation with typed results and runtime cycle checks.
 class FormulaDepGraph {
@@ -37,7 +38,7 @@ class FormulaDepGraph {
           continue;
         }
         final String key = _key(sheet, cell.ref);
-        final dependencies = _collect(cell.formula!, sheet, key);
+        final dependencies = _collect(cell.formula!, sheet, cell.ref, key);
         if (cell.spillRange != null) _spillCandidates.add(key);
         _deps[key] = dependencies ?? <String>{};
         if (dependencies == null) _unmodeledDependencies.add(key);
@@ -120,7 +121,7 @@ class FormulaDepGraph {
             budget: runBudget,
           );
           result = evaluateFormulaForCache(cell.formula!, context);
-          if (context.evaluatedArrayIfNa) arrayIfNa.add(key);
+          if (context.evaluatedArray) arrayIfNa.add(key);
         }
         result = FormulaErrorValue.unsupportedIn(result) ?? result;
         // An IFERROR inside a cycle cannot turn a participant's recursion
@@ -171,7 +172,7 @@ class FormulaDepGraph {
       }
       placements[sheet]!.writeChildren(cell);
       if (arrayIfNa.contains(key)) {
-        cell.excelIfNaMode = (formula: cell.formula!, scalar: false);
+        cell.arrayMode = (formula: cell.formula!, scalar: false);
       }
       cell.value = FormulaErrorValue.unwrap(result);
       cell.type = result is FormulaErrorValue
@@ -193,7 +194,12 @@ class FormulaDepGraph {
     return FormulaErrorValue(code, isUnsupported: true);
   }
 
-  Set<String>? _collect(String formula, SmlWorksheet sheet, String key) {
+  Set<String>? _collect(
+    String formula,
+    SmlWorksheet sheet,
+    SmlCellRef ref,
+    String key,
+  ) {
     final Set<String> out = <String>{};
     var tooLarge = false;
     void walk(FormulaNode node, [Set<String> bindings = const {}]) {
@@ -316,7 +322,7 @@ class FormulaDepGraph {
             }
             walk(arg, bindings);
           }
-        case LiteralNode():
+        case LiteralNode() || ValueNode():
           break;
         case NamedRangeNode():
           if (node.sheetName == null &&
@@ -349,8 +355,10 @@ class FormulaDepGraph {
     }
 
     try {
-      final node = parseFormula(formula);
-      if (FormulaFunctions.maySpill(node)) _spillCandidates.add(key);
+      final node = parseFormula(
+        FormulaTables.expand(formula, workbook, sheet, ref),
+      );
+      if (FormulaFunctions.mayUseArrays(node)) _spillCandidates.add(key);
       walk(node);
     } on Object {
       // Never calculate against an incomplete dependency set. In particular,

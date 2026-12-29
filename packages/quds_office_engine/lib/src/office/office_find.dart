@@ -1,11 +1,16 @@
 import '../pdf/file/model/pdf_file.dart';
 import '../pdf/file/text/pdf_extract.dart';
+import '../sheet/formula/formula_eval.dart';
+import '../sheet/formula/typed_cell_input.dart';
 import '../sheet/model/sml_workbook.dart';
 import '../slide/model/pml_presentation.dart';
 import '../word/model/wml_document.dart';
 import '../word/model/wml_run_edit.dart';
 import '../word/model/word_content_controls.dart';
 import '../word/model/word_revision.dart';
+import 'office_mark_folding.dart';
+
+bool _hasOptionalMarks(String text) => hasOptionalMarks(text);
 
 /// Options shared by find / replace across Word, sheets, and slides.
 class OfficeFindOptions {
@@ -14,10 +19,12 @@ class OfficeFindOptions {
     required this.query,
     this.replaceWith = '',
     this.matchCase = false,
+    this.matchMarks = false,
     this.wholeWord = false,
     this.wildcards = false,
     this.matchPrefix = false,
     this.matchSuffix = false,
+    this.inFormulas = false,
   });
 
   /// query API.
@@ -28,6 +35,19 @@ class OfficeFindOptions {
 
   /// matchCase API.
   final bool matchCase;
+
+  /// Whether vowel points, accents and vowel signs of Hebrew, Greek, Arabic and
+  /// Syriac must be the same. Otherwise a letter is also found with more marks
+  /// than [query] has: `שלום` finds `שָׁלוֹם`, `שָׁלוֹם` does not find `שלום`.
+  /// Accents on Latin letters always count.
+  ///
+  /// It also tells typographic signs from those of a keyboard. Otherwise `don't`
+  /// finds `don’t`, and a space or hyphen one that does not break. A query
+  /// without letters and digits always finds its own signs only.
+  final bool matchMarks;
+
+  /// Whether [matchMarks] makes a difference for [query].
+  bool get hasOptionalMarks => _hasOptionalMarks(query);
 
   /// wholeWord API.
   final bool wholeWord;
@@ -41,24 +61,33 @@ class OfficeFindOptions {
   /// matchSuffix API.
   final bool matchSuffix;
 
+  /// Whether cells of a sheet are also found by their formulas, and replacing
+  /// changes these. Otherwise a formula is only found by its result, which
+  /// cannot be replaced.
+  final bool inFormulas;
+
   /// copyWith API.
   OfficeFindOptions copyWith({
     String? query,
     String? replaceWith,
     bool? matchCase,
+    bool? matchMarks,
     bool? wholeWord,
     bool? wildcards,
     bool? matchPrefix,
     bool? matchSuffix,
+    bool? inFormulas,
   }) {
     return OfficeFindOptions(
       query: query ?? this.query,
       replaceWith: replaceWith ?? this.replaceWith,
       matchCase: matchCase ?? this.matchCase,
+      matchMarks: matchMarks ?? this.matchMarks,
       wholeWord: wholeWord ?? this.wholeWord,
       wildcards: wildcards ?? this.wildcards,
       matchPrefix: matchPrefix ?? this.matchPrefix,
       matchSuffix: matchSuffix ?? this.matchSuffix,
+      inFormulas: inFormulas ?? this.inFormulas,
     );
   }
 }
@@ -77,6 +106,8 @@ class OfficeFindHit {
     this.a1,
     this.slideIndex,
     this.shapeId,
+    this.tableRow,
+    this.tableColumn,
     this.pageIndex,
   }) : _wordTarget = null;
 
@@ -92,6 +123,8 @@ class OfficeFindHit {
        a1 = null,
        slideIndex = null,
        shapeId = null,
+       tableRow = null,
+       tableColumn = null,
        pageIndex = null;
 
   // Word replacement requires a hit returned by inWord, with its original
@@ -125,6 +158,10 @@ class OfficeFindHit {
 
   /// shapeId API.
   final int? shapeId;
+
+  /// The place in the table of [shapeId], if the hit is in one of its cells.
+  final int? tableRow;
+  final int? tableColumn;
 
   /// PDF page index when [kind] is [OpcPackageKindHint.pdf].
   final int? pageIndex;
@@ -282,6 +319,11 @@ class OfficeWordReplacePlan {
 
 /// Model-level find and replace. Hosts drive caret / selection from hits.
 abstract final class OfficeFind {
+  /// Whether [text] has [query] somewhere, in any case and however its Hebrew,
+  /// Greek, Arabic or Syriac words are marked: for the search in a list.
+  static bool contains(String text, String query) =>
+      _FindMatcher(OfficeFindOptions(query: query)).contains(text);
+
   /// inWord API.
   static List<OfficeFindHit> inWord(
     WmlDocument document,
@@ -374,65 +416,138 @@ abstract final class OfficeFind {
     return plan;
   }
 
-  /// inWorkbook API.
+  /// The cells with the text of [options], as they are shown or as someone would
+  /// type them, row by row. Hidden sheets are left out.
   static List<OfficeFindHit> inWorkbook(
     SmlWorkbook workbook,
     OfficeFindOptions options,
   ) {
-    if (options.query.isEmpty) {
-      return const <OfficeFindHit>[];
-    }
+    if (options.query.isEmpty) return const [];
     final matcher = _FindMatcher(options);
-    final List<OfficeFindHit> hits = <OfficeFindHit>[];
-    for (final SmlWorksheet sheet in workbook.sheets) {
-      for (final SmlCell cell in sheet.allCells) {
-        final String text = cell.asString;
-        if (matcher.contains(text)) {
+    final hits = <OfficeFindHit>[];
+    for (final sheet in workbook.sheets) {
+      if (sheet.hidden) continue;
+      for (final cell in _inOrder(sheet)) {
+        for (final text in _cellTexts(workbook, cell, options)) {
+          final span = matcher.spans(text).firstOrNull;
+          if (span == null) continue;
           hits.add(
             OfficeFindHit(
               kind: OpcPackageKindHint.sheet,
               preview: text,
               sheetName: sheet.name,
               a1: cell.ref.a1,
-              start: 0,
-              end: text.length,
+              start: span.$1,
+              end: span.$2,
             ),
           );
+          break;
         }
       }
     }
     return hits;
   }
 
-  /// replaceWorkbook API.
+  static List<SmlCell> _inOrder(SmlWorksheet sheet) =>
+      [
+        for (final cell in sheet.allCells)
+          if (cell.hasContent) cell,
+      ]..sort(
+        (a, b) => a.ref.row != b.ref.row
+            ? a.ref.row - b.ref.row
+            : a.ref.col - b.ref.col,
+      );
+
+  static Iterable<String> _cellTexts(
+    SmlWorkbook workbook,
+    SmlCell cell,
+    OfficeFindOptions options,
+  ) sync* {
+    final formula = cell.formula ?? '';
+    if (formula.isNotEmpty && options.inFormulas) yield _formulaText(formula);
+    final value = cell.value;
+    if (value == null) return;
+    if (value is String) {
+      yield value;
+      return;
+    }
+    yield workbook.styles?.format(
+          value,
+          cell.styleIndex,
+          locale: workbook.formulaLocale,
+          uses1904Dates: workbook.uses1904Dates,
+        ) ??
+        cell.asString;
+    if (formula.isEmpty) yield typedCellText(workbook, cell);
+  }
+
+  static String _formulaText(String formula) =>
+      formula.startsWith('=') ? formula : '=$formula';
+
+  /// What [replaceWorkbook] would write, as someone would type it. Results of
+  /// formulas are left out, and so are texts that a number format adds.
+  static List<({SmlWorksheet sheet, SmlCell cell, String text})>
+  workbookReplacements(
+    SmlWorkbook workbook,
+    OfficeFindOptions options, {
+    OfficeFindHit? only,
+  }) {
+    if (options.query.isEmpty) return const [];
+    final matcher = _FindMatcher(options);
+    final edits = <({SmlWorksheet sheet, SmlCell cell, String text})>[];
+    for (final sheet in workbook.sheets) {
+      if (sheet.hidden || only != null && only.sheetName != sheet.name) {
+        continue;
+      }
+      for (final cell in _inOrder(sheet)) {
+        if (only != null && only.a1 != cell.ref.a1) continue;
+        final formula = cell.formula ?? '';
+        final value = cell.value;
+        if (formula.isNotEmpty) {
+          final text = _formulaText(formula);
+          if (options.inFormulas && matcher.contains(text)) {
+            edits.add((
+              sheet: sheet,
+              cell: cell,
+              text: matcher.replaceAll(text),
+            ));
+          }
+          continue;
+        }
+        // The cells that a formula fills belong to it.
+        if (value == null || cell.spillAnchor != null) continue;
+        final typed = typedCellText(workbook, cell);
+        final source = value is String ? value : typed;
+        if (!matcher.contains(source)) continue;
+        final next = matcher.replaceAll(source);
+        // Text that looks like a number or a formula stays text, and so does
+        // what would lose digits as a number.
+        final marked =
+            value is String && typed != value ||
+            workbook.styles?.numberFormatCodeAt(cell.styleIndex) != '@' &&
+                RegExp(r'^\s*0\d+\s*$|^\s*\d{16,}\s*$').hasMatch(next);
+        edits.add((
+          sheet: sheet,
+          cell: cell,
+          text: marked && next.isNotEmpty ? "'$next" : next,
+        ));
+      }
+    }
+    return edits;
+  }
+
+  /// Replaces in the cells that [inWorkbook] finds, and reads them again as if
+  /// they were typed. Returns how many cells changed.
   static int replaceWorkbook(
     SmlWorkbook workbook,
     OfficeFindOptions options, {
     OfficeFindHit? only,
   }) {
-    if (options.query.isEmpty) {
-      return 0;
+    final edits = workbookReplacements(workbook, options, only: only);
+    for (final (:sheet, :cell, :text) in edits) {
+      FormulaEvaluator.applyInput(workbook, sheet, cell, text);
     }
-    final matcher = _FindMatcher(options);
-    var count = 0;
-    for (final SmlWorksheet sheet in workbook.sheets) {
-      if (only != null && only.sheetName != sheet.name) {
-        continue;
-      }
-      for (final SmlCell cell in sheet.allCells) {
-        if (only != null && only.a1 != cell.ref.a1) {
-          continue;
-        }
-        final String text = cell.asString;
-        if (!matcher.contains(text)) {
-          continue;
-        }
-        cell.value = matcher.replaceAll(text);
-        cell.type = SmlCellType.string;
-        count++;
-      }
-    }
-    return count;
+    return edits.length;
   }
 
   /// inPresentation API.
@@ -447,48 +562,29 @@ abstract final class OfficeFind {
     final List<OfficeFindHit> hits = <OfficeFindHit>[];
     for (int s = 0; s < presentation.slides.length; s++) {
       final PmlSlide slide = presentation.slides[s];
-      if (matcher.contains(slide.notes)) {
+      void add(String text, {int? shape, int? row, int? column}) {
+        final span = matcher.spans(text).firstOrNull;
+        if (span == null) return;
         hits.add(
           OfficeFindHit(
             kind: OpcPackageKindHint.slide,
-            preview: slide.notes,
+            preview: text,
             slideIndex: s,
-            start: 0,
-            end: slide.notes.length,
+            shapeId: shape,
+            tableRow: row,
+            tableColumn: column,
+            start: span.$1,
+            end: span.$2,
           ),
         );
       }
+
+      add(slide.notes);
       for (final PmlShape shape in slide.shapes) {
-        if (matcher.contains(shape.text)) {
-          hits.add(
-            OfficeFindHit(
-              kind: OpcPackageKindHint.slide,
-              preview: shape.text,
-              slideIndex: s,
-              shapeId: shape.id,
-              start: 0,
-              end: shape.text.length,
-            ),
-          );
-        }
-        final PmlTable? table = shape.table;
-        if (table == null) {
-          continue;
-        }
-        for (final List<PmlTableCell> row in table.rows) {
-          for (final PmlTableCell cell in row) {
-            if (matcher.contains(cell.text)) {
-              hits.add(
-                OfficeFindHit(
-                  kind: OpcPackageKindHint.slide,
-                  preview: cell.text,
-                  slideIndex: s,
-                  shapeId: shape.id,
-                  start: 0,
-                  end: cell.text.length,
-                ),
-              );
-            }
+        add(shape.text, shape: shape.id);
+        for (final (r, row) in (shape.table?.rows ?? const []).indexed) {
+          for (final (c, cell) in row.indexed) {
+            add(cell.text, shape: shape.id, row: r, column: c);
           }
         }
       }
@@ -522,7 +618,7 @@ abstract final class OfficeFind {
         if (only != null && only.shapeId != null && only.shapeId != shape.id) {
           continue;
         }
-        if (matcher.contains(shape.text)) {
+        if (only?.tableRow == null && matcher.contains(shape.text)) {
           shape.text = matcher.replaceAll(shape.text);
           count++;
         }
@@ -530,8 +626,12 @@ abstract final class OfficeFind {
         if (table == null) {
           continue;
         }
-        for (final List<PmlTableCell> row in table.rows) {
-          for (final PmlTableCell cell in row) {
+        if (only != null && only.tableRow == null) continue;
+        for (final (r, row) in table.rows.indexed) {
+          for (final (c, cell) in row.indexed) {
+            if (only != null && (only.tableRow != r || only.tableColumn != c)) {
+              continue;
+            }
             if (matcher.contains(cell.text)) {
               cell.text = matcher.replaceAll(cell.text);
               count++;
@@ -572,9 +672,30 @@ final class _FindMatcher {
   _FindMatcher(this.options);
 
   final OfficeFindOptions options;
-  late final _needle = options.matchCase
-      ? options.query
-      : options.query.toLowerCase();
+
+  /// Whether typographic signs count as those of a keyboard.
+  late final bool _plainSigns =
+      !options.matchMarks &&
+      _sign.hasMatch(withPlainSigns(options.query)) &&
+      _wordAfter.hasMatch(options.query);
+  static final _sign = RegExp('[\'" -]');
+
+  late final String _query = _plain(options.query);
+
+  String _plain(String text) => _plainSigns ? withPlainSigns(text) : text;
+
+  /// Small letters that keep their places. İ would become two characters.
+  static String _lower(String text) {
+    final lower = text.toLowerCase();
+    if (lower.length == text.length) return lower;
+    return [
+      for (final rune in text.runes)
+        if (String.fromCharCode(rune) case final sign)
+          sign.toLowerCase().length == sign.length ? sign.toLowerCase() : sign,
+    ].join();
+  }
+
+  late final _needle = options.matchCase ? _query : _lower(_query);
   late final _pattern =
       options.wildcards || options.matchPrefix || options.matchSuffix
       ? _compilePattern()
@@ -584,15 +705,59 @@ final class _FindMatcher {
     caseSensitive: false,
   );
 
+  /// The letters of the query, if their marks may differ.
+  late final _folded = _foldQuery();
+
+  FoldedText? _foldQuery() {
+    if (options.matchMarks || !options.hasOptionalMarks) return null;
+    final folded = FoldedText(_query, ignoreCase: !options.matchCase);
+    // A pattern cannot tell which letters its marks belong to.
+    final exact =
+        folded.hasMarks &&
+        (options.wildcards || options.matchPrefix || options.matchSuffix);
+    return exact ? null : folded;
+  }
+
+  Iterable<(int, int)> _foldedSpans(String text, FoldedText query) sync* {
+    if (!hasOptionalMarks(text)) return;
+    final folded = FoldedText(_plain(text), ignoreCase: !options.matchCase);
+    if (_pattern case final pattern?) {
+      for (final match in pattern.allMatches(folded.letters)) {
+        if (match.end == match.start) continue;
+        yield (folded.placeOf(match.start), folded.placeOf(match.end));
+      }
+      return;
+    }
+    var from = 0;
+    while (true) {
+      final at = folded.letters.indexOf(query.letters, from);
+      if (at < 0) return;
+      final end = at + query.letters.length;
+      final span = (folded.placeOf(at), folded.placeOf(end));
+      if (folded.hasMarksOf(query, at) &&
+          (!options.wholeWord || _isWholeWord(text, span.$1, span.$2))) {
+        yield span;
+        from = end;
+      } else {
+        from = at + 1;
+      }
+    }
+  }
+
   Iterable<(int, int)> spans(String text) sync* {
+    if (_folded case final query?) {
+      yield* _foldedSpans(text, query);
+      return;
+    }
     final pattern = _pattern;
     if (pattern != null) {
-      for (final match in pattern.allMatches(text)) {
+      for (final match in pattern.allMatches(_plain(text))) {
         yield (match.start, match.end);
       }
       return;
     }
-    final haystack = options.matchCase ? text : text.toLowerCase();
+    final plain = _plain(text);
+    final haystack = options.matchCase ? plain : _lower(plain);
     final limit = haystack.length - _needle.length;
     var from = 0;
     while (from <= limit) {
@@ -605,16 +770,17 @@ final class _FindMatcher {
   }
 
   RegExp _compilePattern() {
+    final query = _folded?.letters ?? _query;
     final body = options.wildcards
-        ? _wildcardPattern(options.query)
-        : RegExp.escape(options.query);
+        ? _wildcardPattern(query)
+        : RegExp.escape(query);
     final String pattern;
     if (options.wholeWord) {
-      pattern = '(?<![\\p{L}\\p{N}_])$body(?![\\p{L}\\p{N}_])';
+      pattern = '(?<![\\p{L}\\p{M}\\p{N}_])$body(?![\\p{L}\\p{M}\\p{N}_])';
     } else if (options.matchPrefix) {
-      pattern = '(?<![\\p{L}\\p{N}_])$body';
+      pattern = '(?<![\\p{L}\\p{M}\\p{N}_])$body';
     } else if (options.matchSuffix) {
-      pattern = '$body(?![\\p{L}\\p{N}_])';
+      pattern = '$body(?![\\p{L}\\p{M}\\p{N}_])';
     } else {
       pattern = body;
     }
@@ -638,15 +804,19 @@ final class _FindMatcher {
   }
 
   bool contains(String text) {
+    if (_folded != null) return spans(text).isNotEmpty;
     final pattern = _pattern;
-    if (pattern != null) return pattern.hasMatch(text);
+    if (pattern != null) return pattern.hasMatch(_plain(text));
     if (options.wholeWord) return spans(text).isNotEmpty;
-    final haystack = options.matchCase ? text : text.toLowerCase();
+    final plain = _plain(text);
+    final haystack = options.matchCase ? plain : _lower(plain);
     return haystack.contains(_needle);
   }
 
   String replaceAll(String text) {
-    if (!options.matchCase &&
+    if (_folded == null &&
+        !_plainSigns &&
+        !options.matchCase &&
         !options.wholeWord &&
         !options.wildcards &&
         !options.matchPrefix &&
@@ -665,17 +835,11 @@ final class _FindMatcher {
     return buffer.toString();
   }
 
-  static bool _isWholeWord(String text, int start, int end) {
-    final bool left = start == 0 || !_isWordChar(text.codeUnitAt(start - 1));
-    final bool right = end >= text.length || !_isWordChar(text.codeUnitAt(end));
-    return left && right;
-  }
+  static final _wordBefore = RegExp(r'[\p{L}\p{M}\p{N}_]$', unicode: true);
+  static final _wordAfter = RegExp(r'[\p{L}\p{M}\p{N}_]', unicode: true);
 
-  static bool _isWordChar(int cu) {
-    return (cu >= 48 && cu <= 57) ||
-        (cu >= 65 && cu <= 90) ||
-        (cu >= 97 && cu <= 122) ||
-        cu == 95 ||
-        (cu >= 0x0600 && cu <= 0x06FF);
-  }
+  static bool _isWholeWord(String text, int start, int end) =>
+      // The last letter before may take two places.
+      !_wordBefore.hasMatch(text.substring(start < 2 ? 0 : start - 2, start)) &&
+      _wordAfter.matchAsPrefix(text, end) == null;
 }

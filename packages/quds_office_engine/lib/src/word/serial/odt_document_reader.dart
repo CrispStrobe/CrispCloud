@@ -250,7 +250,8 @@ abstract final class OdtDocumentReader {
     final match = RegExp(
       r'^LibreOffice(?:Dev)?/[0-9]+(?:\.[0-9]+){1,3}'
       r'(?:\.(?:alpha|beta|rc)[0-9]+)?\$[A-Za-z0-9_]+'
-      r' LibreOffice_project/[0-9a-f]{40}$',
+      // Ubuntu, Debian and others name their own build in place of the source.
+      r' LibreOffice_project/(?:[0-9a-f]{40}|[0-9]{1,6}(?:m[0-9]+)?\$Build-[0-9]{1,3})$',
     ).firstMatch(generator);
     return match != null && match.end == generator.length;
   }
@@ -531,6 +532,8 @@ final class _OdtReader {
         } else if (frame != null &&
             _attr(frame, 'anchor-type', odfTextNamespace) == 'paragraph' &&
             frame.firstChild('image', namespaceUri: odfDrawingNamespace) !=
+                null &&
+            frame.firstChild('object', namespaceUri: odfDrawingNamespace) ==
                 null &&
             _isDedicatedDrawingHost(node)) {
           _validateDedicatedDrawingHost(node);
@@ -845,14 +848,23 @@ final class _OdtReader {
       if (node is! XmlElement) continue;
       if (_is(node, odfDrawingNamespace, 'frame')) {
         final anchor = _attr(node, 'anchor-type', odfTextNamespace);
-        final floating = anchor == 'paragraph' || anchor == 'char';
+        final chart = images.readChart(node);
+        // Charts stand in the text, whatever they are anchored to.
+        final floating =
+            chart == null && (anchor == 'paragraph' || anchor == 'char');
         if (floating && !allowParagraphPictures) _unsupported(node);
-        final visual = images.read(
-          node,
-          floating: floating,
-          inTableCell: inTable,
-        );
-        _recordImagePaths(node);
+        final visual =
+            chart ??
+            images.read(node, floating: floating, inTableCell: inTable);
+        if (chart == null) {
+          _recordImagePaths(node);
+        } else {
+          _drawingPaths.add(paths[node]!);
+          for (final child in node.childElements) {
+            _drawingPaths.add(paths[child]!);
+          }
+          if (!_inCoveredCell) drawingOrders.add(sourceOrder[paths[node]!]!);
+        }
         if (floating) {
           if (inTable && !visual.canAnchorInTableCell) _unsupported(node);
           _recordFrameOrder(node);

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:intl/intl.dart';
 
+import '../../office/office_collation.dart';
 import '../../xml/namespaces.dart';
 import '../../xml/xml_node.dart';
 import '../properties/wml_properties.dart';

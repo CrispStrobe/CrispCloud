@@ -95,8 +95,9 @@ String zoteroBasicCitation(List<ZoteroCitationItem> items) {
 String zoteroBasicBibliography(List<ZoteroCitationItem> items) {
   final records = WordZotero.distinctEmbeddedItems(items)
     ..sort(
-      (a, b) => '${_authors(a)} ${a['title'] ?? ''}'.toLowerCase().compareTo(
-        '${_authors(b)} ${b['title'] ?? ''}'.toLowerCase(),
+      (a, b) => compareOfficeText(
+        '${_authors(a)} ${a['title'] ?? ''}',
+        '${_authors(b)} ${b['title'] ?? ''}',
       ),
     );
   return records

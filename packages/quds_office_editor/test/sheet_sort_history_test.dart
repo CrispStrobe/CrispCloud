@@ -151,9 +151,21 @@ void main() {
     expect(_values(controller.sheet), ['Header', 2, 1]);
   });
 
-  test('header-only and single-body-row selections do not create history', () {
+  test('a single selected cell sorts the table around it, undoably', () {
     final controller = _controller();
     _select(controller, 'A1', 'A1');
+    controller.sortSelection();
+    expect(_values(controller.sheet), ['Header', 1, 2]);
+    controller.undo();
+    expect(_values(controller.sheet), ['Header', 2, 1]);
+  });
+
+  test('header-only and single-body-row selections do not create history', () {
+    final controller = _controller();
+    _select(controller, 'A1', 'B1');
+    controller.sortSelection();
+    // A cell with nothing around it.
+    _select(controller, 'H9', 'H9');
     controller.sortSelection();
     _select(controller, 'A1', 'A2');
     controller.sortSelection();

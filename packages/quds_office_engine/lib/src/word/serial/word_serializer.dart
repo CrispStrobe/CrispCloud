@@ -35,6 +35,7 @@ import 'word_drawing_io.dart';
 import 'word_footnote_separator_io.dart';
 import 'word_frame_io.dart';
 import 'word_numbering_io.dart';
+import 'word_object_io.dart';
 import 'word_opaque_io.dart';
 import 'word_property_io.dart';
 import 'word_section_io.dart';
@@ -70,6 +71,9 @@ class WordSerializer {
   String _mainPartUri = '/word/document.xml';
   String _activePartUri = '/word/document.xml';
   final Set<int> _openComments = <int>{};
+
+  /// The comments that go on in the paragraph after this one.
+  final _commentsAfter = Map<WmlParagraph, List<int>>.identity();
   Map<WmlSection, _HeaderFooterIds> _headerFooterIds =
       <WmlSection, _HeaderFooterIds>{};
   final _paragraphRevisions = Map<WmlParagraph, List<WmlRevision>>.identity();
@@ -164,6 +168,10 @@ class WordSerializer {
     _activePartUri = _mainPartUri;
     _docPrId = 1;
     _openComments.clear();
+    _commentsAfter.clear();
+    for (final section in document.sections) {
+      _joinComments(section.blocks);
+    }
     _paragraphRevisions.clear();
     for (final revision in document.revisions) {
       final paragraph = revision.targetParagraph!;
@@ -389,7 +397,14 @@ class WordSerializer {
         _writeFrame(w, block, imageIds);
       case WmlVisual():
         final String? rId = imageIds[block.visual];
-        if (rId != null) {
+        final object = WordObjectIo.contentOf(block.visual, _package!);
+        if (object != null) {
+          w.writeStartElement('p', prefix: 'w');
+          w.writeStartElement('r', prefix: 'w');
+          WordOpaqueIo.write(w, object, _package!, _activePartUri);
+          w.writeEndElement();
+          w.writeEndElement();
+        } else if (rId != null) {
           if (block.visual.isChart) {
             WordDrawingIo.writeChart(
               w,
@@ -557,7 +572,41 @@ class WordSerializer {
         return inline.commentIds;
       }
     }
-    return const <int>[];
+    return _commentsAfter[paragraph] ?? const <int>[];
+  }
+
+  /// Finds the comments that have text in neighbors among [blocks]. Empty
+  /// paragraphs between them belong to it.
+  void _joinComments(List<WmlBlock> blocks) {
+    WmlParagraph? last;
+    var between = <WmlParagraph>[];
+    for (final block in blocks) {
+      if (block is! WmlParagraph) {
+        last = null;
+        between = [];
+        WordTree.childLists(block).forEach(_joinComments);
+        continue;
+      }
+      final runs = block.inlines.whereType<WmlRun>();
+      if (runs.isEmpty) {
+        between.add(block);
+        continue;
+      }
+      if (last != null) {
+        final ends = last.inlines.whereType<WmlRun>().last.commentIds;
+        final both = [
+          for (final id in runs.first.commentIds)
+            if (ends.contains(id)) id,
+        ];
+        if (both.isNotEmpty) {
+          for (final paragraph in [last, ...between]) {
+            _commentsAfter[paragraph] = both;
+          }
+        }
+      }
+      last = block;
+      between = [];
+    }
   }
 
   void _openCommentStarts(XmlWriter w, List<int> ids) {
@@ -997,7 +1046,10 @@ class WordSerializer {
       i++;
     }
     _closeTrackedRuns(w, openRevisions);
-    _closeCommentsNotIn(w, const <int>[]);
+    _closeCommentsNotIn(
+      w,
+      _peekCommentIds(paragraph, paragraph.inlines.length),
+    );
     if (nativeTocBoundary
         ? paragraph.properties.fieldEnd
         : field != null && field.trim().isNotEmpty) {
@@ -1226,7 +1278,12 @@ class WordSerializer {
     final String? pictureId = picture == null
         ? null
         : _inlineImageIds[picture.visual];
-    if (picture != null && pictureId != null) {
+    final object = picture == null
+        ? null
+        : WordObjectIo.contentOf(picture.visual, _package!);
+    if (object != null) {
+      WordOpaqueIo.write(w, object, _package!, _activePartUri);
+    } else if (picture != null && pictureId != null) {
       WordDrawingIo.writeInlineDrawing(
         w,
         relationshipId: pictureId,

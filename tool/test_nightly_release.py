@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 import nightly_release as nr
+from nightly_health import problems
 
 
 SHA = "a" * 40
@@ -69,70 +70,76 @@ def platform_asset(root, platform, **kwargs):
     return asset(root / directory, name, **kwargs)
 
 
+def snapshot(sha=SHA, platforms=None, **extra):
+    platforms = nr.PLATFORMS if platforms is None else platforms
+    assets = [asset_info(nr.MANIFEST)]
+    for platform in platforms:
+        name = nr.PLATFORMS[platform]
+        assets += [asset_info(name), asset_info(name + ".sha256")]
+        if platform == "android":
+            assets.append(asset_info(ANDROID_CERT))
+    return release(sha, tag_name=f"nightly-{sha}-0123456789ab", assets=assets, **extra)
+
+
 class ChangeGuardTests(unittest.TestCase):
-    def test_same_actual_tag_and_completion_marker_skips_even_target_is_main(self):
-        self.assertFalse(nr.should_build(SHA, nr.TagState(OLD, SHA), release()))
+    def packages(self, *releases, sha=SHA):
+        with patch.object(nr, "gh_api", return_value=releases and list(releases) or []), \
+                patch.object(nr, "tag_state", return_value=nr.TagState(sha, sha)):
+            return nr.latest_packages(REPO)
 
-    def test_target_commitish_equal_head_is_not_enough(self):
-        # A stale tag must not be hidden by a misleading target_commitish.
-        self.assertTrue(nr.should_build(
-            SHA, nr.TagState(OLD, OLD), release(OLD, target_commitish=SHA)
-        ))
+    def test_legacy_web_only_release_cannot_suppress_qualification(self):
+        self.assertEqual(self.packages(release()), {})
 
-    def test_new_source_or_missing_tag_or_release_builds(self):
-        for tag, info in [
-            (nr.TagState(OLD, OLD), release(OLD)),
-            (None, release()),
-            (nr.TagState(SHA, SHA), None),
-        ]:
-            with self.subTest(tag=tag, info=info):
-                self.assertTrue(nr.should_build(SHA, tag, info))
+    def test_complete_verified_snapshot_skips(self):
+        self.assertFalse(nr.pending(SHA, self.packages(snapshot())))
 
-    def test_incomplete_or_draft_release_retries(self):
-        tag = nr.TagState(SHA, SHA)
-        for incomplete in [
-            release(body="incomplete"),
-            release(body=nr.RELEASE_MARKER.format(SHA) + "\n" + nr.RELEASE_MARKER.format(OLD)),
-            release(draft=True),
-            release(assets=[]),
-            release(assets=[asset_info(WEB, size=0), asset_info(WEB + ".sha256")]),
-            release(assets=[asset_info(WEB, state="starter"), asset_info(WEB + ".sha256")]),
-            release(assets=[asset_info(WEB)]),
-            release(assets=[asset_info(WEB), asset_info(WEB + ".sha256"), asset_info(WEB)]),
-        ]:
-            with self.subTest(release=incomplete):
-                self.assertTrue(nr.should_build(SHA, tag, incomplete))
+    def test_missing_apple_repairs_only_apple(self):
+        packages = self.packages(snapshot(platforms=["web", "windows-x64", "linux-x64", "android"]))
+        self.assertEqual(nr.pending(SHA, packages), {"macos", "ios-nosign"})
+        with patch.object(nr, "latest_packages", return_value=packages), tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "output"
+            self.assertTrue(nr.check_changes(REPO, SHA, out))
+            self.assertIn("windows=false", out.read_text())
+            self.assertIn("macos=true", out.read_text())
+            nr.check_changes(REPO, SHA, out, force=True)
+            self.assertIn("windows=true", out.read_text())
 
-    def test_existing_legacy_unchanged_release_skips_if_identity_is_corroborated(self):
-        legacy = release(body=f"Commit: `{SHA[:7]}` on `main`", assets=[asset_info(WEB)])
-        self.assertFalse(nr.should_build(SHA, nr.TagState(SHA, SHA), legacy))
-        # A legacy body without today's exact peeled tag identity does not
-        # silently count as successfully published.
-        self.assertTrue(nr.should_build(SHA, nr.TagState(SHA, SHA),
-                                        dict(legacy, body=f"Commit: `{OLD[:7]}` on `main`")))
-        self.assertTrue(nr.should_build(SHA, nr.TagState(SHA, SHA),
-                                        dict(legacy, body="Nightly Build")))
-        self.assertTrue(nr.should_build(SHA, nr.TagState(SHA, SHA), dict(legacy, assets=[])))
-        self.assertTrue(nr.should_build(SHA, nr.TagState(SHA, SHA), dict(
-            legacy, body=f"{legacy['body']}\nCommit: `{OLD[:7]}` on `main`")))
+    def test_repair_merges_prior_verified_assets_across_pages(self):
+        first = [snapshot(platforms=["macos"])] + [release()] * 99
+        second = [snapshot(platforms=set(nr.PLATFORMS) - {"macos"})]
+        with patch.object(nr, "gh_api", side_effect=[first, second]), \
+                patch.object(nr, "tag_state", return_value=nr.TagState(SHA, SHA)):
+            self.assertEqual(nr.pending(SHA, nr.latest_packages(REPO)), set())
 
-    @patch.object(nr, "release_info", return_value=None)
-    def test_missing_release_is_absent_not_an_error(self, lookup):
-        self.assertIsNone(nr.nightly_release(REPO))
-        lookup.assert_called_once_with(REPO, "nightly")
+    def test_stale_tag_draft_unverified_or_duplicate_marker_is_rejected(self):
+        self.assertFalse(self.packages(snapshot(), sha=OLD))
+        for change in ({"draft": True}, {"prerelease": False}, {"body": ""},
+                       {"body": nr.RELEASE_MARKER.format(SHA) * 2}):
+            self.assertFalse(self.packages(snapshot(**change)))
 
-    @patch.object(nr, "release_info", side_effect=RuntimeError("gh: Forbidden (HTTP 403)"))
-    def test_permission_and_network_errors_are_not_missing_release(self, lookup):
-        for error in [RuntimeError("gh: Forbidden (HTTP 403)"),
-                      RuntimeError("failed to connect"), ValueError("invalid JSON")]:
-            lookup.side_effect = error
-            with self.subTest(error=error), self.assertRaises(nr.NightlyError):
-                nr.nightly_release(REPO)
+    def test_missing_duplicate_or_empty_sidecar_triggers_repair(self):
+        for state in ("missing", "duplicate", "empty"):
+            item = snapshot()
+            asset = next(a for a in item["assets"] if a["name"] == WEB + ".sha256")
+            if state == "missing":
+                item["assets"].remove(asset)
+            elif state == "duplicate":
+                item["assets"].append(asset)
+            else:
+                asset["size"] = 0
+            self.assertEqual(nr.pending(SHA, self.packages(item)), {"web"})
 
-    @patch.object(nr, "release_info", return_value=release(prerelease=False))
-    def test_refuses_to_replace_stable_nightly(self, lookup):
-        with self.assertRaisesRegex(nr.NightlyError, "non-prerelease"):
-            nr.nightly_release(REPO)
+    def test_missing_android_certificate_and_manifest(self):
+        item = snapshot()
+        item["assets"] = [a for a in item["assets"] if a["name"] != ANDROID_CERT]
+        self.assertEqual(nr.pending(SHA, self.packages(item)), {"android"})
+        item["assets"].pop(0)
+        self.assertFalse(self.packages(item))
+
+    def test_api_failure_never_counts_as_a_successful_check(self):
+        with patch.object(nr, "gh_api", side_effect=nr.NightlyError("denied")):
+            with self.assertRaises(nr.NightlyError):
+                nr.latest_packages(REPO)
 
     @patch.object(nr, "run", return_value=subprocess.CompletedProcess(
         [], 0, f"{OLD}\trefs/tags/nightly\n{SHA}\trefs/tags/nightly^{{}}\n", ""
@@ -145,14 +152,6 @@ class ChangeGuardTests(unittest.TestCase):
     @patch.object(nr, "run", return_value=subprocess.CompletedProcess([], 0, "", ""))
     def test_missing_tag_is_not_an_error(self, run):
         self.assertIsNone(nr.tag_state())
-
-    @patch.object(nr, "nightly_release", return_value=release())
-    @patch.object(nr, "tag_state", return_value=nr.TagState(SHA, SHA))
-    def test_guard_output_contains_exact_sha_and_skip(self, tag, api):
-        with tempfile.TemporaryDirectory() as tmp:
-            output = Path(tmp) / "github_output"
-            self.assertFalse(nr.check_changes(REPO, SHA, output))
-            self.assertEqual(output.read_text(), f"has_changes=false\nsha={SHA}\n")
 
     @patch.object(nr, "run", return_value=subprocess.CompletedProcess([], 0, OLD + "\n", ""))
     def test_checkout_sha_mismatch_is_rejected(self, run):
@@ -198,77 +197,17 @@ class ChangeGuardTests(unittest.TestCase):
             finally:
                 os.chdir(before)
 
-    def test_guard_cli_with_real_local_git_and_stubbed_github_metadata(self):
-        # Exercise the actual CLI, Git subprocess and shared release_info
-        # parser together without contacting GitHub or touching real releases.
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            checkout = root / "checkout"
-            subprocess.run(["git", "init", "--bare", str(root / "remote")],
-                           capture_output=True, check=True)
-            subprocess.run(["git", "init", str(checkout)], capture_output=True, check=True)
-
-            def git(*args):
-                return subprocess.run(["git", "-C", str(checkout), *args],
-                                      capture_output=True, text=True, check=True).stdout.strip()
-
-            git("config", "user.name", "Nightly Test")
-            git("config", "user.email", "nightly@example.invalid")
-            git("config", "commit.gpgsign", "false")
-            git("config", "tag.gpgSign", "false")
-            git("config", "core.hooksPath", str(root / "no-hooks"))
-            git("remote", "add", "origin", str(root / "remote"))
-            git("commit", "--allow-empty", "-m", "published")
-            published = git("rev-parse", "HEAD")
-            git("tag", "-a", "nightly", "-m", "published nightly")
-            git("push", "origin", "nightly")
-            fixture = root / "release.json"
-            fixture.write_text(json.dumps(release(published)))
-            gh = root / "gh"
-            gh.write_text(f"#!{os.sys.executable}\n" + '''import os, sys
-from pathlib import Path
-mode = os.environ.get("GH_FIXTURE_MODE", "ok")
-args = sys.argv[1:]
-if args[:2] == ["api", "repos/CrispStrobe/CrispCloud/releases/tags/nightly"]:
-    if mode == "ok":
-        print(Path(os.environ["GH_FIXTURE"]).read_text())
-    else:
-        print("gh: Not Found (HTTP 404)" if mode == "missing" else "gh: Forbidden (HTTP 403)", file=sys.stderr)
-        sys.exit(1)
-elif args == ["api", "repos/CrispStrobe/CrispCloud/releases", "--paginate", "--slurp"] and mode == "missing":
-    print("[[]]")
-else:
-    sys.exit(2)
-''')
-            gh.chmod(0o755)
-            output = root / "output"
-
-            def check(sha, *, mode="ok", change):
-                output.unlink(missing_ok=True)
-                result = subprocess.run(
-                    [os.sys.executable, str(ROOT / "tool/nightly_release.py"), "check",
-                     "--repository", REPO, "--sha", sha, "--output", str(output)],
-                    cwd=checkout, capture_output=True, text=True,
-                    env={**os.environ, "PATH": str(root) + os.pathsep + os.environ["PATH"],
-                         "GH_FIXTURE": str(fixture), "GH_FIXTURE_MODE": mode},
-                )
-                if change is None:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("Forbidden", result.stderr)
-                    self.assertFalse(output.exists())
-                else:
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(output.read_text(),
-                                     f"has_changes={str(change).lower()}\nsha={sha}\n")
-
-            check(published, change=False)
-            check(published, mode="missing", change=True)
-            check(published, mode="forbidden", change=None)
-            git("commit", "--allow-empty", "-m", "unpublished")
-            check(git("rev-parse", "HEAD"), change=True)
-
-
 class GitHubApiTests(unittest.TestCase):
+    def test_gateway_error_retries_reads_but_never_replays_writes(self):
+        outage = subprocess.CompletedProcess([], 1, "HTTP/2 503 Service Unavailable\n\n", "")
+        success = subprocess.CompletedProcess([], 0, "HTTP/2 200 OK\n\n[]", "")
+        with patch.object(nr.time, "sleep"), patch.object(nr, "run", side_effect=[outage, success]):
+            self.assertEqual(nr.gh_api("test"), [])
+        with patch.object(nr, "run", return_value=outage) as post:
+            with self.assertRaises(nr.NightlyError):
+                nr.gh_api("test", method="POST")
+            self.assertEqual(post.call_count, 1)
+
     @patch.object(nr, "run")
     def test_api_parses_http_response_and_serializes_json_request(self, run):
         payload = {"tag_name": "nightly-stage-example", "draft": True}
@@ -306,7 +245,7 @@ class ArtifactTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
 
     def test_web_required_even_if_a_desktop_artifact_is_valid(self):
         platform_asset(self.root, "linux")
@@ -334,15 +273,16 @@ class ArtifactTests(unittest.TestCase):
 
     def test_mac_dmg_and_android_cert_are_included_and_validated(self):
         platform_asset(self.root, "web")
+        platform_asset(self.root, "windows")
         platform_asset(self.root, "android")
         cert = self.root / "nightly-android" / ANDROID_CERT
         cert.write_text(CERT_SHA + "\n")
         platform_asset(self.root, "macos")
         asset(self.root / "nightly-macos" / "nested", MAC_DMG)
         artifacts = nr.collect_artifacts(self.root)
-        self.assertEqual(set(artifacts.built), {"web", "macos", "android"})
+        self.assertEqual(set(artifacts.built), {"web", "windows-x64", "macos", "android"})
         self.assertEqual({p.name for p in artifacts.files}, {
-            WEB, WEB + ".sha256", PLATFORMS["macos"][1], PLATFORMS["macos"][1] + ".sha256",
+            WEB, WEB + ".sha256", PLATFORMS["windows"][1], PLATFORMS["windows"][1] + ".sha256", PLATFORMS["macos"][1], PLATFORMS["macos"][1] + ".sha256",
             MAC_DMG, MAC_DMG + ".sha256", PLATFORMS["android"][1],
             PLATFORMS["android"][1] + ".sha256", ANDROID_CERT,
         })
@@ -392,172 +332,134 @@ class ArtifactTests(unittest.TestCase):
 
 class PublicationTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
         platform_asset(self.root, "web")
-        platform_asset(self.root, "linux")
-        self.files = nr.collect_artifacts(self.root).files
-        self.old = release(OLD)
-        self.old_tag = nr.TagState(OLD, OLD)
-        self.events = []
-        self.state = {"tag": self.old_tag, "old": self.old, "stage": None}
+        platform_asset(self.root, "windows")
+        self.previous = {p: snapshot()["tag_name"] for p in nr.PLATFORMS if p not in nr.REQUIRED}
+        self.calls = []
+        self.stage = None
 
-    def fake_publish(self, *, incomplete=False, upload_fails=False, lease_fails=False,
-                     delete_fails=False, server_digest_mismatch=False, duplicate_upload=False,
-                     concurrent_change=False, patch_fails=False):
-        state = self.state
-        old_lookups = 0
+    def fake_api(self, endpoint, method="GET", data=None, **kwargs):
+        self.calls.append(method)
+        if method == "POST":
+            self.stage = {"id": 21, **data}
+            self.assertTrue(data["draft"])
+            self.assertRegex(data["tag_name"], nr.VERSIONED)
+            self.assertEqual(data["target_commitish"], SHA)
+        else:
+            self.assertEqual(endpoint, nr.release_path(REPO, 21))
+        if method == "PATCH":
+            self.stage.update(data)
+        return self.stage
 
-        def api(endpoint, *, method="GET", data=None, allow_missing=False):
-            self.events.append((method, endpoint, data))
-            if method == "POST":
-                self.assertTrue(data["draft"])
-                self.assertTrue(data["prerelease"])
-                self.assertEqual(data["make_latest"], "false")
-                self.assertEqual(data["target_commitish"], SHA)
-                self.assertRegex(data["tag_name"], r"^nightly-stage-")
-                self.assertNotIn(nr.RELEASE_MARKER.format(SHA), data["body"])
-                state["stage"] = {**data, "id": 34}
-                return state["stage"]
-            if method == "GET":
-                self.assertTrue(endpoint.endswith("/34"))
-                info = [{**asset_info(f.name, size=f.stat().st_size),
-                         "digest": "sha256:" + hashlib.sha256(f.read_bytes()).hexdigest()}
-                        for f in self.files]
-                if server_digest_mismatch:
-                    info[0]["digest"] = "sha256:" + "0" * 64
-                if duplicate_upload:
-                    info.append(info[0])
-                return {**state["stage"], "assets": [] if incomplete else info}
-            if method == "DELETE":
-                if endpoint.endswith("/34"):
-                    state["stage"] = None
-                else:
-                    self.assertTrue(endpoint.endswith("/12"))
-                    if delete_fails:
-                        raise nr.NightlyError("DELETE failed")
-                    state["old"] = None
-                return None
-            if method == "PATCH":
-                self.assertTrue(endpoint.endswith("/34"))
-                self.assertEqual(data["tag_name"], "nightly")
-                self.assertFalse(data["draft"])
-                self.assertTrue(data["prerelease"])
-                self.assertEqual(data["make_latest"], "false")
-                self.assertIn(nr.RELEASE_MARKER.format(SHA), data["body"])
-                if patch_fails:
-                    raise nr.NightlyError("PATCH failed")
-                state["old"] = data
-                return data
-            self.fail(f"Unexpected API call {method} {endpoint}")
+    def upload(self, *args, **kwargs):
+        self.assertEqual(args[:3], ("gh", "release", "upload"))
+        self.stage["assets"] = [
+            asset_info(Path(f).name, Path(f).stat().st_size, digest="sha256:" + nr.file_sha256(Path(f)))
+            for f in args[6:]]
+        self.calls.append("upload")
 
-        def run(*args, **kwargs):
-            self.events.append(args)
-            if args[:2] == ("gh", "release") and upload_fails:
-                raise nr.NightlyError("upload failed")
-            if args[:2] == ("git", "push"):
-                if lease_fails:
-                    raise nr.NightlyError("stale lease")
-                if f"{SHA}:refs/tags/nightly" in args:
-                    self.assertIn(f"--force-with-lease=refs/tags/nightly:{OLD}", args)
-                    state["tag"] = nr.TagState(SHA, SHA)
-                else:
-                    self.assertIn(f"{OLD}:refs/tags/nightly", args)
-                    self.assertIn(f"--force-with-lease=refs/tags/nightly:{SHA}", args)
-                    state["tag"] = self.old_tag
-            return subprocess.CompletedProcess(args, 0, "", "")
-
-        def tag(tag_name=nr.NIGHTLY):
-            return state["tag"] if tag_name == "nightly" else None
-
-        def old(repo):
-            nonlocal old_lookups
-            self.assertEqual(repo, REPO)
-            old_lookups += 1
-            if old_lookups == 2 and concurrent_change:
-                state["old"] = dict(self.old, assets=[asset_info(WEB, size=47)])
-            return state["old"]
-
-        with patch.object(nr, "gh_api", side_effect=api), \
-             patch.object(nr, "run", side_effect=run), \
-             patch.object(nr, "tag_state", side_effect=tag), \
-             patch.object(nr, "nightly_release", side_effect=old):
+    def publish(self, upload=None, main=None):
+        with patch.object(nr, "latest_packages", return_value=self.previous), \
+                patch.object(nr, "assert_main", side_effect=main), \
+                patch.object(nr, "tag_state", side_effect=[None, nr.TagState(SHA, SHA)]), \
+                patch.object(nr, "run", side_effect=upload or self.upload), \
+                patch.object(nr, "gh_api", side_effect=self.fake_api):
             nr.publish(REPO, SHA, self.root)
 
-    def test_stages_validated_assets_before_replacing_only_rolling_release(self):
-        self.fake_publish()
-        methods = [event[0] for event in self.events]
-        self.assertLess(methods.index("POST"), methods.index("gh"))
-        self.assertLess(methods.index("gh"), methods.index("git"))
-        self.assertLess(methods.index("git"), methods.index("DELETE"))
-        self.assertLess(methods.index("DELETE"), methods.index("PATCH"))
-        self.assertEqual(self.state["tag"], nr.TagState(SHA, SHA))
+    def test_verified_publication_includes_pin_history_and_no_delete(self):
+        self.publish()
+        self.assertEqual(self.calls, ["POST", "upload", "GET", "PATCH"])
+        manifest = json.loads((self.root / nr.MANIFEST).read_text())
+        self.assertEqual(manifest["source"], SHA)
+        self.assertIn("CrispOffice", manifest["components"])
+        self.assertIn("internxt_client", manifest["components"]["dart"])
+        self.assertIn(WEB, manifest["sha256"])
+        self.assertEqual(manifest["platforms"]["macos"], self.previous["macos"])
 
-    def test_incomplete_upload_draft_never_deletes_release_or_moves_tag(self):
-        with self.assertRaisesRegex(nr.NightlyError, "Staged draft assets"):
-            self.fake_publish(incomplete=True)
-        self.assert_old_retained()
-        self.assertTrue(any(event[0] == "DELETE" and event[1].endswith("/34")
-                            for event in self.events))
-        self.assertNotIn("git", [event[0] for event in self.events])
+    def test_repair_publishes_only_new_files(self):
+        self.previous = {p: snapshot()["tag_name"] for p in nr.PLATFORMS if p != "macos"}
+        self.root = self.root / "repair"
+        platform_asset(self.root, "macos")
+        self.publish()
+        self.assertNotIn(WEB, [a["name"] for a in self.stage["assets"]])
+        self.assertIn(WEB, self.stage["body"])
 
-    def test_upload_failure_preserves_old_release(self):
-        with self.assertRaisesRegex(nr.NightlyError, "upload failed"):
-            self.fake_publish(upload_fails=True)
-        self.assert_old_retained()
+    def test_optional_failure_retains_the_previous_platform_and_reports_red(self):
+        self.previous["macos"] = snapshot(OLD)["tag_name"]
+        with self.assertRaisesRegex(nr.NightlyError, "macos"):
+            self.publish()
+        self.assertIn("PATCH", self.calls)
+        self.assertIn(self.previous["macos"], self.stage["body"])
+        self.assertIn("previous revision", self.stage["body"])
 
-    def test_mismatched_remote_digest_preserves_old_release(self):
-        with self.assertRaisesRegex(nr.NightlyError, "(?i)digest mismatch"):
-            self.fake_publish(server_digest_mismatch=True)
-        self.assert_old_retained()
+    def test_failed_windows_job_cannot_publish_leftover_files(self):
+        results = {"build-web": {"result": "success"}, "build-windows": {"result": "failure"}}
+        with patch.dict(os.environ, {"NIGHTLY_RESULTS": json.dumps(results)}):
+            with self.assertRaisesRegex(nr.NightlyError, "windows"):
+                self.publish()
+        self.assertFalse(self.calls)
 
-    def test_duplicate_remote_asset_preserves_old_release(self):
-        with self.assertRaisesRegex(nr.NightlyError, "Staged draft assets"):
-            self.fake_publish(duplicate_upload=True)
-        self.assert_old_retained()
-        self.assertIsNone(self.state["stage"])
+    def test_windows_is_required(self):
+        (self.root / PLATFORMS["windows"][0] / PLATFORMS["windows"][1]).unlink()
+        with self.assertRaisesRegex(nr.NightlyError, "windows"):
+            self.publish()
+        self.assertFalse(self.calls)
 
-    def test_concurrent_asset_change_preserves_newer_release_and_cleans_draft(self):
-        with self.assertRaisesRegex(nr.NightlyError, "Nightly changed during staging"):
-            self.fake_publish(concurrent_change=True)
-        self.assertEqual(self.state["old"]["assets"], [asset_info(WEB, size=47)])
-        self.assertEqual(self.state["tag"], self.old_tag)
-        self.assertIsNone(self.state["stage"])
-        self.assertNotIn("git", [event[0] for event in self.events])
+    def test_upload_failure_removes_only_own_draft(self):
+        with self.assertRaises(nr.NightlyError):
+            self.publish(upload=nr.NightlyError("interrupted"))
+        self.assertEqual(self.calls, ["POST", "GET", "DELETE"])
 
-    def test_stale_tag_lease_does_not_remove_previous_release(self):
-        with self.assertRaisesRegex(nr.NightlyError, "stale lease"):
-            self.fake_publish(lease_fails=True)
-        self.assert_old_retained()
-        self.assertIsNone(self.state["stage"])
+    def test_stale_main_aborts_before_promotion(self):
+        with self.assertRaises(nr.NightlyError):
+            self.publish(main=[None, nr.NightlyError("newer main")])
+        self.assertNotIn("PATCH", self.calls)
 
-    def test_delete_failure_rolls_back_tag_with_compare_and_swap(self):
-        with self.assertRaisesRegex(nr.NightlyError, "DELETE failed"):
-            self.fake_publish(delete_fails=True)
-        self.assertEqual(self.state["old"], self.old)
-        self.assertEqual(self.state["tag"], self.old_tag)
-        pushes = [e for e in self.events if e[:2] == ("git", "push")]
-        self.assertEqual(len(pushes), 2)
-        self.assertNotIn("PATCH", [event[0] for event in self.events])
-        self.assertIsNone(self.state["stage"])
+    def test_tampered_staged_assets_are_never_published(self):
+        def corrupt(*args):
+            self.upload(*args)
+            self.stage["assets"][0]["digest"] = "sha256:" + "0" * 64
+        with self.assertRaisesRegex(nr.NightlyError, "digest mismatch"):
+            self.publish(upload=corrupt)
+        self.assertNotIn("PATCH", self.calls)
 
-    def test_finalization_failure_retains_complete_private_draft_for_recovery(self):
-        with self.assertRaisesRegex(nr.NightlyError, "PATCH failed"):
-            self.fake_publish(patch_fails=True)
-        self.assertIsNone(self.state["old"])
-        # A failed final PATCH must never present the private draft as complete.
-        # A retry builds again, even though Git already moved the rolling tag.
-        self.assertTrue(self.state["stage"]["draft"])
-        self.assertNotIn(nr.RELEASE_MARKER.format(SHA), self.state["stage"]["body"])
-        self.assertTrue(nr.should_build(SHA, self.state["tag"], self.state["old"]))
+    def test_duplicate_upload_rejected(self):
+        def duplicate(*args):
+            self.upload(*args)
+            self.stage["assets"].append(self.stage["assets"][0])
+        with self.assertRaises(nr.NightlyError):
+            self.publish(upload=duplicate)
+        self.assertNotIn("PATCH", self.calls)
 
-    def assert_old_retained(self):
-        self.assertEqual(self.state["old"], self.old)
-        self.assertEqual(self.state["tag"], self.old_tag)
-        self.assertFalse(any(event[0] == "DELETE" and event[1].endswith("/12")
-                             for event in self.events))
-        self.assertNotIn("PATCH", [event[0] for event in self.events])
+    def test_cannot_clean_a_public_release(self):
+        with patch.object(nr, "gh_api", return_value=snapshot()) as api:
+            nr.clean_private_draft(REPO, 12, snapshot()["tag_name"])
+            self.assertEqual(api.call_count, 1)
+
+
+class NightlyHealthTests(unittest.TestCase):
+    def setUp(self):
+        self.now = nr.dt.datetime(2026, 12, 29, tzinfo=nr.dt.timezone.utc)
+        self.artifact = {
+            "name": "platform-check-heartbeat", "expired": False, "created_at": self.now.isoformat(),
+            "workflow_run": {"head_branch": "main", "head_repository_id": 1, "repository_id": 1},
+        }
+        self.current = dict.fromkeys(nr.PLATFORMS, snapshot()["tag_name"])
+
+    def test_only_recent_main_heartbeat_qualifies(self):
+        self.assertEqual(problems([self.artifact], self.current, SHA, self.now), [])
+        for change in ({"expired": True}, {"name": "other"}, {"created_at": "2026-01-01T00:00:00Z"},
+                       {"workflow_run": dict(self.artifact["workflow_run"], head_repository_id=2)}):
+            self.assertIn("30 hours", problems([{**self.artifact, **change}], self.current, SHA, self.now)[0])
+
+    def test_reports_specific_missing_platform(self):
+        del self.current["macos"]
+        errors = problems([self.artifact], self.current, SHA, self.now)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("macos", errors[0])
 
 
 class WorkflowContractTests(unittest.TestCase):
@@ -586,12 +488,16 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("sha: ${{ steps.check.outputs.sha }}", jobs["check-changes"])
         self.assertIn("app_version: ${{ steps.version.outputs.app_version }}", jobs["check-changes"])
         for name, body in jobs.items():
-            if name == "check-changes":
+            if name in {"check-changes", "report", "qualify-windows-live"}:
                 continue
             with self.subTest(job=name):
                 self.assertIn("ref: ${{ needs.check-changes.outputs.sha }}", body)
         self.assertIn("needs.test.result == 'success'", jobs["publish-nightly"])
         self.assertIn("pattern: nightly-*", jobs["publish-nightly"])
+        self.assertIn("needs.build-windows.result == 'success'", jobs["publish-nightly"])
+        self.assertIn("qualify-windows-live", jobs["build-windows"])
+        self.assertIn("crypto-hardware-macos", jobs["build-ios"])
+        self.assertIn("crypto-hardware-macos", jobs["build-macos"])
         self.assertIn("needs.build-web.result == 'success'", jobs["publish-nightly"])
         for name, body in jobs.items():
             if name.startswith("build-"):

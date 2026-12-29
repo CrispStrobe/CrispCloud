@@ -678,7 +678,7 @@ void main() {
     expect(rand, isA<num>());
     expect((rand as num) >= 0 && rand <= 1, isTrue);
     expect(evaluateFormula('=TIME(6,0,0)', ctx), closeTo(0.25, 0.0001));
-    expect(evaluateFormula('=IRR(-100,60,60)', ctx), isA<num>());
+    expect(evaluateFormula('=IRR({-100,60,60})', ctx), closeTo(0.1307, 1e-4));
     SmlAnalysis.fillSeries(sheet, SmlRange.parse('A2:A5'));
     expect(sheet.cellA1('A4').asNumber, 6);
     expect(sheet.cellA1('A5').asNumber, 8);
@@ -712,7 +712,7 @@ void main() {
     );
     expect(evaluateFormula('=ADDRESS(2,3)', ctx), r'$C$2');
     expect(evaluateFormula('=ADDRESS(2,3,4)', ctx), 'C2');
-    expect(evaluateFormula('=CELL("address",A1)', ctx), 'A1');
+    expect(evaluateFormula('=CELL("address",A1)', ctx), r'$A$1');
     expect(evaluateFormula('=CELL("row",A1)', ctx), 1);
     expect(evaluateFormula('=CELL("contents",A1)', ctx), 'Hello');
     expect(evaluateFormula('=INFO("system")', ctx), 'pcdos');

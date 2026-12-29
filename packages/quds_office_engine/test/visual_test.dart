@@ -50,6 +50,35 @@ void main() {
     expect(visuals.last.height, greaterThan(80));
   });
 
+  test('files keep crops of more than half a picture, and wider edges', () {
+    final book = SmlWorkbook(sheets: [SmlWorksheet(name: 'A', sheetId: 1)]);
+    book.firstSheet.drawings.add(
+      SmlDrawing(
+        visual: OfficeVisual(
+          kind: OfficeVisualKind.picture,
+          imageBytes: PngBytes.studioCard(width: 32, height: 20),
+          picture: PictureAdjust(cropLeft: .7, cropTop: -.2, cropBottom: .95),
+        ),
+      ),
+    );
+    final picture = SheetDeserializer()
+        .readBytes(SheetSerializer().writeBytes(book))
+        .firstSheet
+        .drawings
+        .single
+        .visual
+        .picture;
+    expect(
+      (
+        picture.cropLeft,
+        picture.cropTop,
+        picture.cropRight,
+        picture.cropBottom,
+      ),
+      (.7, -.2, 0, .95),
+    );
+  });
+
   test('chart and picture edits stay typed and copyable', () {
     final OfficeVisual chart = OfficeVisual(
       kind: OfficeVisualKind.chartColumn,

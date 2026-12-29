@@ -258,6 +258,23 @@ void main() {
     },
   );
 
+  test('empty rows count only between rows with text', () {
+    final sheet = SmlWorksheet(name: 'Data', sheetId: 1);
+    for (final (address, text) in [('A1', 'First'), ('B4', 'Last')]) {
+      sheet.cellA1(address)
+        ..value = text
+        ..type = SmlCellType.string;
+    }
+    final bytes = OdsSheetWriter.writeBytes(SmlWorkbook(sheets: [sheet]));
+    final rows = OfficeTextExtractor.extract(
+      bytes,
+      name: 'rows.ods',
+    ).sheets.single.rows;
+    expect(rows.first.first, 'First');
+    expect(rows.last.last, 'Last');
+    expect(rows.length, greaterThan(2));
+  });
+
   test(
     'ODT writer comments retain their body and do not enter body search',
     () async {

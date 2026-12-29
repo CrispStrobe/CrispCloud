@@ -2,13 +2,16 @@ import 'dart:math' as math;
 
 import 'package:intl/intl.dart';
 
+import '../../office/office_collation.dart';
 import '../model/sml_analysis.dart';
 import '../model/sml_workbook.dart';
+import '../styles/number_section.dart';
 import '../styles/sml_styles.dart';
 import 'formula_ast.dart';
 import 'formula_date_input.dart';
 import 'formula_eval.dart';
 import 'formula_refs.dart';
+import 'formula_tables.dart';
 
 part 'formula_lookups.dart';
 part 'formula_array_text.dart';
@@ -34,6 +37,7 @@ part 'formula_batch_statistics.dart';
 part 'formula_batch_trig.dart';
 part 'formula_batch_units.dart';
 part 'formula_batch_utility.dart';
+part 'formula_lifting.dart';
 part 'formula_batch_models.dart';
 part 'formula_batch_modern.dart';
 
@@ -149,6 +153,33 @@ abstract final class FormulaFunctions {
     if (ctx.lets[binding] case final _FormulaLambda lambda) {
       return invokeLambda(lambda, args, ctx);
     }
+    return _FormulaLifting.arrayFunctions.contains(n)
+        ? ctx.inArrays(() => _callBuiltIn(n, binding, args, ctx))
+        : _callBuiltIn(n, binding, args, ctx);
+  }
+
+  /// Functions of numbers only, for which a blank cell is zero and a text must
+  /// be a number or a date.
+  static const _numericArguments = {
+    'ABS', 'ROUND', 'ROUNDUP', 'ROUNDDOWN', 'MOD', 'POWER', 'POW', 'SQRT', //
+    'EXP', 'LN', 'LOG', 'LOG10', 'SIGN', 'INT', 'TRUNC', 'CEILING', 'FLOOR',
+    'EVEN', 'ODD', 'FACT', 'QUOTIENT', 'MROUND', 'SIN', 'COS', 'TAN', 'TIME',
+    'RANDBETWEEN', 'DATE', 'YEAR', 'MONTH', 'DAY', 'HOUR', 'MINUTE', 'SECOND',
+    'WEEKDAY', 'EDATE', 'EOMONTH', 'NETWORKDAYS', 'DAYS', 'PV', 'FV', 'PMT',
+    'FIXED', 'DOLLAR', 'CHAR', 'UNICHAR',
+  };
+
+  /// The characters 128 to 159 of CHAR and CODE.
+  static const _windowsCharacters =
+      '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ';
+
+  static Object? _callBuiltIn(
+    String n,
+    String binding,
+    List<FormulaNode> args,
+    FormulaContext ctx,
+  ) {
+    if (_FormulaLifting.call(n, args, ctx) case (final result,)) return result;
     if (_BatchLegacyInference.functions.contains(n)) {
       return _BatchLegacyInference.call(n, args, ctx);
     }
@@ -248,21 +279,11 @@ abstract final class FormulaFunctions {
     }
     if (n == 'OFFSET') {
       final target = _offsetTarget(ctx, args);
-      return target is FormulaNode ? target.eval(ctx) : target;
+      return target is FormulaNode ? evaluateArrayOperand(target, ctx) : target;
     }
     // Branching functions consume errors intentionally and evaluate only the
     // selected expression. An unused opaque name must not block a known result.
-    if (n == 'IF') {
-      final condition = args.isEmpty ? null : args[0].eval(ctx);
-      final unsupported = FormulaErrorValue.unsupportedIn(condition);
-      if (unsupported != null) return unsupported;
-      if (condition is FormulaErrorValue) return condition;
-      if (condition is List || condition is FormulaSpill) {
-        return ctx.error('#VALUE!');
-      }
-      final selected = _truth(condition) ? 1 : 2;
-      return args.length > selected ? args[selected].eval(ctx) : selected == 1;
-    }
+    if (n == 'IF') return _FormulaLifting.choose(args, ctx);
     if (n == 'IFERROR' || n == 'IFNA') {
       return _catchFormulaErrors(args, ctx, onlyNa: n == 'IFNA');
     }
@@ -273,6 +294,13 @@ abstract final class FormulaFunctions {
       return _conditionalSingle(ctx, args, operation: n);
     }
     if (n == 'SUBTOTAL') return _subtotal(args, ctx);
+    if (n == 'ROW' || n == 'COLUMN') {
+      return _FormulaLifting.position(args, ctx, row: n == 'ROW');
+    }
+    if (n == 'CHOOSE') return _FormulaLifting.select(args, ctx);
+    if (n == 'AVERAGEA' || n == 'MAXA' || n == 'MINA') {
+      return _BatchSpecial._deviations(n, args, ctx);
+    }
     switch (n) {
       case 'ANCHORARRAY':
         return _anchorArray(args, ctx);
@@ -289,12 +317,14 @@ abstract final class FormulaFunctions {
     }
     if (n == 'PERCENTOF' && args.length != 2) return ctx.error('#VALUE!');
     final numericOnly = _numericAggregates.contains(n);
-    final List<Object?> vals = n == 'CELL'
+    var vals = n == 'CELL'
         ? _cellArguments(args, ctx)
         : args
               .map(
                 (FormulaNode a) => a is WholeAxisRangeNode
                     ? a.sparseValues(ctx, numericOnly: numericOnly)
+                    : const {'CONCAT', 'TEXTJOIN', 'SUMPRODUCT'}.contains(n)
+                    ? evaluateArrayOperand(a, ctx)
                     : a.eval(ctx),
               )
               .toList();
@@ -414,6 +444,17 @@ abstract final class FormulaFunctions {
         return n == 'PERCENTOF' ? ctx.error('#NUM!') : errors.first;
       }
     }
+    if (_numericArguments.contains(n)) {
+      vals = List.of(vals);
+      for (final (i, value) in vals.indexed) {
+        if (value == null) {
+          vals[i] = 0;
+        } else if (value is String) {
+          vals[i] = ctx.textNumber(value);
+          if (vals[i] == null) return ctx.error('#VALUE!');
+        }
+      }
+    }
     switch (n) {
       case 'SUM' || 'AVERAGE' || 'MIN' || 'MAX' || 'COUNT':
         return _numericAggregate(n, args, vals, ctx);
@@ -445,10 +486,10 @@ abstract final class FormulaFunctions {
           return const FormulaErrorValue('#NUM!');
         }
         return a - b * (a / b).floor();
-      case 'PRODUCT':
-        return flattenNumbers(
-          vals,
-        ).fold<double>(1, (double p, double x) => p * x);
+      case 'PRODUCT' || 'SUMSQ' || 'MEDIAN' || 'AVEDEV':
+      case 'STDEV' || 'STDEVP' || 'VAR' || 'VARP':
+        final numbers = _numbers(args, vals, ctx);
+        return numbers is List<double> ? _statistic(n, numbers) : numbers;
       case 'POWER':
       case 'POW':
         return _powNum(_n(vals, 0) ?? 0, _n(vals, 1) ?? 0);
@@ -462,26 +503,25 @@ abstract final class FormulaFunctions {
       case 'LN':
         return _ln(_n1(vals) ?? 0);
       case 'LOG':
-        return _ln(_n1(vals) ?? 0) / _ln(_n(vals, 1) ?? 10);
+        return _log(_n1(vals) ?? 0, _n(vals, 1) ?? 10);
       case 'LOG10':
-        return _ln(_n1(vals) ?? 0) / _ln(10);
+        return _log(_n1(vals) ?? 0, 10);
       case 'SIGN':
         final double? s = _n1(vals);
         return s == null ? 0 : (s > 0 ? 1 : (s < 0 ? -1 : 0));
       case 'INT':
         return _n1(vals)?.floorToDouble();
       case 'TRUNC':
-        return _n1(vals)?.truncateToDouble();
+        return _rounded(_n1(vals) ?? 0, _n(vals, 1) ?? 0, -1);
       case 'CEILING':
-        return _n1(vals)?.ceilToDouble();
       case 'FLOOR':
-        return _n1(vals)?.floorToDouble();
+        return _toMultiple(_n1(vals) ?? 0, _n(vals, 1) ?? 1, n == 'CEILING');
       case 'EVEN':
         return _evenOdd(_n1(vals) ?? 0, true);
       case 'ODD':
         return _evenOdd(_n1(vals) ?? 0, false);
       case 'FACT':
-        return _fact(_n1(vals)?.toInt() ?? 0);
+        return _fact(_n1(vals) ?? 0);
       case 'GCD':
         return _gcd(flattenNumbers(vals).map((double e) => e.toInt()).toList());
       case 'LCM':
@@ -495,25 +535,14 @@ abstract final class FormulaFunctions {
       case 'MROUND':
         final double? m = _n(vals, 1);
         if (m == null || m == 0) return 0;
-        return ((_n1(vals) ?? 0) / m).round() * m;
+        final amount = _n1(vals) ?? 0;
+        if (amount * m < 0) return ctx.error('#NUM!');
+        final digits = (amount / m).toStringAsPrecision(15);
+        return double.parse(digits).round() * m;
       case 'SUMPRODUCT':
-        return _sumproduct(vals);
-      case 'SUMSQ':
-        return flattenNumbers(
-          vals,
-        ).fold<double>(0, (double s, double x) => s + x * x);
-      case 'MEDIAN':
-        return _median(flattenNumbers(vals));
+        return _sumproduct(vals, ctx);
       case 'MODE' || 'MODE.SNGL':
         return _mode(args, vals, ctx);
-      case 'AVEDEV':
-        return _avedev(flattenNumbers(vals));
-      case 'STDEV':
-      case 'STDEVP':
-        return _stdev(flattenNumbers(vals), n == 'STDEVP');
-      case 'VAR':
-      case 'VARP':
-        return _variance(flattenNumbers(vals), n == 'VARP');
       case 'RAND':
         return math.Random().nextDouble();
       case 'RANDBETWEEN':
@@ -528,7 +557,7 @@ abstract final class FormulaFunctions {
       case 'TRANSPOSE':
         return _transpose(args, ctx);
       case 'IRR':
-        return _irr(vals);
+        return _irr(args, vals, ctx);
       case 'TIME':
         return _time(vals);
       case 'DAYS':
@@ -599,22 +628,29 @@ abstract final class FormulaFunctions {
       case 'COUNTBLANK':
         return _countBlank(args, vals, ctx);
       case 'CONCATENATE':
-      case 'CONCAT':
         return vals.map(formulaString).join();
-      case 'LEFT':
-        return formulaString(vals[0]).substring(
-          0,
-          _clamp(_n(vals, 1)?.toInt() ?? 1, formulaString(vals[0]).length),
-        );
-      case 'RIGHT':
-        final String s = formulaString(vals[0]);
-        final int k = _clamp(_n(vals, 1)?.toInt() ?? 1, s.length);
-        return s.substring(s.length - k);
+      case 'CONCAT':
+        return flattenValues(vals).map(formulaString).join();
+      case 'LEFT' || 'RIGHT':
+        final text = formulaString(vals.firstOrNull);
+        final asked = vals.length < 2 || vals[1] == null ? 1 : _n(vals, 1);
+        if (asked == null || asked < 0) return ctx.error('#VALUE!');
+        final length = _clamp(asked.toInt(), text.length);
+        return n == 'LEFT'
+            ? text.substring(0, length)
+            : text.substring(text.length - length);
       case 'MID':
-        final String m = formulaString(vals[0]);
-        final int start = ((_n(vals, 1)?.toInt() ?? 1) - 1).clamp(0, m.length);
-        final int len = _n(vals, 2)?.toInt() ?? 0;
-        return m.substring(start, (start + len).clamp(0, m.length));
+        final text = formulaString(vals.firstOrNull);
+        final from = _n(vals, 1);
+        final asked = _n(vals, 2);
+        if (from == null || from < 1 || asked == null || asked < 0) {
+          return ctx.error('#VALUE!');
+        }
+        final start = _clamp(from.toInt() - 1, text.length);
+        return text.substring(
+          start,
+          _clamp(start + asked.toInt(), text.length),
+        );
       case 'LEN':
         return formulaString(vals[0]).length.toDouble();
       case 'TRIM':
@@ -627,7 +663,10 @@ abstract final class FormulaFunctions {
       case 'LOWER':
         return formulaString(vals[0]).toLowerCase();
       case 'PROPER':
-        return formulaString(vals[0]).split(' ').map(_cap).join(' ');
+        // Excel begins a word after every character other than a letter.
+        return formulaString(
+          vals[0],
+        ).replaceAllMapped(_letters, (word) => _cap(word.group(0)!));
       case 'EXACT':
         return formulaString(vals[0]) ==
             formulaString(vals.length > 1 ? vals[1] : '');
@@ -654,7 +693,13 @@ abstract final class FormulaFunctions {
         ctx.budget?.spendText(source.length * repeat);
         return List<String>.filled(repeat, source).join();
       case 'VALUE':
-        return asFormulaNumber(vals[0]) ?? const FormulaErrorValue('#VALUE!');
+        final value = vals.firstOrNull;
+        return switch (value) {
+          null => 0.0,
+          num() => value,
+          String() => ctx.textNumber(value) ?? ctx.error('#VALUE!'),
+          _ => ctx.error('#VALUE!'),
+        };
       case 'NUMBERVALUE':
         return _numberValue(
           vals,
@@ -662,13 +707,24 @@ abstract final class FormulaFunctions {
           ctx.workbook.formulaLocale ?? Intl.getCurrentLocale(),
         );
       case 'CHAR':
-        return String.fromCharCode(_n1(vals)?.toInt() ?? 0);
+        final code = _n1(vals)?.truncate() ?? 0;
+        if (code < 1 || code > 255) return ctx.error('#VALUE!');
+        return code < 128 || code > 159
+            ? String.fromCharCode(code)
+            : _windowsCharacters[code - 128];
       case 'CODE':
-        return formulaString(vals[0]).isEmpty
-            ? 0.0
-            : formulaString(vals[0]).codeUnitAt(0).toDouble();
+        final text = formulaString(vals.firstOrNull);
+        if (text.isEmpty) return ctx.error('#VALUE!');
+        final known = _windowsCharacters.indexOf(text[0]);
+        final code = known < 0 ? text.codeUnitAt(0) : known + 128;
+        // Characters that the older character set does not have are a question
+        // mark in it.
+        return (code > 255 ? 63 : code).toDouble();
       case 'UNICHAR':
-        return String.fromCharCode(_n1(vals)?.toInt() ?? 0);
+        final code = _n1(vals)?.truncate() ?? 0;
+        return code < 1 || code > 0x10FFFF || code >= 0xD800 && code < 0xE000
+            ? ctx.error('#VALUE!')
+            : String.fromCharCode(code);
       case 'UNICODE':
         return formulaString(vals[0]).isEmpty
             ? 0.0
@@ -727,7 +783,10 @@ abstract final class FormulaFunctions {
             ref = (args[1] as RangeNode).range.start;
           }
           return switch (info) {
-            'address' => ref.a1,
+            'address' => ref.a1.replaceFirstMapped(
+              RegExp(r'^([A-Z]+)'),
+              (column) => '\$${column[1]}\$',
+            ),
             'col' || 'column' => (ref.col + 1).toDouble(),
             'row' => (ref.row + 1).toDouble(),
             'contents' =>
@@ -785,12 +844,11 @@ abstract final class FormulaFunctions {
       case 'RMB':
       case 'YEN':
         {
-          final double n = _n(vals, 0) ?? 0;
+          final amount = _n(vals, 0) ?? 0;
           final int decimals = (_n(vals, 1) ?? 2).toInt().clamp(0, 15);
-          final String upper = name.toUpperCase();
-          final String symbol = (upper == 'YEN' || upper == 'RMB') ? '¥' : r'$';
-          final String body = _withThousands(n.abs().toStringAsFixed(decimals));
-          return n < 0 ? '-$symbol$body' : '$symbol$body';
+          final symbol = n == 'DOLLAR' ? r'$' : '¥';
+          final body = _withThousands(amount.abs().toStringAsFixed(decimals));
+          return amount < 0 ? '-$symbol$body' : '$symbol$body';
         }
       case 'ASC':
       case 'PHONETIC':
@@ -809,31 +867,6 @@ abstract final class FormulaFunctions {
             .where((Object? v) => !skip || (v != null && v != ''))
             .map(formulaString)
             .join(delim);
-      case 'CHOOSE':
-        final int i = _n1(vals)?.toInt() ?? 1;
-        return (i >= 1 && i < vals.length)
-            ? vals[i]
-            : const FormulaErrorValue('#VALUE!');
-      case 'ROW':
-        if (args.firstOrNull case ExternalCellNode(:final ref)) {
-          return ref.row + 1;
-        }
-        return (vals.isEmpty
-                ? ctx.origin.row
-                : (args[0] is CellNode
-                      ? (args[0] as CellNode).ref.row
-                      : ctx.origin.row)) +
-            1;
-      case 'COLUMN':
-        if (args.firstOrNull case ExternalCellNode(:final ref)) {
-          return ref.col + 1;
-        }
-        return (vals.isEmpty
-                ? ctx.origin.col
-                : (args[0] is CellNode
-                      ? (args[0] as CellNode).ref.col
-                      : ctx.origin.col)) +
-            1;
       case 'ROWS':
         if (vals.firstOrNull case FormulaSpill(:final rows)) return rows.length;
         return args.isNotEmpty && args[0] is RangeNode
@@ -853,10 +886,11 @@ abstract final class FormulaFunctions {
                   1
             : 1;
       case 'ISBLANK':
-        return vals[0] == null || vals[0] == '';
+        return vals[0] == null;
       case 'ISERROR':
-      case 'ISERR':
         return _isErr(vals[0], ctx);
+      case 'ISERR':
+        return _isErr(vals[0], ctx) && formulaString(vals[0]) != '#N/A';
       case 'ISNA':
         return (_isErr(vals[0], ctx) && formulaString(vals[0]) == '#N/A');
       case 'ISTEXT':
@@ -910,13 +944,13 @@ abstract final class FormulaFunctions {
       case 'MINUTE':
       case 'SECOND':
       case 'WEEKDAY':
-        return _datePart(n, vals.firstOrNull, ctx.workbook.uses1904Dates);
+        return _datePart(n, vals, ctx.workbook.uses1904Dates);
       case 'PV':
       case 'FV':
       case 'PMT':
-        return _fin(n, vals);
+        return _annuity(n, vals);
       case 'NPV':
-        return _npv(vals);
+        return _npv(args, vals, ctx);
       case 'SIN':
         return math.sin(_n1(vals) ?? 0);
       case 'COS':
@@ -976,6 +1010,10 @@ abstract final class FormulaFunctions {
   }
 
   /// True when syntax can produce a spill before dependent cells are read.
+  static bool mayUseArrays(FormulaNode node) =>
+      maySpill(node) || _FormulaLifting.mayLift(node);
+
+  /// Whether [node] can give several values in every kind of formula.
   static bool maySpill(FormulaNode node) => switch (node) {
     LiteralNode(value: FormulaSpill()) || LambdaInvocationNode() => true,
     CallNode(:final name, :final args) =>
@@ -1080,9 +1118,6 @@ abstract final class FormulaFunctions {
   /// to a simpler function: Excel-compatible-looking but wrong numbers are
   /// worse than an explicit `#NAME?`.
   static const Map<String, String> _aliases = <String, String>{
-    'AVERAGEA': 'AVERAGE',
-    'MAXA': 'MAX',
-    'MINA': 'MIN',
     'COUNTA': 'COUNTA',
     'COUNTBLANK': 'COUNTBLANK',
     'STDEV.S': 'STDEV',
@@ -1091,10 +1126,8 @@ abstract final class FormulaFunctions {
     'VAR.P': 'VARP',
     'ROUNDUP': 'ROUNDUP',
     'ROUNDDOWN': 'ROUNDDOWN',
-    'CONCAT': 'CONCATENATE',
     'UNICHAR': 'UNICHAR',
     'UNICODE': 'UNICODE',
-    'ISERR': 'ISERROR',
     'FINDB': 'FIND',
     'LEFTB': 'LEFT',
     'RIGHTB': 'RIGHT',
@@ -1103,6 +1136,32 @@ abstract final class FormulaFunctions {
     'REPLACEB': 'REPLACE',
     'SEARCHB': 'SEARCH',
   };
+
+  /// The numbers in [values]. Texts and logical values count only where they
+  /// are written in the formula, not in cells.
+  static Object _numbers(
+    List<FormulaNode> args,
+    List<Object?> values,
+    FormulaContext ctx,
+  ) {
+    final numbers = <double>[];
+    for (final (i, value) in values.indexed) {
+      if (value is List ||
+          value is FormulaSpill ||
+          _isReferenceArgument(args[i], ctx)) {
+        numbers.addAll(
+          flattenValues(value).whereType<num>().map((n) => n.toDouble()),
+        );
+      } else {
+        final number = value is String
+            ? ctx.textNumber(value)
+            : asFormulaNumber(value) ?? 0;
+        if (number == null) return ctx.error('#VALUE!');
+        numbers.add(number.toDouble());
+      }
+    }
+    return numbers;
+  }
 
   static Object _numericAggregate(
     String operation,
@@ -1229,9 +1288,9 @@ abstract final class FormulaFunctions {
       4 => numbers.reduce(math.max),
       5 => numbers.reduce(math.min),
       6 => numbers.reduce((a, b) => a * b),
-      7 || 8 => _stdev(numbers, operation == 8),
+      7 || 8 => _statistic(operation == 7 ? 'STDEV' : 'STDEVP', numbers),
       9 => numbers.reduce((a, b) => a + b),
-      _ => _variance(numbers, operation == 11),
+      _ => _statistic(operation == 10 ? 'VAR' : 'VARP', numbers),
     };
   }
 
@@ -1559,6 +1618,8 @@ abstract final class FormulaFunctions {
 
   static int _clamp(int v, int max) => v < 0 ? 0 : (v > max ? max : v);
 
+  static final _letters = RegExp(r'\p{L}[\p{L}\p{M}]*', unicode: true);
+
   static String _cap(String w) =>
       w.isEmpty ? w : '${w[0].toUpperCase()}${w.substring(1).toLowerCase()}';
 
@@ -1566,45 +1627,53 @@ abstract final class FormulaFunctions {
   // Validate before integer conversion or scaling; a formula may supply the
   // digit count through a referenced cell, not just a literal argument.
   static Object _rounded(double x, double requestedDigits, int direction) {
+    if (x == 0) return 0.0;
     if (!x.isFinite ||
         !requestedDigits.isFinite ||
         requestedDigits.abs() >= 309) {
       return const FormulaErrorValue('#NUM!');
     }
     final digits = requestedDigits.truncate();
-    final factor = math.pow(10.0, digits).toDouble();
-    final scaled = x * factor;
-    if (!scaled.isFinite) {
-      // At this magnitude, finer decimal rounding cannot change the double.
-      return x;
-    }
-    final double rounded;
-    if (direction > 0) {
-      rounded = scaled == 0 && x != 0
-          ? (x > 0 ? 1.0 : -1.0)
-          : scaled >= 0
-          ? scaled.ceilToDouble()
-          : scaled.floorToDouble();
-    } else if (direction < 0) {
-      rounded = scaled.truncateToDouble();
-    } else {
-      rounded = scaled.roundToDouble();
-    }
-    final result = rounded / factor;
+    // Finer digits than a number has change nothing.
+    if (digits > 15 && x.abs() * math.pow(10.0, digits - 15) >= 1) return x;
+    final size = double.parse(
+      roundedDecimal(x.abs(), digits, direction: direction),
+    );
+    final result = x < 0 ? -size : size;
     return result.isFinite ? result : const FormulaErrorValue('#NUM!');
   }
 
-  static double _evenOdd(double x, bool even) {
-    var n = x.ceil();
-    if (even && n.isOdd) n++;
-    if (!even && n.isEven) n++;
-    return n.toDouble();
+  /// The multiple of [unit] next to [x]. A negative [unit] changes the
+  /// direction, as the result is then counted from zero.
+  static Object _toMultiple(double x, double unit, bool up) {
+    if (x == 0) return 0.0;
+    if (unit == 0) {
+      return up ? 0.0 : const FormulaErrorValue('#DIV/0!');
+    }
+    if (x > 0 && unit < 0) return const FormulaErrorValue('#NUM!');
+    final count = x / unit;
+    // 0.3 / 0.1 is a little less than 3 in the computer.
+    final near = count.roundToDouble();
+    final whole = (count - near).abs() < 1e-14 * near.abs()
+        ? near
+        : up
+        ? count.ceilToDouble()
+        : count.floorToDouble();
+    return whole * unit;
   }
 
-  static double _fact(int n) {
-    if (n < 0) return double.nan;
+  /// The next even or odd number away from zero.
+  static double _evenOdd(double x, bool even) {
+    var size = x.abs().ceil();
+    if (size.isEven != even) size++;
+    return x < 0 ? -size.toDouble() : size.toDouble();
+  }
+
+  static Object _fact(double x) {
+    final n = x.truncate();
+    if (n < 0 || n > 170) return const FormulaErrorValue('#NUM!');
     var r = 1.0;
-    for (int i = 2; i <= n && i <= 170; i++) {
+    for (var i = 2; i <= n; i++) {
       r *= i;
     }
     return r;
@@ -1634,30 +1703,52 @@ abstract final class FormulaFunctions {
     return l;
   }
 
-  static double _sumproduct(List<Object?> vals) {
-    final List<List<double>> arrays = vals
-        .map((Object? v) => flattenNumbers(<Object?>[v]))
-        .toList();
-    if (arrays.isEmpty) return 0;
-    final int n = arrays
-        .map((List<double> a) => a.length)
-        .reduce((int a, int b) => a < b ? a : b);
-    var s = 0.0;
-    for (int i = 0; i < n; i++) {
-      var p = 1.0;
-      for (final List<double> a in arrays) {
-        p *= a[i];
-      }
-      s += p;
+  static Object _sumproduct(List<Object?> vals, FormulaContext ctx) {
+    if (vals.isEmpty) return ctx.error('#VALUE!');
+    final arrays = vals.map(_arrayRows).toList();
+    final height = arrays.first.length;
+    final width = arrays.first.firstOrNull?.length ?? 0;
+    if (arrays.any(
+      (rows) => rows.length != height || rows.first.length != width,
+    )) {
+      return ctx.error('#VALUE!');
     }
-    return s;
+    var sum = 0.0;
+    for (var row = 0; row < height; row++) {
+      for (var column = 0; column < width; column++) {
+        var product = 1.0;
+        for (final rows in arrays) {
+          // Texts, logical values and blank cells count as zero.
+          final value = rows[row][column];
+          product *= value is num ? value : 0;
+        }
+        sum += product;
+      }
+    }
+    return sum;
   }
 
-  static Object? _median(List<double> n) {
-    if (n.isEmpty) return 0;
-    n.sort();
-    final int m = n.length ~/ 2;
-    return n.length.isOdd ? n[m] : (n[m - 1] + n[m]) / 2;
+  static Object? _statistic(String name, List<double> n) {
+    if (name == 'PRODUCT') {
+      return n.isEmpty ? 0.0 : n.fold<double>(1, (p, x) => p * x);
+    }
+    if (name == 'SUMSQ') return n.fold<double>(0, (sum, x) => sum + x * x);
+    if (name == 'MEDIAN' || name == 'AVEDEV') {
+      if (n.isEmpty) return const FormulaErrorValue('#NUM!');
+      if (name == 'AVEDEV') {
+        final mean = n.reduce((a, b) => a + b) / n.length;
+        return n.fold<double>(0, (sum, x) => sum + (x - mean).abs()) / n.length;
+      }
+      n.sort();
+      final middle = n.length ~/ 2;
+      return n.length.isOdd ? n[middle] : (n[middle - 1] + n[middle]) / 2;
+    }
+    final free = name.endsWith('P') ? n.length : n.length - 1;
+    if (free < 1) return const FormulaErrorValue('#DIV/0!');
+    final mean = n.reduce((a, b) => a + b) / n.length;
+    final variance =
+        n.fold<double>(0, (sum, x) => sum + (x - mean) * (x - mean)) / free;
+    return name.startsWith('VAR') ? variance : _sqrt(variance);
   }
 
   static Object _mode(
@@ -1696,28 +1787,6 @@ abstract final class FormulaFunctions {
       }
     }
     return mode;
-  }
-
-  static Object? _avedev(List<double> n) {
-    if (n.isEmpty) return 0;
-    final double avg = n.fold(0.0, (double s, double x) => s + x) / n.length;
-    return n.fold(0.0, (double s, double x) => s + (x - avg).abs()) / n.length;
-  }
-
-  static Object? _stdev(List<double> n, bool pop) {
-    final Object? v = _variance(n, pop);
-    return v is num ? _sqrt(v.toDouble()) : v;
-  }
-
-  static Object? _variance(List<double> n, bool pop) {
-    if (n.length < 2 && !pop) return const FormulaErrorValue('#DIV/0!');
-    if (n.isEmpty) return 0;
-    final double avg = n.fold(0.0, (double s, double x) => s + x) / n.length;
-    final double ss = n.fold(
-      0.0,
-      (double s, double x) => s + (x - avg) * (x - avg),
-    );
-    return ss / (pop ? n.length : n.length - 1);
   }
 
   static Object? _conditionalSingle(
@@ -2045,7 +2114,7 @@ abstract final class FormulaFunctions {
       };
     }
     return (value) =>
-        value is String && ordered(value.toLowerCase().compareTo(lower));
+        value is String && ordered(compareOfficeText(value, lower));
   }
 
   static bool Function(String)? _criterionWildcard(String pattern) {
@@ -2118,7 +2187,27 @@ abstract final class FormulaFunctions {
     return use1904 || serial < 60 ? serial : serial + 1;
   }
 
-  static Object _datePart(String name, Object? value, bool use1904) {
+  /// The number of [day], 0 for Sunday, in the way of counting [type].
+  static Object _weekday(int day, int? type) => switch (type) {
+    1 || 17 => day + 1,
+    2 || 11 => (day + 6) % 7 + 1,
+    3 => (day + 6) % 7,
+    final int type when type >= 12 && type <= 16 => (day + 17 - type) % 7 + 1,
+    _ => const FormulaErrorValue('#NUM!'),
+  };
+
+  static Object _datePart(String name, List<Object?> args, bool use1904) {
+    final value = args.firstOrNull;
+    if (value is num && const {'HOUR', 'MINUTE', 'SECOND'}.contains(name)) {
+      if (value < 0) return const FormulaErrorValue('#NUM!');
+      // Times are shown in whole seconds, and these are the parts of them.
+      final seconds = ((value - value.floor()) * 86400).round() % 86400;
+      return switch (name) {
+        'HOUR' => seconds ~/ 3600,
+        'MINUTE' => seconds ~/ 60 % 60,
+        _ => seconds % 60,
+      }.toDouble();
+    }
     final date = _date(value ?? 0, use1904);
     if (date == null) return const FormulaErrorValue('#VALUE!');
     final serial = value is num
@@ -2140,33 +2229,48 @@ abstract final class FormulaFunctions {
       'HOUR' => date.hour.toDouble(),
       'MINUTE' => date.minute.toDouble(),
       'SECOND' => date.second.toDouble(),
-      _ =>
-        (date.weekday + (!use1904 && serial != null && serial < 60 ? -1 : 0)) %
-                7 +
-            1,
+      _ => _weekday(
+        (date.weekday + (!use1904 && serial != null && serial < 60 ? 6 : 0)) %
+            7,
+        args.length < 2 ? 1 : _n(args, 1)?.truncate(),
+      ),
     };
   }
 
-  static Object? _fin(String name, List<Object?> vals) {
-    final double rate = _n(vals, 0) ?? 0;
-    final double nper = _n(vals, 1) ?? 0;
-    final double pmt = _n(vals, 2) ?? 0;
-    final double pv = _n(vals, 3) ?? 0;
+  /// Payments of the same amount: [args] are the rate, their number, the
+  /// payment or present value, the other value, and 1 if they are paid at the
+  /// start of each period.
+  static Object _annuity(String name, List<Object?> args) {
+    final rate = _n(args, 0) ?? 0;
+    final periods = _n(args, 1) ?? 0;
+    final known = _n(args, 2) ?? 0;
+    final other = _n(args, 3) ?? 0;
+    final due = (_n(args, 4) ?? 0) != 0;
+    final growth = _powNum(1 + rate, periods);
+    // What payments of 1 grow to.
+    final series = rate == 0
+        ? periods
+        : (growth - 1) / rate * (due ? 1 + rate : 1);
     if (name == 'PMT') {
-      if (rate == 0) return nper == 0 ? 0 : -pv / nper;
-      final double f = _powNum(1 + rate, nper);
-      return -pv * rate * f / (f - 1);
+      return series == 0
+          ? const FormulaErrorValue('#NUM!')
+          : -(known * growth + other) / series;
     }
-    if (name == 'FV') {
-      return -pv * _powNum(1 + rate, nper) - pmt * nper;
-    }
-    return pv;
+    return name == 'FV'
+        ? -(other * growth + known * series)
+        : -(other + known * series) / growth;
   }
 
-  static Object? _npv(List<Object?> vals) {
+  static Object? _npv(
+    List<FormulaNode> args,
+    List<Object?> vals,
+    FormulaContext ctx,
+  ) {
     final double rate = _n(vals, 0) ?? 0;
     var s = 0.0;
-    final List<double> cfs = flattenNumbers(vals.skip(1).toList());
+    final numbers = _numbers(args.skip(1).toList(), vals.skip(1).toList(), ctx);
+    if (numbers is! List<double>) return numbers;
+    final cfs = numbers;
     for (int i = 0; i < cfs.length; i++) {
       s += cfs[i] / _powNum(1 + rate, i + 1);
     }
@@ -2180,6 +2284,15 @@ abstract final class FormulaFunctions {
       g = 0.5 * (g + x / g);
     }
     return g;
+  }
+
+  /// The logarithm to a base, exact for its powers: that of 1000 to the base 10
+  /// is 3, not 2.9999999999999996.
+  static double _log(double x, double base) {
+    final value = _ln(x) / _ln(base);
+    if (!value.isFinite) return value;
+    final whole = value.roundToDouble();
+    return whole != value && math.pow(base, whole) == x ? whole : value;
   }
 
   static double _ln(double x) => x.isFinite && x > 0 ? math.log(x) : double.nan;
@@ -2221,9 +2334,7 @@ abstract final class FormulaFunctions {
     }
     final String fmt = vals.length > 1 ? formulaString(vals[1]) : '0';
     final double? n = asFormulaNumber(vals[0]);
-    if (n == null) {
-      return formulaString(vals[0]);
-    }
+    if (n == null) return applyNumberFormat(formulaString(vals[0]), fmt);
     if (!n.isFinite) return const FormulaErrorValue('#VALUE!');
     final germanSyntax = RegExp(
       r'^de([-_]|$)',
@@ -2336,7 +2447,7 @@ abstract final class FormulaFunctions {
   static Object? _indirect(FormulaContext ctx, List<Object?> vals) {
     try {
       final target = _indirectTarget(ctx, vals);
-      return target is FormulaNode ? target.eval(ctx) : target;
+      return target is FormulaNode ? evaluateArrayOperand(target, ctx) : target;
     } on UnsupportedError catch (error) {
       return FormulaErrorValue('#ERROR! $error', isUnsupported: true);
     } on Object {
@@ -2360,7 +2471,12 @@ abstract final class FormulaFunctions {
         isUnsupported: true,
       );
     }
-    final String ref = formulaString(vals[0]).trim();
+    final String ref = FormulaTables.expand(
+      formulaString(vals[0]).trim(),
+      ctx.workbook,
+      ctx.sheet,
+      ctx.origin,
+    );
     if (ref.contains('[') || ref.contains(']')) {
       return const FormulaErrorValue(
         '#ERROR! External or structured INDIRECT references are not evaluated',
@@ -2566,32 +2682,66 @@ abstract final class FormulaFunctions {
     return FormulaSpill(grid);
   }
 
-  static Object? _irr(List<Object?> vals) {
-    final List<double> flows = flattenNumbers(vals);
-    if (flows.length < 2) {
-      return const FormulaErrorValue('#NUM!');
+  /// The rate at which the first argument is worth nothing today.
+  static Object? _irr(
+    List<FormulaNode> args,
+    List<Object?> vals,
+    FormulaContext ctx,
+  ) {
+    const failed = FormulaErrorValue('#NUM!');
+    final flows = _numbers(args.take(1).toList(), vals.take(1).toList(), ctx);
+    if (flows is! List<double>) return flows;
+    if (!flows.any((flow) => flow > 0) || !flows.any((flow) => flow < 0)) {
+      return failed;
     }
-    var rate = 0.1;
-    for (int i = 0; i < 40; i++) {
-      var npv = 0.0;
-      var deriv = 0.0;
-      for (int t = 0; t < flows.length; t++) {
-        final double den = math.pow(1 + rate, t).toDouble();
-        npv += flows[t] / den;
-        if (t > 0) {
-          deriv -= t * flows[t] / (den * (1 + rate));
-        }
+    double worth(double rate) {
+      var sum = 0.0;
+      for (final flow in flows.reversed) {
+        sum = sum / (1 + rate) + flow;
       }
-      if (deriv.abs() < 1e-12) {
-        break;
-      }
-      final double next = rate - npv / deriv;
-      if ((next - rate).abs() < 1e-8) {
-        return next;
-      }
+      return sum;
+    }
+
+    final guess = _n(vals, 1) ?? 0.1;
+    if (guess <= -1) return ctx.error('#VALUE!');
+    var rate = guess;
+    for (var i = 0; i < 40; i++) {
+      final value = worth(rate);
+      const step = 1e-7;
+      final slope = (worth(rate + step) - worth(rate - step)) / (2 * step);
+      final next = rate - value / slope;
+      if (!next.isFinite || next <= -1) break;
+      if ((next - rate).abs() < 1e-13 * math.max(1, next.abs())) return next;
+      if ((next - rate).abs() < 1e-10 && i > 20) return next;
       rate = next;
     }
-    return rate;
+    // Look for a place where the worth changes its sign, from the guess on.
+    const marks = [
+      -0.99, -0.9, -0.7, -0.5, -0.3, -0.1, 0.0, 0.1, 0.3, 0.6, 1.0, 2.0, 5.0, //
+      10.0, 100.0, 1000.0,
+    ];
+    (double, double)? best;
+    for (var i = 1; i < marks.length; i++) {
+      final (low, high) = (marks[i - 1], marks[i]);
+      if ((worth(low) < 0) == (worth(high) < 0)) continue;
+      double distance((double, double) span) =>
+          math.max(0, math.max(span.$1 - guess, guess - span.$2));
+      if (best == null || distance((low, high)) < distance(best)) {
+        best = (low, high);
+      }
+    }
+    if (best == null) return failed;
+    var (low, high) = best;
+    final negative = worth(low) < 0;
+    for (var i = 0; i < 200 && high - low > 1e-15 * high.abs(); i++) {
+      final middle = (low + high) / 2;
+      if ((worth(middle) < 0) == negative) {
+        low = middle;
+      } else {
+        high = middle;
+      }
+    }
+    return (low + high) / 2;
   }
 
   static Object? _time(List<Object?> vals) {

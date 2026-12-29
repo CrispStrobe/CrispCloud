@@ -84,7 +84,7 @@ void main() {
     }
   }
   test('declined fragments restore real-font metrics without changing IDs', () {
-    const text = 'AA BB CC DD EE';
+    const text = 'A B C D E F G';
     final font = SfntFont.parse(
       File(
         '../quds_office_editor/fonts/LiberationSans-Regular.ttf',
@@ -99,14 +99,14 @@ void main() {
     final lines = WordLayoutEngine(
       font: font,
       measureRun: (source, _, _, _) => _measure(source, text, false),
-    ).layout(_doc(text)).pages.expand((p) => p.lines).toList();
+    ).layout(_doc(text, width: 12)).pages.expand((p) => p.lines).toList();
     for (final glyph in lines.expand((l) => l.glyphs)) {
       final expected = baselineGlyphs[glyph.glyph.logicalIndex]!;
       expect(glyph.advance, closeTo(expected.advance, .00001));
       expect(glyph.glyph.glyphId, expected.glyph.glyphId);
       expect(glyph.glyph.codePoint, expected.glyph.codePoint);
     }
-    expect(lines.map((l) => l.text), ['AA', 'BB', 'CC', 'DD', 'EE']);
+    expect(lines.map((l) => l.text), ['A', 'B', 'C', 'D', 'E', 'F', 'G']);
   });
   test(
     'declined Arabic fragments restore zero-width lam-alef continuation',

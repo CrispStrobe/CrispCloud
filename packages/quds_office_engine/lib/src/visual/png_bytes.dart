@@ -313,7 +313,7 @@ abstract final class PngBytes {
     }
     var sum = 0.0;
     for (final ChartPoint p in pts) {
-      sum += p.value > 0 ? p.value : 0;
+      sum += p.value.abs();
     }
     if (sum <= 0) {
       sum = 1;
@@ -325,7 +325,7 @@ abstract final class PngBytes {
     var walked = 0.0;
     final double t = angle / (math.pi * 2);
     for (int i = 0; i < pts.length; i++) {
-      walked += (pts[i].value > 0 ? pts[i].value : 0) / sum;
+      walked += pts[i].value.abs() / sum;
       if (t <= walked || i == pts.length - 1) {
         _fillColor(pts[i].color, rgb);
         return;

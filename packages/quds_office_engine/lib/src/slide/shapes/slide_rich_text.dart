@@ -1,6 +1,7 @@
 import '../../xml/namespaces.dart';
 import '../../xml/xml_node.dart';
 import '../../xml/xml_reader.dart';
+import '../model/pml_numbering.dart';
 import '../model/pml_presentation.dart';
 
 final _containsSymbol = RegExp(r'[\uF000-\uF0FF]');
@@ -107,6 +108,12 @@ List<PmlTextParagraph> parseDrawingmlParagraphs(
       defaultBold: runAttr(end, 'b') == '1',
       defaultItalic: runAttr(end, 'i') == '1',
       bullet: bullet?.getAttribute('char'),
+      numbering: bullet?.localName == 'buAutoNum'
+          ? PmlNumbering(
+              bullet!.getAttribute('type') ?? 'arabicPlain',
+              startAt: int.tryParse(bullet.getAttribute('startAt') ?? '') ?? 1,
+            )
+          : null,
       bulletFont: bulletFont?.getAttribute('typeface'),
       bulletColor: bulletColor?.localName == 'buClr'
           ? _fillColor(bulletColor!, colors)

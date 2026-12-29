@@ -226,7 +226,8 @@
       "algorithms": [
         "PDF password protection (legacy RC4 and AES variants)",
         "Office AES-CBC password encryption and SHA-family derivation",
-        "encrypted account backup and profile data"
+        "encrypted account backup and profile data",
+        "Spreadsheet edit protection uses SHA-family password verifiers in OOXML and ODS with legacy spreadsheet format compatibility. Sheet edit restrictions do not encrypt the workbook contents."
       ],
       "note": "Bundled source contains additional compatibility crypto. Inventory the dependency graph and native archive/SMB sources; this list is not an assertion that every algorithm is reachable on every platform or fully audited."
     },
@@ -814,6 +815,9 @@
     "linux/runner/file_operations.h",
     "linux/runner/my_application.cc",
     "macos/Podfile.lock",
+    "packages/quds_office_engine/lib/src/sheet/legacy/biff_sheet_details.dart",
+    "packages/quds_office_engine/lib/src/sheet/legacy/ods_sheet_writer.dart",
+    "packages/quds_office_engine/lib/src/sheet/model/sml_sheets.dart",
     "tool/macos_podfile_lock_guard.py",
     "macos/Runner/AppDelegate.swift",
     "macos/Runner/CustomKeychainStore.swift",

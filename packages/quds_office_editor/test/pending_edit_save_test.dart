@@ -72,11 +72,13 @@ void main() {
     final editor = _sheet(text: '0012');
     final initial = editor.contentRevision;
     editor.beginCellEdit();
+    // The apostrophe says that this is no number.
+    expect(editor.cellEditor.formulaBar, "'0012");
     editor.cellEditor.bridge.attach();
     editor.placeEditCaret(1);
     editor.moveEditCaret(1, extend: true);
     editor.cellEditor.selectAll();
-    _type(editor.cellEditor, '0012');
+    _type(editor.cellEditor, "'0012");
     editor.refresh();
     expect(editor.isDirty, isFalse);
     expect(editor.contentRevision, initial);

@@ -131,7 +131,7 @@ void main() {
       expect(_eval(book, 'ISERROR(ROUND($_problem,0))'), isTrue);
       expect(_eval(book, 'ISERROR($_text)'), isFalse);
       expect(_eval(book, 'IFERROR($_text,12)'), '#REF!');
-      expect(_eval(book, 'MEDIAN(1,$_text,3)'), 2);
+      expect(_eval(book, 'MEDIAN(1,$_text,3)'), '#VALUE!');
       expect(_eval(book, 'N($_text)'), 0);
       expect(_eval(book, 'TYPE($_problem)'), 16);
       expect(_eval(book, 'TYPE($_text)'), 2);

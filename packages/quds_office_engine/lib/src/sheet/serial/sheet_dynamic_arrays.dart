@@ -140,32 +140,6 @@ void _writeFormulaPart(
   );
 }
 
-final _intrinsicDynamicFormula = RegExp(
-  r'^=?\s*(?:\(\s*)*(?:_xlfn\.)?(?:_xlws\.)?'
-  r'(?:BYCOL|BYROW|CHOOSECOLS|CHOOSEROWS|DROP|EXPAND|FILTER|FREQUENCY|HSTACK|'
-  r'MAKEARRAY|MAP|MINVERSE|MMULT|MODE\.MULT|MUNIT|RANDARRAY|SCAN|SEQUENCE|SORT|SORTBY|'
-  r'TAKE|TEXTSPLIT|TOCOL|TOROW|TRIMRANGE|UNIQUE|VSTACK|WRAPCOLS|WRAPROWS)\s*\(',
-  caseSensitive: false,
-);
-
-final _ifNaCall = RegExp(
-  r'(?:^|[^A-Z0-9._])(?:_xlfn\.)?IFNA\s*\(',
-  caseSensitive: false,
-);
-
-SmlRange? _dynamicRange(SmlCell cell) {
-  final formula = cell.formula;
-  if (formula == null || formula.isEmpty) return null;
-  if (cell.currentSpillRange case final range?) return range;
-  if (_intrinsicDynamicFormula.hasMatch(formula) ||
-      cell.blockedSpillSize != null ||
-      (cell.excelIfNaMode == (formula: formula, scalar: false) &&
-          cell.importedSingleCellArray?.formula != formula)) {
-    return SmlRange(cell.ref, cell.ref);
-  }
-  return null;
-}
-
 Iterable<int> _dynamicMetadataIndexes(XmlElement? root) sync* {
   final types = root
       ?.firstChild('metadataTypes')
@@ -405,6 +379,34 @@ String _storedFutureFormula(String formula) {
     'UNIQUE': '_xlfn.',
     'XLOOKUP': '_xlfn.',
     'XMATCH': '_xlfn.',
+    'CONCAT': '_xlfn.',
+    'DAYS': '_xlfn.',
+    'ENCODEURL': '_xlfn.',
+    'FILTERXML': '_xlfn.',
+    'FORECAST.ETS': '_xlfn.',
+    'FORECAST.ETS.CONFINT': '_xlfn.',
+    'FORECAST.ETS.SEASONALITY': '_xlfn.',
+    'FORECAST.ETS.STAT': '_xlfn.',
+    'FORMULATEXT': '_xlfn.',
+    'GROUPBY': '_xlfn.',
+    'IFS': '_xlfn.',
+    'IMAGE': '_xlfn.',
+    'NUMBERVALUE': '_xlfn.',
+    'PIVOTBY': '_xlfn.',
+    'REGEXEXTRACT': '_xlfn.',
+    'REGEXREPLACE': '_xlfn.',
+    'REGEXTEST': '_xlfn.',
+    'SHEET': '_xlfn.',
+    'SHEETS': '_xlfn.',
+    'STDEV.P': '_xlfn.',
+    'STDEV.S': '_xlfn.',
+    'SWITCH': '_xlfn.',
+    'UNICHAR': '_xlfn.',
+    'UNICODE': '_xlfn.',
+    'VAR.P': '_xlfn.',
+    'VAR.S': '_xlfn.',
+    'WEBSERVICE': '_xlfn.',
+    'XOR': '_xlfn.',
   };
   var start = formula.startsWith('=') ? 1 : 0;
   final List<FormulaToken> tokens;
@@ -414,7 +416,8 @@ String _storedFutureFormula(String formula) {
     // Serialization must preserve opaque formula text and its imported cache.
     return formula.substring(start);
   }
-  final lambdaParameters = formula.toUpperCase().contains('LAMBDA')
+  final lambdaParameters =
+      RegExp(r'\b(?:LAMBDA|LET)\b', caseSensitive: false).hasMatch(formula)
       ? _lambdaParameterTokens(tokens)
       : const <int>{};
   final result = StringBuffer();
@@ -519,7 +522,12 @@ Set<int> _lambdaParameterTokens(List<FormulaToken> tokens) {
           for (var i = 0; i + 1 < args.length - 1; i += 2) {
             final (begin, finish) = args[i + 1];
             jobs.add((begin, finish, {...local}));
-            local.remove(nameAt(args[i].$1));
+            final (name, end) = args[i];
+            if (end != name + 1 || tokens[name].kind != FormulaTokenKind.name) {
+              continue;
+            }
+            mark(name);
+            local.add(nameAt(name));
           }
         }
         jobs.add((args.last.$1, args.last.$2, local));

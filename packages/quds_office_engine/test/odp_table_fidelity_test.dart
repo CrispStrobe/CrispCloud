@@ -467,7 +467,7 @@ void main() {
         final span = _elements(paragraph, 'span').single;
         final text = _properties(root, span, 'text', ownerNamespace: _textNs);
         expect(text.getAttribute('color', namespaceUri: _foNs), '#aabbcc');
-        expect(text.getAttribute('font-size', namespaceUri: _foNs), '27.0pt');
+        expect(text.getAttribute('font-size', namespaceUri: _foNs), '27pt');
         expect(
           _properties(
             root,

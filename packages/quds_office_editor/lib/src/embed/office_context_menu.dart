@@ -740,34 +740,76 @@ abstract final class OfficeContextMenu {
         shortcut: 'Ctrl+V',
         enabled: mutate && controller.canPaste,
       ),
-      OfficeContextAction(
-        id: 'insertSheetRow',
-        label: strings.insertSheetRow,
-        icon: Icons.table_rows,
-        enabled: mutate,
-        separatorBefore: true,
-      ),
-      OfficeContextAction(
-        id: 'insertSheetCol',
-        label: strings.insertSheetColumn,
-        icon: Icons.view_column,
-        enabled: mutate,
-      ),
-      OfficeContextAction(
-        id: 'deleteSheetRow',
-        label: strings.deleteSheetRow,
-        icon: Icons.table_rows_outlined,
-        enabled: mutate,
-        danger: true,
-        separatorBefore: true,
-      ),
-      OfficeContextAction(
-        id: 'deleteSheetCol',
-        label: strings.deleteSheetColumn,
-        icon: Icons.view_column_outlined,
-        enabled: mutate,
-        danger: true,
-      ),
+      if (hit.kind != OfficeContextKind.sheetColHeader)
+        OfficeContextAction(
+          id: 'insertSheetRow',
+          label: strings.insertSheetRow,
+          icon: Icons.table_rows,
+          enabled: mutate,
+          separatorBefore: true,
+        ),
+      if (hit.kind != OfficeContextKind.sheetRowHeader)
+        OfficeContextAction(
+          id: 'insertSheetCol',
+          label: strings.insertSheetColumn,
+          icon: Icons.view_column,
+          enabled: mutate,
+          separatorBefore: hit.kind == OfficeContextKind.sheetColHeader,
+        ),
+      if (hit.kind == OfficeContextKind.sheetColHeader) ...[
+        OfficeContextAction(
+          id: 'fitColumns',
+          label: strings.fitColumns,
+          icon: Icons.fit_screen,
+          enabled: mutate,
+        ),
+        OfficeContextAction(
+          id: 'hideColumns',
+          label: strings.hideColumns,
+          icon: Icons.visibility_off_outlined,
+          enabled: mutate,
+        ),
+        if (controller.hasHidden(rows: false))
+          OfficeContextAction(
+            id: 'showColumns',
+            label: strings.showColumns,
+            icon: Icons.visibility_outlined,
+            enabled: mutate,
+          ),
+      ],
+      if (hit.kind == OfficeContextKind.sheetRowHeader) ...[
+        OfficeContextAction(
+          id: 'hideRows',
+          label: strings.hideRows,
+          icon: Icons.visibility_off_outlined,
+          enabled: mutate,
+        ),
+        if (controller.hasHidden(rows: true))
+          OfficeContextAction(
+            id: 'showRows',
+            label: strings.showRows,
+            icon: Icons.visibility_outlined,
+            enabled: mutate,
+          ),
+      ],
+      if (hit.kind != OfficeContextKind.sheetColHeader)
+        OfficeContextAction(
+          id: 'deleteSheetRow',
+          label: strings.deleteSheetRow,
+          icon: Icons.table_rows_outlined,
+          enabled: mutate,
+          danger: true,
+          separatorBefore: true,
+        ),
+      if (hit.kind != OfficeContextKind.sheetRowHeader)
+        OfficeContextAction(
+          id: 'deleteSheetCol',
+          label: strings.deleteSheetColumn,
+          icon: Icons.view_column_outlined,
+          enabled: mutate,
+          danger: true,
+          separatorBefore: hit.kind == OfficeContextKind.sheetColHeader,
+        ),
       OfficeContextAction(
         id: 'clearCells',
         label: strings.clearCells,

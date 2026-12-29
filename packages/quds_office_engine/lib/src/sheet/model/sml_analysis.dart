@@ -1,5 +1,16 @@
+import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+
+import '../../office/office_collation.dart';
+import '../formula/formula_refs.dart';
 import 'sml_conditional_format.dart';
 import 'sml_workbook.dart';
+
+export 'sml_pivot.dart';
+export 'sml_table.dart';
 
 /// A defined name and its owner. [localSheetId] is a zero-based worksheet
 /// index, not the worksheet's OOXML sheetId. Null denotes workbook scope.
@@ -65,7 +76,18 @@ class SmlFormulaName extends SmlDefinedName {
 }
 
 /// How a cell value is validated.
-enum SmlValidationKind { list, whole, decimal, date, textLength, custom }
+enum SmlValidationKind {
+  list,
+  whole,
+  decimal,
+  date,
+  textLength,
+  custom,
+  time,
+
+  /// Everything is allowed. Such a rule only has a message for the cell.
+  any,
+}
 
 /// Comparison operator used by non-list data validations.
 enum SmlValidationOperator {
@@ -99,6 +121,29 @@ class SmlDataValidation {
     this.listSourceRange,
     this.listSourceSheet,
   });
+
+  /// This rule for another range, or with other formulas.
+  SmlDataValidation copyWith({
+    SmlRange? range,
+    String? formula1,
+    String? formula2,
+  }) => SmlDataValidation(
+    range: range ?? this.range,
+    kind: kind,
+    formula1: formula1 ?? this.formula1,
+    formula2: formula2 ?? this.formula2,
+    operator: operator,
+    allowBlank: allowBlank,
+    promptTitle: promptTitle,
+    prompt: prompt,
+    errorTitle: errorTitle,
+    error: error,
+    errorStyle: errorStyle,
+    showInputMessage: showInputMessage,
+    showErrorMessage: showErrorMessage,
+    listSourceRange: listSourceRange,
+    listSourceSheet: listSourceSheet,
+  );
 
   /// range API.
   SmlRange range;
@@ -145,6 +190,26 @@ class SmlDataValidation {
   /// Optional worksheet name for [listSourceRange].
   String? listSourceSheet;
 
+  /// Whether the items of the list come from cells, a name or a formula. Those
+  /// have to be looked up with `SmlValidationCheck`.
+  bool get hasListFormula {
+    final source = formula1.trim();
+    return kind == SmlValidationKind.list &&
+        (source.startsWith('=') || listReference.hasMatch(source));
+  }
+
+  /// A reference to cells, as a list may have it without an equals sign.
+  static final listReference = RegExp(
+    r"^=?(?:(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_.]*)!)?"
+    r'\$?[A-Za-z]{1,3}\$?[0-9]{1,7}(?::\$?[A-Za-z]{1,3}\$?[0-9]{1,7})?$',
+  );
+
+  /// Whether a broken rule only warns, and the value may be kept.
+  bool get onlyWarns =>
+      showErrorMessage == false ||
+      errorStyle == 'warning' ||
+      errorStyle == 'information';
+
   /// listItems API.
   List<String> get listItems {
     if (kind != SmlValidationKind.list) {
@@ -174,28 +239,29 @@ class SmlDataValidation {
       case SmlValidationKind.whole:
         final double? n = double.tryParse(raw);
         return n != null && n == n.truncateToDouble() && _inNumericBounds(n);
-      case SmlValidationKind.decimal:
+      case SmlValidationKind.decimal || SmlValidationKind.time:
         final double? n = double.tryParse(raw);
         return n != null && _inNumericBounds(n);
       case SmlValidationKind.date:
-        final value = _dateBound(raw);
-        final lower = _dateBound(formula1);
-        final upper = _dateBound(formula2);
-        return value != null && _inBounds(value, lower, upper);
+        final value = dateSerial(raw);
+        final lower = dateSerial(formula1);
+        final upper = dateSerial(formula2);
+        return value != null && inBounds(value, lower, upper);
       case SmlValidationKind.textLength:
         return _inNumericBounds(raw.length.toDouble());
-      case SmlValidationKind.custom:
-        return raw.isNotEmpty;
+      case SmlValidationKind.custom || SmlValidationKind.any:
+        return true;
     }
   }
 
   bool _inNumericBounds(double value) {
     final lower = double.tryParse(formula1);
     final upper = double.tryParse(formula2);
-    return _inBounds(value, lower, upper);
+    return inBounds(value, lower, upper);
   }
 
-  bool _inBounds(double value, double? lower, double? upper) {
+  /// Whether [value] keeps to the limits as [operator] says.
+  bool inBounds(double value, double? lower, double? upper) {
     switch (operator) {
       case SmlValidationOperator.between:
         return (lower == null || value >= lower) &&
@@ -218,7 +284,8 @@ class SmlDataValidation {
     }
   }
 
-  double? _dateBound(String raw) {
+  /// The number of the day that [raw] names as `2026-12-28`.
+  static double? dateSerial(String raw) {
     final text = raw.trim();
     if (text.isEmpty) return null;
     final serial = double.tryParse(text);
@@ -363,6 +430,30 @@ class SmlConditionalRule {
   }) : additionalRanges = List.unmodifiable(additionalRanges),
        colorScaleStops = colorScaleStops ?? <SmlColorScaleStop>[];
 
+  /// This rule for other [ranges], and with the formulas for them.
+  SmlConditionalRule copyWith({
+    required List<SmlRange> ranges,
+    required String formula,
+    required String formula2,
+  }) => SmlConditionalRule(
+    range: ranges.first,
+    additionalRanges: ranges.skip(1).toList(),
+    kind: kind,
+    formula: formula,
+    formula2: formula2,
+    fillRgb: fillRgb,
+    fontRgb: fontRgb,
+    rank: rank,
+    colorScaleStops: colorScaleStops,
+    dataBarColor: dataBarColor,
+    iconSetType: iconSetType,
+    priority: priority,
+    stopIfTrue: stopIfTrue,
+    useCombinedFormulaAnchor: useCombinedFormulaAnchor,
+    importedTextCriterion: importedTextCriterion,
+    dxfId: dxfId,
+  );
+
   /// First target in workbook order.
   SmlRange range;
 
@@ -500,9 +591,151 @@ class SmlAutoFilter {
 
   /// Records visibility in an XLSX file. Excel saves a single hidden bit for a
   /// row, so the criteria are needed to distinguish filtering from manual hiding.
-  void recordImportedVisibility(Set<int> filteredRows, {required bool opaque}) {
+  /// [allowed] has the visible values of the columns with a list, in small
+  /// letters. The file has them as its cells show them, which [shown] tells.
+  void recordImportedVisibility(
+    Set<int> filteredRows, {
+    required bool opaque,
+    Map<int, Set<String>> allowed = const {},
+    String Function(SmlCell cell)? shown,
+  }) {
+    _shown = shown;
     _importedFilteredRows.addAll(filteredRows);
     _hasOpaqueImportedCriteria = opaque;
+    _importedAllowed.addAll(allowed);
+  }
+
+  final _importedAllowed = <int, Set<String>>{};
+  String Function(SmlCell cell)? _shown;
+
+  /// What a cell is filtered by, which is '' for a blank one. A number is the
+  /// same whether it was typed as 2 or calculated as 2.0.
+  static String valueOf(SmlCell? cell) => switch (cell?.value) {
+    final double value
+        when value.abs() < 1e15 && value == value.truncateToDouble() =>
+      '${value.toInt()}',
+    final value => value?.toString() ?? '',
+  };
+
+  /// Whether [cell] is one of the [allowed] values of a file, in small letters.
+  static bool allows(
+    Set<String> allowed,
+    SmlCell? cell,
+    String Function(SmlCell cell)? shown,
+  ) =>
+      allowed.contains(valueOf(cell).toLowerCase()) ||
+      cell != null &&
+          (allowed.contains(cell.asString.toLowerCase()) ||
+              shown != null &&
+                  cell.value != null &&
+                  allowed.contains(shown(cell).toLowerCase()));
+
+  /// The texts of a column that the filter does not hide, as [shown] gives
+  /// them, without blank ones. Files have these.
+  List<String> visibleTexts(
+    SmlWorksheet sheet,
+    int relativeCol,
+    String Function(SmlCell cell) shown,
+  ) {
+    final hidden = hiddenIn(sheet, relativeCol);
+    final texts = <String, Set<String>>{};
+    for (final cell in _cells(sheet, relativeCol)) {
+      final value = valueOf(cell);
+      if (value.isEmpty || hidden.contains(value)) continue;
+      final text = shown(cell!);
+      if (text.isNotEmpty) (texts[value] ??= {}).add(text);
+    }
+    return [
+      for (final value in texts.keys.toList()..sort(SmlAnalysis.compareValues))
+        ...texts[value]!,
+    ];
+  }
+
+  /// The cells of a column below the header.
+  Iterable<SmlCell?> _cells(SmlWorksheet sheet, int relativeCol) sync* {
+    for (var row = range.minRow + 1; row <= range.maxRow; row++) {
+      yield sheet.cellOrNull(SmlCellRef(range.minCol + relativeCol, row));
+    }
+  }
+
+  static bool _hides(Set<String> values, SmlCell? cell) =>
+      values.contains(valueOf(cell)) || values.contains(cell?.asString ?? '');
+
+  /// This filter for [range] after rows or columns were inserted or deleted.
+  /// [row] and [column], the latter relative to the range, give the new place
+  /// of one, or null if it is gone.
+  SmlAutoFilter moved(
+    SmlRange range, {
+    required int? Function(int row) row,
+    required int? Function(int column) column,
+  }) {
+    Map<int, Set<String>> lists(Map<int, Set<String>> values) => {
+      for (final entry in values.entries) ?column(entry.key): {...entry.value},
+    };
+    if (!retainsNativeSettings) {
+      return SmlAutoFilter(range: range, hiddenValues: lists(hiddenValues));
+    }
+    return SmlAutoFilter.imported(range)..recordImportedVisibility(
+      {for (final index in _importedFilteredRows) ?row(index)},
+      opaque: _hasOpaqueImportedCriteria,
+      allowed: lists(_importedAllowed),
+      shown: _shown,
+    );
+  }
+
+  /// The values of a column that the filter hides, those of a native filter
+  /// included. A blank cell has the value ''.
+  Set<String> hiddenIn(SmlWorksheet sheet, int relativeCol) {
+    if (!retainsNativeSettings) {
+      final values = hiddenValues[relativeCol];
+      if (values == null || values.isEmpty) return {};
+      return {
+        ...values,
+        for (final cell in _cells(sheet, relativeCol))
+          if (_hides(values, cell)) valueOf(cell),
+      };
+    }
+    final allowed = _importedAllowed[relativeCol];
+    if (allowed == null) return {};
+    return {
+      if (!allowed.contains('')) '',
+      for (final cell in _cells(sheet, relativeCol))
+        if (!allows(allowed, cell, _shown)) valueOf(cell),
+    };
+  }
+
+  /// Whether the filter has a list of values for a column.
+  bool filters(int relativeCol) => retainsNativeSettings
+      ? _importedAllowed.containsKey(relativeCol)
+      : hiddenValues[relativeCol]?.isNotEmpty ?? false;
+
+  /// Hides the rows with [values] in a column, and shows its others. The lists
+  /// of a native filter become editable, and its other criteria, which nobody
+  /// can edit here, end. Rows that it hid are shown if nothing else hides them.
+  void hideValues(SmlWorksheet sheet, int relativeCol, Set<String> values) {
+    if (retainsNativeSettings) {
+      final columns = {
+        for (final column in _importedAllowed.keys)
+          column: hiddenIn(sheet, column),
+      };
+      // Tables beside this one can hide the same rows.
+      final others = {
+        for (final filter in sheet.filters)
+          if (!identical(filter, this) && filter.retainsNativeSettings)
+            ...filter._importedFilteredRows,
+      };
+      sheet.hiddenRows.removeAll([
+        for (final row
+            in _hasOpaqueImportedCriteria
+                ? sheet.hiddenRows.where(
+                    (row) => row > range.minRow && row <= range.maxRow,
+                  )
+                : _importedFilteredRows)
+          if (!others.contains(row)) row,
+      ]);
+      hiddenValues.addAll(columns);
+    }
+    hiddenValues[relativeCol] = {...values};
   }
 
   /// Whether a row is filtered. Null means native criteria and manual hiding
@@ -545,27 +778,20 @@ class SmlAutoFilter {
         continue;
       }
       final int col = range.minCol + entry.key;
-      final String text =
-          sheet.cellOrNull(SmlCellRef(col, row))?.asString ?? '';
-      if (entry.value.contains(text)) {
+      if (_hides(entry.value, sheet.cellOrNull(SmlCellRef(col, row)))) {
         return true;
       }
     }
     return false;
   }
 
-  /// uniqueValues API.
+  /// The values of a column below the header, numbers first and texts in the
+  /// order of a dictionary, without blank ones.
   List<String> uniqueValues(SmlWorksheet sheet, int relativeCol) {
-    final int col = range.minCol + relativeCol;
-    final Set<String> values = <String>{};
-    for (int r = range.minRow + 1; r <= range.maxRow; r++) {
-      final String text = sheet.cellOrNull(SmlCellRef(col, r))?.asString ?? '';
-      if (text.isNotEmpty) {
-        values.add(text);
-      }
-    }
-    final List<String> list = values.toList()..sort();
-    return list;
+    final values = {
+      for (final cell in _cells(sheet, relativeCol)) valueOf(cell),
+    }..remove('');
+    return values.toList()..sort(SmlAnalysis.compareValues);
   }
 }
 
@@ -583,6 +809,15 @@ class SmlSortKey {
 
 /// Sort / filter / validate / paint helpers.
 abstract final class SmlAnalysis {
+  /// Numbers come before texts, and texts are in the order of a dictionary.
+  static int compareValues(String left, String right) =>
+      switch ((double.tryParse(left), double.tryParse(right))) {
+        (final double ln, final double rn) => ln.compareTo(rn),
+        (double(), null) => -1,
+        (null, double()) => 1,
+        _ => compareOfficeText(left, right),
+      };
+
   /// sort API.
   /// The first row of [range] is a header that stays in place unless
   /// [hasHeader] is false.
@@ -603,52 +838,47 @@ abstract final class SmlAnalysis {
       for (final SmlSortKey key in keys) {
         final String left = sheet.cell(SmlCellRef(key.column, a)).asString;
         final String right = sheet.cell(SmlCellRef(key.column, b)).asString;
-        final double? ln = double.tryParse(left);
-        final double? rn = double.tryParse(right);
-        final int cmp;
-        if (ln != null && rn != null) {
-          cmp = ln.compareTo(rn);
-        } else {
-          cmp = left.toLowerCase().compareTo(right.toLowerCase());
+        // Blank cells are last in either direction.
+        if (left.isEmpty || right.isEmpty) {
+          if (left.isEmpty && right.isEmpty) continue;
+          return left.isEmpty ? 1 : -1;
         }
+        final int cmp = compareValues(left, right);
         if (cmp != 0) {
           return key.ascending ? cmp : -cmp;
         }
       }
-      return 0;
+      // Equal rows keep their order, which List.sort alone does not ensure.
+      return a.compareTo(b);
     });
+    _placeRows(sheet, range, body, header + 1);
+  }
+
+  /// Writes the [rows] of [range] one below the other, from the row [first] on.
+  /// Relative references of a formula move with it, as in Excel.
+  static void _placeRows(
+    SmlWorksheet sheet,
+    SmlRange range,
+    List<int> rows,
+    int first,
+  ) {
     final List<Map<int, SmlCell>> snapshot = <Map<int, SmlCell>>[
-      for (final int r in body)
+      for (final int r in rows)
         <int, SmlCell>{
           for (int c = range.minCol; c <= range.maxCol; c++)
-            c: _copyCell(sheet.cell(SmlCellRef(c, r))),
+            c: sheet.cell(SmlCellRef(c, r)).copy(),
         },
     ];
-    for (int i = 0; i < body.length; i++) {
-      final int dest = header + 1 + i;
+    for (int i = 0; i < rows.length; i++) {
+      final int dest = first + i;
+      if (rows[i] == dest) continue;
       for (int c = range.minCol; c <= range.maxCol; c++) {
         final SmlCell src = snapshot[i][c]!;
         final SmlCell cell = sheet.cell(SmlCellRef(c, dest));
-        cell
-          ..type = src.type
-          ..value = src.value
-          ..formula = src.formula
-          ..styleIndex = src.styleIndex
-          ..hasExplicitStyleIndex = src.hasExplicitStyleIndex
-          ..fillRgb = src.fillRgb
-          ..hasExplicitFillColorEdit = src.hasExplicitFillColorEdit
-          ..fontRgb = src.fontRgb
-          ..hasExplicitFontColorEdit = src.hasExplicitFontColorEdit
-          ..fontBold = src.fontBold
-          ..fontItalic = src.fontItalic
-          ..fontSize = src.fontSize
-          ..fontFamily = src.fontFamily
-          ..horizontalAlign = src.horizontalAlign
-          ..wrapText = src.wrapText
-          ..borderRgb = src.borderRgb
-          ..borderWidth = src.borderWidth
-          ..locked = src.locked
-          ..hyperlink = src.hyperlink;
+        cell.assign(src);
+        if (src.formula case final formula?) {
+          cell.formula = FormulaRefShift.shift(formula, rows: dest - rows[i]);
+        }
       }
     }
   }
@@ -723,51 +953,79 @@ abstract final class SmlAnalysis {
     ].join().toUpperCase();
   }
 
-  /// removeDuplicates API.
-  static int removeDuplicates(SmlWorksheet sheet, SmlRange range) {
-    final Set<String> seen = <String>{};
-    var removed = 0;
-    for (int r = range.maxRow; r > range.minRow; r--) {
-      final String key = <String>[
-        for (int c = range.minCol; c <= range.maxCol; c++)
-          sheet.cell(SmlCellRef(c, r)).asString,
-      ].join('\u0001');
-      if (!seen.add(key)) {
-        for (int c = range.minCol; c <= range.maxCol; c++) {
-          final SmlCell cell = sheet.cell(SmlCellRef(c, r));
-          cell
-            ..value = null
-            ..formula = null;
-        }
-        removed++;
+  /// The block of cells with content around [at], as Excel takes it for a table
+  /// when a single cell is selected.
+  static SmlRange region(SmlWorksheet sheet, SmlCellRef at) {
+    var (c0, c1, r0, r1) = (at.col, at.col, at.row, at.row);
+    bool filled(int col, int row) =>
+        col >= 0 &&
+        row >= 0 &&
+        (sheet.cellOrNull(SmlCellRef(col, row))?.hasContent ?? false);
+    bool inRow(int row) {
+      for (var c = c0 - 1; c <= c1 + 1; c++) {
+        if (filled(c, row)) return true;
+      }
+      return false;
+    }
+
+    bool inColumn(int col) {
+      for (var r = r0 - 1; r <= r1 + 1; r++) {
+        if (filled(col, r)) return true;
+      }
+      return false;
+    }
+
+    for (var grown = true; grown;) {
+      grown = false;
+      for (; inRow(r1 + 1); grown = true) {
+        r1++;
+      }
+      for (; inRow(r0 - 1); grown = true) {
+        r0--;
+      }
+      for (; inColumn(c1 + 1); grown = true) {
+        c1++;
+      }
+      for (; inColumn(c0 - 1); grown = true) {
+        c0--;
       }
     }
-    return removed;
+    return SmlRange(SmlCellRef(c0, r0), SmlCellRef(c1, r1));
   }
 
-  static SmlCell _copyCell(SmlCell src) {
-    return SmlCell(
-      ref: src.ref,
-      type: src.type,
-      value: src.value,
-      formula: src.formula,
-      styleIndex: src.styleIndex,
-      hasExplicitStyleIndex: src.hasExplicitStyleIndex,
-      horizontalAlign: src.horizontalAlign,
-      fillRgb: src.fillRgb,
-      hasExplicitFillColorEdit: src.hasExplicitFillColorEdit,
-      fontRgb: src.fontRgb,
-      hasExplicitFontColorEdit: src.hasExplicitFontColorEdit,
-      fontBold: src.fontBold,
-      fontItalic: src.fontItalic,
-      fontSize: src.fontSize,
-      fontFamily: src.fontFamily,
-      wrapText: src.wrapText,
-      borderRgb: src.borderRgb,
-      borderWidth: src.borderWidth,
-      locked: src.locked,
-      hyperlink: src.hyperlink,
-    );
+  /// The rows of [range] that repeat an earlier one, below its header. The
+  /// case of letters does not count, as in Excel, and blank rows are none.
+  static List<int> duplicateRows(SmlWorksheet sheet, SmlRange range) {
+    final seen = <String>{};
+    final rows = <int>[];
+    for (int r = range.minRow + 1; r <= range.maxRow; r++) {
+      final values = <String>[
+        for (int c = range.minCol; c <= range.maxCol; c++)
+          sheet.cellOrNull(SmlCellRef(c, r))?.asString ?? '',
+      ];
+      if (values.every((value) => value.isEmpty)) continue;
+      if (!seen.add(values.join('\u0001').toLowerCase())) rows.add(r);
+    }
+    return rows;
+  }
+
+  /// Removes the [duplicateRows] of [range], and moves the rows below them up.
+  /// Returns how many there were.
+  static int removeDuplicates(SmlWorksheet sheet, SmlRange range) {
+    final duplicates = duplicateRows(sheet, range).toSet();
+    if (duplicates.isEmpty) return 0;
+    _placeRows(sheet, range, [
+      for (int r = range.minRow + 1; r <= range.maxRow; r++)
+        if (!duplicates.contains(r)) r,
+    ], range.minRow + 1);
+    for (int r = range.maxRow - duplicates.length + 1; r <= range.maxRow; r++) {
+      for (int c = range.minCol; c <= range.maxCol; c++) {
+        sheet.cellOrNull(SmlCellRef(c, r))
+          ?..value = null
+          ..formula = null;
+      }
+    }
+    return duplicates.length;
   }
 
   /// Returns an error string when [text] violates a rule covering [ref].
@@ -776,7 +1034,7 @@ abstract final class SmlAnalysis {
     SmlCellRef ref,
     String text,
   ) {
-    for (final SmlDataValidation rule in sheet.validations) {
+    for (final SmlDataValidation rule in sheet.activeValidations) {
       if (rule.range.containsRef(ref) && !rule.accepts(text)) {
         return rule.error.isEmpty
             ? 'This value does not match the data validation restrictions.'
@@ -867,6 +1125,7 @@ class SmlSheetProtection {
     this.enabled = true,
     this.allowSelectLocked = true,
     this.password = '',
+    this.nativeAttributes = const {},
   });
 
   /// enabled API.
@@ -875,172 +1134,107 @@ class SmlSheetProtection {
   /// allowSelectLocked API.
   bool allowSelectLocked;
 
-  /// Optional plaintext password checked by the host before unprotecting.
-  String password;
-}
-
-/// An Excel Table (ListObject).
-class SmlTable {
-  /// SmlTable API.
-  SmlTable({
-    required this.name,
-    required this.range,
-    this.headerRow = true,
-    this.bandedRows = true,
-  });
-
-  /// name API.
-  String name;
-
-  /// range API.
-  SmlRange range;
-
-  /// headerRow API.
-  bool headerRow;
-
-  /// bandedRows API.
-  bool bandedRows;
-
-  /// headerName API.
-  String headerName(SmlWorksheet sheet, int col) {
-    if (!range.contains(col, range.minRow)) {
-      return '';
-    }
-    return sheet.cell(SmlCellRef(col, range.minRow)).asString;
-  }
-
-  /// dataRangeForColumn API.
-  SmlRange? dataRangeForColumn(SmlWorksheet sheet, String header) {
-    for (int c = range.minCol; c <= range.maxCol; c++) {
-      if (headerName(sheet, c).toUpperCase() == header.toUpperCase()) {
-        final int r0 = headerRow ? range.minRow + 1 : range.minRow;
-        if (r0 > range.maxRow) {
-          return SmlRange(
-            SmlCellRef(c, range.minRow),
-            SmlCellRef(c, range.minRow),
-          );
-        }
-        return SmlRange(SmlCellRef(c, r0), SmlCellRef(c, range.maxRow));
-      }
-    }
-    return null;
-  }
-
-  /// dataRange API.
-  SmlRange get dataRange {
-    final int r0 = headerRow ? range.minRow + 1 : range.minRow;
-    if (r0 > range.maxRow) {
-      return range;
-    }
-    return SmlRange(
-      SmlCellRef(range.minCol, r0),
-      SmlCellRef(range.maxCol, range.maxRow),
+  /// Protection that only [password] takes off, also after saving. Salted and
+  /// hashed as Excel does it, which takes a moment on purpose.
+  factory SmlSheetProtection.withPassword(String password) {
+    if (password.isEmpty) return SmlSheetProtection();
+    final random = math.Random.secure();
+    final salt = [for (var i = 0; i < 16; i++) random.nextInt(256)];
+    const rounds = 100000;
+    return SmlSheetProtection(
+      nativeAttributes: {
+        'algorithmName': 'SHA-512',
+        'hashValue': base64.encode(_hash(sha512, salt, password, rounds)),
+        'saltValue': base64.encode(salt),
+        'spinCount': '$rounds',
+        'sheet': '1',
+      },
     );
   }
 
-  /// resolveRef API.
-  static SmlRange? resolveRef(SmlWorksheet sheet, String token) {
-    final int bracket = token.indexOf('[');
-    final String tableName = (bracket < 0 ? token : token.substring(0, bracket))
-        .trim();
-    final String column = bracket < 0
-        ? ''
-        : token
-              .substring(
-                bracket + 1,
-                token.endsWith(']') ? token.length - 1 : token.length,
-              )
-              .trim();
-    for (final SmlTable table in sheet.tables) {
-      if (table.name.toUpperCase() != tableName.toUpperCase()) {
-        continue;
-      }
-      if (column.isEmpty) {
-        return table.dataRange;
-      }
-      return table.dataRangeForColumn(sheet, column);
+  static List<int> _hash(
+    Hash algorithm,
+    List<int> salt,
+    String password,
+    int rounds,
+  ) {
+    var hash = algorithm.convert([
+      ...salt,
+      for (final unit in password.codeUnits) ...[unit & 0xFF, unit >> 8],
+    ]).bytes;
+    final block = Uint8List(hash.length + 4);
+    final counter = ByteData.sublistView(block, hash.length);
+    for (var i = 0; i < rounds; i++) {
+      block.setAll(0, hash);
+      counter.setUint32(0, i, Endian.little);
+      hash = algorithm.convert(block).bytes;
     }
-    return null;
-  }
-}
-
-/// A compact pivot cache: one row field, one data field, SUM aggregation.
-class SmlPivotTable {
-  /// SmlPivotTable API.
-  SmlPivotTable({
-    required this.source,
-    required this.rowField,
-    required this.dataField,
-    this.name = 'Pivot',
-    this.sourceSheetName,
-    this.sourcePartUri,
-    this.cachePartUri,
-  });
-
-  /// Imported pivot/cache owners and source worksheet name.
-  String? sourcePartUri;
-  String? cachePartUri;
-  String? sourceSheetName;
-
-  /// Source range including a header row.
-  SmlRange source;
-
-  /// 0-based column inside [source] used as the row label.
-  int rowField;
-
-  /// 0-based column inside [source] summed into values.
-  int dataField;
-
-  /// name API.
-  String name;
-
-  /// Evaluates grouped sums: header row + one result row per distinct label.
-  List<List<Object?>> evaluate(SmlWorksheet sheet) {
-    final int labelCol = source.minCol + rowField;
-    final int valueCol = source.minCol + dataField;
-    final String labelHeader = sheet
-        .cell(SmlCellRef(labelCol, source.minRow))
-        .asString;
-    final String valueHeader = sheet
-        .cell(SmlCellRef(valueCol, source.minRow))
-        .asString;
-    final Map<String, double> sums = <String, double>{};
-    for (int r = source.minRow + 1; r <= source.maxRow; r++) {
-      final String label = sheet.cell(SmlCellRef(labelCol, r)).asString;
-      if (label.isEmpty) {
-        continue;
-      }
-      final double n = sheet.cell(SmlCellRef(valueCol, r)).asNumber ?? 0;
-      sums[label] = (sums[label] ?? 0) + n;
-    }
-    final List<String> keys = sums.keys.toList()..sort();
-    return <List<Object?>>[
-      <Object?>[
-        labelHeader.isEmpty ? 'Row' : labelHeader,
-        'Sum of $valueHeader',
-      ],
-      for (final String key in keys) <Object?>[key, sums[key]],
-    ];
+    return hash;
   }
 
-  /// Writes the evaluated cache starting at [origin].
-  void materialize(SmlWorksheet sheet, SmlCellRef origin) {
-    final List<List<Object?>> rows = evaluate(sheet);
-    for (int r = 0; r < rows.length; r++) {
-      for (int c = 0; c < rows[r].length; c++) {
-        final SmlCell cell = sheet.cell(
-          SmlCellRef(origin.col + c, origin.row + r),
-        );
-        final Object? value = rows[r][c];
-        cell.formula = null;
-        if (value is num) {
-          cell.type = SmlCellType.number;
-          cell.value = value;
-        } else {
-          cell.type = SmlCellType.string;
-          cell.value = value?.toString() ?? '';
-        }
+  /// Whether a password is needed to take the protection off.
+  bool get needsPassword =>
+      enabled &&
+      (password.isNotEmpty ||
+          (nativeAttributes['hashValue']?.isNotEmpty ?? false) ||
+          (nativeAttributes['password']?.isNotEmpty ?? false));
+
+  /// Whether [text] is the password. Null if the file protects it in a way that
+  /// cannot be checked here.
+  bool? isPassword(String text) {
+    if (!needsPassword) return true;
+    if (password.isNotEmpty) return text == password;
+    final hash = nativeAttributes['hashValue'] ?? '';
+    if (hash.isNotEmpty) {
+      final algorithm = switch (nativeAttributes['algorithmName']
+          ?.toUpperCase()) {
+        'SHA-512' => sha512,
+        'SHA-384' => sha384,
+        'SHA-256' => sha256,
+        'SHA-1' => sha1,
+        'MD5' => md5,
+        _ => null,
+      };
+      final rounds = int.tryParse(nativeAttributes['spinCount'] ?? '0');
+      // The format allows ten million, which is already a long wait.
+      if (algorithm == null ||
+          rounds == null ||
+          rounds < 0 ||
+          rounds > 10000000) {
+        return null;
+      }
+      try {
+        final salt = base64.decode(nativeAttributes['saltValue'] ?? '');
+        return base64.encode(_hash(algorithm, salt, text, rounds)) ==
+            base64.encode(base64.decode(hash));
+      } on FormatException {
+        return null;
       }
     }
+    // Before Excel 2013: 15 bits that many passwords share.
+    final expected = int.tryParse(nativeAttributes['password']!, radix: 16);
+    if (expected == null) return null;
+    var value = 0;
+    for (final unit in text.codeUnits.reversed) {
+      value = (value >> 14 & 1 | value << 1 & 0x7FFF) ^ unit & 0xFFFF;
+    }
+    value = (value >> 14 & 1 | value << 1 & 0x7FFF) ^ text.length ^ 0xCE4B;
+    return value == expected;
   }
+
+  /// Optional plaintext password checked by the host before unprotecting.
+  String password;
+
+  /// What the file says about its protection: the hash of the password and
+  /// what is allowed all the same.
+  final Map<String, String> nativeAttributes;
+
+  /// Whether pictures, charts and comments are protected, too.
+  bool get protectsObjects =>
+      enabled && const {'1', 'true'}.contains(nativeAttributes['objects']);
+
+  /// Whether the file allows [action], such as `insertRows`, `deleteColumns`
+  /// or `formatRows`, although the sheet is protected.
+  bool allows(String action) =>
+      !enabled || const {'0', 'false'}.contains(nativeAttributes[action]);
 }

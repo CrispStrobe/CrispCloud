@@ -183,7 +183,10 @@ abstract final class _SlideSourceXml {
           for (final child in current.childElements) child.localName,
         };
         for (final field in changed) {
-          if (_sameNode(previous.firstChild(field), current.firstChild(field))) {
+          if (_sameNode(
+            previous.firstChild(field),
+            current.firstChild(field),
+          )) {
             continue;
           }
           final child = next.firstChild(field);

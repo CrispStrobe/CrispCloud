@@ -1,124 +1,28 @@
 part of 'sheet_serial.dart';
 
-// Keep text headers and their table column names consistent at export.
-// Leave an existing column identity intact if a formula refers to it.
-void _syncTableHeaders(SmlWorkbook book, OpcPackage package) {
-  List<String>? structuredFormulas;
-  for (final sheet in book.sheets) {
-    final uri = sheet.sourcePartUri;
-    if (uri == null) continue;
-    final relationships = package.relationshipsFor(uri);
-    for (final relationship in relationships.byType(
-      '${OfficeNamespaces.r}/table',
-    )) {
-      if (relationship.targetMode != RelationshipTargetMode.internal) continue;
-      final part = package.getPart(relationships.resolve(relationship));
-      if (part == null) continue;
-      final document = XmlDocument.parse(part.readText());
-      final table = document.root;
-      final ref = table?.getAttribute('ref');
-      final columns = table
-          ?.firstChild('tableColumns')
-          ?.childrenNamed('tableColumn')
-          .toList();
-      if (ref == null ||
-          columns == null ||
-          table?.localName != 'table' ||
-          table?.getAttribute('headerRowCount') == '0') {
-        continue;
-      }
-      final SmlRange range;
-      try {
-        range = SmlRange.parse(ref);
-      } on FormatException {
-        continue;
-      }
-      if (range.minRow < 0 ||
-          range.maxRow >= SmlWorksheet.excelRowCount ||
-          range.maxCol >= SmlWorksheet.excelColumnCount ||
-          range.maxCol - range.minCol + 1 != columns.length) {
-        continue;
-      }
-
-      final currentNames = [
-        for (final column in columns)
-          decodeSpreadsheetString(column.getAttribute('name') ?? ''),
-      ];
-      final names = <String>[];
-      for (var index = 0; index < columns.length; index++) {
-        final cell = sheet.cellOrNull(
-          SmlCellRef(range.minCol + index, range.minRow),
-        );
-        final value = cell?.value;
-        names.add(
-          cell?.formula == null && value is String && value.trim().isNotEmpty
-              ? value
-              : currentNames[index],
-        );
-      }
-      if (names.map((name) => name.toLowerCase()).toSet().length !=
-          names.length) {
-        continue;
-      }
-
-      var modified = false;
-      final activeNames = currentNames
-          .map((name) => name.toLowerCase())
-          .toList();
-      for (final (index, column) in columns.indexed) {
-        final existing = currentNames[index];
-        final name = names[index];
-        if (existing == name || existing.isEmpty) continue;
-        final folded = activeNames[index];
-        final updated = name.toLowerCase();
-        if (updated != folded && activeNames.contains(updated)) continue;
-        final escaped = folded.replaceAllMapped(
-          RegExp(r"[\[\]#@']"),
-          (match) => "'${match[0]}",
-        );
-        structuredFormulas ??= _tableHeaderFormulaTexts(package).toList();
-        if (structuredFormulas.any(
-          (formula) => formula.contains(folded) || formula.contains(escaped),
-        )) {
-          continue;
-        }
-        activeNames[index] = updated;
-        column.setAttribute('name', encodeSpreadsheetString(name));
-        modified = true;
-      }
-      if (modified) part.writeText(document.toXmlString());
-    }
-  }
-}
-
-Iterable<String> _tableHeaderFormulaTexts(OpcPackage package) sync* {
-  const elements = {
-    'f',
-    'formula',
-    'formula1',
-    'formula2',
-    'definedName',
-    'calculatedColumnFormula',
-    'totalsRowFormula',
-  };
-  for (final part in package.parts) {
-    if (!part.contentType.endsWith('+xml') ||
-        !_isStrictOfficeXml(part.contentType)) {
-      continue;
-    }
-    final xml = package.getPart(part.uri)!.readText();
-    if (!xml.contains('[')) continue;
-    final reader = XmlPullReader(xml);
-    while (reader.next()) {
-      if (reader.eventType != XmlEventType.startElement ||
-          !elements.contains(reader.localName)) {
-        continue;
-      }
-      final text = SheetDeserializer._readText(reader);
-      if (text.contains('[')) yield text.toLowerCase();
-    }
-  }
-}
+const _protectionAttributes = [
+  'password',
+  'algorithmName',
+  'hashValue',
+  'saltValue',
+  'spinCount',
+  'sheet',
+  'objects',
+  'scenarios',
+  'formatCells',
+  'formatColumns',
+  'formatRows',
+  'insertColumns',
+  'insertRows',
+  'insertHyperlinks',
+  'deleteColumns',
+  'deleteRows',
+  'selectLockedCells',
+  'sort',
+  'autoFilter',
+  'pivotTables',
+  'selectUnlockedCells',
+];
 
 const _worksheetOrder = [
   'sheetPr',
@@ -181,8 +85,6 @@ const _workbookOrder = [
   'webPublishObjects',
   'extLst',
 ];
-const _pivotType = '${OfficeNamespaces.r}/pivotTable';
-const _cacheType = '${OfficeNamespaces.r}/pivotCacheDefinition';
 
 void _retargetExternalWorkbooks(OpcPackage? package, Map<int, String> files) {
   const workbookUri = '/xl/workbook.xml';
@@ -284,6 +186,10 @@ void _readExternalCellValues(
       ?.firstChild('externalReferences', namespaceUri: x)
       ?.childrenNamed('externalReference', namespaceUri: x);
   if (references == null) return;
+  // Each reference has its number, even if nothing is known of its file.
+  book.externalBooks
+    ..clear()
+    ..addAll([for (final _ in references) SmlExternalBook('')]);
   for (final (index, reference) in references.indexed) {
     final id = reference.getAttribute('id', namespaceUri: OfficeNamespaces.r);
     final link = id == null ? null : relationships.byId(id);
@@ -306,6 +212,20 @@ void _readExternalCellValues(
     final names = externalBook
         ?.firstChild('sheetNames', namespaceUri: x)
         ?.childrenNamed('sheetName', namespaceUri: x);
+    final targetId = externalBook?.getAttribute(
+      'id',
+      namespaceUri: OfficeNamespaces.r,
+    );
+    final target = targetId == null
+        ? null
+        : package.relationshipsFor(part.uri).byId(targetId)?.target;
+    book.externalBooks[index] = SmlExternalBook(
+      target ?? '',
+      sheets: [
+        for (final name in names ?? const <XmlElement>[])
+          name.getAttribute('val') ?? '',
+      ],
+    );
     final data = externalBook?.firstChild('sheetDataSet', namespaceUri: x);
     if (names == null || data == null) continue;
     for (final sheet in data.childrenNamed('sheetData', namespaceUri: x)) {
@@ -339,6 +259,118 @@ void _readExternalCellValues(
       }
     }
   }
+}
+
+/// Writes what [book] knows of other files, and returns the relationships of
+/// the new parts. Packages that have such parts keep them.
+List<String> _writeExternalBooks(
+  SmlWorkbook book,
+  OpcPackage package,
+  RelationshipCollection relationships,
+) {
+  if (book.externalBooks.isEmpty) return const [];
+  final source = package.getPart('/xl/workbook.xml')?.readText() ?? '';
+  if (source.contains('externalReferences')) return const [];
+  const r = OfficeNamespaces.r;
+  final ids = <String>[];
+  for (final (index, external) in book.externalBooks.indexed) {
+    final values = <String, List<(SmlCellRef, Object)>>{};
+    for (final MapEntry(key: (number, sheet, address), :value)
+        in book.externalCellValues.entries) {
+      if (number != index + 1) continue;
+      (values[sheet] ??= []).add((SmlCellRef.parse(address), value));
+    }
+    final w = XmlWriter()
+      ..writeStartDocument()
+      ..writeStartElement('externalLink')
+      ..writeAttribute('xmlns', OfficeNamespaces.x)
+      ..writeStartElement('externalBook')
+      ..writeNamespace('r', r)
+      ..writeAttribute('r:id', 'rId1');
+    if (external.sheets.isNotEmpty) {
+      w.writeStartElement('sheetNames');
+      for (final name in external.sheets) {
+        w.writeEmptyElement('sheetName', attributes: {'val': name});
+      }
+      w
+        ..writeEndElement()
+        ..writeStartElement('sheetDataSet');
+      for (final (sheet, name) in external.sheets.indexed) {
+        final cells = values[name.toLowerCase()] ?? const [];
+        w
+          ..writeStartElement('sheetData')
+          ..writeAttribute('sheetId', '$sheet');
+        final rows = <int, List<(SmlCellRef, Object)>>{};
+        for (final cell in cells) {
+          (rows[cell.$1.row] ??= []).add(cell);
+        }
+        for (final row in rows.keys.toList()..sort()) {
+          w
+            ..writeStartElement('row')
+            ..writeAttribute('r', '${row + 1}');
+          for (final (ref, value)
+              in rows[row]!..sort((a, b) => a.$1.col.compareTo(b.$1.col))) {
+            w
+              ..writeStartElement('cell')
+              ..writeAttribute('r', ref.a1);
+            final type = switch (value) {
+              bool() => 'b',
+              FormulaErrorValue() => 'e',
+              num() => null,
+              _ => 'str',
+            };
+            if (type != null) w.writeAttribute('t', type);
+            w
+              ..writeStartElement('v')
+              ..writeText(switch (value) {
+                final bool value => value ? '1' : '0',
+                final double value
+                    when value == value.roundToDouble() && value.abs() < 1e15 =>
+                  '${value.toInt()}',
+                _ => '$value',
+              })
+              ..writeEndElement()
+              ..writeEndElement();
+          }
+          w.writeEndElement();
+        }
+        w.writeEndElement();
+      }
+      w.writeEndElement();
+    }
+    w
+      ..writeEndElement()
+      ..writeEndElement();
+    var number = index + 1;
+    while (package.getPart('/xl/externalLinks/externalLink$number.xml') !=
+        null) {
+      number++;
+    }
+    final uri = '/xl/externalLinks/externalLink$number.xml';
+    package.createPart(
+      uri,
+      'application/vnd.openxmlformats-officedocument.spreadsheetml'
+      '.externalLink+xml',
+      utf8.encode(w.toXml()),
+    );
+    package
+        .relationshipsFor(uri)
+        .add(
+          type: '$r/externalLinkPath',
+          target: external.target.isEmpty ? 'unknown.xlsx' : external.target,
+          id: 'rId1',
+          targetMode: RelationshipTargetMode.external,
+        );
+    ids.add(
+      relationships
+          .add(
+            type: '$r/externalLink',
+            target: 'externalLinks/externalLink$number.xml',
+          )
+          .id,
+    );
+  }
+  return ids;
 }
 
 String _preserveSheetParts(
@@ -544,236 +576,4 @@ void _setWorksheetHyperlink(
     namespaceUri: 'http://www.w3.org/2000/xmlns/',
   );
   node.setAttribute('id', link.id, prefix: 'r', namespaceUri: r);
-}
-
-void _readPivots(SmlWorksheet sheet, OpcPackage package, String sheetUri) {
-  final rels = package.relationshipsFor(sheetUri);
-  for (final relationship in rels.byType(_pivotType)) {
-    final uri = rels.resolve(relationship);
-    final part = package.getPart(uri);
-    if (part == null) continue;
-    final root = XmlDocument.parse(part.readText()).root!;
-    final cacheRels = package.relationshipsFor(uri);
-    final cache = cacheRels.firstByType(_cacheType);
-    if (cache == null) continue;
-    final cacheUri = cacheRels.resolve(cache);
-    final cachePart = package.getPart(cacheUri);
-    if (cachePart == null) continue;
-    final source = XmlDocument.parse(
-      cachePart.readText(),
-    ).root?.firstChild('cacheSource')?.firstChild('worksheetSource');
-    final ref = source?.getAttribute('ref');
-    if (ref == null) continue;
-    sheet.pivots.add(
-      SmlPivotTable(
-        source: SmlRange.parse(ref),
-        rowField:
-            int.tryParse(
-              root
-                      .firstChild('rowFields')
-                      ?.firstChild('field')
-                      ?.getAttribute('x') ??
-                  '0',
-            ) ??
-            0,
-        dataField:
-            int.tryParse(
-              root
-                      .firstChild('dataFields')
-                      ?.firstChild('dataField')
-                      ?.getAttribute('fld') ??
-                  '1',
-            ) ??
-            1,
-        name: root.getAttribute('name') ?? 'Pivot',
-        sourcePartUri: uri,
-        cachePartUri: cacheUri,
-        sourceSheetName: source?.getAttribute('sheet'),
-      ),
-    );
-  }
-}
-
-void _writePivots(
-  SmlWorkbook book,
-  SmlWorksheet sheet,
-  OpcPackage package,
-  String sheetUri,
-) {
-  final rels = package.relationshipsFor(sheetUri);
-  final active = <String>{};
-  final workbook = XmlDocument.parse(
-    package.getPart('/xl/workbook.xml')!.readText(),
-  );
-  XmlElement? caches = workbook.root!.firstChild('pivotCaches');
-  final wbRels = package.relationshipsFor('/xl/workbook.xml');
-  for (final pivot in sheet.pivots) {
-    final sourceSheet =
-        book.sheets
-            .where((s) => s.name == (pivot.sourceSheetName ?? sheet.name))
-            .firstOrNull ??
-        sheet;
-    final range = '${pivot.source.start.a1}:${pivot.source.end.a1}';
-    String? uri = pivot.sourcePartUri;
-    String? cacheUri = pivot.cachePartUri;
-    if (uri == null || cacheUri == null) {
-      var n = 1;
-      while (package.getPart('/xl/pivotTables/pivotTable$n.xml') != null ||
-          package.getPart('/xl/pivotCache/pivotCacheDefinition$n.xml') !=
-              null) {
-        n++;
-      }
-      uri = '/xl/pivotTables/pivotTable$n.xml';
-      cacheUri = '/xl/pivotCache/pivotCacheDefinition$n.xml';
-      var cacheId = 1;
-      final ids =
-          caches
-              ?.childrenNamed('pivotCache')
-              .map((e) => int.tryParse(e.getAttribute('cacheId') ?? '') ?? 0)
-              .toSet() ??
-          <int>{};
-      while (ids.contains(cacheId)) {
-        cacheId++;
-      }
-      final fields = pivot.source.maxCol - pivot.source.minCol + 1;
-      final cache = XmlWriter()
-        ..writeStartDocument()
-        ..writeStartElement('pivotCacheDefinition')
-        ..writeAttribute('xmlns', OfficeNamespaces.x)
-        ..writeAttribute('refreshOnLoad', '1')
-        ..writeAttribute('saveData', '0');
-      cache.writeStartElement('cacheSource');
-      cache.writeAttribute('type', 'worksheet');
-      cache.writeEmptyElement(
-        'worksheetSource',
-        attributes: {'ref': range, 'sheet': sourceSheet.name},
-      );
-      cache.writeEndElement();
-      cache.writeStartElement('cacheFields');
-      cache.writeAttribute('count', '$fields');
-      for (int col = 0; col < fields; col++) {
-        final title = sourceSheet
-            .cell(SmlCellRef(pivot.source.minCol + col, pivot.source.minRow))
-            .asString;
-        cache.writeEmptyElement(
-          'cacheField',
-          attributes: {'name': title.isEmpty ? 'Column ${col + 1}' : title},
-        );
-      }
-      cache.writeEndElement();
-      cache.writeEndElement();
-      package.createPart(
-        cacheUri,
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml',
-        utf8.encode(cache.toXml()),
-      );
-      final table = XmlWriter()
-        ..writeStartDocument()
-        ..writeStartElement('pivotTableDefinition')
-        ..writeAttribute('xmlns', OfficeNamespaces.x)
-        ..writeAttribute('name', pivot.name)
-        ..writeAttribute('cacheId', '$cacheId')
-        ..writeAttribute('dataCaption', 'Values');
-      final origin = SmlCellRef(pivot.source.maxCol + 2, 0);
-      table.writeEmptyElement(
-        'location',
-        attributes: {
-          'ref': '${origin.a1}:${SmlCellRef(origin.col + 1, 2).a1}',
-          'firstHeaderRow': '1',
-          'firstDataRow': '1',
-          'firstDataCol': '1',
-        },
-      );
-      table.writeStartElement('pivotFields');
-      table.writeAttribute('count', '$fields');
-      for (int col = 0; col < fields; col++) {
-        table.writeEmptyElement(
-          'pivotField',
-          attributes: {
-            if (col == pivot.rowField) 'axis': 'axisRow',
-            if (col == pivot.dataField) 'dataField': '1',
-          },
-        );
-      }
-      table.writeEndElement();
-      table.writeStartElement('rowFields');
-      table.writeAttribute('count', '1');
-      table.writeEmptyElement('field', attributes: {'x': '${pivot.rowField}'});
-      table.writeEndElement();
-      table.writeStartElement('dataFields');
-      table.writeAttribute('count', '1');
-      table.writeEmptyElement(
-        'dataField',
-        attributes: {
-          'name': 'Sum',
-          'fld': '${pivot.dataField}',
-          'subtotal': 'sum',
-        },
-      );
-      table.writeEndElement();
-      table.writeEndElement();
-      package.createPart(
-        uri,
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml',
-        utf8.encode(table.toXml()),
-      );
-      package
-          .relationshipsFor(uri)
-          .add(type: _cacheType, target: OpcUris.relativize(uri, cacheUri));
-      final cacheRel = wbRels.add(
-        type: _cacheType,
-        target: OpcUris.relativize('/xl/workbook.xml', cacheUri),
-      );
-      caches ??= XmlElement(localName: 'pivotCaches');
-      caches.addChild(
-        XmlElement(localName: 'pivotCache')
-          ..setAttribute('cacheId', '$cacheId')
-          ..setAttribute('id', cacheRel.id, prefix: 'r'),
-      );
-      pivot.sourcePartUri = uri;
-      pivot.cachePartUri = cacheUri;
-      pivot.sourceSheetName = sourceSheet.name;
-    } else {
-      final table = XmlDocument.parse(package.getPart(uri)!.readText());
-      // The cache belongs to the pivot table through its package relationship
-      // and cacheId, not an r:id attribute on pivotTableDefinition. Some
-      // producers emit both; retain the relationship and normalize that XML.
-      table.root!.removeAttribute('id', namespaceUri: OfficeNamespaces.r);
-      table.root!.setAttribute('name', pivot.name);
-      table.root!
-          .firstChild('rowFields')
-          ?.firstChild('field')
-          ?.setAttribute('x', '${pivot.rowField}');
-      table.root!
-          .firstChild('dataFields')
-          ?.firstChild('dataField')
-          ?.setAttribute('fld', '${pivot.dataField}');
-      package.getPart(uri)!.writeText(table.toXmlString());
-      final cache = XmlDocument.parse(package.getPart(cacheUri)!.readText());
-      final source = cache.root!
-          .firstChild('cacheSource')
-          ?.firstChild('worksheetSource');
-      source?.setAttribute('ref', range);
-      source?.setAttribute('sheet', sourceSheet.name);
-      cache.root!.setAttribute('refreshOnLoad', '1');
-      package.getPart(cacheUri)!.writeText(cache.toXmlString());
-    }
-    final rel =
-        rels
-            .byType(_pivotType)
-            .where((r) => rels.resolve(r) == uri)
-            .firstOrNull ??
-        rels.add(type: _pivotType, target: OpcUris.relativize(sheetUri, uri));
-    active.add(rel.id);
-  }
-  for (final rel in rels.byType(_pivotType).toList()) {
-    if (!active.contains(rel.id)) rels.removeById(rel.id);
-  }
-  if (caches != null) {
-    workbook.root!.setAttribute('r', OfficeNamespaces.r, prefix: 'xmlns');
-    if (workbook.root!.firstChild('pivotCaches') == null) {
-      workbook.root!.addChild(caches);
-    }
-    package.getPart('/xl/workbook.xml')!.writeText(workbook.toXmlString());
-  }
 }

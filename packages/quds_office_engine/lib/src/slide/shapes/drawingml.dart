@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import '../../visual/drawing_line_style.dart';
 import '../../visual/drawingml_visual_io.dart';
 import '../../visual/office_visual.dart';
 import '../../xml/namespaces.dart';
@@ -9,6 +10,8 @@ import '../../xml/xml_writer.dart';
 import '../anim/pml_motion_io.dart';
 import '../model/pml_arrange.dart';
 import '../model/pml_presentation.dart';
+import 'custom_paths.dart';
+import 'preset_paths.dart';
 import 'slide_rich_text.dart';
 
 /// parseSlideShapes helper.
@@ -295,6 +298,33 @@ List<PmlShape> parseSlideShapes(
       if (target != null && target.isNotEmpty) {
         current.hyperlinkUrl = target;
       }
+    } else if ((reader.localName == 'headEnd' ||
+            reader.localName == 'tailEnd') &&
+        inSpPr &&
+        inLn &&
+        current != null) {
+      final end =
+          PmlLineEnd.values.asNameMap()[reader.getAttribute('type')] ??
+          PmlLineEnd.none;
+      // The head is where a line begins.
+      if (reader.localName == 'headEnd') {
+        current.lineStart = end;
+      } else {
+        current.lineEnd = end;
+      }
+    } else if (reader.localName == 'prstDash' && inSpPr && inLn) {
+      current?.strokeDashes = [
+        ...DrawingLineStyle.dashesOf(reader.getAttribute('val')),
+      ];
+    } else if (reader.localName == 'ds' && inSpPr && inLn) {
+      final dash = DrawingLineStyle.dashLength(reader.getAttribute('d'));
+      final space = DrawingLineStyle.dashLength(reader.getAttribute('sp'));
+      if (dash != null &&
+          space != null &&
+          dash + space > 0 &&
+          (current?.strokeDashes.length ?? 0) < 64) {
+        current?.strokeDashes.addAll([dash, space]);
+      }
     } else if (reader.localName == 'solidFill' && inSpPr && inLn) {
       strokePending = current != null;
       explicitLine = true;
@@ -365,9 +395,9 @@ List<PmlShape> parseSlideShapes(
       positioned?.add(current);
     } else if (reader.localName == 'prstGeom' && current != null) {
       current.preset = switch (reader.getAttribute('prst')) {
-        'ellipse' => PmlShapePreset.ellipse,
+        'ellipse' || 'flowChartConnector' => PmlShapePreset.ellipse,
         'roundRect' || 'wedgeRoundRectCallout' => PmlShapePreset.roundRect,
-        'triangle' => PmlShapePreset.triangle,
+        'triangle' || 'flowChartExtract' => PmlShapePreset.triangle,
         'straightConnector1' || 'line' || 'lineInv' => PmlShapePreset.connector,
         'downArrow' => PmlShapePreset.downArrow,
         'upArrow' => PmlShapePreset.upArrow,
@@ -384,6 +414,7 @@ List<PmlShape> parseSlideShapes(
         'round2SameRect' ||
         'round2DiagRect' ||
         'plaque' ||
+        'flowChartAlternateProcess' ||
         'flowChartTerminator' => PmlShapePreset.roundRect,
         _ => PmlShapePreset.rect,
       };
@@ -588,12 +619,19 @@ List<PmlShape> parseSlideShapes(
   return shapes;
 }
 
+final _presetNames = RegExp('prst="([a-zA-Z0-9]+)"');
+
 typedef _SlidePointMap = (double, double) Function(double x, double y);
 
 void _resolveGroupGeometry(String xml, List<PmlShape> shapes) {
   if (!xml.contains('grpSp>') &&
       !xml.contains('custGeom>') &&
-      !xml.contains('wedgeRoundRectCallout')) {
+      !xml.contains('wedgeRoundRectCallout') &&
+      !_presetNames
+          .allMatches(xml)
+          .map((match) => match[1]!)
+          .toSet()
+          .any((name) => PresetPaths.of(name, 1, 1) != null)) {
     return;
   }
   final root = XmlDocument.parse(xml).root;
@@ -645,21 +683,47 @@ void _resolveGroupGeometry(String xml, List<PmlShape> shapes) {
       if (shape == null) continue;
       final properties = child.firstChild('spPr');
       final preset = a(properties, 'prstGeom');
-      if (preset?.getAttribute('prst') == 'wedgeRoundRectCallout') {
-        final guides = <String, int>{};
+      final guides = <String, int>{};
+      if (preset != null) {
         for (final guide
             in a(preset, 'avLst')?.childElements ?? const <XmlElement>[]) {
           final name = guide.getAttribute('name');
           final formula = guide.getAttribute('fmla')?.trim();
           if (guide.localName != 'gd' ||
-              !const {'adj1', 'adj2', 'adj3'}.contains(name) ||
+              name == null ||
               formula == null ||
               !formula.startsWith('val ')) {
             continue;
           }
           final value = int.tryParse(formula.substring(4).trim());
-          if (value != null) guides[name!] = value;
+          if (value != null) guides[name] = value;
         }
+        final name = preset.getAttribute('prst') ?? '';
+        // Those with a kind of their own get their outline by it.
+        final modeled =
+            name == 'wedgeRoundRectCallout' ||
+            PmlShapePreset.values.any((kind) => kind.name == name);
+        shape.guides = {
+          if (name == 'flowChartTerminator') 'adj': 50000,
+          if (modeled) ...guides,
+        };
+        final path = modeled
+            ? null
+            : PresetPaths.of(
+                name,
+                shape.transform.cx.toDouble(),
+                shape.transform.cy.toDouble(),
+                guides,
+              );
+        if (path != null) {
+          shape
+            ..preset = PmlShapePreset.freeform
+            ..path = path
+            ..pathWidth = shape.transform.cx
+            ..pathHeight = shape.transform.cy;
+        }
+      }
+      if (preset?.getAttribute('prst') == 'wedgeRoundRectCallout') {
         const defaults = PmlRoundedCallout();
         shape.roundedCallout = PmlRoundedCallout(
           tipX: guides['adj1'] ?? defaults.tipX,
@@ -667,29 +731,20 @@ void _resolveGroupGeometry(String xml, List<PmlShape> shapes) {
           corner: guides['adj3'] ?? defaults.corner,
         );
       }
-      final nativePath = a(a(a(properties, 'custGeom'), 'pathLst'), 'path');
-      if (nativePath != null) {
-        final points = <PmlPathPoint>[];
-        for (final cmd in nativePath.childElements) {
-          if (cmd.localName == 'close') {
-            points.add(const PmlPathPoint(0, 0, close: true));
-          } else if (cmd.localName == 'moveTo' || cmd.localName == 'lnTo') {
-            final pt = a(cmd, 'pt');
-            points.add(
-              PmlPathPoint(
-                number(pt, 'x').round(),
-                number(pt, 'y').round(),
-                move: cmd.localName == 'moveTo',
-              ),
+      final custom = a(properties, 'custGeom');
+      final own = custom == null
+          ? null
+          : readCustomPath(
+              custom,
+              shape.transform.cx.toDouble(),
+              shape.transform.cy.toDouble(),
             );
-          }
-        }
-        if (points.length >= 2) {
-          shape.preset = PmlShapePreset.freeform;
-          shape.path = points;
-          shape.pathWidth = int.tryParse(nativePath.getAttribute('w') ?? '');
-          shape.pathHeight = int.tryParse(nativePath.getAttribute('h') ?? '');
-        }
+      if (own != null) {
+        shape
+          ..preset = PmlShapePreset.freeform
+          ..path = own.points
+          ..pathWidth = own.width
+          ..pathHeight = own.height;
       }
       if (mapping == null) continue;
       final transform = shape.transform;
@@ -1437,31 +1492,24 @@ void _writeSlideShape(XmlWriter w, PmlShape shape) {
     w.writeEndElement();
     w.writeEndElement();
   } else {
-    w.writeEmptyElement(
-      'prstGeom',
-      prefix: 'a',
-      attributes: <String, String>{
-        'prst': switch (shape.preset) {
-          PmlShapePreset.roundRect => 'roundRect',
-          PmlShapePreset.ellipse => 'ellipse',
-          PmlShapePreset.triangle => 'triangle',
-          PmlShapePreset.connector => 'straightConnector1',
-          PmlShapePreset.freeform => 'rect',
-          PmlShapePreset.downArrow => 'downArrow',
-          PmlShapePreset.upArrow => 'upArrow',
-          PmlShapePreset.leftArrow => 'leftArrow',
-          PmlShapePreset.rightArrow => 'rightArrow',
-          PmlShapePreset.diamond => 'diamond',
-          PmlShapePreset.hexagon => 'hexagon',
-          PmlShapePreset.pentagon => 'pentagon',
-          PmlShapePreset.homePlate => 'homePlate',
-          PmlShapePreset.chevron => 'chevron',
-          PmlShapePreset.parallelogram => 'parallelogram',
-          PmlShapePreset.trapezoid => 'trapezoid',
-          PmlShapePreset.rect => 'rect',
-        },
-      },
-    );
+    w.writeStartElement('prstGeom', prefix: 'a');
+    w.writeAttribute('prst', switch (shape.preset) {
+      PmlShapePreset.connector => 'straightConnector1',
+      PmlShapePreset.freeform => 'rect',
+      final preset => preset.name,
+    });
+    if (shape.guides.isNotEmpty) {
+      w.writeStartElement('avLst', prefix: 'a');
+      for (final MapEntry(:key, :value) in shape.guides.entries) {
+        w.writeEmptyElement(
+          'gd',
+          prefix: 'a',
+          attributes: {'name': key, 'fmla': 'val $value'},
+        );
+      }
+      w.writeEndElement();
+    }
+    w.writeEndElement();
   }
   final PmlGradientFill? gradient = shape.gradient;
   if (gradient != null && gradient.stops.length >= 2) {
@@ -1492,6 +1540,32 @@ void _writeSlideShape(XmlWriter w, PmlShape shape) {
       attributes: <String, String>{'val': shape.strokeColor},
     );
     w.writeEndElement();
+    if (shape.strokeDashes.isNotEmpty) {
+      final name = DrawingLineStyle.nameOfDashes(shape.strokeDashes);
+      if (name != null) {
+        w.writeEmptyElement('prstDash', prefix: 'a', attributes: {'val': name});
+      } else {
+        w.writeStartElement('custDash', prefix: 'a');
+        for (var i = 0; i + 1 < shape.strokeDashes.length; i += 2) {
+          w.writeEmptyElement(
+            'ds',
+            prefix: 'a',
+            attributes: {
+              'd': '${(shape.strokeDashes[i] * 100000).round()}',
+              'sp': '${(shape.strokeDashes[i + 1] * 100000).round()}',
+            },
+          );
+        }
+        w.writeEndElement();
+      }
+    }
+    for (final (name, end) in [
+      ('headEnd', shape.lineStart),
+      ('tailEnd', shape.lineEnd),
+    ]) {
+      if (end == PmlLineEnd.none) continue;
+      w.writeEmptyElement(name, prefix: 'a', attributes: {'type': end.name});
+    }
     w.writeEndElement();
   }
 

@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 
 import '../../xml/xml_node.dart';
 import '../../xml/xml_reader.dart';
+import 'number_section.dart';
 
 /// Horizontal cell alignment (`alignment/@horizontal`).
 enum SmlHAlign { general, left, center, right }
@@ -115,6 +116,10 @@ class SmlStyleSheet {
   var _parsedBorderCount = 0;
   final Map<int, int> _xfBorderIds = {};
   final Map<int, String> _xfVerticals = {};
+  final Map<int, int> _xfRotations = {};
+  final Map<int, int> _xfIndents = {};
+  final Map<int, bool> _xfLocks = {};
+  final List<bool> _locks = [];
   final Map<int, String> _fontUnderlines = {};
   final Map<int, bool> _fontStrikes = {};
   final Map<String, int> _decoratedXfs = {};
@@ -558,8 +563,9 @@ class SmlStyleSheet {
     int? indent(XmlElement? alignment) => alignment == null
         ? null
         : int.tryParse(_attribute(alignment, 'indent') ?? '')?.clamp(0, 250);
+    final baseFormats = entries('cellStyleXfs', 'xf').toList();
     final baseAlignments = [
-      for (final style in entries('cellStyleXfs', 'xf'))
+      for (final style in baseFormats)
         style.firstChild('alignment', namespaceUri: namespace),
     ];
     for (final format in entries('cellXfs', 'xf')) {
@@ -595,6 +601,25 @@ class SmlStyleSheet {
         usesDirect
             ? vertical(alignment)
             : vertical(inherited) ?? vertical(alignment),
+      );
+      bool? locked(XmlElement? format) => switch (format
+          ?.firstChild('protection', namespaceUri: namespace)
+          ?.getAttribute('locked', namespaceUri: '')) {
+        '0' || 'false' => false,
+        null => null,
+        _ => true,
+      };
+      final usesOwn = !const {
+        '0',
+        'false',
+      }.contains(_attribute(format, 'applyProtection'));
+      final ownLock = locked(format);
+      final baseLock =
+          baseId != null && baseId >= 0 && baseId < baseFormats.length
+          ? locked(baseFormats[baseId])
+          : null;
+      sheet._locks.add(
+        (usesOwn ? ownLock ?? baseLock : baseLock ?? ownLock) ?? true,
       );
       sheet._indentations.add(
         (usesDirect
@@ -721,7 +746,7 @@ class SmlStyleSheet {
     final sections = _numberFormatSections(code);
     final section = sections[_numberFormatSectionIndex(sections, 0)];
     ({int offset, int count})? spacing;
-    _formatNumberSection(
+    formatNumberSection(
       0,
       section.replaceAll('[Red]', ''),
       '.',
@@ -901,6 +926,7 @@ class SmlStyleSheet {
   int textRotationAt(int styleIndex) {
     var index = styleIndex;
     while (index >= _textRotations.length) {
+      if (_xfRotations[index] case final angle?) return angle;
       final base = _xfBases[index];
       if (base == null) return 0;
       index = base;
@@ -912,11 +938,24 @@ class SmlStyleSheet {
   int indentationAt(int styleIndex) {
     var index = styleIndex;
     while (index >= _indentations.length) {
+      if (_xfIndents[index] case final indent?) return indent;
       final base = _xfBases[index];
       if (base == null) return 0;
       index = base;
     }
     return index < 0 ? 0 : _indentations[index];
+  }
+
+  /// Whether a protected sheet keeps the cells of this style from changing.
+  bool lockedAt(int styleIndex) {
+    var index = styleIndex;
+    while (index >= _locks.length) {
+      if (_xfLocks[index] case final locked?) return locked;
+      final base = _xfBases[index];
+      if (base == null) return true;
+      index = base;
+    }
+    return index < 0 || _locks[index];
   }
 
   /// fillAt API.
@@ -1244,6 +1283,9 @@ class SmlStyleSheet {
           cellXfsAlign[i] == align &&
           _verticalAlignmentNameAt(i) == null &&
           _borderIdAt(i) == 0 &&
+          textRotationAt(i) == 0 &&
+          indentationAt(i) == 0 &&
+          lockedAt(i) &&
           xfFill == fillId &&
           xfFont == fontId &&
           cellXfsWrap[i] == desiredWrap &&
@@ -1266,7 +1308,8 @@ class SmlStyleSheet {
   }
 
   /// Derives a cell xf from [styleIndex] with authored borders, vertical
-  /// alignment, underline (`none`, `single`, `double`) or strikethrough.
+  /// alignment, underline (`none`, `single`, `double`), strikethrough, text
+  /// rotation in degrees, indentation or protection.
   ///
   /// [borders] maps a side of [smlBorderSides] to its new line, or to null to
   /// remove it; unmentioned sides and all other properties are inherited, so
@@ -1278,6 +1321,9 @@ class SmlStyleSheet {
     SmlVAlign? vertical,
     String? underline,
     bool? strike,
+    int? rotation,
+    int? indent,
+    bool? locked,
   }) {
     if (cellXfsAlign.isEmpty) xfFor();
     final base = styleIndex >= 0 && styleIndex < cellXfsAlign.length
@@ -1314,12 +1360,21 @@ class SmlStyleSheet {
       fontId = _decoratedFonts['$baseFont|$desiredUnderline|$desiredStrike'] ??=
           _deriveFont(baseFont, desiredUnderline, desiredStrike);
     }
+    final angle = rotation?.clamp(-90, 90) ?? textRotationAt(base);
+    final desiredIndent = indent?.clamp(0, 250) ?? indentationAt(base);
+    final desiredLock = locked ?? lockedAt(base);
     if (borderId == baseBorder &&
         verticalName == baseVertical &&
+        angle == textRotationAt(base) &&
+        desiredIndent == indentationAt(base) &&
+        desiredLock == lockedAt(base) &&
         fontId == baseFont) {
       return base;
     }
-    return _decoratedXfs['$base|$borderId|$verticalName|$fontId'] ??= () {
+    final key =
+        '$base|$borderId|$verticalName|$fontId|$angle|$desiredIndent|'
+        '$desiredLock';
+    return _decoratedXfs[key] ??= () {
       final index = cellXfsAlign.length;
       while (cellXfsWrap.length < index) {
         cellXfsWrap.add(false);
@@ -1334,6 +1389,9 @@ class SmlStyleSheet {
       if (verticalName != baseVertical) {
         _xfVerticals[index] = verticalName ?? '';
       }
+      _xfRotations[index] = angle;
+      _xfIndents[index] = desiredIndent;
+      _xfLocks[index] = desiredLock;
       return index;
     }();
   }
@@ -1695,26 +1753,37 @@ class SmlStyleSheet {
       }
       final wrap = i < cellXfsWrap.length && cellXfsWrap[i];
       final vertical = _verticalAlignmentNameAt(i);
-      if (align != SmlHAlign.general || wrap || vertical != null) {
+      final angle = textRotationAt(i);
+      final indent = indentationAt(i);
+      final locked = lockedAt(i);
+      if (!locked) buf.write(' applyProtection="1"');
+      final protection = locked ? '' : '<protection locked="0"/>';
+      if (align != SmlHAlign.general ||
+          wrap ||
+          vertical != null ||
+          angle != 0 ||
+          indent != 0) {
         buf.write(' applyAlignment="1">');
         final attrs = <String>[
           if (align != SmlHAlign.general) 'horizontal="${hAlignName(align)}"',
           if (vertical != null) 'vertical="$vertical"',
+          if (angle != 0) 'textRotation="${angle < 0 ? 90 - angle : angle}"',
           if (wrap) 'wrapText="1"',
+          if (indent != 0) 'indent="$indent"',
         ];
-        buf.write('<alignment ${attrs.join(' ')}/></xf>');
+        buf.write('<alignment ${attrs.join(' ')}/>$protection</xf>');
       } else {
-        buf.write('/>');
+        buf.write(locked ? '/>' : '>$protection</xf>');
       }
     }
     buf.write('</cellXfs>');
-    if (_generatedNormalFont != null) {
-      buf.write(
-        '<cellStyles count="1">'
-        '<cellStyle name="Normal" xfId="0" builtinId="0"/>'
-        '</cellStyles>',
-      );
-    }
+    // Without its name, other programs do not take the font of the first format
+    // for that of all cells.
+    buf.write(
+      '<cellStyles count="1">'
+      '<cellStyle name="Normal" xfId="0" builtinId="0"/>'
+      '</cellStyles>',
+    );
     if (dxfs.isNotEmpty) {
       buf.write('<dxfs count="${dxfs.length}">');
       for (final dxf in dxfs) {
@@ -1975,6 +2044,31 @@ class SmlStyleSheet {
                 _setAttribute(alignment, 'vertical', authoredVertical);
               }
             }
+            final angle = textRotationAt(i);
+            final indent = indentationAt(i);
+            if (angle != textRotationAt(base) ||
+                indent != indentationAt(base)) {
+              _setAttribute(template, 'applyAlignment', '1');
+              final alignment = _formatChild(template, 'alignment');
+              if (angle != textRotationAt(base)) {
+                _setAttribute(
+                  alignment,
+                  'textRotation',
+                  '${angle < 0 ? 90 - angle : angle}',
+                );
+              }
+              if (indent != indentationAt(base)) {
+                _setAttribute(alignment, 'indent', '$indent');
+              }
+            }
+            if (lockedAt(i) != lockedAt(base)) {
+              _setAttribute(template, 'applyProtection', '1');
+              _setAttribute(
+                _formatChild(template, 'protection'),
+                'locked',
+                lockedAt(i) ? '1' : '0',
+              );
+            }
           }
           entry = template;
         }
@@ -1985,6 +2079,27 @@ class SmlStyleSheet {
     }
     _orderFonts(result);
     return result.toXmlString();
+  }
+
+  /// The `alignment` or `protection` of a cell format, made in its place if it
+  /// has none.
+  static XmlElement _formatChild(XmlElement format, String name) {
+    final namespace = format.namespaceUri;
+    final old = format.firstChild(name, namespaceUri: namespace);
+    if (old != null) return old;
+    final made = _generatedCopy(
+      XmlElement(localName: name, namespaceUri: namespace),
+      namespace,
+    )..parent = format;
+    final after = format.children.indexWhere(
+      (node) =>
+          node is XmlElement &&
+          node.namespaceUri == namespace &&
+          (node.localName == 'extLst' ||
+              name == 'alignment' && node.localName == 'protection'),
+    );
+    format.children.insert(after < 0 ? format.children.length : after, made);
+    return made;
   }
 
   // XmlElement's convenience accessor also matches foreign attributes unless
@@ -2272,6 +2387,24 @@ DateFormat _regionalShortDate(String locale) =>
       return DateFormat(regional.dateSymbols.DATEFORMATS.last, regional.locale);
     });
 
+/// The order of day, month and year in a short date, such as `dmy`, and the sign
+/// between them.
+({String order, String separator}) spreadsheetShortDateOrder(String locale) {
+  final pattern = _regionalShortDate(locale).pattern ?? 'M/d/y';
+  final letters = pattern.toLowerCase().replaceAll(RegExp('[^dmy]'), '');
+  final order = {...letters.split('')}.join();
+  final separator = RegExp('[-/.]').firstMatch(pattern)?[0] ?? '/';
+  return (order: order.length == 3 ? order : 'dmy', separator: separator);
+}
+
+/// The number that stands for the day [date], in UTC, in a worksheet.
+int spreadsheetDateSerial(DateTime date, {bool uses1904Dates = false}) {
+  if (uses1904Dates) return date.difference(DateTime.utc(1904)).inDays;
+  final serial = date.difference(DateTime.utc(1899, 12, 31)).inDays;
+  // Excel counts a day that never was, 29 February 1900.
+  return serial < 60 ? serial : serial + 1;
+}
+
 /// Formats a civil date using the same regional short pattern as a worksheet.
 String formatSpreadsheetShortDate(DateTime date, String locale) =>
     _regionalShortDate(locale).format(date);
@@ -2353,19 +2486,39 @@ String applyNumberFormat(
 
   // A numeric format applies to numeric cells. Text that looks like a
   // number keeps its saved spelling and separators.
-  if (value is! num) return value.toString();
+  if (value is! num) {
+    if (value is! String || !code.contains('@')) return value.toString();
+    final text = _numberFormatSections(code).last;
+    return _literalFree(text).contains('@') ? _formatText(value, text) : value;
+  }
   final n = value.toDouble();
 
   final List<String> sections = _numberFormatSections(code);
   final sectionIndex = _numberFormatSectionIndex(sections, n);
   final section = sections[sectionIndex];
   // A negative section owns its sign or enclosing parentheses.
-  final shown = sectionIndex == 1 ? -n : n;
+  final shown =
+      n < 0 &&
+          (sectionIndex == 1 && _sectionCondition(sections.first) == null ||
+              _sectionCondition(section) == ('<', 0))
+      ? -n
+      : n;
   final bool negativeRed = section.contains('[Red]');
   final String clean = section.replaceAll('[Red]', '');
 
   String out;
-  if (_isDateFormat(clean) && !RegExp(r'[0#?]').hasMatch(_literalFree(clean))) {
+  if (_literalFree(clean).toLowerCase().contains('general')) {
+    final general = clean.replaceFirst(
+      RegExp('general', caseSensitive: false),
+      '@',
+    );
+    out = _formatText(
+      _generalNumber(shown, displayDecimalSeparator ?? decimalSeparator),
+      general,
+      width: ' ',
+    );
+  } else if (isSpreadsheetDateFormat(clean) &&
+      !RegExp(r'[0#?]').hasMatch(_literalFree(clean))) {
     if (!shown.isFinite) return value.toString();
     final calendar = _numberFormatCalendar(shown, uses1904Dates);
     out = formatExcelDate(
@@ -2377,7 +2530,7 @@ String applyNumberFormat(
       dateSeparator: displayDateSeparator,
     );
   } else {
-    out = _formatNumberSection(
+    out = formatNumberSection(
       shown,
       clean,
       decimalSeparator,
@@ -2390,6 +2543,58 @@ String applyNumberFormat(
     return 'RED:$out';
   }
   return out;
+}
+
+final _generalDecimal = RegExp(r'^-?[0-9]+\.(\d+)$');
+final _fractionZeros = RegExp(r'\.?0+$');
+
+/// The number [text] of the format General, which is wider than [available],
+/// with as many digits as fit, and with an exponent if whole digits do not.
+/// The answer is [text] itself if nothing fits. [separator] is the decimal separator in it.
+String fitGeneralNumber(
+  String text,
+  String separator,
+  double available,
+  double Function(String) measure, {
+  bool scientific = false,
+}) {
+  final invariant = text.replaceFirst(separator, '.');
+  final value = double.tryParse(invariant);
+  if (value == null || !value.isFinite || value == 0) return text;
+  // Keep as much precision as the column allows. Print formatting leaves
+  // the stored value intact.
+  final decimal = scientific ? null : _generalDecimal.firstMatch(invariant);
+  if (decimal != null) {
+    for (var digits = decimal[1]!.length - 1; digits >= 0; digits--) {
+      final fixed = value.toStringAsFixed(digits);
+      final trimmed = digits == 0
+          ? fixed
+          : fixed.replaceFirst(_fractionZeros, '');
+      if (trimmed == '0' || trimmed == '-0') break;
+      final candidate = trimmed.replaceFirst('.', separator);
+      if (measure(candidate) <= available + 1e-9) return candidate;
+    }
+  }
+  // General uses at most six significant digits in scientific notation.
+  // Narrow cells can reduce that precision further to fit the exponent.
+  for (var digits = 5; digits >= 0; digits--) {
+    final candidate = _scientificNumber(value, separator, digits);
+    // Excel reserves the wider exponent sign when choosing precision.
+    final fitLabel = candidate.replaceFirst('E-', 'E+');
+    if (measure(fitLabel) <= available + 1e-9) return candidate;
+  }
+  return text;
+}
+
+String _scientificNumber(num value, String separator, int fractionDigits) {
+  final parts = value.toStringAsExponential(fractionDigits).split('e');
+  final coefficient = fractionDigits == 0
+      ? parts.first
+      : parts.first.replaceFirst(_fractionZeros, '');
+  final exponent = int.parse(parts.last);
+  final sign = exponent < 0 ? '-' : '+';
+  final magnitude = exponent.abs().toString().padLeft(2, '0');
+  return '${coefficient.replaceFirst('.', separator)}E$sign$magnitude';
 }
 
 String _generalNumber(num value, String decimalSeparator) {
@@ -2409,7 +2614,62 @@ String _generalNumber(num value, String decimalSeparator) {
   return parts.length == 1 ? localized : '${localized}e${parts.last}';
 }
 
+/// The condition of a section, such as `[>=1000]`.
+(String, num)? _sectionCondition(String section) {
+  if (!section.contains('[')) return null;
+  final match = _condition.firstMatch(section);
+  return match == null ? null : (match[1]!, num.parse(match[2]!));
+}
+
+final _condition = RegExp(
+  r'^(?:\[[^\]<>=]*\])*\[(<=|>=|<>|<|>|=)\s*(-?\d+(?:\.\d+)?)\]',
+);
+
+/// Writes [text] where [section] has an `@`. The width of a character, as in
+/// `_-`, is a space beside numbers. Beside texts, whoever draws them leaves it.
+String _formatText(String text, String section, {String width = ''}) {
+  final out = StringBuffer();
+  final parts = RegExp(
+    r'"([^"]*)"?|\\(.)|\[\$([^\]-]*)[^\]]*\]|\[[^\]]*\]|(_.)|\*.|(@)|.',
+    dotAll: true,
+  );
+  for (final part in parts.allMatches(section)) {
+    final whole = part[0]!;
+    out.write(
+      part[1] ??
+          part[2] ??
+          part[3] ??
+          (part[4] != null
+              ? width
+              : part[5] != null
+              ? text
+              : whole.length > 1
+              ? ''
+              : whole),
+    );
+  }
+  return out.toString();
+}
+
 int _numberFormatSectionIndex(List<String> sections, num value) {
+  final first = _sectionCondition(sections.first);
+  final second = sections.length > 1 ? _sectionCondition(sections[1]) : null;
+  if (first != null || second != null) {
+    bool fits((String, num) condition) => switch (condition.$1) {
+      '<' => value < condition.$2,
+      '<=' => value <= condition.$2,
+      '>' => value > condition.$2,
+      '>=' => value >= condition.$2,
+      '=' => value == condition.$2,
+      _ => value != condition.$2,
+    };
+    if (first == null ? value > 0 : fits(first)) return 0;
+    if (sections.length == 1) return 0;
+    if (second == null ? sections.length == 2 || value < 0 : fits(second)) {
+      return 1;
+    }
+    return sections.length > 2 ? 2 : 1;
+  }
   if (value < 0 && sections.length > 1 && sections[1].isNotEmpty) return 1;
   if (value == 0 && sections.length > 2 && sections[2].isNotEmpty) return 2;
   return 0;
@@ -2438,186 +2698,8 @@ List<String> _numberFormatSections(String code) {
 String _literalFree(String code) =>
     code.replaceAll(RegExp(r'\\.|"[^"]*"|\[[^\]]*\]'), '');
 
-const _literalGroupingSpacePattern = r'(?:\\[ \u00a0\u202f]|"[ \u00a0\u202f]")';
-final _literalGroupingSpace = RegExp(_literalGroupingSpacePattern);
-final _literalGroupingPattern = RegExp(
-  r'^#+(?:' +
-      _literalGroupingSpacePattern +
-      r'#{3})*' +
-      _literalGroupingSpacePattern +
-      r'#{2}0$',
-);
-
-/// Formats one numeric section: `0` / `#` / `?` digits, `,` grouping and
-/// thousands scaling, `.` decimals, `%`, and literal prefix / suffix text.
-String _formatNumberSection(
-  double n,
-  String code,
-  String decimalSeparator,
-  String groupSeparator,
-  String displayDecimalSeparator,
-  String displayGroupSeparator, {
-  void Function(int offset, int count)? onBlankDigits,
-}) {
-  // Escaped or quoted spaces between integer digit groups are literal
-  // positions. Extra digits extend the first group without adding spaces.
-  if ((code.contains(r'\') || code.contains('"')) &&
-      _literalGroupingPattern.hasMatch(code) &&
-      n.abs() < 1e21) {
-    final whole = n.abs().toStringAsFixed(0);
-    final separators = [
-      for (final match in _literalGroupingSpace.allMatches(code))
-        code[match.start + 1],
-    ];
-    final parts = List<String>.filled(separators.length + 1, '');
-    var end = whole.length;
-    for (var group = parts.length - 1; group > 0; group--) {
-      final start = (end - 3).clamp(0, end);
-      parts[group] = whole.substring(start, end);
-      end = start;
-    }
-    parts[0] = whole.substring(0, end);
-    final sign = n < 0 && whole != '0' ? '-' : '';
-    final formatted = StringBuffer('$sign${parts[0]}');
-    for (final (index, separator) in separators.indexed) {
-      formatted
-        ..write(separator)
-        ..write(parts[index + 1]);
-    }
-    return formatted.toString();
-  }
-  final StringBuffer literal = StringBuffer();
-  final StringBuffer pattern = StringBuffer();
-  var prefix = '';
-  var inPattern = false;
-  var patternDone = false;
-  var percent = false;
-  var i = 0;
-  void emit(String text) {
-    if (patternDone || inPattern) {
-      literal.write(text);
-      patternDone = true;
-      inPattern = false;
-    } else {
-      prefix += text;
-    }
-  }
-
-  while (i < code.length) {
-    final String ch = code[i];
-    if (ch == '"') {
-      final int end = code.indexOf('"', i + 1);
-      emit(code.substring(i + 1, end < 0 ? code.length : end));
-      i = end < 0 ? code.length : end + 1;
-    } else if (ch == r'\' && i + 1 < code.length) {
-      emit(code[i + 1]);
-      i += 2;
-    } else if (ch == '[') {
-      final int end = code.indexOf(']', i + 1);
-      final String inner = code.substring(i + 1, end < 0 ? code.length : end);
-      if (inner.startsWith(r'$')) {
-        final int dash = inner.indexOf('-');
-        emit(inner.substring(1, dash < 0 ? inner.length : dash));
-      }
-      i = end < 0 ? code.length : end + 1;
-    } else if (ch == '_' && i + 1 < code.length) {
-      emit(' ');
-      i += 2;
-    } else if (ch == '*' && i + 1 < code.length) {
-      i += 2;
-    } else if (!patternDone &&
-        ('0#?'.contains(ch) ||
-            ch == decimalSeparator ||
-            ch == groupSeparator)) {
-      inPattern = true;
-      pattern.write(ch);
-      i++;
-    } else {
-      if (ch == '%') {
-        percent = true;
-      }
-      emit(ch);
-      i++;
-    }
-  }
-  final String suffix = literal.toString();
-  final String digits = pattern.toString();
-  if (digits.isEmpty) {
-    final String text = '$prefix$suffix';
-    return text.trim().isEmpty ? _plainNumber(n) : text;
-  }
-  final int dot = digits.indexOf(decimalSeparator);
-  var integerPart = dot < 0 ? digits : digits.substring(0, dot);
-  final String fraction = dot < 0
-      ? ''
-      : digits.substring(dot + 1).replaceAll(groupSeparator, '');
-  var scale = 1.0;
-  while (groupSeparator.isNotEmpty && integerPart.endsWith(groupSeparator)) {
-    scale *= 1000;
-    integerPart = integerPart.substring(
-      0,
-      integerPart.length - groupSeparator.length,
-    );
-  }
-  final bool group =
-      groupSeparator.isNotEmpty && integerPart.contains(groupSeparator);
-  final int minInteger = '0'.allMatches(integerPart).length;
-  final int fixed = fraction.lastIndexOf('0') + 1;
-  final int optional = fraction.length - fixed;
-  var value = (percent ? n * 100 : n) / scale;
-  final bool negative = value < 0;
-  value = value.abs();
-  var text = value.toStringAsFixed(fixed + optional);
-  if (optional > 0 && text.contains('.')) {
-    var end = text.length;
-    final int minEnd = text.indexOf('.') + 1 + fixed;
-    while (end > minEnd && text[end - 1] == '0') {
-      end--;
-    }
-    text = text.substring(0, end);
-    if (text.endsWith('.')) {
-      text = text.substring(0, text.length - 1);
-    }
-  }
-  final int point = text.indexOf('.');
-  var whole = point < 0 ? text : text.substring(0, point);
-  final String decimals = point < 0
-      ? ''
-      : '$displayDecimalSeparator${text.substring(point + 1)}';
-  if (whole == '0' && minInteger == 0) {
-    whole = '';
-  }
-  if (onBlankDigits != null &&
-      n == 0 &&
-      whole.isEmpty &&
-      digits.codeUnits.every((ch) => ch == 0x3f)) {
-    onBlankDigits(prefix.length, digits.length);
-  }
-  whole = whole.padLeft(minInteger, '0');
-  if (group && whole.length > 3) {
-    final StringBuffer grouped = StringBuffer();
-    final int head = whole.length % 3;
-    grouped.write(whole.substring(0, head));
-    for (var g = head; g < whole.length; g += 3) {
-      if (grouped.isNotEmpty) {
-        grouped.write(displayGroupSeparator);
-      }
-      grouped.write(whole.substring(g, g + 3));
-    }
-    whole = grouped.toString();
-  }
-  final bool isZero = RegExp(r'^[0]*$').hasMatch(
-    whole.replaceAll(displayGroupSeparator, '') +
-        decimals.replaceAll(displayDecimalSeparator, ''),
-  );
-  final String sign = negative && !isZero ? '-' : '';
-  return '$sign$prefix$whole$decimals$suffix';
-}
-
-String _plainNumber(double n) =>
-    n == n.roundToDouble() ? '${n.round()}' : n.toString();
-
-bool _isDateFormat(String code) {
+/// Whether the number format [code] shows a date or time.
+bool isSpreadsheetDateFormat(String code) {
   final String c = _literalFree(code).toLowerCase();
   final String unquoted = code.replaceAll(RegExp(r'\\.|"[^"]*"'), '');
   return RegExp(

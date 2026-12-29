@@ -308,6 +308,41 @@ void main() {
     expect(controller.proofing.ignoredRuleIds, contains('test.grammar'));
   });
 
+  testWidgets('tracked changes are filtered however words are marked', (
+    tester,
+  ) async {
+    const text = 'Keep שָׁלוֹם and λόγος';
+    final document = WmlDocument.empty(text: text);
+    for (final word in ['שָׁלוֹם', 'λόγος']) {
+      WordRevisions.record(
+        document,
+        kind: WmlRevisionKind.delete,
+        paragraphIndex: 0,
+        paragraph: document.paragraphs.single,
+        start: text.indexOf(word),
+        end: text.indexOf(word) + word.length,
+        text: word,
+        author: 'Alice',
+      );
+    }
+    final controller = _controller(document: document);
+    await _mount(tester, controller, tab: WordReviewPaneTab.changes);
+    await tester.tap(find.text('Filter changes'));
+    await tester.pumpAndSettle();
+    String count() =>
+        tester.widget<Text>(_key('live-review-filter-count')).data!;
+    for (final (query, shown) in [
+      ('שלום', '1'),
+      ('λογος', '1'),
+      ('alice', '2'),
+      ('עולם', '0'),
+    ]) {
+      await tester.enterText(_key('live-review-search'), query);
+      await tester.pumpAndSettle();
+      expect(count(), startsWith(shown), reason: query);
+    }
+  });
+
   testWidgets('tracked changes resolve in place and undo restores them', (
     tester,
   ) async {

@@ -14,6 +14,7 @@ import '../embed/office_host_fonts.dart';
 import '../embed/office_theme.dart';
 import '../editor_word/caret_engine.dart';
 import '../editor_word/paint_run_text.dart';
+import '../editor_slide/render_slide_stage.dart' show OfficeShapePainter;
 import '../editor_slide/transform_handles.dart';
 import '../ui_components/office_chrome.dart';
 import '../visual/paint_office_visual.dart';
@@ -66,12 +67,17 @@ class SheetGrid extends LeafRenderObjectWidget {
     this.onApplyFunction,
     this.onResizeColumn,
     this.onResizeRow,
+    this.onFitColumn,
+    this.onFill,
+    this.onFillDown,
+    this.onFitRow,
     this.onCommitResize,
     this.onBeginDrawingTransform,
     this.onMoveDrawing,
     this.onResizeDrawing,
     this.onCommitDrawingTransform,
     this.onContextMenu,
+    this.onOpenList,
     this.onInsertRowAt,
     this.onInsertColAt,
     this.findHits = const <OfficeFindHit>[],
@@ -183,6 +189,21 @@ class SheetGrid extends LeafRenderObjectWidget {
   /// Function API.
   final void Function(int row, double height)? onResizeRow;
 
+  /// The edge of a column was double-clicked.
+  final void Function(int col)? onFitColumn;
+
+  /// Called when the corner of the selection was dragged so that it covers
+  /// `target`. With `other`, a key asks for what is not usual: to count up a
+  /// single number, or to copy a series.
+  final void Function(SmlRange source, SmlRange target, {required bool other})?
+  onFill;
+
+  /// Called when the corner of the selection was tapped twice.
+  final VoidCallback? onFillDown;
+
+  /// The edge of a row was double-clicked.
+  final void Function(int row)? onFitRow;
+
   /// onCommitResize API.
   final VoidCallback? onCommitResize;
 
@@ -207,6 +228,10 @@ class SheetGrid extends LeafRenderObjectWidget {
 
   /// onContextMenu API.
   final ValueChanged<OfficeContextHit>? onContextMenu;
+
+  /// Asks for the values of the filter or of the list that a cell has an arrow
+  /// for. The rectangle is that of the cell on the screen.
+  final void Function(SmlCellRef cell, Rect rect)? onOpenList;
 
   /// onInsertRowAt API.
   final ValueChanged<int>? onInsertRowAt;
@@ -259,12 +284,17 @@ class SheetGrid extends LeafRenderObjectWidget {
       onApplyFunction: onApplyFunction,
       onResizeColumn: onResizeColumn,
       onResizeRow: onResizeRow,
+      onFitColumn: onFitColumn,
+      onFill: onFill,
+      onFillDown: onFillDown,
+      onFitRow: onFitRow,
       onCommitResize: onCommitResize,
       onBeginDrawingTransform: onBeginDrawingTransform,
       onMoveDrawing: onMoveDrawing,
       onResizeDrawing: onResizeDrawing,
       onCommitDrawingTransform: onCommitDrawingTransform,
       onContextMenu: onContextMenu,
+      onOpenList: onOpenList,
       onInsertRowAt: onInsertRowAt,
       onInsertColAt: onInsertColAt,
       findHits: findHits,
@@ -310,12 +340,17 @@ class SheetGrid extends LeafRenderObjectWidget {
       ..onApplyFunction = onApplyFunction
       ..onResizeColumn = onResizeColumn
       ..onResizeRow = onResizeRow
+      ..onFitColumn = onFitColumn
+      ..onFill = onFill
+      ..onFillDown = onFillDown
+      ..onFitRow = onFitRow
       ..onCommitResize = onCommitResize
       ..onBeginDrawingTransform = onBeginDrawingTransform
       ..onMoveDrawing = onMoveDrawing
       ..onResizeDrawing = onResizeDrawing
       ..onCommitDrawingTransform = onCommitDrawingTransform
       ..onContextMenu = onContextMenu
+      ..onOpenList = onOpenList
       ..onInsertRowAt = onInsertRowAt
       ..onInsertColAt = onInsertColAt
       ..findHits = findHits
@@ -369,12 +404,17 @@ class RenderSheetGrid extends RenderBox
     this.onApplyFunction,
     this.onResizeColumn,
     this.onResizeRow,
+    this.onFitColumn,
+    this.onFill,
+    this.onFillDown,
+    this.onFitRow,
     this.onCommitResize,
     this.onBeginDrawingTransform,
     this.onMoveDrawing,
     this.onResizeDrawing,
     this.onCommitDrawingTransform,
     this.onContextMenu,
+    this.onOpenList,
     this.onInsertRowAt,
     this.onInsertColAt,
     this.findHits = const <OfficeFindHit>[],
@@ -484,6 +524,17 @@ class RenderSheetGrid extends RenderBox
   /// Function API.
   void Function(int row, double height)? onResizeRow;
 
+  /// The edge of a column was double-clicked.
+  void Function(int col)? onFitColumn;
+
+  /// The corner of the selection was dragged, or tapped twice.
+  void Function(SmlRange source, SmlRange target, {required bool other})?
+  onFill;
+  VoidCallback? onFillDown;
+
+  /// The edge of a row was double-clicked.
+  void Function(int row)? onFitRow;
+
   /// onCommitResize API.
   VoidCallback? onCommitResize;
 
@@ -508,6 +559,8 @@ class RenderSheetGrid extends RenderBox
 
   /// onContextMenu API.
   ValueChanged<OfficeContextHit>? onContextMenu;
+
+  void Function(SmlCellRef cell, Rect rect)? onOpenList;
 
   /// onInsertRowAt API.
   ValueChanged<int>? onInsertRowAt;
@@ -544,11 +597,19 @@ class RenderSheetGrid extends RenderBox
   );
 
   final _cellTextPainters = <_CellTextLayout, TextPainter>{};
+
+  /// The texts that were laid out for cells, also those that did not fit.
+  @visibleForTesting
+  Set<String> get cellTexts => {
+    for (final layout in _cellTextPainters.keys) layout.label,
+  };
+
   final _headerLabels = <(bool, int, double, Color, String?), ui.Paragraph>{};
   ui.Picture? _formulaBarPicture;
   double? _formulaBarWidth;
   Set<(int, int)>? _commentCoordinates;
   Map<(int, int), SmlSparkline>? _sparklinesByCell;
+  SmlTableFormats? _tableFormats;
   final _panePictures = <(bool, bool), _SheetPanePictures>{};
   Map<_DrawingPane, _SheetDrawingIndex>? _drawingIndices;
   late final _scrollMotion = ViewportScrollMotion(
@@ -558,8 +619,8 @@ class RenderSheetGrid extends RenderBox
   SmlConditionalResolver? _conditionalResolver;
   (int, int, int)? _conditionalDay;
   final _rowHeights = <int, double>{};
-  _SheetAxisOffsets? _columnOffsets;
-  _SheetAxisOffsets? _rowOffsets;
+  SmlAxisOffsets? _columnOffsets;
+  SmlAxisOffsets? _rowOffsets;
   Map<String, int>? _findHitIndices;
   Size? _scrollContentSize;
   double? _scrollContentScale;
@@ -579,6 +640,7 @@ class RenderSheetGrid extends RenderBox
     _conditionalResolver = null;
     _commentCoordinates = null;
     _sparklinesByCell = null;
+    _tableFormats = null;
     _drawingIndices = null;
     _clearFormulaBarPicture();
     _clearPanePictures();
@@ -675,6 +737,9 @@ class RenderSheetGrid extends RenderBox
     if (_hitScrollBar(local) != null) {
       return SystemMouseCursors.grab;
     }
+    if (_hitFillHandle(local, PointerDeviceKind.mouse)) {
+      return SystemMouseCursors.precise;
+    }
     final int? handle = _hitDrawingHandle(local);
     if (handle != null) {
       return _cursorForHandle(handle);
@@ -696,11 +761,8 @@ class RenderSheetGrid extends RenderBox
   }
 
   /// columnWidth API.
-  double _colWAt(int col) {
-    final hidden = sheet.columnProperties[col]?['hidden'];
-    if (hidden == '1' || hidden == 'true') return 0;
-    return sheet.columnWidth(col) * viewport.scale;
-  }
+  double _colWAt(int col) =>
+      sheet.isColumnHidden(col) ? 0 : sheet.columnWidth(col) * viewport.scale;
 
   /// rowHeightAt API.
   double _rowHAt(int row) {
@@ -711,40 +773,43 @@ class RenderSheetGrid extends RenderBox
     return height * viewport.scale;
   }
 
-  double _columnLeft(int col) {
-    final index = col.clamp(0, _excelCols);
-    if (sheet.columnWidths.isEmpty) return sheet.columnLeft(index);
-    return _columns.offset(index);
-  }
+  double _columnLeft(int col) => _columns.offset(col);
 
-  _SheetAxisOffsets get _columns => _columnOffsets ??= _SheetAxisOffsets(
-    sheet.columnWidths,
-    sheet.effectiveDefaultColumnWidthPx,
-    _excelCols,
-  );
+  SmlAxisOffsets get _columns => _columnOffsets ??= sheet.columnOffsets();
 
   double _rowTop(int row) {
-    final index = row.clamp(0, _excelRows);
-    if (sheet.rowHeights.isEmpty) return sheet.rowTop(index);
-    return _rows.offset(index);
+    return _rows.offset(row);
   }
 
-  _SheetAxisOffsets get _rows => _rowOffsets ??= _SheetAxisOffsets(
-    sheet.rowHeights,
-    sheet.effectiveDefaultRowHeightPx,
-    _excelRows,
-  );
+  SmlAxisOffsets get _rows => _rowOffsets ??= sheet.rowOffsets();
 
-  int _columnAt(double x) => sheet.columnWidths.isEmpty
-      ? sheet.columnAt(x)
-      : _columns.indexAt(x, _excelCols);
+  int _columnAt(double x) => _columns.indexAt(x);
 
-  int _rowAt(double y) =>
-      sheet.rowHeights.isEmpty ||
-          sheet.hiddenRows.isNotEmpty ||
-          sheet.autoFilter != null
-      ? sheet.rowAt(y)
-      : _rows.indexAt(y, _excelRows);
+  int _rowAt(double y) => _rows.indexAt(y);
+
+  /// The columns from [first] to before [end] that are not hidden.
+  Iterable<int> _shownCols(int first, int end) sync* {
+    for (var col = first; col < end;) {
+      if (_colWAt(col) > 0) {
+        yield col++;
+      } else {
+        // Many files hide all columns that they do not use.
+        col = math.max(col + 1, _columnAt(_columnLeft(col) + 1e-6));
+      }
+    }
+  }
+
+  /// The rows from [first] to before [end] that are not hidden. A filter may
+  /// hide thousands in a row.
+  Iterable<int> _shownRows(int first, int end) sync* {
+    for (var row = first; row < end;) {
+      if (_rowHAt(row) > 0) {
+        yield row++;
+      } else {
+        row = math.max(row + 1, _rowAt(_rowTop(row) + 1e-6));
+      }
+    }
+  }
 
   int get _fr {
     final int n = frozenRows > 0 ? frozenRows : sheet.freezeRows;
@@ -885,8 +950,8 @@ class RenderSheetGrid extends RenderBox
       }
     }
 
-    for (int row = r0; row < r1; row++) {
-      for (int col = c0; col < c1; col++) {
+    for (final row in _shownRows(r0, r1)) {
+      for (final col in _shownCols(c0, c1)) {
         final ref = SmlCellRef(col, row);
         final cell = sheet.cellOrNull(ref);
         final border = cell == null ? null : styles.bordersAt(cell.styleIndex);
@@ -926,8 +991,8 @@ class RenderSheetGrid extends RenderBox
     if (r1 <= r0 || c1 <= c0) {
       return;
     }
-    for (int r = r0; r < r1; r++) {
-      for (int c = c0; c < c1; c++) {
+    for (final r in _shownRows(r0, r1)) {
+      for (final c in _shownCols(c0, c1)) {
         final SmlMerge? merge = sheet.mergeAt(c, r);
         if (merge != null && !_mergePaintOrigin(merge, c, r, c0, r0)) {
           continue;
@@ -986,7 +1051,8 @@ class RenderSheetGrid extends RenderBox
         } else if (config.allowsSelection &&
             (merge == null
                 ? selection.contains(SmlCellRef(c, r))
-                : _mergeSelected(merge))) {
+                : _mergeSelected(merge)) &&
+            !_activeOfMany(c, r, merge)) {
           canvas.drawRect(cell, ui.Paint()..color = _theme.selectionFill);
         }
         final int findIndex = _findHitIndex(merge?.c0 ?? c, merge?.r0 ?? r);
@@ -1008,15 +1074,16 @@ class RenderSheetGrid extends RenderBox
               ..strokeWidth = focusCell ? 1.8 : 1,
           );
         }
+        if (!focusCell) _paintTableLines(canvas, cell, c, r);
       }
     }
     _paintNativeBorders(borderLayer ?? canvas, r0, r1, c0, c1);
     if (formulaRefs.isNotEmpty) {
       _paintFormulaRefs(canvas, refs: formulaRefs, borders: false);
       if (editing) {
-        final SmlMerge? editMerge = sheet.mergeAtRef(selection.focus);
+        final SmlMerge? editMerge = sheet.mergeAtRef(selection.active);
         final ui.Rect editCell = editMerge == null
-            ? _cellRect(selection.focus.col, selection.focus.row)
+            ? _cellRect(selection.active.col, selection.active.row)
             : _fullMergeRect(editMerge);
         canvas.drawRect(editCell, ui.Paint()..color = _theme.pageBackground);
         if (config.showGridlines) {
@@ -1031,115 +1098,582 @@ class RenderSheetGrid extends RenderBox
       }
     }
     final ink = contentLayer ?? canvas;
-    for (int r = r0; r < r1; r++) {
-      for (int c = c0; c < c1; c++) {
-        final SmlMerge? merge = sheet.mergeAt(c, r);
+    for (final r in _shownRows(r0, r1)) {
+      for (final c in _shownCols(c0, c1)) {
+        final merge = sheet.mergeAt(c, r);
         if (merge != null && !_mergePaintOrigin(merge, c, r, c0, r0)) {
           continue;
         }
-        final int textCol = merge?.c0 ?? c;
-        final int textRow = merge?.r0 ?? r;
-        final ui.Rect cell = merge == null
-            ? _cellRect(c, r)
-            : _fullMergeRect(merge);
-        if (cell.width <= 0 || cell.height <= 0) {
-          continue;
-        }
-        final bool isEdit = editing && _isEditCell(c, r, merge);
-        final ref = SmlCellRef(textCol, textRow);
-        final SmlCell data = sheet.cellOrNull(ref) ?? SmlCell(ref: ref);
-        final conditional =
-            conditionalFormats?.resolve(ref) ?? const SmlConditionalStyle();
-        final String label = isEdit
-            ? editText
-            : (cellLabel?.call(data) ?? data.asString);
-        final Color? fill = _rgbColor(conditional.fillRgb ?? data.fillRgb);
-        if (!isEdit && fill != null && _isFillMark(label)) {
-          continue;
-        }
-        if (label.isNotEmpty || isEdit) {
-          // Leave the icon's leading slot clear. Otherwise a numeric glyph
-          // can cover the marker completely (especially with dense fonts).
-          final textCell = !isEdit && conditional.iconSetIndex != null
-              ? ui.Rect.fromLTRB(
-                  cell.left + (cell.width < 14.0 ? cell.width : 14.0),
-                  cell.top,
-                  cell.right,
-                  cell.bottom,
-                )
-              : cell;
-          Color background = isEdit
-              ? _theme.pageBackground
-              : fill ?? _tableBand(textCol, textRow) ?? _theme.pageBackground;
-          Rect? dataBarRect;
-          Color? dataBarBackground;
-          final double? fraction = conditional.dataBarFraction;
-          if (!isEdit && fraction != null) {
-            dataBarRect = Rect.fromLTWH(
-              cell.left + 1,
-              cell.top + 1,
-              ((cell.width - 2) * fraction).clamp(0, cell.width - 2),
-              cell.height - 2,
-            );
-            dataBarBackground = Color.alphaBlend(
-              (_rgbColor(conditional.dataBarColor) ?? const Color(0xFF638EC6))
-                  .withValues(alpha: 0.72),
-              background,
-            );
-          }
-          void tintBackground(Color tint) {
-            background = Color.alphaBlend(tint, background);
-            if (dataBarBackground != null) {
-              dataBarBackground = Color.alphaBlend(tint, dataBarBackground!);
-            }
-          }
-
-          if (!isEdit &&
-              config.allowsSelection &&
-              (merge == null
-                  ? selection.contains(ref)
-                  : _mergeSelected(merge))) {
-            tintBackground(_theme.selectionFill);
-          }
-          final int findIndex = _findHitIndex(textCol, textRow);
-          if (!isEdit && findIndex >= 0) {
-            tintBackground(
-              findIndex == activeFindIndex
-                  ? const Color(0x99F4B183)
-                  : const Color(0x66FFE699),
-            );
-          }
-          _paintCellText(
-            ink,
-            _indentedTextRect(textCell, data),
-            label,
-            isEdit: isEdit,
-            align:
-                !isEdit &&
-                    data.horizontalAlign == SmlHAlign.general &&
-                    data.value is num
-                ? SmlHAlign.right
-                : data.horizontalAlign,
-            vertical: workbook?.styles?.verticalAlignAt(data.styleIndex),
-            color: _rgbColor(conditional.fontRgb ?? data.fontRgb),
-            background: background,
-            dataBarRect: dataBarRect,
-            dataBarBackground: dataBarBackground,
-            bold: data.fontBold,
-            fontSize: _cellTextSize(data),
-            fontFamily: data.fontFamily,
-            wrap:
-                data.wrapText ??
-                workbook?.styles?.wrapAt(data.styleIndex) ??
-                false,
-          );
-        }
-        _paintCellChrome(ink, cell, textCol, textRow);
+        if (editing && _isEditCell(c, r, merge)) continue;
+        _paintCellContent(ink, c, r, merge, conditionalFormats);
+        final cell = merge == null ? _cellRect(c, r) : _fullMergeRect(merge);
+        _paintCellChrome(ink, cell, merge?.c0 ?? c, merge?.r0 ?? r);
+      }
+      // A long text may begin beyond the edge.
+      for (final c in _contentBeyond(r, c0, c1)) {
+        _paintCellContent(ink, c, r, null, conditionalFormats);
       }
     }
     if (formulaRefs.isNotEmpty) {
       _paintFormulaRefs(canvas, refs: formulaRefs, borders: true);
     }
+    final focus = selection.active;
+    if (editing &&
+        (focus.col < _fc) == (c0 < _fc) &&
+        (focus.row < _fr) == (r0 < _fr)) {
+      _paintCellEditor(canvas);
+    }
+    if (_fillTarget case final target?) {
+      canvas.drawRect(
+        _rangeRect(target).deflate(0.6),
+        Paint()
+          ..color = _theme.selectionStroke
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2,
+      );
+    }
+    if (_fillHandle case final handle?) {
+      final (col, row) = _fillCorner;
+      if ((col < _fc) == (c0 < _fc) && (row < _fr) == (r0 < _fr)) {
+        canvas
+          ..drawRect(handle.inflate(1), Paint()..color = _theme.pageBackground)
+          ..drawRect(handle, Paint()..color = _theme.selectionStroke);
+      }
+    }
+  }
+
+  SmlRange? _fillSource;
+  SmlRange? _fillTarget;
+
+  /// The last selected column and row that are not hidden.
+  (int col, int row) get _fillCorner {
+    var (c0, col, r0, row) = _selectionBounds();
+    if (_colWAt(col) <= 0) {
+      col = math.max(c0, _columnAt(_columnLeft(col) - 1e-6));
+    }
+    if (_rowHAt(row) <= 0) {
+      row = math.max(r0, _rowAt(_rowTop(row) - 1e-6));
+    }
+    return (col, row);
+  }
+
+  /// The square at the corner of the selection. Dragging it continues the
+  /// selected cells.
+  @visibleForTesting
+  Rect? get fillHandle => _fillHandle;
+
+  Rect? get _fillHandle {
+    if (!config.allowsMutation ||
+        !config.allowsSelection ||
+        onFill == null ||
+        editing ||
+        selectedDrawingIndex != null ||
+        selection.kind != SheetSelectionKind.cells) {
+      return null;
+    }
+    final (col, row) = _fillCorner;
+    if (_colWAt(col) <= 0 || _rowHAt(row) <= 0) return null;
+    final cell = _cellRect(col, row);
+    return Rect.fromCenter(
+      center: _rtl ? cell.bottomLeft : cell.bottomRight,
+      width: 7,
+      height: 7,
+    );
+  }
+
+  bool _hitFillHandle(Offset local, PointerDeviceKind kind) {
+    final handle = _fillHandle;
+    if (handle == null ||
+        !handle
+            .inflate(kind == PointerDeviceKind.touch ? 12 : 2)
+            .contains(local)) {
+      return false;
+    }
+    // The corner may be scrolled under the headers or the frozen cells.
+    final (col, row) = _fillCorner;
+    final pane = switch ((col < _fc, row < _fr)) {
+      (true, true) => _frozenCornerRect,
+      (true, false) => _frozenColBand,
+      (false, true) => _frozenRowScrollRect,
+      (false, false) => _unfrozenRect,
+    };
+    return pane.inflate(1).contains(handle.center);
+  }
+
+  /// What the selection becomes if its corner is dragged to [ref]: longer to
+  /// the side where that is further away.
+  void _dragFill(SmlCellRef ref) {
+    final source = _fillSource!;
+    final down = math.max(ref.row - source.maxRow, source.minRow - ref.row);
+    final across = math.max(ref.col - source.maxCol, source.minCol - ref.col);
+    _fillTarget = down <= 0 && across <= 0
+        ? null
+        : down >= across
+        ? SmlRange(
+            SmlCellRef(source.minCol, math.min(source.minRow, ref.row)),
+            SmlCellRef(source.maxCol, math.max(source.maxRow, ref.row)),
+          )
+        : SmlRange(
+            SmlCellRef(math.min(source.minCol, ref.col), source.minRow),
+            SmlCellRef(math.max(source.maxCol, ref.col), source.maxRow),
+          );
+  }
+
+  void _finishFill({required bool canceled}) {
+    final (source, target) = (_fillSource, _fillTarget);
+    _fillSource = _fillTarget = null;
+    if (source == null) return;
+    // A drag is not the first of two taps.
+    if (target != null) _lastFillTap = null;
+    if (!canceled && target != null) {
+      onFill?.call(
+        source,
+        target,
+        other:
+            HardwareKeyboard.instance.isControlPressed ||
+            HardwareKeyboard.instance.isMetaPressed,
+      );
+    }
+    markNeedsPaint();
+    onChanged?.call();
+  }
+
+  /// The nearest cells with content before [c0] and from [c1] on, which are
+  /// the ones whose text can reach into the columns between.
+  List<int> _contentBeyond(int row, int c0, int c1) {
+    int? before;
+    int? after;
+    for (final cell
+        in sheet.rows[row]?.cells.values ?? const Iterable<SmlCell>.empty()) {
+      final col = cell.ref.col;
+      if (col >= c0 && col < c1 ||
+          (col < _fc) != (c0 < _fc) ||
+          !cell.hasContent ||
+          sheet.mergeAt(col, row) != null ||
+          _colWAt(col) <= 0) {
+        continue;
+      }
+      if (col < c0) {
+        if (before == null || col > before) before = col;
+      } else if (after == null || col < after) {
+        after = col;
+      }
+    }
+    return [?before, ?after];
+  }
+
+  /// The cell that is edited, wide enough for its text.
+  void _paintCellEditor(Canvas canvas) {
+    final rect = _editRect();
+    final cell = sheet.cellOrNull(
+      sheet.mergeAtRef(selection.active)?.origin ?? selection.active,
+    );
+    canvas.drawRect(rect, ui.Paint()..color = _theme.pageBackground);
+    canvas.drawRect(
+      rect,
+      ui.Paint()
+        ..color = _theme.selectionStroke
+        ..style = ui.PaintingStyle.stroke
+        ..strokeWidth = 1.8,
+    );
+    _paintCellText(
+      canvas,
+      _indentedTextRect(rect, cell),
+      editText,
+      isEdit: true,
+      align: cell?.horizontalAlign ?? SmlHAlign.general,
+      vertical: workbook?.styles?.verticalAlignAt(cell?.styleIndex ?? 0),
+      color: _rgbColor(cell?.fontRgb),
+      background: _theme.pageBackground,
+      bold: cell?.fontBold ?? false,
+      fontSize: _cellTextSize(cell),
+      fontFamily: cell?.fontFamily,
+      wrap: _wraps(cell),
+    );
+  }
+
+  /// Where the text of the edited cell is written. It grows over the cells
+  /// beside it, as far as the text needs and the window allows.
+  Rect _editRect() {
+    final focus = selection.active;
+    final cell = sheet.cellOrNull(sheet.mergeAtRef(focus)?.origin ?? focus);
+    final rect = _displayRect(focus.col, focus.row);
+    if (_wraps(cell) || editText.contains('\n')) return rect;
+    final align = cell?.horizontalAlign ?? SmlHAlign.general;
+    final painter = _textPainter(
+      editText,
+      colored: true,
+      horizontal: align,
+      bold: cell?.fontBold ?? false,
+      fontSize: _cellTextSize(cell),
+      fontFamily: cell?.fontFamily,
+    )..layout();
+    final width = painter.width + 8;
+    painter.dispose();
+    final inner = _indentedTextRect(rect, cell);
+    final merge = sheet.mergeAtRef(focus);
+    return _reach(
+      rect,
+      merge?.c0 ?? focus.col,
+      merge?.c1 ?? focus.col,
+      width - inner.width,
+      align,
+      rtl: _rtl || PaintRunText.looksRtl(editText),
+      limit: Rect.fromLTRB(
+        _rtl ? 0 : _headW,
+        0,
+        _rtl ? size.width - _headW : size.width,
+        size.height,
+      ),
+      free: (_) => true,
+    );
+  }
+
+  /// [cell], of the columns [c0] to [c1], with the [free] cells beside it that
+  /// a text needs which is [missing] room there.
+  Rect _reach(
+    Rect cell,
+    int c0,
+    int c1,
+    double missing,
+    SmlHAlign align, {
+    required bool rtl,
+    required bool Function(int col) free,
+    Rect? limit,
+  }) {
+    if (missing <= 0) return cell;
+    double grow(bool right, double needed) {
+      final step = right == _rtl ? -1 : 1;
+      var room = 0.0;
+      var col = step < 0 ? c0 - 1 : c1 + 1;
+      while (room < needed && col >= 0 && col < _excelCols && free(col)) {
+        if (limit != null &&
+            (right
+                ? cell.right + room >= limit.right
+                : cell.left - room <= limit.left)) {
+          break;
+        }
+        room += _colWAt(col);
+        col += step;
+      }
+      return room;
+    }
+
+    final toLeft =
+        align == SmlHAlign.right || align == SmlHAlign.general && rtl;
+    final each = align == SmlHAlign.center ? missing / 2 : missing;
+    return Rect.fromLTRB(
+      cell.left - (align == SmlHAlign.center || toLeft ? grow(false, each) : 0),
+      cell.top,
+      cell.right +
+          (align == SmlHAlign.center || !toLeft ? grow(true, each) : 0),
+      cell.bottom,
+    );
+  }
+
+  bool _wraps(SmlCell? cell) =>
+      cell?.wrapText ??
+      workbook?.styles?.wrapAt(cell?.styleIndex ?? 0) ??
+      false;
+
+  void _paintCellContent(
+    Canvas ink,
+    int c,
+    int r,
+    SmlMerge? merge,
+    SmlConditionalResolver? conditionalFormats,
+  ) {
+    final int textCol = merge?.c0 ?? c;
+    final int textRow = merge?.r0 ?? r;
+    final ui.Rect cell = merge == null
+        ? _cellRect(c, r)
+        : _fullMergeRect(merge);
+    if (cell.width <= 0 || cell.height <= 0) return;
+    final ref = SmlCellRef(textCol, textRow);
+    final data = sheet.cellOrNull(ref);
+    if (data == null) return;
+    final conditional =
+        conditionalFormats?.resolve(ref) ?? const SmlConditionalStyle();
+    var label = cellLabel?.call(data) ?? data.asString;
+    final Color? fill = _rgbColor(conditional.fillRgb ?? data.fillRgb);
+    if (label.isEmpty || fill != null && _isFillMark(label)) return;
+    // Leave the icon's leading slot clear. Otherwise a numeric glyph can
+    // cover the marker completely (especially with dense fonts).
+    final icon = conditional.iconSetIndex != null
+        ? math.min(cell.width, 14.0)
+        : 0.0;
+    final arrow = _isFilterHeader(textCol, textRow)
+        ? math.min(cell.width - icon, 15.0)
+        : 0.0;
+    final textCell = ui.Rect.fromLTRB(
+      cell.left + icon,
+      cell.top,
+      cell.right - arrow,
+      cell.bottom,
+    );
+    Color background =
+        fill ?? _tableBand(textCol, textRow) ?? _theme.pageBackground;
+    Rect? dataBarRect;
+    Color? dataBarBackground;
+    if (conditional.dataBarFraction case final fraction?) {
+      dataBarRect = Rect.fromLTWH(
+        cell.left + 1,
+        cell.top + 1,
+        ((cell.width - 2) * fraction).clamp(0, cell.width - 2),
+        cell.height - 2,
+      );
+      dataBarBackground = Color.alphaBlend(
+        (_rgbColor(conditional.dataBarColor) ?? const Color(0xFF638EC6))
+            .withValues(alpha: 0.72),
+        background,
+      );
+    }
+    void tintBackground(Color tint) {
+      background = Color.alphaBlend(tint, background);
+      if (dataBarBackground != null) {
+        dataBarBackground = Color.alphaBlend(tint, dataBarBackground!);
+      }
+    }
+
+    if (config.allowsSelection &&
+        (merge == null ? selection.contains(ref) : _mergeSelected(merge)) &&
+        !_activeOfMany(c, r, merge)) {
+      tintBackground(_theme.selectionFill);
+    }
+    final int findIndex = _findHitIndex(textCol, textRow);
+    if (findIndex >= 0) {
+      tintBackground(
+        findIndex == activeFindIndex
+            ? const Color(0x99F4B183)
+            : const Color(0x66FFE699),
+      );
+    }
+    final value = data.value;
+    final align = data.horizontalAlign != SmlHAlign.general
+        ? data.horizontalAlign
+        : value is num
+        ? SmlHAlign.right
+        : value is bool || data.type == SmlCellType.error
+        ? SmlHAlign.center
+        : SmlHAlign.general;
+    final wrap = _wraps(data);
+    final fontSize = _cellTextSize(data);
+    final rect = _indentedTextRect(textCell, data);
+    final table = _tables.isEmpty ? null : _tables.textOf(data);
+    final bold = table?.bold ?? data.fontBold;
+    Rect? room;
+    if (!wrap && !label.contains('\n')) {
+      double width(String text) => _layoutCellText(
+        (
+          label: text,
+          align: align,
+          ink: const Color(0xFF000000),
+          bold: bold,
+          fontSize: fontSize,
+          fontFamily: data.fontFamily.isNotEmpty
+              ? data.fontFamily
+              : _theme.fontFamily,
+          rtl: _rtl,
+          wrap: false,
+          maxWidth: double.infinity,
+        ),
+        editing: false,
+        retain: true,
+      ).width;
+      final missing = label.length > 512
+          ? double.infinity
+          : width(label) - (rect.width - 4);
+      if (missing > 0.01) {
+        if (value is num) {
+          label = _fittingNumber(label, data, rect.width - 4, width);
+        } else if (merge == null) {
+          room = _reach(
+            textCell,
+            c,
+            c,
+            missing,
+            align,
+            rtl: _rtl || PaintRunText.looksRtl(label),
+            limit: Rect.fromLTWH(-64, 0, size.width + 128, size.height),
+            free: (col) =>
+                !(sheet.cellOrNull(SmlCellRef(col, r))?.hasContent ?? false) &&
+                sheet.mergeAt(col, r) == null,
+          );
+          if (room == textCell) {
+            room = null;
+          } else {
+            _clearGridLines(ink, r, room, cell);
+          }
+        }
+      }
+    }
+    _paintCellText(
+      ink,
+      rect,
+      label,
+      isEdit: false,
+      align: align,
+      vertical: workbook?.styles?.verticalAlignAt(data.styleIndex),
+      color:
+          _rgbColor(conditional.fontRgb) ??
+          _rgbColor(table?.color) ??
+          _rgbColor(data.fontRgb),
+      background: background,
+      dataBarRect: dataBarRect,
+      dataBarBackground: dataBarBackground,
+      bold: bold,
+      fontSize: fontSize,
+      fontFamily: data.fontFamily,
+      wrap: wrap,
+      room: room,
+    );
+  }
+
+  /// A number never loses digits that its reader would miss: it is rounded, or
+  /// gets an exponent, if it has no format of its own, and otherwise it is
+  /// shown as `###`.
+  String _fittingNumber(
+    String label,
+    SmlCell cell,
+    double room,
+    double Function(String text) width,
+  ) {
+    final styles = workbook?.styles;
+    final format = styles?.numberFormatCodeAt(cell.styleIndex);
+    if (format == null || format.isEmpty || format.toLowerCase() == 'general') {
+      final text = label.replaceFirst('\u2212', '-');
+      final half = styles?.format(
+        .5,
+        cell.styleIndex,
+        locale: workbook?.formulaLocale,
+      );
+      final separator =
+          RegExp('[.,\u066b]').firstMatch(text)?[0] ??
+          (half != null && half.length == 3 ? half[1] : '.');
+      final fitting = fitGeneralNumber(text, separator, room, width);
+      if (fitting != text) return fitting;
+    }
+    final mark = width('#');
+    return '#' * (mark <= 0 ? 1 : (room / mark).floor().clamp(1, 255));
+  }
+
+  /// Takes away the lines between the cells that a text runs over.
+  void _clearGridLines(Canvas canvas, int row, Rect room, Rect own) {
+    if (!config.showGridlines) return;
+    Color? plain(int col) {
+      final ref = SmlCellRef(col, row);
+      final cell = sheet.cellOrNull(ref);
+      if (col == selection.active.col && row == selection.active.row ||
+          cell != null &&
+              (cell.fillRgb.isNotEmpty ||
+                  workbook?.styles?.bordersAt(cell.styleIndex) != null) ||
+          _tableBand(col, row) != null) {
+        return null;
+      }
+      return config.allowsSelection && selection.contains(ref)
+          ? Color.alphaBlend(_theme.selectionFill, _theme.pageBackground)
+          : _theme.pageBackground;
+    }
+
+    final first = _columnFor(room.left + 0.5);
+    final last = _columnFor(room.right - 0.5);
+    final low = math.min(first, last);
+    final high = math.max(first, last);
+    int? previous;
+    for (final col in _shownCols(low, high + 1)) {
+      final before = previous;
+      previous = col;
+      if (before == null) continue;
+      final color = plain(col);
+      if (color == null || plain(before) != color) continue;
+      final rect = _cellRect(col, row);
+      final x = _rtl ? rect.right : rect.left;
+      canvas.drawRect(
+        Rect.fromLTRB(x - 1, own.top + 1, x + 1, own.bottom - 1),
+        ui.Paint()
+          ..color = color
+          ..isAntiAlias = false,
+      );
+    }
+  }
+
+  int _columnFor(double x) => _columnAt(
+    ((_rtl ? size.width - _headW - x : x - _headW) + viewport.origin.dx) /
+        viewport.scale,
+  );
+
+  /// The width that shows every text in [col] in one line, or null if it is
+  /// empty. In pixels at 100%.
+  double? contentWidth(int col) {
+    // Tables may have changed since the last frame.
+    _tableFormats = null;
+    final cells = <(SmlCell, String)>[];
+    for (final row in sheet.rows.values) {
+      final cell = row.cells[col];
+      if (cell == null ||
+          !cell.hasContent ||
+          _rowHAt(row.index) <= 0 ||
+          sheet.mergeAt(col, row.index) != null) {
+        continue;
+      }
+      final label = cellLabel?.call(cell) ?? cell.asString;
+      if (label.isNotEmpty && !_wraps(cell)) cells.add((cell, label));
+    }
+    // Measuring is slow, and the widest are among the longest.
+    cells.sort(
+      (a, b) =>
+          (b.$2.length * b.$1.fontSize).compareTo(a.$2.length * a.$1.fontSize),
+    );
+    double? widest;
+    for (final (cell, label) in cells.take(200)) {
+      final painter = _textPainter(
+        label,
+        colored: false,
+        horizontal: cell.horizontalAlign,
+        bold: _tables.textOf(cell)?.bold ?? cell.fontBold,
+        fontSize: _cellTextSize(cell),
+        fontFamily: cell.fontFamily,
+      )..layout();
+      const probe = Rect.fromLTWH(0, 0, 10000, 20);
+      final indent = probe.width - _indentedTextRect(probe, cell).width;
+      final arrow = _isFilterHeader(col, cell.ref.row) ? 15 : 0;
+      final width = (painter.width + indent) / viewport.scale + arrow + 6;
+      painter.dispose();
+      if (widest == null || width > widest) widest = width;
+    }
+    return widest;
+  }
+
+  /// The height that shows every line in [row], or null if its default does.
+  /// In pixels at 100%.
+  double? contentHeight(int row) {
+    double? tallest;
+    for (final cell in sheet.rows[row]?.cells.values ?? const <SmlCell>[]) {
+      final merge = sheet.mergeAt(cell.ref.col, row);
+      if (!cell.hasContent || merge != null && merge.r1 > merge.r0) continue;
+      final label = cellLabel?.call(cell) ?? cell.asString;
+      final wrap = _wraps(cell);
+      final rect = _indentedTextRect(
+        merge == null ? _cellRect(cell.ref.col, row) : _fullMergeRect(merge),
+        cell,
+      );
+      if (rect.width <= 4) continue;
+      final painter = _textPainter(
+        label,
+        colored: false,
+        horizontal: cell.horizontalAlign,
+        bold: _tables.textOf(cell)?.bold ?? cell.fontBold,
+        fontSize: _cellTextSize(cell),
+        fontFamily: cell.fontFamily,
+        wrap: wrap,
+      )..layout(maxWidth: wrap ? rect.width - 4 : double.infinity);
+      final height = painter.height / viewport.scale + 4;
+      painter.dispose();
+      if (tallest == null || height > tallest) tallest = height;
+    }
+    return tallest == null || tallest <= sheet.effectiveDefaultRowHeightPx
+        ? null
+        : tallest;
   }
 
   void _paintPane(
@@ -1157,7 +1691,9 @@ class RenderSheetGrid extends RenderBox
     if (clip.isEmpty || r1 <= r0 || c1 <= c0) return;
     canvas.save();
     canvas.clipRect(clip);
-    if (editing || sheet.merges.isNotEmpty || (r1 - r0) * (c1 - c0) > 4096) {
+    if (editing ||
+        sheet.merges.isNotEmpty ||
+        _shownRows(r0, r1).length * _shownCols(c0, c1).length > 4096) {
       _paintCellRange(
         canvas,
         r0: r0,
@@ -1220,7 +1756,21 @@ class RenderSheetGrid extends RenderBox
     final warm = pane.bands.isEmpty ? 1 : 0;
     final warmFirst = math.max(paneStart ~/ rowsPerBand, first - warm);
     final warmLast = math.min((paneEnd - 1) ~/ rowsPerBand, last + warm);
-    for (var band = warmFirst; band <= warmLast; band++) {
+    bool shown(int band) =>
+        _rowTop((band + 1) * rowsPerBand) > _rowTop(band * rowsPerBand);
+    final visible = <int>[];
+    for (var band = first; band <= last;) {
+      if (shown(band)) visible.add(band);
+      final next = shown(band)
+          ? band + 1
+          : _rowAt(_rowTop(band * rowsPerBand) + 1e-6) ~/ rowsPerBand;
+      band = math.max(band + 1, next);
+    }
+    for (final band in {
+      for (var band = warmFirst; band < first; band++) band,
+      ...visible,
+      for (var band = last + 1; band <= warmLast; band++) band,
+    }) {
       pane.bands.putIfAbsent(band, () {
         final recorders = List.generate(layers, (_) => ui.PictureRecorder());
         _paintCellRange(
@@ -1246,7 +1796,7 @@ class RenderSheetGrid extends RenderBox
     });
     // Preserve the pane's paint order across shared cell edges.
     for (var layer = 0; layer < layers; layer++) {
-      for (var band = first; band <= last; band++) {
+      for (final band in visible) {
         final pictures = pane.bands[band]!;
         final delta = pan - pictures.pan;
         canvas.save();
@@ -1264,6 +1814,7 @@ class RenderSheetGrid extends RenderBox
     }
     _scrollContentScale = scale;
     return _scrollContentSize = SheetScrollExtent.contentSize(
+      shapes: _shapes,
       sheet: sheet,
       selection: selection,
       scale: viewport.scale,
@@ -1314,78 +1865,50 @@ class RenderSheetGrid extends RenderBox
     );
   }
 
-  int _lastVisibleCol(int firstCol) {
-    final double limit = viewport.origin.dx + size.width + 8;
-    var col = firstCol;
-    while (col < _excelCols && _columnLeft(col) * viewport.scale < limit) {
-      col++;
-      if (col - firstCol > 80) {
-        break;
-      }
-    }
-    return col.clamp(firstCol + 1, _excelCols);
-  }
+  int _lastVisibleCol(int firstCol) => math.max(
+    firstCol + 1,
+    _columnAt((viewport.origin.dx + size.width + 8) / viewport.scale) + 1,
+  );
 
-  int _lastVisibleRow(int firstRow) {
-    final double limit = viewport.origin.dy + size.height + 8;
-    var row = firstRow;
-    while (row < _excelRows && _rowTop(row) * viewport.scale < limit) {
-      row++;
-      if (row - firstRow > 120) {
-        break;
-      }
-    }
-    return row.clamp(firstRow + 1, _excelRows);
-  }
+  int _lastVisibleRow(int firstRow) => math.max(
+    firstRow + 1,
+    _rowAt((viewport.origin.dy + size.height + 8) / viewport.scale) + 1,
+  );
 
-  bool _handleFilterOrValidationTap(Offset local) {
+  /// Opens the filter or list of the cell whose arrow is at [local].
+  bool _handleFilterOrValidationTap(Offset local, PointerDeviceKind kind) {
     if (!config.allowsMutation) {
       return false;
     }
     final SmlCellRef? ref = _hitCell(local);
-    if (ref == null) {
+    if (ref == null || !hasList(ref)) {
       return false;
     }
-    if (_isFilterHeader(ref.col, ref.row) &&
-        _filterArrowRect(ref.col, ref.row).inflate(2).contains(local)) {
-      final SmlAutoFilter filter = sheet.autoFilter!;
-      final int relative = ref.col - filter.range.minCol;
-      final List<String> values = filter.uniqueValues(sheet, relative);
-      if (values.isEmpty) {
-        return true;
-      }
-      final Set<String> hidden = filter.hiddenValues.putIfAbsent(
-        relative,
-        () => <String>{},
-      );
-      if (hidden.isEmpty) {
-        hidden.addAll(values.skip(1));
-      } else {
-        hidden.clear();
-      }
-      if (workbook case final book?) {
-        FormulaEvaluator.recalculate(book);
-        SheetChartData.refreshWorkbook(book);
-      }
-      return true;
+    final arrow = _isFilterHeader(ref.col, ref.row)
+        ? _filterArrowRect(ref.col, ref.row)
+        : _validationArrowRect(ref.col, ref.row);
+    // A finger needs more room than a mouse.
+    if (!arrow
+        .inflate(kind == PointerDeviceKind.touch ? 10 : 2)
+        .contains(local)) {
+      return false;
     }
-    final SmlDataValidation? rule = _listValidationAt(ref.col, ref.row);
-    if (rule != null &&
-        _validationArrowRect(ref.col, ref.row).inflate(2).contains(local)) {
-      final List<String> items = rule.listItems;
-      if (items.isEmpty) {
-        return true;
-      }
-      final SmlCell cell = sheet.cell(ref);
-      final int at = items.indexOf(cell.asString);
-      final String next = items[(at + 1) % items.length];
-      cell
-        ..formula = null
-        ..type = SmlCellType.string
-        ..value = next;
-      return true;
-    }
-    return false;
+    openList(ref);
+    return true;
+  }
+
+  /// Whether [cell] has an arrow for a filter or a list of values.
+  bool hasList(SmlCellRef cell) =>
+      _isFilterHeader(cell.col, cell.row) ||
+      _listValidationAt(cell.col, cell.row) != null;
+
+  /// Opens the filter or list of [cell].
+  void openList(SmlCellRef cell) {
+    final rect = _displayRect(cell.col, cell.row);
+    onOpenList?.call(
+      cell,
+      MatrixUtils.transformRect(getTransformTo(null), rect),
+    );
   }
 
   int? _hitFunctionAssist(Offset local) {
@@ -1413,7 +1936,7 @@ class RenderSheetGrid extends RenderBox
         ? functionSuggestions.length
         : 8;
     final double listH = visible * rowH;
-    final Rect edit = _displayRect(selection.focus.col, selection.focus.row);
+    final Rect edit = _displayRect(selection.active.col, selection.active.row);
     var left = edit.left;
     var top = edit.bottom + 2;
     if (top + listH > size.height - 4) {
@@ -1625,7 +2148,7 @@ class RenderSheetGrid extends RenderBox
         onChanged?.call();
         return;
       }
-      if (_handleFilterOrValidationTap(event.localPosition)) {
+      if (_handleFilterOrValidationTap(event.localPosition, event.kind)) {
         markNeedsPaint();
         onChanged?.call();
         return;
@@ -1644,6 +2167,22 @@ class RenderSheetGrid extends RenderBox
         onChanged?.call();
         return;
       }
+      if (_hitScrollBar(event.localPosition) == null &&
+          _hitFillHandle(event.localPosition, event.kind)) {
+        final now = DateTime.now();
+        final last = _lastFillTap;
+        _lastFillTap = now;
+        if (last != null && now.difference(last).inMilliseconds < 400) {
+          _lastFillTap = null;
+          onFillDown?.call();
+          return;
+        }
+        final (c0, c1, r0, r1) = _selectionBounds();
+        _fillSource = SmlRange(SmlCellRef(c0, r0), SmlCellRef(c1, r1));
+        _ensurePan();
+        _pan!.addPointer(event);
+        return;
+      }
       _ensurePan();
       _pan!.addPointer(event);
       final String? bar = _hitScrollBar(event.localPosition);
@@ -1658,6 +2197,10 @@ class RenderSheetGrid extends RenderBox
       if (config.allowsMutation) {
         final int? resizeCol = _hitColResize(event.localPosition);
         if (resizeCol != null) {
+          if (_isSecondTap((true, resizeCol))) {
+            onFitColumn?.call(resizeCol);
+            return;
+          }
           _resizeCol = resizeCol;
           _resizeRow = null;
           _resizeStart = sheet.columnWidth(resizeCol);
@@ -1666,6 +2209,10 @@ class RenderSheetGrid extends RenderBox
         }
         final int? resizeRow = _hitRowResize(event.localPosition);
         if (resizeRow != null) {
+          if (_isSecondTap((false, resizeRow))) {
+            onFitRow?.call(resizeRow);
+            return;
+          }
           _resizeRow = resizeRow;
           _resizeCol = null;
           _resizeStart = sheet.rowHeightAt(resizeRow);
@@ -1753,8 +2300,8 @@ class RenderSheetGrid extends RenderBox
         final bool doubleTap =
             _lastTap != null && now.difference(_lastTap!).inMilliseconds < 400;
         _lastTap = now;
-        if (editing && _isEditCell(ref.col, ref.row, sheet.mergeAtRef(ref))) {
-          onPlaceEditCaret?.call(_hitEditIndex(event.localPosition, ref));
+        if (editing && _editRect().contains(event.localPosition)) {
+          onPlaceEditCaret?.call(_hitEditIndex(event.localPosition));
         } else if (_canPointRefs) {
           onPointRef?.call(ref, extend: false);
         } else {
@@ -1773,9 +2320,32 @@ class RenderSheetGrid extends RenderBox
     }
   }
 
+  DateTime? _lastFillTap;
+  (bool, int)? _lastResizeTap;
+  DateTime? _lastResizeTime;
+
+  /// Whether this is the second tap on the same edge of a column or row.
+  bool _isSecondTap((bool, int) edge) {
+    final now = DateTime.now();
+    final last = _lastResizeTime;
+    final second =
+        _lastResizeTap == edge &&
+        last != null &&
+        now.difference(last).inMilliseconds < 400;
+    _lastResizeTap = second ? null : edge;
+    _lastResizeTime = now;
+    return second;
+  }
+
   void _ensurePan() {
     _pan ??= PanGestureRecognizer(debugOwner: this)
       ..onUpdate = (DragUpdateDetails details) {
+        if (_fillSource != null) {
+          final ref = _hitCell(details.localPosition);
+          if (ref != null) _dragFill(ref);
+          markNeedsPaint();
+          return;
+        }
         if (_resizeCol != null) {
           final double dx = _rtl ? -details.delta.dx : details.delta.dx;
           _resizeAccum += dx;
@@ -1811,7 +2381,7 @@ class RenderSheetGrid extends RenderBox
         }
         if (_drawingMove && selectedDrawingIndex != null) {
           onMoveDrawing?.call(
-            details.delta.dx / viewport.scale,
+            (_rtl ? -1 : 1) * details.delta.dx / viewport.scale,
             details.delta.dy / viewport.scale,
           );
           markNeedsPaint();
@@ -1849,9 +2419,11 @@ class RenderSheetGrid extends RenderBox
         onChanged?.call();
       }
       ..onEnd = (DragEndDetails details) {
+        _finishFill(canceled: false);
         _finishResize();
       }
       ..onCancel = () {
+        _finishFill(canceled: true);
         _finishResize();
       };
   }
@@ -1955,7 +2527,7 @@ class RenderSheetGrid extends RenderBox
       OfficeContextHit(
         kind: kind,
         globalPosition: event.position,
-        cell: ref ?? selection.focus,
+        cell: ref ?? selection.active,
       ),
     );
   }
@@ -1981,7 +2553,7 @@ class RenderSheetGrid extends RenderBox
     final int lastCol = _lastVisibleCol(firstCol);
     final int lastRow = _lastVisibleRow(firstRow);
     final List<_SheetInsertHit> hits = <_SheetInsertHit>[];
-    for (int c = firstCol; c <= lastCol; c++) {
+    for (final c in _shownCols(firstCol, lastCol)) {
       final Rect cell = _cellRect(c, 0);
       final double x = _rtl ? cell.left : cell.right;
       hits.add(
@@ -1992,7 +2564,7 @@ class RenderSheetGrid extends RenderBox
         ),
       );
     }
-    for (int r = firstRow; r <= lastRow; r++) {
+    for (final r in _shownRows(firstRow, lastRow)) {
       final Rect cell = _cellRect(0, r);
       final double x = _rtl ? _rowHeadLeft + _headW + 8 : _rowHeadLeft - 2;
       hits.add(
@@ -2067,8 +2639,14 @@ class RenderSheetGrid extends RenderBox
   }
 
   bool _mergePaintOrigin(SmlMerge merge, int c, int r, int c0, int r0) {
-    final int visC = merge.c0 < c0 ? c0 : merge.c0;
-    final int visR = merge.r0 < r0 ? r0 : merge.r0;
+    int visC = merge.c0 < c0 ? c0 : merge.c0;
+    int visR = merge.r0 < r0 ? r0 : merge.r0;
+    while (visC < merge.c1 && _colWAt(visC) <= 0) {
+      visC++;
+    }
+    while (visR < merge.r1 && _rowHAt(visR) <= 0) {
+      visR++;
+    }
     return c == visC && r == visR;
   }
 
@@ -2105,9 +2683,22 @@ class RenderSheetGrid extends RenderBox
 
   bool _isEditCell(int c, int r, SmlMerge? merge) {
     if (merge != null) {
-      return merge.contains(selection.focus.col, selection.focus.row);
+      return merge.contains(selection.active.col, selection.active.row);
     }
-    return selection.focus.col == c && selection.focus.row == r;
+    return selection.active.col == c && selection.active.row == r;
+  }
+
+  /// Whether the cell is the one that typing goes into, among other selected
+  /// ones. It is not shaded, so that it can be told from them.
+  bool _activeOfMany(int c, int r, SmlMerge? merge) {
+    if (!_isEditCell(c, r, merge)) return false;
+    final range = selection.range;
+    return merge == null
+        ? !range.isSingleCell
+        : range.minCol < merge.c0 ||
+              range.maxCol > merge.c1 ||
+              range.minRow < merge.r0 ||
+              range.maxRow > merge.r1;
   }
 
   void _selectHit(SmlCellRef ref, {required bool extend}) {
@@ -2160,12 +2751,15 @@ class RenderSheetGrid extends RenderBox
     );
   }
 
-  int _hitEditIndex(Offset local, SmlCellRef ref) {
-    final origin = sheet.mergeAtRef(ref)?.origin ?? ref;
-    final cell = sheet.cellOrNull(origin);
-    final rect = _indentedTextRect(_displayRect(ref.col, ref.row), cell);
+  int _hitEditIndex(Offset local) {
+    final focus = selection.active;
+    final cell = sheet.cellOrNull(sheet.mergeAtRef(focus)?.origin ?? focus);
+    final rect = _indentedTextRect(_editRect(), cell);
     final alignment = cell?.horizontalAlign ?? SmlHAlign.general;
-    final width = rect.width - 4;
+    final wrap = _wraps(cell);
+    final width = !wrap && !editText.contains('\n')
+        ? double.infinity
+        : rect.width - 4;
     if (width <= 0) return 0;
     final painter = _textPainter(
       editText,
@@ -2174,10 +2768,7 @@ class RenderSheetGrid extends RenderBox
       bold: cell?.fontBold ?? false,
       fontSize: _cellTextSize(cell),
       fontFamily: cell?.fontFamily,
-      wrap:
-          cell?.wrapText ??
-          workbook?.styles?.wrapAt(cell?.styleIndex ?? 0) ??
-          false,
+      wrap: wrap,
     )..layout(maxWidth: width);
     try {
       final offset = _cellTextOffset(
@@ -2332,19 +2923,29 @@ class RenderSheetGrid extends RenderBox
     }
   }
 
-  Color? _tableBand(int col, int row) {
-    for (final SmlTable table in sheet.tables) {
-      if (!table.bandedRows || !table.range.contains(col, row)) {
-        continue;
-      }
-      if (table.headerRow && row == table.range.minRow) {
-        return const Color(0xFFD6DCE4);
-      }
-      if ((row - table.range.minRow).isEven) {
-        return const Color(0xFFF2F2F2);
-      }
+  SmlTableFormats get _tables =>
+      _tableFormats ??= SmlTableFormats(sheet, workbook?.styles);
+
+  Color? _tableBand(int col, int row) => _rgbColor(_tables.fillAt(col, row));
+
+  /// The lines that the style of a table has above and below a cell.
+  void _paintTableLines(Canvas canvas, Rect cell, int col, int row) {
+    if (_tables.isEmpty) return;
+    final lines = _tables.linesAt(col, row);
+    for (final (rgb, y) in [
+      (lines.top, cell.top),
+      (lines.bottom, cell.bottom),
+    ]) {
+      final color = _rgbColor(rgb);
+      if (color == null) continue;
+      canvas.drawLine(
+        Offset(cell.left, y),
+        Offset(cell.right, y),
+        Paint()
+          ..color = color
+          ..strokeWidth = 1,
+      );
     }
-    return null;
   }
 
   Rect _filterArrowRect(int col, int row) {
@@ -2357,16 +2958,11 @@ class RenderSheetGrid extends RenderBox
     return Rect.fromLTWH(cell.right - 14, cell.bottom - 14, 12, 12);
   }
 
-  bool _isFilterHeader(int col, int row) {
-    final SmlAutoFilter? filter = sheet.autoFilter;
-    return filter != null &&
-        row == filter.range.minRow &&
-        col >= filter.range.minCol &&
-        col <= filter.range.maxCol;
-  }
+  bool _isFilterHeader(int col, int row) =>
+      sheet.filterAt(SmlCellRef(col, row)) != null;
 
   SmlDataValidation? _listValidationAt(int col, int row) {
-    for (final SmlDataValidation rule in sheet.validations) {
+    for (final SmlDataValidation rule in sheet.activeValidations) {
       if (rule.kind == SmlValidationKind.list &&
           rule.range.contains(col, row)) {
         return rule;
@@ -2389,8 +2985,14 @@ class RenderSheetGrid extends RenderBox
         ..close();
       canvas.drawPath(mark, Paint()..color = const Color(0xFFE67E22));
     }
-    if (_isFilterHeader(col, row)) {
+    if (sheet.filterAt(SmlCellRef(col, row)) case final filter?) {
       final Rect arrow = _filterArrowRect(col, row);
+      final filters = filter.filters(col - filter.range.minCol);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(arrow, const Radius.circular(2)),
+        Paint()
+          ..color = filters ? const Color(0xFF217346) : const Color(0xFFE8F1EC),
+      );
       final Path chevron = Path()
         ..moveTo(arrow.left + 2, arrow.top + 3)
         ..lineTo(arrow.center.dx, arrow.bottom - 3)
@@ -2398,7 +3000,7 @@ class RenderSheetGrid extends RenderBox
       canvas.drawPath(
         chevron,
         Paint()
-          ..color = const Color(0xFF217346)
+          ..color = filters ? const Color(0xFFFFFFFF) : const Color(0xFF217346)
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.4,
       );
@@ -2496,55 +3098,38 @@ class RenderSheetGrid extends RenderBox
   }
 
   void _paintSparkline(Canvas canvas, Rect cell, SmlSparkline spark) {
-    final List<double> values = spark.samples(sheet);
-    if (values.isEmpty) {
-      return;
+    final shape = spark.shape(spark.samples(sheet, workbook));
+    final box = cell.deflate(3);
+    if (box.width <= 0 || box.height <= 0) return;
+    final color = _rgbColor(spark.colorRgb) ?? const Color(0xFF376092);
+    Offset at(double x, double y) =>
+        Offset(box.left + x * box.width, box.bottom - y * box.height);
+    for (final bar in shape.bars) {
+      canvas.drawRect(
+        Rect.fromPoints(at(bar.left, bar.bottom), at(bar.right, bar.top)),
+        Paint()
+          ..color = bar.below ? _rgbColor(spark.negativeRgb) ?? color : color,
+      );
     }
-    var min = values.first;
-    var max = values.first;
-    for (final double n in values) {
-      if (n < min) {
-        min = n;
-      }
-      if (n > max) {
-        max = n;
-      }
-    }
-    final double span = (max - min).abs() < 1e-9 ? 1 : max - min;
-    final double left = cell.left + 3;
-    final double right = cell.right - 3;
-    final double top = cell.top + 3;
-    final double bottom = cell.bottom - 3;
-    final double width = (right - left).clamp(1, cell.width);
-    if (spark.kind == SmlSparklineKind.column) {
-      final double barW = width / values.length;
-      for (int i = 0; i < values.length; i++) {
-        final double h = ((values[i] - min) / span) * (bottom - top);
-        canvas.drawRect(
-          Rect.fromLTWH(left + i * barW, bottom - h, barW - 1, h),
-          Paint()..color = const Color(0xFF217346),
-        );
-      }
-      return;
-    }
-    final Path path = Path();
-    for (int i = 0; i < values.length; i++) {
-      final double x =
-          left + width * (values.length == 1 ? 0 : i / (values.length - 1));
-      final double y = bottom - ((values[i] - min) / span) * (bottom - top);
-      if (i == 0) {
-        path.moveTo(x, y);
-      } else {
-        path.lineTo(x, y);
-      }
+    if (shape.points.isEmpty) return;
+    final path = Path();
+    for (final (index, point) in shape.points.indexed) {
+      final place = at(point.x, point.y);
+      index == 0
+          ? path.moveTo(place.dx, place.dy)
+          : path.lineTo(place.dx, place.dy);
     }
     canvas.drawPath(
       path,
       Paint()
-        ..color = const Color(0xFF217346)
+        ..color = color
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.2,
     );
+    if (!spark.markers && shape.points.length > 1) return;
+    for (final point in shape.points) {
+      canvas.drawCircle(at(point.x, point.y), 1.8, Paint()..color = color);
+    }
   }
 
   Offset _cellTextOffset(
@@ -2585,7 +3170,19 @@ class RenderSheetGrid extends RenderBox
         y -= (caret.dy + line - cell.height + 2).clamp(0.0, painter.height);
       }
     }
-    return Offset(x, y);
+    if (!editing || painter.width <= cell.width - 4) return Offset(x, y);
+    // The caret stays in sight in a text that is wider than the window.
+    final caret =
+        x +
+        painter
+            .getOffsetForCaret(TextPosition(offset: editCaret), Rect.zero)
+            .dx;
+    return Offset(
+      x -
+          math.max(0, caret - cell.right + 4) +
+          math.max(0, cell.left + 2 - caret),
+      y,
+    );
   }
 
   TextPainter _layoutCellText(
@@ -2638,11 +3235,14 @@ class RenderSheetGrid extends RenderBox
     double fontSize = 11,
     String? fontFamily,
     bool wrap = false,
+    Rect? room,
   }) {
     canvas.save();
-    canvas.clipRect(cell);
-    final double maxW = cell.width - 4;
-    if (maxW <= 0) {
+    canvas.clipRect(room ?? cell);
+    final double maxW = !wrap && !label.contains('\n')
+        ? double.infinity
+        : cell.width - 4;
+    if (cell.width <= 4) {
       canvas.restore();
       return;
     }
@@ -2744,11 +3344,33 @@ class RenderSheetGrid extends RenderBox
   }
 
   Rect _drawingRect(SmlDrawing drawing) {
+    return _floatingRect(
+      drawing.col,
+      drawing.row,
+      _columnLeft(drawing.col) + drawing.offsetX,
+      _rowTop(drawing.row) + drawing.offsetY,
+      drawing.visual.width,
+      drawing.visual.height,
+    );
+  }
+
+  /// Where something that begins in a cell is seen. Its [left] side is the
+  /// right one on sheets that go to the left.
+  Rect _floatingRect(
+    int col,
+    int row,
+    double left,
+    double top,
+    double width,
+    double height,
+  ) {
+    final scale = viewport.scale;
+    final x = _headW + left * scale - (col < _fc ? 0 : viewport.origin.dx);
     return Rect.fromLTWH(
-      _colLeft(drawing.col) + drawing.offsetX * viewport.scale,
-      _rowTopY(drawing.row) + drawing.offsetY * viewport.scale,
-      drawing.visual.width * viewport.scale,
-      drawing.visual.height * viewport.scale,
+      _rtl ? size.width - x - width * scale : x,
+      _barH + _headH + top * scale - (row < _fr ? 0 : viewport.origin.dy),
+      width * scale,
+      height * scale,
     );
   }
 
@@ -2781,7 +3403,13 @@ class RenderSheetGrid extends RenderBox
   }
 
   void _paintSheetDrawings(Canvas canvas) {
-    if (sheet.drawings.isEmpty) return;
+    final shapes = _shapes;
+    if (sheet.drawings.isEmpty && shapes.isEmpty) return;
+    final painter = OfficeShapePainter(
+      config,
+      images: _images,
+      onImageReady: super.markNeedsPaint,
+    );
     final panes = _drawingIndices ??= _indexSheetDrawings();
     final selectedIndex = config.allowsSelection ? selectedDrawingIndex : null;
     final selectedPane =
@@ -2791,26 +3419,44 @@ class RenderSheetGrid extends RenderBox
         ? _drawingPane(sheet.drawings[selectedIndex])
         : null;
     void paintPane(Rect clip, _DrawingPane key) {
+      if (clip.width <= 0 || clip.height <= 0) return;
       final pane = panes[key];
-      if (pane == null || clip.width <= 0 || clip.height <= 0) {
-        return;
-      }
+      final own = [
+        for (final shape in shapes)
+          if ((
+                (shape.start?.row ?? _fr) < _fr,
+                (shape.start?.col ?? _fc) < _fc,
+              ) ==
+              key)
+            shape,
+      ];
+      if (pane == null && own.isEmpty) return;
       final scrollY = key.$1 ? 0.0 : viewport.origin.dy;
       final shift = scrollY - _barH - _headH;
       const overscan = PaintOfficeVisual.pictureOverscan;
-      final indices = pane.visible(
-        (clip.top + shift - overscan) / viewport.scale,
-        (clip.bottom + shift + overscan) / viewport.scale,
-      );
+      final indices = pane == null
+          ? <int>[]
+          : pane.visible(
+              (clip.top + shift - overscan) / viewport.scale,
+              (clip.bottom + shift + overscan) / viewport.scale,
+            );
       if (selectedPane == key && !indices.contains(selectedIndex)) {
         indices.add(selectedIndex!);
       }
-      if (indices.isEmpty) return;
+      if (indices.isEmpty && own.isEmpty) return;
       // Worksheet order determines which drawing appears on top.
       indices.sort();
       canvas.save();
       canvas.clipRect(clip);
+      var next = 0;
+      void paintShapes(int below) {
+        for (; next < own.length && own[next].below <= below; next++) {
+          _paintSheetShape(canvas, painter, own[next], clip);
+        }
+      }
+
       for (final i in indices) {
+        paintShapes(i);
         final SmlDrawing drawing = sheet.drawings[i];
         final Rect box = _drawingRect(drawing);
         final selected = selectedIndex == i;
@@ -2825,7 +3471,12 @@ class RenderSheetGrid extends RenderBox
         PaintOfficeVisual.paint(
           canvas,
           box,
-          drawing.visual,
+          SheetChartData.shown(
+            workbook,
+            sheet,
+            drawing,
+            rowHidden: (row) => _rows.offset(row + 1) == _rows.offset(row),
+          ),
           fontFamily: _theme.fontFamily ?? PaintRunText.fontFallbacks.first,
           images: _images,
           onImageReady: super.markNeedsPaint,
@@ -2839,6 +3490,7 @@ class RenderSheetGrid extends RenderBox
           );
         }
       }
+      paintShapes(sheet.drawings.length + own.length);
       canvas.restore();
     }
 
@@ -2852,6 +3504,46 @@ class RenderSheetGrid extends RenderBox
     if (_fr > 0 && _fc > 0) {
       paintPane(_frozenCornerRect, (true, true));
     }
+  }
+
+  List<SheetShape> get _shapes => switch (workbook) {
+    final book? => SheetShapes.of(book, sheet),
+    _ => const [],
+  };
+
+  void _paintSheetShape(
+    Canvas canvas,
+    OfficeShapePainter painter,
+    SheetShape shape,
+    Rect clip,
+  ) {
+    final place = shape.placeOn(sheet);
+    if (place == null) return;
+    final box = _floatingRect(
+      shape.start?.col ?? _fc,
+      shape.start?.row ?? _fr,
+      place.left,
+      place.top,
+      place.width,
+      place.height,
+    );
+    // Marks, callouts and turned shapes go beyond their box.
+    if (!box.inflate(box.longestSide + 16 * viewport.scale).overlaps(clip)) {
+      return;
+    }
+    // Shapes are in points.
+    final scale = viewport.scale * 96 / 72;
+    canvas
+      ..save()
+      ..translate(box.left, box.top)
+      ..scale(scale);
+    painter.paint(
+      canvas,
+      shape.shape,
+      Offset.zero & box.size / scale,
+      reflect: _rtl,
+    );
+    canvas.restore();
   }
 
   int? _hitDrawingHandle(Offset local) {
@@ -2914,7 +3606,7 @@ class RenderSheetGrid extends RenderBox
       return;
     }
     onResizeDrawing?.call(
-      left: (_contentX(r.left)),
+      left: _contentX(_rtl ? r.right : r.left),
       top: (_contentY(r.top)),
       width: r.width / viewport.scale,
       height: r.height / viewport.scale,
@@ -3200,7 +3892,7 @@ class RenderSheetGrid extends RenderBox
 
       canvas.save();
       canvas.clipRect(_scrollColHeaderRect);
-      for (int c = scrollCol0; c < lastCol; c++) {
+      for (final c in _shownCols(scrollCol0, lastCol)) {
         paintColHeader(c);
       }
       canvas.restore();
@@ -3212,7 +3904,7 @@ class RenderSheetGrid extends RenderBox
       canvas.restore();
       canvas.save();
       canvas.clipRect(_scrollRowHeaderRect);
-      for (int r = scrollRow0; r < lastRow; r++) {
+      for (final r in _shownRows(scrollRow0, lastRow)) {
         paintRowHeader(r);
       }
       canvas.restore();
@@ -3358,46 +4050,3 @@ final class _SheetBandPictures {
 }
 
 /// Prefix sums for the sparse authored size overrides used by the grid.
-final class _SheetAxisOffsets {
-  _SheetAxisOffsets(Map<int, double> sizes, this.defaultSize, int limit)
-    : _indices =
-          sizes.keys.where((index) => index >= 0 && index < limit).toList()
-            ..sort() {
-    for (final index in _indices) {
-      _adjustments.add(_adjustments.last + sizes[index]! - defaultSize);
-    }
-  }
-
-  final double defaultSize;
-  final List<int> _indices;
-  final List<double> _adjustments = [0];
-
-  double offset(int index) {
-    var first = 0;
-    var end = _indices.length;
-    while (first < end) {
-      final middle = (first + end) >> 1;
-      if (_indices[middle] < index) {
-        first = middle + 1;
-      } else {
-        end = middle;
-      }
-    }
-    return index * defaultSize + _adjustments[first];
-  }
-
-  int indexAt(double target, int limit) {
-    if (target <= 0) return 0;
-    var start = 0;
-    var end = limit;
-    while (start + 1 < end) {
-      final middle = (start + end) >> 1;
-      if (offset(middle) <= target) {
-        start = middle;
-      } else {
-        end = middle;
-      }
-    }
-    return start;
-  }
-}

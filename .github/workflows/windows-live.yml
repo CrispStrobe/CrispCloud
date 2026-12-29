@@ -5,6 +5,10 @@ on:
     branches: ['integration/windows-live-*']
   workflow_dispatch:
   workflow_call:
+    inputs:
+      source_sha:
+        required: false
+        type: string
     secrets:
       GH_PAT:
         required: false
@@ -27,8 +31,9 @@ jobs:
       matrix:
         fixture: ['deflated member', 'stored selection', 'parallel uploads', 'local copies']
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
       - name: Check native Windows file-drop paths
         if: matrix.fixture == 'parallel uploads'
@@ -41,7 +46,7 @@ jobs:
           & ./build/drop-test/native-tests/Release/crisp_file_drag_data_test.exe
           if ($LASTEXITCODE -ne 0) { throw 'Native drop test failed' }
       - uses: ./.github/actions/setup-ebook-rust
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
           flutter-version: ${{ env.FLUTTER_VERSION }}

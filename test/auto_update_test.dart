@@ -109,6 +109,42 @@ void main() {
       assets: packages ?? assets,
     );
 
+    test('versioned nightly repairs retain the last qualified platform package', () async {
+      final verified = nightly(packages: [
+        ...assets,
+        for (final name in names) _asset('$name.sha256', 'https://cdn/$name.sha256'),
+        _asset('nightly-manifest.json', 'https://cdn/nightly-manifest.json'),
+      ])..['tag_name'] = 'nightly-$commit-123456abcdef';
+      final other = nightly(packages: [])
+        ..['tag_name'] = 'nightly-$commit-123456abcdee'
+        ..['published_at'] = '2025-07-02T00:00:00Z';
+      final service = _svc([other, verified], currentCommit: '01234567');
+      expect((await service.checkForUpdate(channel: UpdateChannel.nightly))?.version, 'nightly');
+      expect(await service.checkForUpdate(channel: UpdateChannel.stable), isNull);
+      expect(await service.checkForUpdate(channel: UpdateChannel.beta), isNull);
+      expect(await _svc([verified], currentCommit: commit).checkForUpdate(
+          channel: UpdateChannel.nightly), isNull);
+      verified['body'] = legacy;
+      expect(UpdateInfo.fromGitHubJson(verified, currentPlatform: 'windows'), isNull);
+      verified['body'] = marker;
+      verified['assets'] = assets;
+      expect(UpdateInfo.fromGitHubJson(verified, currentPlatform: 'windows'), isNull);
+    });
+
+    test('stable release behind a page of nightlies remains discoverable', () async {
+      final client = MockClient((request) async {
+        expect(request.url.host, 'api.github.com');
+        if (request.url.queryParameters['page'] == '1') {
+          return http.Response(jsonEncode([nightly()]), 200,
+              headers: {'link': '<https://other.invalid/>; rel="next"'});
+        }
+        expect(request.url.queryParameters['page'], '2');
+        return http.Response(jsonEncode([_release(tag: 'v3.0.0')]), 200);
+      });
+      final svc = AutoUpdateService(owner: 'example', repo: 'repo', httpClient: client);
+      expect((await svc.getLatestStableRelease())?.version, 'v3.0.0');
+    });
+
     test('different source revision is offered despite matching app version', () async {
       final svc = _svc([nightly()], currentCommit: '01234567');
       final info = await svc.checkForUpdate(channel: UpdateChannel.nightly);
@@ -319,11 +355,11 @@ void main() {
   // Platform download URL selection
   // ---------------------------------------------------------------------------
   group('Platform download URL selection', () {
-    List<Map<String, dynamic>> _assetsFor(List<String> names) =>
+    List<Map<String, dynamic>> assetsFor(List<String> names) =>
         names.map((n) => _asset(n, 'https://cdn/$n')).toList();
 
     test('linux → picks .tar.gz asset', () {
-      final assets = _assetsFor([
+      final assets = assetsFor([
         'crispcloud-macos.zip',
         'crispcloud-linux-x64.tar.gz',
         'crispcloud-windows-x64.zip',
@@ -336,7 +372,7 @@ void main() {
     });
 
     test('macos → picks .zip asset', () {
-      final assets = _assetsFor([
+      final assets = assetsFor([
         'crispcloud-linux-x64.tar.gz',
         'crispcloud-macos.zip',
       ]);
@@ -346,7 +382,7 @@ void main() {
     });
 
     test('windows → picks -windows-x64.zip asset', () {
-      final assets = _assetsFor([
+      final assets = assetsFor([
         'crispcloud-linux-x64.tar.gz',
         'crispcloud-macos.zip',
         'crispcloud-windows-x64.zip',
@@ -357,7 +393,7 @@ void main() {
     });
 
     test('android → picks .apk asset', () {
-      final assets = _assetsFor([
+      final assets = assetsFor([
         'crispcloud-linux-x64.tar.gz',
         'crispcloud-android.apk',
       ]);
@@ -367,7 +403,7 @@ void main() {
     });
 
     test('ios → picks .ipa asset when available', () {
-      final assets = _assetsFor([
+      final assets = assetsFor([
         'crispcloud-android.apk',
         'crispcloud-ios.ipa',
       ]);
@@ -377,7 +413,7 @@ void main() {
     });
 
     test('ios → falls back to -ios-nosign.zip when no ipa', () {
-      final assets = _assetsFor([
+      final assets = assetsFor([
         'crispcloud-ios-nosign.zip',
       ]);
       final json = _release(tag: 'v1.0.0', assets: assets);

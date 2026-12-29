@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:quds_office_engine/quds_office_engine.dart';
 
 import '../core/input_bridge.dart';
 import '../editor_word/caret_engine.dart';
@@ -89,9 +90,15 @@ class InlineCellEditor {
     onChanged?.call();
   }
 
-  /// moveCaret API.
+  /// Moves the caret by [delta] characters.
   void moveCaret(int delta, {bool extend = false}) {
-    setCaret(caretIndex + delta, extend: extend);
+    var at = caretIndex;
+    for (var i = 0; i < delta.abs(); i++) {
+      at = delta < 0
+          ? GraphemeClusters.before(formulaBar, at)
+          : GraphemeClusters.after(formulaBar, at);
+    }
+    setCaret(at, extend: extend);
   }
 
   /// selectAll API.
@@ -147,7 +154,11 @@ class InlineCellEditor {
     if (caretIndex <= 0) {
       return;
     }
-    replaceRange(caretIndex - 1, caretIndex, '');
+    replaceRange(
+      GraphemeClusters.backspace(formulaBar, caretIndex),
+      caretIndex,
+      '',
+    );
   }
 
   /// deleteForward API.
@@ -162,7 +173,11 @@ class InlineCellEditor {
     if (caretIndex >= formulaBar.length) {
       return;
     }
-    replaceRange(caretIndex, caretIndex + 1, '');
+    replaceRange(
+      caretIndex,
+      GraphemeClusters.after(formulaBar, caretIndex),
+      '',
+    );
   }
 
   /// Text up to the caret, or empty when a selection would be replaced.

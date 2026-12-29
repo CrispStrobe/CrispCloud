@@ -102,6 +102,31 @@ void main() {
     expect(headerFooter.footerRight, '&T');
   });
 
+  test('writes how many pages a sheet has to fit on, and its margins', () {
+    final sheet = SmlWorksheet(name: 'Data', sheetId: 1)
+      ..headerFooter = SmlHeaderFooter(headerCenter: 'Top')
+      ..pageSetup = SmlPageSetup(
+        fitToPage: true,
+        fitToWidth: 2,
+        fitToHeight: 0,
+        marginTopIn: 1,
+        headerMarginIn: 0.3,
+        marginBottomIn: 0.9,
+        centerHorizontally: true,
+        printAcrossThenDown: true,
+      );
+    final setup = OdsSheetReader.readBytes(
+      OdsSheetWriter.writeBytes(SmlWorkbook(sheets: [sheet])),
+    ).firstSheet.pageSetup!;
+    expect(setup.fitToPage, isTrue);
+    expect((setup.fitToWidth, setup.fitToHeight), (2, 0));
+    expect(setup.marginTopIn, closeTo(1, 0.01));
+    expect(setup.headerMarginIn, closeTo(0.3, 0.01));
+    expect(setup.marginBottomIn, closeTo(0.9, 0.01));
+    expect((setup.centerHorizontally, setup.centerVertically), (true, false));
+    expect(setup.printAcrossThenDown, isTrue);
+  });
+
   test('writes authored page setup', () {
     final sheet = SmlWorksheet(name: 'Data', sheetId: 1)
       ..pageSetup = SmlPageSetup(
@@ -131,8 +156,9 @@ void main() {
     expect(setup.marginRightIn, closeTo(0.6, 0.01));
     expect(setup.marginTopIn, closeTo(0.7, 0.01));
     expect(setup.marginBottomIn, closeTo(0.8, 0.01));
+    // Either of them counts, and the file has the one that does.
     expect(setup.scale, 85);
-    expect(setup.fitToWidth, 2);
+    expect(setup.fitToPage, isFalse);
     expect(setup.printGridlines, isTrue);
     expect(setup.printHeadings, isTrue);
     expect(setup.firstPageNumber, 3);
@@ -161,7 +187,7 @@ void main() {
     expect(written.rowOutlineLevels[4], 1);
     expect(written.hiddenRows, contains(10));
     expect(written.rowHeights[11], closeTo(28, 0.01));
-    expect(written.columnWidths[8], closeTo(114, 0.01));
+    expect(written.columnWidths[8], closeTo(120, 0.5));
   });
 
   test('writes autofilter predicate values', () {

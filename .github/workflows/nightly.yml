@@ -1,19 +1,16 @@
 name: Nightly
 
-# Scheduled nightly build — runs at 2:00 AM UTC every day.
-# Builds all platforms from main and publishes/updates a "nightly" pre-release
-# on GitHub Releases.
-#
-# Expensive jobs are skipped if this exact commit has already been published.
-# Compare the actual nightly Git tag (not a release's targetCommitish).
-
 on:
   schedule:
-    - cron: '0 2 * * *'   # 02:00 UTC daily
-  workflow_dispatch:       # allow manual trigger
+    - cron: '17 2 * * *'
+    - cron: '37 9 * * *'  # Repair missing packages on the same revision.
+  workflow_dispatch:
+    inputs:
+      rebuild_all:
+        description: Rebuild even platforms already verified for this revision
+        type: boolean
+        default: false
 
-# Manual and scheduled runs share a rolling tag; never race publication or
-# cancel a run that is uploading its completed assets.
 concurrency:
   group: crispcloud-nightly
   cancel-in-progress: false
@@ -34,11 +31,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      web: ${{ steps.check.outputs.web }}
+      windows: ${{ steps.check.outputs.windows }}
+      linux: ${{ steps.check.outputs.linux }}
+      macos: ${{ steps.check.outputs.macos }}
+      ios: ${{ steps.check.outputs.ios }}
+      android: ${{ steps.check.outputs.android }}
       has_changes: ${{ steps.check.outputs.has_changes }}
       sha: ${{ steps.check.outputs.sha }}
       app_version: ${{ steps.version.outputs.app_version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -53,11 +56,22 @@ jobs:
           printf 'app_version=%s\n' "$APP_VERSION" >> "$GITHUB_OUTPUT"
       - name: Test nightly release decisions
         run: python3 -m unittest discover -s tool -p test_nightly_release.py -v
-      - name: Compare exact commit to last published nightly tag
+      - name: Find missing or stale platform packages
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 tool/nightly_release.py check --sha "$GITHUB_SHA" --output "$GITHUB_OUTPUT"
+          FORCE_REBUILD: ${{ inputs.rebuild_all }}
+        run: |
+          options=()
+          if [[ "$FORCE_REBUILD" == true ]]; then options+=(--force); fi
+          python3 tool/nightly_release.py check --sha "$GITHUB_SHA" --output "$GITHUB_OUTPUT" "${options[@]}"
+          cp "$GITHUB_OUTPUT" "$RUNNER_TEMP/decision.txt"
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: platform-check-heartbeat
+          path: ${{ runner.temp }}/decision.txt
+          retention-days: 7
+          if-no-files-found: error
 
   # ---------- Test gate ----------
   test:
@@ -68,7 +82,7 @@ jobs:
     # Analysis plus four ~7-minute test groups (matches ci.yml).
     timeout-minutes: 100
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ needs.check-changes.outputs.sha }}
 
@@ -76,7 +90,7 @@ jobs:
         uses: ./.github/actions/setup-ebook-rust
 
       - name: Cache Flutter SDK + pub
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             /opt/hostedtoolcache/flutter
@@ -85,7 +99,7 @@ jobs:
           restore-keys: |
             flutter-${{ env.FLUTTER_VERSION }}-${{ runner.os }}-
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -120,6 +134,8 @@ jobs:
           (cd packages/crisp_link_safety && dart pub get)
           (cd packages/crisp_link_safety_flutter && flutter pub get)
 
+      - name: Verify tracked Office sources and parser
+        run: python3 tool/verify_office_fidelity.py --require-tracked
       - name: Verify reviewed SSH runtime
         run: python3 tool/verify_dartssh2_vendor.py --require-tracked
 
@@ -138,11 +154,11 @@ jobs:
   crypto-hardware-macos:
     name: Hardware crypto (macOS)
     needs: check-changes
-    if: needs.check-changes.outputs.has_changes == 'true'
+    if: needs.check-changes.outputs.macos == 'true' || needs.check-changes.outputs.ios == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ needs.check-changes.outputs.sha }}
 
@@ -151,7 +167,7 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -173,16 +189,16 @@ jobs:
   build-web:
     name: Build Web
     needs: [check-changes, test]
-    if: needs.check-changes.outputs.has_changes == 'true'
+    if: needs.check-changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ needs.check-changes.outputs.sha }}
 
       - name: Cache Flutter SDK + pub
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             /opt/hostedtoolcache/flutter
@@ -191,7 +207,7 @@ jobs:
           restore-keys: |
             flutter-${{ env.FLUTTER_VERSION }}-${{ runner.os }}-
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -211,7 +227,7 @@ jobs:
       - name: Checksum packaged binaries
         run: python3 tool/nightly_release.py checksum crispcloud-nightly-web.tar.gz
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: nightly-web
           path: |
@@ -225,11 +241,11 @@ jobs:
   build-linux:
     name: Build Linux
     needs: [check-changes, test]
-    if: needs.check-changes.outputs.has_changes == 'true'
+    if: needs.check-changes.outputs.linux == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ needs.check-changes.outputs.sha }}
 
@@ -237,7 +253,7 @@ jobs:
         uses: ./.github/actions/setup-ebook-rust
 
       - name: Cache Flutter SDK + pub
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             /opt/hostedtoolcache/flutter
@@ -246,7 +262,7 @@ jobs:
           restore-keys: |
             flutter-${{ env.FLUTTER_VERSION }}-${{ runner.os }}-
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -281,7 +297,7 @@ jobs:
       - name: Checksum packaged binaries
         run: python3 tool/nightly_release.py checksum crispcloud-nightly-linux-x64.tar.gz
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: nightly-linux-x64
           path: |
@@ -291,15 +307,25 @@ jobs:
           retention-days: 5
           compression-level: 0
 
-  # ---------- Build Windows ----------
+  # ---------- Qualify and build Windows ----------
+  qualify-windows-live:
+    name: Qualify Windows file operations
+    needs: check-changes
+    if: needs.check-changes.outputs.windows == 'true'
+    uses: ./.github/workflows/windows-live.yml
+    with:
+      source_sha: ${{ needs.check-changes.outputs.sha }}
+    secrets:
+      GH_PAT: ${{ secrets.GH_PAT }}
+
   build-windows:
     name: Build Windows
-    needs: [check-changes, test]
-    if: needs.check-changes.outputs.has_changes == 'true'
+    needs: [check-changes, test, qualify-windows-live]
+    if: needs.check-changes.outputs.windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ needs.check-changes.outputs.sha }}
 
@@ -307,7 +333,7 @@ jobs:
         uses: ./.github/actions/setup-ebook-rust
 
       - name: Cache Flutter SDK + pub
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             C:\hostedtoolcache\windows\flutter
@@ -316,7 +342,7 @@ jobs:
           restore-keys: |
             flutter-${{ env.FLUTTER_VERSION }}-windows-
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -354,10 +380,14 @@ jobs:
         shell: pwsh
         run: Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath crispcloud-nightly-windows-x64.zip
 
+      - name: Verify the packaged Windows app starts
+        shell: pwsh
+        run: ./tool/windows_startup_smoke.ps1 -Archive crispcloud-nightly-windows-x64.zip
+
       - name: Checksum packaged binaries
         run: python tool/nightly_release.py checksum crispcloud-nightly-windows-x64.zip
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: nightly-windows-x64
           path: |
@@ -370,13 +400,12 @@ jobs:
   # ---------- Build macOS ----------
   build-macos:
     name: Build macOS
-    needs: [check-changes, test]
-    if: needs.check-changes.outputs.has_changes == 'true'
+    needs: [check-changes, test, crypto-hardware-macos]
+    if: needs.check-changes.outputs.macos == 'true'
     runs-on: macos-latest
     timeout-minutes: 40
-    continue-on-error: true  # macOS runners scarce on free tier
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ needs.check-changes.outputs.sha }}
 
@@ -386,7 +415,7 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache Flutter SDK + pub
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/hostedtoolcache/flutter
@@ -395,7 +424,7 @@ jobs:
           restore-keys: |
             flutter-${{ env.FLUTTER_VERSION }}-macos-
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -432,7 +461,7 @@ jobs:
       - name: Checksum packaged binaries
         run: python3 tool/nightly_release.py checksum crispcloud-nightly-macos.zip crispcloud-nightly-macos.dmg
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: nightly-macos
           path: |
@@ -448,11 +477,11 @@ jobs:
   build-android:
     name: Build Android
     needs: [check-changes, test]
-    if: needs.check-changes.outputs.has_changes == 'true'
+    if: needs.check-changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ needs.check-changes.outputs.sha }}
 
@@ -462,7 +491,7 @@ jobs:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
           android: 'true'
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: zulu
           java-version: '17'
@@ -470,7 +499,7 @@ jobs:
         uses: ./.github/actions/gradle-network
 
       - name: Cache Gradle
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/.gradle/caches
@@ -480,7 +509,7 @@ jobs:
             gradle-${{ runner.os }}-
 
       - name: Cache Flutter SDK + pub
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             /opt/hostedtoolcache/flutter
@@ -489,7 +518,7 @@ jobs:
           restore-keys: |
             flutter-${{ env.FLUTTER_VERSION }}-${{ runner.os }}-
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -564,7 +593,7 @@ jobs:
       - name: Checksum packaged binaries
         run: python3 tool/nightly_release.py checksum crispcloud-nightly-android.apk
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: nightly-android
           path: |
@@ -582,13 +611,12 @@ jobs:
   # ---------- Build iOS ----------
   build-ios:
     name: Build iOS (no-codesign)
-    needs: [check-changes, test]
-    if: needs.check-changes.outputs.has_changes == 'true'
+    needs: [check-changes, test, crypto-hardware-macos]
+    if: needs.check-changes.outputs.ios == 'true'
     runs-on: macos-latest
     timeout-minutes: 45
-    continue-on-error: true  # macOS runners scarce on free tier
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ needs.check-changes.outputs.sha }}
 
@@ -598,7 +626,7 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
 
       - name: Cache Flutter SDK + pub
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/hostedtoolcache/flutter
@@ -607,7 +635,7 @@ jobs:
           restore-keys: |
             flutter-${{ env.FLUTTER_VERSION }}-macos-
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -639,7 +667,7 @@ jobs:
       - name: Checksum packaged binaries
         run: python3 tool/nightly_release.py checksum crispcloud-nightly-ios-nosign.zip
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: nightly-ios-nosign
           path: |
@@ -653,26 +681,69 @@ jobs:
   publish-nightly:
     name: Publish nightly release
     needs: [check-changes, test, build-web, build-linux, build-windows, build-macos, build-android, build-ios]
-    # Web remains the mandatory artifact; optional-platform failures do not
-    # block a nightly, but must be listed rather than hidden by stale assets.
-    if: ${{ !cancelled() && needs.check-changes.outputs.has_changes == 'true' && needs.test.result == 'success' && needs.build-web.result == 'success' }}
+    if: >-
+      !cancelled() && needs.check-changes.result == 'success' &&
+      needs.check-changes.outputs.has_changes == 'true' && needs.test.result == 'success' &&
+      (needs.check-changes.outputs.web == 'false' || needs.build-web.result == 'success') &&
+      (needs.check-changes.outputs.windows == 'false' || needs.build-windows.result == 'success') &&
+      (needs.build-web.result == 'success' || needs.build-windows.result == 'success' ||
+       needs.build-linux.result == 'success' || needs.build-macos.result == 'success' ||
+       needs.build-ios.result == 'success' || needs.build-android.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ needs.check-changes.outputs.sha }}
           fetch-depth: 0
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           pattern: nightly-*
           path: artifacts
 
+      - name: Attest the platform packages
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: |
+            artifacts/**/*.zip
+            artifacts/**/*.tar.gz
+            artifacts/**/*.apk
+            artifacts/**/*.dmg
       - name: Verify and publish current-run nightly packages
         env:
           GH_TOKEN: ${{ github.token }}
+          NIGHTLY_RESULTS: ${{ toJSON(needs) }}
           NIGHTLY_SHA: ${{ needs.check-changes.outputs.sha }}
         run: python3 tool/nightly_release.py publish --sha "$NIGHTLY_SHA" --artifacts artifacts
+
+  report:
+    name: Report nightly qualification
+    needs: [check-changes, test, qualify-windows-live, crypto-hardware-macos, build-web, build-linux, build-windows, build-macos, build-android, build-ios, publish-nightly]
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: List failures, skipped platforms and repair targets
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PYREPORT'
+          import json, os
+          results = json.loads(os.environ["RESULTS"])
+          failed = []
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              print("### Nightly", os.environ["GITHUB_SHA"], file=out)
+              for job, info in results.items():
+                  print(f"- {job} — {info['result']}", file=out)
+                  if info["result"] in ("failure", "cancelled"):
+                      failed.append(job)
+              if failed:
+                  print("Previous downloads remain available. Missing platforms retry at the next scheduled check.", file=out)
+          if failed:
+              raise SystemExit("Failed or cancelled jobs for " + os.environ["GITHUB_SHA"] + " — " + ", ".join(failed))
+          PYREPORT

@@ -39,7 +39,7 @@ abstract final class OfficeSpell {
       return const <OfficeSpellIssue>[];
     }
     final List<OfficeSpellIssue> issues = <OfficeSpellIssue>[];
-    final RegExp word = RegExp(r'[\p{L}\p{N}]+', unicode: true);
+    final RegExp word = RegExp(r'[\p{L}\p{M}\p{N}]+', unicode: true);
     for (final Match match in word.allMatches(text)) {
       final String token = match.group(0)!;
       if (!known.contains(token.toLowerCase()) &&

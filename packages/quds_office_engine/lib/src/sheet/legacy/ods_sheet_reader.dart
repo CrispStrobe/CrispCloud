@@ -9,39 +9,54 @@
 // imported ODS can be edited and saved as `.xlsx`.
 
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../../odf/odf_text.dart';
 import '../../opc/zip/zip_reader.dart';
+import '../../visual/office_media.dart';
 import '../../visual/office_visual.dart';
 import '../../xml/xml_node.dart';
 import '../../xml/xml_reader.dart';
+import '../formula/formula_array_marks.dart';
+import '../formula/formula_ast.dart' show FormulaErrorValue;
+import '../formula/formula_refs.dart';
 import '../model/sml_analysis.dart';
+import '../model/sml_external_book.dart';
 import '../model/sml_workbook.dart';
+import '../serial/shape_anchor.dart';
+import '../serial/sheet_drawing_io.dart';
 import '../styles/sml_styles.dart';
+import 'ods_cell_style.dart';
+import 'ods_charts.dart';
+import 'ods_filter.dart';
+import 'ods_formula.dart';
+import 'ods_number_format.dart';
+import 'ods_pivots.dart';
+import 'ods_shapes.dart';
 
 typedef _OdsAnnotation = ({String text, String author});
 typedef _OdsImage = ({
   String name,
-  Uint8List bytes,
+
+  /// A picture, or else the document of a chart or another shape.
+  Uint8List? bytes,
+  XmlElement? chart,
+  OdsShape? shape,
+
+  /// Its place among all of them, if the file says so.
+  int? order,
   double width,
   double height,
+
+  /// The place in the cell, or on the sheet, in pixels.
+  double x,
+  double y,
 });
-typedef _OdsValidation = ({
-  SmlValidationKind kind,
-  SmlValidationOperator operator,
-  String formula1,
-  String formula2,
-  List<String> items,
-  bool allowBlank,
-  String promptTitle,
-  String prompt,
-  String errorTitle,
-  String error,
-  String errorStyle,
-  SmlRange? sourceRange,
-  String? sourceSheet,
-});
+
+/// A rule whose range is not known yet, and the cell its references are
+/// written for.
+typedef _OdsValidation = ({SmlDataValidation rule, SmlCellRef? base});
 typedef _OdsCellContent = ({
   Object? value,
   String? formula,
@@ -82,6 +97,9 @@ abstract final class OdsSheetReader {
   static const _svg =
       'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0';
   static const _xlink = 'http://www.w3.org/1999/xlink';
+  static const _config = 'urn:oasis:names:tc:opendocument:xmlns:config:1.0';
+  static const _loext =
+      'urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0';
   static const _calcext =
       'urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0';
 
@@ -113,7 +131,13 @@ abstract final class OdsSheetReader {
     final numberStyles = <String, XmlElement>{};
     final pageLayouts = <String, XmlElement>{};
     final masterPages = <String, XmlElement>{};
+    final fontFaces = <String, String>{};
     void collectStyles(XmlElement styleRoot) {
+      for (final face in _descendants(styleRoot, 'font-face', _style)) {
+        final name = _attribute(face, 'name', _style);
+        final family = _family(_attribute(face, 'font-family', _svg));
+        if (name != null && family != null) fontFaces[name] = family;
+      }
       for (final collection in ['styles', 'automatic-styles']) {
         final parent = styleRoot.firstChild(collection, namespaceUri: _office);
         if (parent == null) continue;
@@ -127,7 +151,14 @@ abstract final class OdsSheetReader {
           if (name == null) continue;
           if (_is(style, 'style', _style)) {
             final family = _attribute(style, 'family', _style);
-            if (family != null) styles['$family:$name'] = style;
+            if (family != null) {
+              styles['$family:$name'] = style;
+              // Conditional formats refer to the name that is shown.
+              final shown = _attribute(style, 'display-name', _style);
+              if (shown != null) {
+                styles.putIfAbsent('$family:$shown', () => style);
+              }
+            }
           } else if (_is(style, 'page-layout', _style)) {
             pageLayouts[name] = style;
           } else if (style.namespaceUri == _number) {
@@ -140,8 +171,9 @@ abstract final class OdsSheetReader {
       }
     }
 
+    XmlElement? namedRoot;
     if (zip.contains('styles.xml')) {
-      final named = _readXml(zip, 'styles.xml', budget);
+      final named = namedRoot = _readXml(zip, 'styles.xml', budget);
       if (!_is(named, 'document-styles', _office)) {
         throw const OdsSheetFormatException('Invalid ODF named styles');
       }
@@ -161,7 +193,20 @@ abstract final class OdsSheetReader {
     collectMasters(root);
 
     final book = SmlWorkbook(sheets: <SmlWorksheet>[], styles: SmlStyleSheet());
-    final tables = spreadsheet.childrenNamed('table', namespaceUri: _table);
+    final others = <_OtherCells>[];
+    final tables = [
+      for (final table in spreadsheet.childrenNamed(
+        'table',
+        namespaceUri: _table,
+      ))
+        if (_OtherCells.of(table) case final other?)
+          () {
+            others.add(other);
+            return null;
+          }()
+        else
+          table,
+    ].nonNulls.toList();
     if (tables.isEmpty || tables.length > 128) {
       throw const OdsSheetFormatException('ODS requires 1 to 128 worksheets');
     }
@@ -185,23 +230,49 @@ abstract final class OdsSheetReader {
           ),
         ) ??
         _odfDefaultRowHeightPoints;
+    book.locksStructure =
+        _attribute(spreadsheet, 'structure-protected', _table) == 'true';
     // ODF stores shared definitions beside the worksheet tables. Keep legacy
     // table-local definitions scoped to their own sheet for compatibility.
+    final nullDate = spreadsheet
+        .firstChild('calculation-settings', namespaceUri: _table)
+        ?.firstChild('null-date', namespaceUri: _table);
+    if (nullDate != null &&
+        (_attribute(nullDate, 'date-value', _table) ?? '').startsWith(
+          '1904-01-01',
+        )) {
+      book.uses1904Dates = true;
+      budget.firstDay = 1462;
+    }
+    final looks = _OdsLooks(
+      styles,
+      numberStyles,
+      fontFaces,
+      book.styles!,
+      budget,
+    );
+    // How many pixels wide a digit of the usual font is.
+    final usual = _styleChain(styles, 'table-cell', 'Default');
+    final digitWidth =
+        looks.family(usual) == 'Calibri' &&
+            _lengthToPoints(
+                  _property(usual, 'text-properties', 'font-size', _fo),
+                ) ==
+                11
+        ? 7.0
+        : _odfMaxDigitWidthPx;
+    final filteredRows = <SmlWorksheet, Set<int>>{};
+    final charts = <({SmlWorksheet sheet, SmlCellRef at, _OdsImage image})>[];
+    final shapes = <SmlWorksheet, List<(OdsShape, SmlCellRef?)>>{};
+    final orders = <SmlDrawing, int>{};
+    final shapeReader = OdsShapes(styles, fontFaces, [?namedRoot, root]);
     final sharedValidations = <String, _OdsValidation>{};
     for (final container in spreadsheet.childrenNamed(
       'content-validations',
       namespaceUri: _table,
     )) {
-      sharedValidations.addAll(_readValidationDefinitions(container));
+      sharedValidations.addAll(_readValidationDefinitions(container, budget));
     }
-    final pendingValidations =
-        <
-          ({
-            SmlWorksheet sheet,
-            List<SmlCellRef> refs,
-            _OdsValidation definition,
-          })
-        >[];
     for (final table in tables) {
       final name = _attribute(table, 'name', _table)?.trim();
       final tableStyle = _styleChain(
@@ -217,25 +288,33 @@ abstract final class OdsSheetReader {
         hidden:
             _property(tableStyle, 'table-properties', 'display', _table) ==
             'false',
+        rightToLeft:
+            _property(tableStyle, 'table-properties', 'writing-mode', _style) ==
+            'rl-tb',
         tabColorRgb: _hex(
           _property(tableStyle, 'table-properties', 'tab-color', _table),
         ),
       );
+      if (_attribute(table, 'protected', _table) == 'true') {
+        sheet.protection = _readProtection(table);
+      }
+      final columnWidthPoints =
+          _tailWidth(table, styles) ?? defaultColumnWidthPoints;
       final masterName = _styleAttribute(tableStyle, 'master-page-name');
       final master = masterName == null ? null : masterPages[masterName];
       final layoutName = master == null
           ? null
           : _attribute(master, 'page-layout-name', _style);
       final layout = layoutName == null ? null : pageLayouts[layoutName];
-      if (layout != null) sheet.pageSetup = _odsPageSetup(layout);
+      if (layout != null) sheet.pageSetup = _odsPageSetup(layout, master);
       if (master != null) {
         final headerFooter = _odsHeaderFooter(master);
         if (headerFooter != null) sheet.headerFooter = headerFooter;
       }
       final printRanges = _attribute(table, 'print-ranges', _table);
       if (printRanges != null) {
-        for (final part in printRanges.split(RegExp(r'\s+'))) {
-          final parsed = _odsRangeAddress(part);
+        for (final part in _rangeList.allMatches(printRanges)) {
+          final parsed = _odsRangeAddress(part[0]);
           if (parsed != null && parsed.sheet == sheet.name) {
             sheet.printArea = parsed.range;
             break;
@@ -243,22 +322,24 @@ abstract final class OdsSheetReader {
         }
       }
       sheet.importDefaultColumnWidth(
-        excelWidth: defaultColumnWidthPoints * 96 / 72 / _odfMaxDigitWidthPx,
+        excelWidth: columnWidthPoints * 96 / 72 / digitWidth,
       );
       final columnDefaults = _readColumns(
         table,
         sheet,
         styles,
         budget,
-        defaultColumnWidthPoints,
+        columnWidthPoints,
+        digitWidth,
       );
       final validationDefinitions = <String, _OdsValidation>{
         ...sharedValidations,
-        ..._readValidationDefinitions(table),
+        ..._readValidationDefinitions(table, budget),
       };
-      final validationRefs = <String, List<SmlCellRef>>{};
+      final validationAreas = <String, List<SmlRange>>{};
       var rowIndex = 0;
       final pendingRowHeights = <({int start, int count, double height})>[];
+      final matrices = <({SmlCellRef ref, int columns, int rows})>[];
       for (final row in _members(table, 'table-row', const {
         'table-row-group',
         'table-rows',
@@ -275,6 +356,19 @@ abstract final class OdsSheetReader {
           for (var r = 0; r < rowRepeat && rowIndex + r < _maxRows; r++) {
             sheet.hiddenRows.add(rowIndex + r);
           }
+        }
+        if (rowVisibility == 'filter') {
+          budget.dimensions(rowRepeat);
+          final rows = filteredRows.putIfAbsent(sheet, () => {});
+          for (var r = 0; r < rowRepeat && rowIndex + r < _maxRows; r++) {
+            rows.add(rowIndex + r);
+          }
+        }
+        if (_isWithin(row, 'table-header-rows')) {
+          sheet.printTitleRows = SmlRange(
+            sheet.printTitleRows?.start ?? SmlCellRef(0, rowIndex),
+            SmlCellRef(0, rowIndex + rowRepeat - 1),
+          );
         }
         var rowOutlineLevel = 0;
         XmlElement? rowAncestor = row.parent;
@@ -305,9 +399,9 @@ abstract final class OdsSheetReader {
                 int colSpan,
                 int rowSpan,
                 SmlCell? cell,
+                bool covered,
                 _OdsAnnotation? annotation,
                 List<_OdsImage> images,
-                String? validationName,
               })
             >[];
         var column = 0;
@@ -320,12 +414,47 @@ abstract final class OdsSheetReader {
             continue;
           }
           final repeat = _repeat(element, 'number-columns-repeated');
-          if (element.localName == 'covered-table-cell') {
+          final covered = element.localName == 'covered-table-cell';
+          if (covered) {
+            // What a merged cell hides is still there, and formulas count it.
             if (_attribute(element, 'value-type', _office) != null ||
                 _attribute(element, 'formula', _table) != null ||
-                _text(element).isNotEmpty ||
-                _readAnnotation(element) != null) {
-              throw const OdsSheetFormatException('Covered cell contains data');
+                element.childElements.isNotEmpty) {
+              final content = _readCellContent(
+                element,
+                zip,
+                budget,
+                shapeReader,
+              );
+              if (content.annotation != null) {
+                budget.comments(repeat * rowRepeat);
+              }
+              final cell = looks.cell(
+                content,
+                _attribute(element, 'style-name', _table),
+                preserveEmptyStyle: false,
+              );
+              final from = column - pendingCovered;
+              if (from + repeat > _maxColumns ||
+                  rowIndex + rowRepeat > _maxRows) {
+                throw const OdsSheetFormatException(
+                  'ODS data exceeds the supported grid',
+                );
+              }
+              budget.cells(repeat * rowRepeat);
+              if (cell != null || content.images.isNotEmpty) {
+                hasData = true;
+                entries.add((
+                  column: from,
+                  repeat: repeat,
+                  colSpan: 1,
+                  rowSpan: 1,
+                  cell: cell,
+                  covered: true,
+                  annotation: content.annotation,
+                  images: content.images,
+                ));
+              }
             }
             // A spanning origin already reserves its covered columns. Consume
             // explicit placeholders once; additional covered positions still
@@ -342,10 +471,21 @@ abstract final class OdsSheetReader {
           }
           final colSpan = _repeat(element, 'number-columns-spanned');
           final rowSpan = _repeat(element, 'number-rows-spanned');
-          if (_repeat(element, 'number-matrix-columns-spanned') > 1 ||
-              _repeat(element, 'number-matrix-rows-spanned') > 1) {
+          final matrix =
+              _attribute(element, 'number-matrix-columns-spanned', _table) !=
+                      null ||
+                  _attribute(element, 'number-matrix-rows-spanned', _table) !=
+                      null
+              ? (
+                  columns: _repeat(element, 'number-matrix-columns-spanned'),
+                  rows: _repeat(element, 'number-matrix-rows-spanned'),
+                )
+              : null;
+          if (matrix != null &&
+              (column + matrix.columns > _maxColumns ||
+                  rowIndex + matrix.rows > _maxRows)) {
             throw const OdsSheetFormatException(
-              'Matrix formulas are not supported',
+              'ODS data exceeds the supported grid',
             );
           }
           if (element.childrenNamed('table', namespaceUri: _table).isNotEmpty) {
@@ -355,16 +495,31 @@ abstract final class OdsSheetReader {
           }
           // Parse values and formulas once, then resolve each column's style.
           // Repetition can cross columns with different default cell styles.
-          final content = _readCellContent(element, zip, budget);
+          final content = _readCellContent(element, zip, budget, shapeReader);
           if (content.annotation != null) budget.comments(repeat * rowRepeat);
           final validationName = _attribute(
             element,
             'content-validation-name',
             _table,
           );
-          final hasValidation = validationDefinitions.containsKey(
-            validationName,
-          );
+          if (validationName != null &&
+              validationDefinitions.containsKey(validationName)) {
+            if (column + repeat > SmlWorksheet.excelColumnCount ||
+                rowIndex + rowRepeat > SmlWorksheet.excelRowCount) {
+              throw const OdsSheetFormatException(
+                'ODS data exceeds the supported grid',
+              );
+            }
+            // Rules may cover whole columns, so these are kept as areas.
+            validationAreas
+                .putIfAbsent(validationName, () => <SmlRange>[])
+                .add(
+                  SmlRange(
+                    SmlCellRef(column, rowIndex),
+                    SmlCellRef(column + repeat - 1, rowIndex + rowRepeat - 1),
+                  ),
+                );
+          }
           final explicitStyle = _attribute(element, 'style-name', _table);
           final defaultStyle = explicitStyle ?? rowDefault;
           for (final run in _cellStyleRuns(
@@ -374,22 +529,26 @@ abstract final class OdsSheetReader {
             columnDefaults,
             budget,
           )) {
-            final cell = _createCell(
+            final cell = looks.cell(
               content,
               run.styleName,
-              book.styles!,
-              styles,
-              numberStyles,
-              budget,
               preserveEmptyStyle:
                   explicitStyle != null && explicitStyle != 'Default',
             );
-            if (cell != null || colSpan > 1 || rowSpan > 1 || hasValidation) {
-              if (cell == null && hasValidation) {
-                // Blank input cells still carry rules. Charge their expanded
-                // references to the same budget as materialized cells.
-                budget.cells(run.repeat * rowRepeat);
+            final formula = cell?.formula;
+            if (formula != null) {
+              if (matrix != null) {
+                cell!.arrayMode = (formula: formula, scalar: false);
+                matrices.add((
+                  ref: SmlCellRef(column, rowIndex),
+                  columns: matrix.columns,
+                  rows: matrix.rows,
+                ));
+              } else if (mayTakeOneValue(formula)) {
+                cell!.arrayMode = (formula: formula, scalar: true);
               }
+            }
+            if (cell != null || colSpan > 1 || rowSpan > 1) {
               if (run.column + run.repeat + colSpan - 1 > _maxColumns ||
                   rowIndex + rowRepeat + rowSpan - 1 > _maxRows) {
                 throw const OdsSheetFormatException(
@@ -400,11 +559,6 @@ abstract final class OdsSheetReader {
                   (repeat > 1 || (rowSpan > 1 && rowRepeat > 1))) {
                 throw const OdsSheetFormatException(
                   'Repeated merged anchors are not supported',
-                );
-              }
-              if (cell?.formula != null && (repeat > 1 || rowRepeat > 1)) {
-                throw const OdsSheetFormatException(
-                  'Repeated formulas are not supported',
                 );
               }
               if (cell != null) {
@@ -434,9 +588,9 @@ abstract final class OdsSheetReader {
                 colSpan: colSpan,
                 rowSpan: rowSpan,
                 cell: cell,
+                covered: false,
                 annotation: content.annotation,
                 images: content.images,
-                validationName: validationName,
               ));
             }
           }
@@ -479,12 +633,7 @@ abstract final class OdsSheetReader {
             for (final entry in entries) {
               for (var c = 0; c < entry.repeat; c++) {
                 final ref = SmlCellRef(entry.column + c, rowIndex + r);
-                if (entry.validationName case final name?) {
-                  validationRefs
-                      .putIfAbsent(name, () => <SmlCellRef>[])
-                      .add(ref);
-                }
-                if (sheet.merges.isNotEmpty) {
+                if (sheet.merges.isNotEmpty && !entry.covered) {
                   budget.mergeCoverage(sheet.merges.length);
                   if (sheet.merges.any((merge) => merge.containsRef(ref))) {
                     throw const OdsSheetFormatException(
@@ -508,20 +657,19 @@ abstract final class OdsSheetReader {
                 }
                 if (entry.images.isNotEmpty && c == 0 && r == 0) {
                   for (final image in entry.images) {
-                    budget.image(image.bytes.length);
-                    sheet.drawings.add(
-                      SmlDrawing(
-                        visual: OfficeVisual(
-                          kind: OfficeVisualKind.picture,
-                          title: image.name,
-                          imageBytes: image.bytes,
-                          width: image.width,
-                          height: image.height,
-                        ),
-                        col: ref.col,
-                        row: ref.row,
-                      ),
-                    );
+                    if (image.shape case final shape?) {
+                      (shapes[sheet] ??= []).add((shape, ref));
+                      continue;
+                    }
+                    budget.image(image.bytes?.length ?? 0);
+                    if (image.chart != null) {
+                      // Its cells may come later.
+                      charts.add((sheet: sheet, at: ref, image: image));
+                      continue;
+                    }
+                    final picture = _picture(image, ref);
+                    if (image.order case final order?) orders[picture] = order;
+                    sheet.drawings.add(picture);
                   }
                 }
                 if (entry.colSpan > 1 || entry.rowSpan > 1) {
@@ -547,69 +695,147 @@ abstract final class OdsSheetReader {
         }
         rowIndex += rowRepeat;
       }
+      for (final (:ref, :columns, :rows) in matrices) {
+        final range = SmlRange(
+          ref,
+          SmlCellRef(ref.col + columns - 1, ref.row + rows - 1),
+        );
+        budget.cells(columns * rows);
+        sheet.cell(ref).spillRange = range;
+        for (final child in range.cells) {
+          if (child.col == ref.col && child.row == ref.row) continue;
+          final cell = sheet.cellOrNull(child);
+          if (cell != null && cell.formula == null) cell.spillAnchor = ref;
+        }
+      }
       sheet.conditionalFormats.addAll(
         _readConditionalFormats(table, styles, budget),
       );
       for (final definition in validationDefinitions.entries) {
-        final refs = validationRefs[definition.key];
-        if (refs == null || refs.isEmpty) continue;
-        if (definition.value.items.isEmpty &&
-            definition.value.sourceRange != null) {
-          pendingValidations.add((
-            sheet: sheet,
-            refs: refs,
-            definition: definition.value,
-          ));
-          continue;
+        final areas = validationAreas[definition.key];
+        if (areas == null) continue;
+        _addValidations(sheet, areas, definition.value, budget);
+      }
+      if (table.firstChild('shapes', namespaceUri: _table) case final list?) {
+        // These are placed on the sheet and not in a cell.
+        for (final image in _readImages(
+          list,
+          zip,
+          budget,
+          shapeReader,
+          inCell: false,
+        )) {
+          if (image.shape case final shape?) {
+            (shapes[sheet] ??= []).add((shape, null));
+            continue;
+          }
+          final (at, x, y) = _cellAt(sheet, image.x, image.y, image.width);
+          final placed = (
+            name: image.name,
+            bytes: image.bytes,
+            chart: image.chart,
+            shape: null,
+            order: image.order,
+            width: image.width,
+            height: image.height,
+            x: x,
+            y: y,
+          );
+          if (image.chart == null) {
+            final picture = _picture(placed, at);
+            if (image.order case final order?) orders[picture] = order;
+            sheet.drawings.add(picture);
+          } else {
+            charts.add((sheet: sheet, at: at, image: placed));
+          }
         }
-        _addValidations(sheet, refs, definition.value, budget);
       }
       book.sheets.add(sheet);
     }
-    for (final pending in pendingValidations) {
-      final definition = pending.definition;
-      final sourceName = definition.sourceSheet;
-      final sourceRange = definition.sourceRange;
-      if (sourceName == null || sourceRange == null) continue;
-      final source = book.sheetByName(sourceName);
-      if (source == null) continue;
-      if (sourceRange.minRow < 0 ||
-          sourceRange.minCol < 0 ||
-          sourceRange.maxRow >= 1048576 ||
-          sourceRange.maxCol >= 16384) {
-        throw const OdsSheetFormatException(
-          'Invalid ODS validation source range',
-        );
-      }
-      budget.validationSourceCells(
-        sourceRange.maxRow - sourceRange.minRow + 1,
-        sourceRange.maxCol - sourceRange.minCol + 1,
+    // A list from a sheet that is missing cannot be offered.
+    for (final sheet in book.sheets) {
+      sheet.validations.removeWhere(
+        (rule) =>
+            rule.listSourceSheet != null &&
+            book.sheetByName(rule.listSourceSheet!) == null,
       );
-      final items = <String>[];
-      for (final ref in sourceRange.cells) {
-        final value = source.cellOrNull(ref)?.asString ?? '';
-        if (value.isNotEmpty && !items.contains(value)) items.add(value);
-        if (items.length >= 1000) break;
-      }
-      if (items.isEmpty) continue;
-      _addValidations(pending.sheet, pending.refs, (
-        kind: SmlValidationKind.list,
-        operator: SmlValidationOperator.between,
-        formula1: items.join(','),
-        formula2: '',
-        items: items,
-        allowBlank: definition.allowBlank,
-        promptTitle: definition.promptTitle,
-        prompt: definition.prompt,
-        errorTitle: definition.errorTitle,
-        error: definition.error,
-        errorStyle: definition.errorStyle,
-        sourceRange: sourceRange,
-        sourceSheet: sourceName,
-      ), budget);
     }
-    _readOdsNamedMetadata(spreadsheet, book);
+    _readOdsNamedMetadata(spreadsheet, book, budget);
+    for (final other in others) {
+      other.read(book, zip, budget);
+    }
+    book.externalBooks.addAll(budget.externals);
+    for (final MapEntry(key: sheet, value: rows) in filteredRows.entries) {
+      // What the filter does not explain is hidden all the same.
+      sheet.hiddenRows.addAll(rows.where((row) => !sheet.isRowFiltered(row)));
+    }
+    if (zip.contains('settings.xml')) {
+      _readSettings(_readXml(zip, 'settings.xml', budget), book);
+    }
+    for (final (:sheet, :at, :image) in charts) {
+      final chart = OdsCharts.read(image.chart!, book, _odsRangeAddress);
+      if (chart == null) continue;
+      final drawing = SheetDrawingIo.addNativeChart(
+        book,
+        sheet,
+        chart.xml,
+        name: chart.title,
+        col: at.col,
+        row: at.row,
+        offsetX: image.x,
+        offsetY: image.y,
+        width: image.width,
+        height: image.height,
+      );
+      if (image.order case final order?) orders[drawing] = order;
+    }
+    for (final sheet in book.sheets) {
+      _stack(book, sheet, shapes[sheet] ?? const [], orders);
+    }
     return book;
+  }
+
+  /// Brings the pictures and charts of [sheet] into the order that they lie in,
+  /// and puts the [shapes] between them.
+  static void _stack(
+    SmlWorkbook book,
+    SmlWorksheet sheet,
+    List<(OdsShape, SmlCellRef?)> shapes,
+    Map<SmlDrawing, int> orders,
+  ) {
+    final drawings = sheet.drawings;
+    final known = drawings.every(orders.containsKey);
+    if (known && drawings.length > 1) {
+      final sorted = [...drawings.indexed]
+        ..sort((a, b) {
+          final order = orders[a.$2]!.compareTo(orders[b.$2]!);
+          return order == 0 ? a.$1.compareTo(b.$1) : order;
+        });
+      drawings
+        ..clear()
+        ..addAll([for (final (_, drawing) in sorted) drawing]);
+    }
+    if (shapes.isEmpty) return;
+    final placed = [...shapes.indexed]
+      ..sort((a, b) {
+        final (one, two) = (a.$2.$1.order ?? 1 << 30, b.$2.$1.order ?? 1 << 30);
+        return one == two ? a.$1.compareTo(b.$1) : one.compareTo(two);
+      });
+    SheetDrawingIo.addShapes(book, sheet, [
+      for (final (index, (_, (shape, at))) in placed.indexed)
+        (
+          below: known && shape.order != null
+              ? drawings.where((it) => orders[it]! < shape.order!).length
+              : drawings.length,
+          // Pictures and charts have numbers from two on.
+          anchor: shape.anchor(
+            10000 + index,
+            sheet,
+            at == null ? 0 : sheet.columnLeft(at.col),
+            at == null ? 0 : sheet.rowTop(at.row),
+          ),
+        ),
+    ], ShapeAnchor.namespaces);
   }
 
   static XmlElement _readXml(ZipReader zip, String part, _OdsBudget budget) {
@@ -658,6 +884,126 @@ abstract final class OdsSheetReader {
     }
   }
 
+  static bool _isWithin(XmlElement element, String wrapper) {
+    XmlElement? parent = element.parent;
+    while (parent != null && !_is(parent, 'table', _table)) {
+      if (_is(parent, wrapper, _table)) return true;
+      parent = parent.parent;
+    }
+    return false;
+  }
+
+  /// The width of the columns that go on to the end of the sheet, in points.
+  static double? _tailWidth(XmlElement table, Map<String, XmlElement> styles) {
+    XmlElement? last;
+    var count = 0;
+    for (final column in _members(table, 'table-column', const {
+      'table-column-group',
+      'table-columns',
+      'table-header-columns',
+    })) {
+      last = column;
+      count += _repeat(column, 'number-columns-repeated');
+    }
+    if (last == null ||
+        count < 1024 ||
+        _repeat(last, 'number-columns-repeated') < 2) {
+      return null;
+    }
+    final width = _lengthToPoints(
+      _property(
+        _styleChain(
+          styles,
+          'table-column',
+          _attribute(last, 'style-name', _table),
+        ),
+        'table-column-properties',
+        'column-width',
+        _style,
+      ),
+    );
+    return width == null || width <= 0 ? null : width;
+  }
+
+  static SmlSheetProtection _readProtection(XmlElement table) {
+    final key = _attribute(table, 'protection-key', _table) ?? '';
+    final algorithm =
+        _attribute(table, 'protection-key-digest-algorithm', _table) ?? '';
+    final allowed = table.childElements
+        .where(
+          (child) =>
+              child.localName == 'table-protection' &&
+              (child.namespaceUri == _loext || child.namespaceUri == _table),
+        )
+        .firstOrNull;
+    String? right(String name) => allowed == null
+        ? null
+        : _attribute(allowed, name, allowed.namespaceUri);
+    return SmlSheetProtection(
+      nativeAttributes: {
+        if (key.isNotEmpty) ...{
+          'algorithmName': algorithm.isEmpty || algorithm.endsWith('sha1')
+              ? 'SHA-1'
+              : algorithm.endsWith('sha256')
+              ? 'SHA-256'
+              : algorithm,
+          'hashValue': key,
+          'saltValue': '',
+          'spinCount': '0',
+        },
+        for (final (name, own) in OdsCellStyle.selections)
+          if (right(name) == 'false') own: '1',
+        for (final (name, own) in OdsCellStyle.permissions)
+          if (right(name) == 'true') own: '0',
+      },
+    );
+  }
+
+  /// Frozen rows and columns, the zoom and the grid.
+  static void _readSettings(XmlElement root, SmlWorkbook book) {
+    Map<String, String> items(XmlElement element) => {
+      for (final child in element.childElements)
+        if (_is(child, 'config-item', _config))
+          _attribute(child, 'name', _config) ?? '': child.text.trim(),
+    };
+    for (final map in _descendants(root, 'config-item-map-named', _config)) {
+      if (_attribute(map, 'name', _config) != 'Tables') continue;
+      for (final entry in map.childElements) {
+        final name = _attribute(entry, 'name', _config);
+        final sheet = name == null ? null : book.sheetByName(name);
+        if (sheet == null) continue;
+        final values = items(entry);
+        int number(String name) => int.tryParse(values[name] ?? '') ?? 0;
+        // 1 is a window that is split, and 2 one whose first part is frozen.
+        if (number('HorizontalSplitMode') == 2) {
+          sheet.freezeCols = number(
+            'HorizontalSplitPosition',
+          ).clamp(0, _maxColumns);
+        }
+        if (number('VerticalSplitMode') == 2) {
+          sheet.freezeRows = number('VerticalSplitPosition').clamp(0, _maxRows);
+        }
+        if (sheet.freezeCols > 0 || sheet.freezeRows > 0) {
+          sheet.importedFrozenPaneTopLeft = SmlCellRef(
+            number('PositionRight').clamp(sheet.freezeCols, _maxColumns),
+            number('PositionBottom').clamp(sheet.freezeRows, _maxRows),
+          );
+        }
+        final zoom = number('ZoomValue');
+        if (zoom >= 10 && zoom <= 400 && zoom != 100) {
+          sheet.viewZoomPercent = zoom;
+        }
+        if (values['ShowGrid'] == 'false') sheet.viewShowGridlines = false;
+      }
+      final active = map.parent == null
+          ? null
+          : items(map.parent!)['ActiveTable'];
+      final sheet = active == null ? null : book.sheetByName(active);
+      if (sheet != null && book.sheets.length > 1) sheet.viewTabSelected = true;
+      return;
+    }
+  }
+
   static void _copyCell(SmlCell source, SmlCell target) {
     target
       ..type = source.type
@@ -672,8 +1018,11 @@ abstract final class OdsSheetReader {
       ..fontRgb = source.fontRgb
       ..hasExplicitFontColorEdit = source.hasExplicitFontColorEdit
       ..fontBold = source.fontBold
+      ..fontItalic = source.fontItalic
       ..fontSize = source.fontSize
       ..fontFamily = source.fontFamily
+      ..locked = source.locked
+      ..arrayMode = source.arrayMode
       ..hyperlink = source.hyperlink;
   }
 
@@ -683,6 +1032,7 @@ abstract final class OdsSheetReader {
     Map<String, XmlElement> styles,
     _OdsBudget budget,
     double defaultColumnWidthPoints,
+    double digitWidth,
   ) {
     final defaults = <int, String>{};
     var column = 0;
@@ -721,9 +1071,8 @@ abstract final class OdsSheetReader {
       if (width != null && width > 0) {
         // Retain the native Excel character units used by ODF producers so
         // an XLSX round trip does not apply a second pixel conversion.
-        final chars = width * 96 / 72 / _odfMaxDigitWidthPx;
-        final defaultChars =
-            defaultColumnWidthPoints * 96 / 72 / _odfMaxDigitWidthPx;
+        final chars = width * 96 / 72 / digitWidth;
+        final defaultChars = defaultColumnWidthPoints * 96 / 72 / digitWidth;
         if ((chars - defaultChars).abs() > 0.05) {
           budget.dimensions(count);
           for (var i = 0; i < count; i++) {
@@ -740,7 +1089,13 @@ abstract final class OdsSheetReader {
           if (outlineLevel > 0) properties['outlineLevel'] = '$outlineLevel';
         }
       }
-      if (cellStyle != null) {
+      if (count > 0 && _isWithin(element, 'table-header-columns')) {
+        sheet.printTitleCols = SmlRange(
+          sheet.printTitleCols?.start ?? SmlCellRef(column, 0),
+          SmlCellRef(end - 1, 0),
+        );
+      }
+      if (cellStyle != null && cellStyle != 'Default') {
         budget.dimensions(count);
         for (var i = 0; i < count; i++) {
           defaults[column + i] = cellStyle;
@@ -753,207 +1108,286 @@ abstract final class OdsSheetReader {
 
   static void _addValidations(
     SmlWorksheet sheet,
-    List<SmlCellRef> refs,
+    List<SmlRange> areas,
     _OdsValidation definition,
     _OdsBudget budget,
   ) {
-    refs.sort(
-      (a, b) =>
-          a.row == b.row ? a.col.compareTo(b.col) : a.row.compareTo(b.row),
-    );
-    var index = 0;
-    while (index < refs.length) {
-      var end = index;
-      while (end + 1 < refs.length &&
-          refs[end + 1].row == refs[index].row &&
-          refs[end + 1].col == refs[end].col + 1) {
-        end++;
+    // Cells follow each other in rows. Those of one rule become blocks again.
+    final blocks = <SmlRange>[];
+    final open = <(int, int), int>{};
+    for (var i = 0; i < areas.length; i++) {
+      var area = areas[i];
+      while (i + 1 < areas.length &&
+          areas[i + 1].minRow == area.minRow &&
+          areas[i + 1].minCol == area.maxCol + 1) {
+        area = SmlRange(area.start, areas[++i].end);
       }
+      final columns = (area.minCol, area.maxCol);
+      final above = open[columns];
+      if (above != null && blocks[above].maxRow + 1 == area.minRow) {
+        blocks[above] = SmlRange(blocks[above].start, area.end);
+      } else {
+        open[columns] = blocks.length;
+        blocks.add(area);
+      }
+    }
+    final (:rule, :base) = definition;
+    final from = base ?? blocks.first.start;
+    for (final block in blocks) {
+      String moved(String formula) =>
+          formula.isEmpty ||
+              rule.kind == SmlValidationKind.list && !rule.hasListFormula
+          ? formula
+          : FormulaRefShift.shift(
+              formula,
+              rows: block.minRow - from.row,
+              columns: block.minCol - from.col,
+            );
       budget.validation();
       sheet.validations.add(
-        SmlDataValidation(
-          range: SmlRange.parse('${refs[index].a1}:${refs[end].a1}'),
-          kind: definition.kind,
-          operator: definition.operator,
-          formula1: definition.formula1,
-          formula2: definition.formula2,
-          allowBlank: definition.allowBlank,
-          promptTitle: definition.promptTitle,
-          prompt: definition.prompt,
-          errorTitle: definition.errorTitle,
-          error: definition.error,
-          errorStyle: definition.errorStyle,
-          listSourceRange: definition.sourceRange,
-          listSourceSheet: definition.sourceSheet,
+        rule.copyWith(
+          range: block,
+          formula1: moved(rule.formula1),
+          formula2: moved(rule.formula2),
         ),
       );
-      index = end + 1;
     }
   }
 
   static Map<String, _OdsValidation> _readValidationDefinitions(
     XmlElement table,
+    _OdsBudget budget,
   ) {
     final definitions = <String, _OdsValidation>{};
-    final listCondition = RegExp(
-      r'cell-content-is-in-list\((.*)\)\s*$',
-      dotAll: true,
-    );
-    final between = RegExp(r'cell-content-is-between\(([^,]+),([^)]+)\)');
-    final comparison = RegExp(
-      r'cell-content(?:-text-length)?\(\)\s*(>=|<=|<>|!=|>|<|=)\s*([^\s)]+)',
-    );
     for (final validation in _descendants(
       table,
       'content-validation',
       _table,
     )) {
       final name = _attribute(validation, 'name', _table);
-      final condition = _attribute(validation, 'condition', _table);
-      if (name == null || condition == null) continue;
-      final lowerCondition = condition.toLowerCase();
-      final allowBlank =
-          _attribute(validation, 'allow-empty-cell', _table) != 'false';
-      var promptTitle = '';
-      var prompt = '';
-      var errorTitle = _attribute(validation, 'title', _table) ?? '';
-      var error = _attribute(validation, 'message', _table) ?? '';
-      var errorStyle = 'stop';
+      if (name == null) continue;
+      final condition = _attribute(validation, 'condition', _table) ?? '';
+      final rule = _readValidationCondition(condition, budget.firstDay);
+      if (rule == null) continue;
+      rule
+        ..allowBlank =
+            _attribute(validation, 'allow-empty-cell', _table) != 'false'
+        ..errorTitle = _attribute(validation, 'title', _table) ?? ''
+        ..error = _attribute(validation, 'message', _table) ?? '';
+      // Without a message, other values are accepted silently.
+      rule.showErrorMessage =
+          rule.errorTitle.isNotEmpty || rule.error.isNotEmpty;
       for (final child in validation.childElements) {
         final title = _attribute(child, 'title', _table) ?? '';
         final text = _text(child).trim();
+        final shown = _attribute(child, 'display', _table) != 'false';
         if (_is(child, 'help-message', _table)) {
-          promptTitle = title;
-          prompt = text;
+          rule
+            ..promptTitle = title
+            ..prompt = text
+            ..showInputMessage = shown;
         } else if (_is(child, 'error-message', _table)) {
-          errorTitle = title;
-          error = text;
-          errorStyle = _attribute(child, 'message-type', _table) ?? 'stop';
-        }
-      }
-      final listMatch = listCondition.firstMatch(condition);
-      if (listMatch != null) {
-        var argument = listMatch.group(1)!.trim();
-        if (argument.startsWith('[') && argument.endsWith(']')) {
-          argument = argument.substring(1, argument.length - 1).trim();
-        }
-        final items = <String>[];
-        SmlRange? sourceRange;
-        String? sourceSheet;
-        if (argument.contains(':') &&
-            !argument.contains(';') &&
-            !argument.contains('"')) {
-          final parsed = _odsRangeAddress(argument);
-          sourceRange = parsed?.range;
-          sourceSheet = parsed?.sheet;
-        } else {
-          for (final raw in argument.split(';')) {
-            var item = raw.trim();
-            if (item.length >= 2 &&
-                item.startsWith('"') &&
-                item.endsWith('"')) {
-              item = item.substring(1, item.length - 1).replaceAll('""', '"');
+          rule
+            ..errorTitle = title
+            ..error = text
+            ..errorStyle = switch (_attribute(child, 'message-type', _table)) {
+              'warning' => 'warning',
+              'information' => 'information',
+              _ => 'stop',
             }
-            if (item.isNotEmpty) items.add(item);
-          }
+            ..showErrorMessage = shown;
         }
-        if (items.isEmpty && sourceRange == null) continue;
-        definitions[name] = (
-          kind: SmlValidationKind.list,
-          operator: SmlValidationOperator.between,
-          formula1: items.join(','),
-          formula2: '',
-          items: items,
-          allowBlank: allowBlank,
-          promptTitle: promptTitle,
-          prompt: prompt,
-          errorTitle: errorTitle,
-          error: error,
-          errorStyle: errorStyle,
-          sourceRange: sourceRange,
-          sourceSheet: sourceSheet,
-        );
-        continue;
       }
-
-      final SmlValidationKind kind;
-      if (lowerCondition.contains('cell-content-is-whole-number')) {
-        kind = SmlValidationKind.whole;
-      } else if (lowerCondition.contains('cell-content-is-decimal-number')) {
-        kind = SmlValidationKind.decimal;
-      } else if (lowerCondition.contains('cell-content-is-date')) {
-        kind = SmlValidationKind.date;
-      } else if (lowerCondition.contains('cell-content-text-length')) {
-        kind = SmlValidationKind.textLength;
-      } else if (lowerCondition.contains('is-true-formula(')) {
-        final start = condition.indexOf('is-true-formula(');
-        final open = condition.indexOf('(', start);
-        final close = condition.lastIndexOf(')');
-        if (open < 0 || close <= open) continue;
-        final expression = condition.substring(open + 1, close).trim();
-        final translated = _translateFormula('of:=$expression');
-        if (translated == null || translated.isEmpty) continue;
-        definitions[name] = (
-          kind: SmlValidationKind.custom,
-          operator: SmlValidationOperator.between,
-          formula1: translated,
-          formula2: '',
-          items: const <String>[],
-          allowBlank: allowBlank,
-          promptTitle: promptTitle,
-          prompt: prompt,
-          errorTitle: errorTitle,
-          error: error,
-          errorStyle: errorStyle,
-          sourceRange: null,
-          sourceSheet: null,
-        );
+      if (rule.kind == SmlValidationKind.any &&
+          rule.promptTitle.isEmpty &&
+          rule.prompt.isEmpty) {
         continue;
-      } else {
-        continue;
-      }
-      var operator = SmlValidationOperator.between;
-      var formula1 = '';
-      var formula2 = '';
-      final betweenMatch = between.firstMatch(condition);
-      if (betweenMatch != null) {
-        formula1 = betweenMatch.group(1)!.trim();
-        formula2 = betweenMatch.group(2)!.trim();
-      } else {
-        final comparisonMatch = comparison.firstMatch(condition);
-        if (comparisonMatch == null) continue;
-        formula1 = comparisonMatch.group(2)!.trim();
-        operator = switch (comparisonMatch.group(1)!) {
-          '>=' => SmlValidationOperator.greaterThanOrEqual,
-          '<=' => SmlValidationOperator.lessThanOrEqual,
-          '<>' || '!=' => SmlValidationOperator.notEqual,
-          '>' => SmlValidationOperator.greaterThan,
-          '<' => SmlValidationOperator.lessThan,
-          '=' => SmlValidationOperator.equal,
-          _ => SmlValidationOperator.between,
-        };
-      }
-      if (kind == SmlValidationKind.date) {
-        formula1 = _validationDateValue(formula1);
-        if (formula2.isNotEmpty) formula2 = _validationDateValue(formula2);
       }
       definitions[name] = (
-        kind: kind,
-        operator: operator,
-        formula1: formula1,
-        formula2: formula2,
-        items: const <String>[],
-        allowBlank: allowBlank,
-        promptTitle: promptTitle,
-        prompt: prompt,
-        errorTitle: errorTitle,
-        error: error,
-        errorStyle: errorStyle,
-        sourceRange: null,
-        sourceSheet: null,
+        rule: rule,
+        base: _baseCell(validation, 'base-cell-address', _table),
       );
     }
     return definitions;
+  }
+
+  /// What a condition such as `of:cell-content-is-whole-number() and
+  /// cell-content-is-between(1,10)` allows. Null if it is not understood.
+  static SmlDataValidation? _readValidationCondition(
+    String condition,
+    int firstDay,
+  ) {
+    SmlDataValidation made(
+      SmlValidationKind kind, {
+      SmlValidationOperator operator = SmlValidationOperator.between,
+      String formula1 = '',
+      String formula2 = '',
+    }) => SmlDataValidation(
+      range: SmlRange.parse('A1'),
+      kind: kind,
+      operator: operator,
+      formula1: formula1,
+      formula2: formula2,
+    );
+    // The prefix names the language of the formulas in it.
+    final text = condition
+        .trim()
+        .replaceFirst(RegExp(r'^[A-Za-z][A-Za-z0-9]*:(?!:)'), '')
+        .trim();
+    if (text.isEmpty) return made(SmlValidationKind.any);
+    final lower = text.toLowerCase();
+
+    /// The arguments of the function that [name] begins.
+    List<String>? arguments(String name, String separator) {
+      final at = lower.indexOf(name);
+      if (at < 0) return null;
+      final end = text.lastIndexOf(')');
+      final start = at + name.length;
+      return end < start
+          ? null
+          : _splitArguments(text.substring(start, end), separator);
+    }
+
+    String? formula(String source) {
+      try {
+        return _translateFormula('of:=$source');
+      } on OdsSheetFormatException {
+        return null;
+      }
+    }
+
+    if (lower.startsWith('is-true-formula(')) {
+      final end = text.lastIndexOf(')');
+      final start = 'is-true-formula('.length;
+      final translated = end < start
+          ? null
+          : _translateFormula('of:=${text.substring(start, end).trim()}');
+      return translated == null
+          ? null
+          : made(SmlValidationKind.custom, formula1: translated);
+    }
+    if (arguments('cell-content-is-in-list(', ';') case final entries?) {
+      if (entries.length == 1) {
+        final entry = entries.single;
+        final source = entry.startsWith('[') && entry.endsWith(']')
+            ? entry.substring(1, entry.length - 1)
+            : entry;
+        final address = source.startsWith('"')
+            ? null
+            : _odsRangeAddress(source.startsWith('.') ? 'x$source' : source);
+        if (address != null) {
+          final reference = formula('[$source]');
+          if (reference == null) return null;
+          final rule = made(SmlValidationKind.list, formula1: '=$reference');
+          if (!source.startsWith('.')) rule.listSourceSheet = address.sheet;
+          // Other references move along with the cell that the rule is for.
+          if (RegExp(
+            r'^[^:]*\$[A-Za-z]+\$[0-9]+(?::[^:]*\$[A-Za-z]+\$[0-9]+)?$',
+          ).hasMatch(source)) {
+            rule.listSourceRange = address.range;
+          }
+          return rule;
+        }
+        if (!entry.startsWith('"') &&
+            entry.isNotEmpty &&
+            double.tryParse(entry) == null) {
+          final translated = formula(entry);
+          return translated == null
+              ? null
+              : made(SmlValidationKind.list, formula1: '=$translated');
+        }
+      }
+      final items = [
+        for (final entry in entries)
+          if (entry.length >= 2 && entry.startsWith('"') && entry.endsWith('"'))
+            entry.substring(1, entry.length - 1).replaceAll('""', '"')
+          else
+            entry,
+      ].where((item) => item.isNotEmpty);
+      return items.isEmpty
+          ? null
+          : made(SmlValidationKind.list, formula1: items.join(','));
+    }
+
+    final SmlValidationKind kind;
+    if (lower.startsWith('cell-content-is-whole-number()')) {
+      kind = SmlValidationKind.whole;
+    } else if (lower.startsWith('cell-content-is-decimal-number()')) {
+      kind = SmlValidationKind.decimal;
+    } else if (lower.startsWith('cell-content-is-date()')) {
+      kind = SmlValidationKind.date;
+    } else if (lower.startsWith('cell-content-is-time()')) {
+      kind = SmlValidationKind.time;
+    } else if (lower.startsWith('cell-content-text-length')) {
+      kind = SmlValidationKind.textLength;
+    } else {
+      return null;
+    }
+    String? limit(String raw) {
+      final source = raw.trim();
+      if (source.isEmpty) return null;
+      if (kind == SmlValidationKind.date) {
+        final date = _validationDateValue(source);
+        if (date != source) return '${int.parse(date) - firstDay}';
+      }
+      return double.tryParse(source) == null ? formula(source) : source;
+    }
+
+    for (final (name, operator) in const [
+      ('-is-between(', SmlValidationOperator.between),
+      ('-is-not-between(', SmlValidationOperator.notBetween),
+    ]) {
+      final limits = arguments(name, ',');
+      if (limits == null) continue;
+      if (limits.length != 2) return null;
+      final from = limit(limits[0]);
+      final to = limit(limits[1]);
+      return from == null || to == null
+          ? null
+          : made(kind, operator: operator, formula1: from, formula2: to);
+    }
+    final comparison = RegExp(
+      r'(?:cell-content|cell-content-text-length)\(\)\s*(>=|<=|<>|!=|>|<|=)(.*)$',
+      dotAll: true,
+    ).firstMatch(text);
+    final value = comparison == null ? null : limit(comparison.group(2)!);
+    if (value == null) return null;
+    return made(
+      kind,
+      formula1: value,
+      operator: switch (comparison!.group(1)!) {
+        '>=' => SmlValidationOperator.greaterThanOrEqual,
+        '<=' => SmlValidationOperator.lessThanOrEqual,
+        '<>' || '!=' => SmlValidationOperator.notEqual,
+        '>' => SmlValidationOperator.greaterThan,
+        '<' => SmlValidationOperator.lessThan,
+        _ => SmlValidationOperator.equal,
+      },
+    );
+  }
+
+  /// [text] at each [separator] that is not within quotes or brackets.
+  static List<String> _splitArguments(String text, String separator) {
+    final parts = <String>[];
+    var start = 0;
+    var depth = 0;
+    String? quote;
+    for (var i = 0; i < text.length; i++) {
+      final char = text[i];
+      if (quote != null) {
+        if (char == quote) quote = null;
+      } else if (char == '"' || char == "'") {
+        quote = char;
+      } else if (char == '(' || char == '[' || char == '{') {
+        depth++;
+      } else if (char == ')' || char == ']' || char == '}') {
+        depth--;
+      } else if (char == separator && depth == 0) {
+        parts.add(text.substring(start, i).trim());
+        start = i + 1;
+      }
+    }
+    return parts..add(text.substring(start).trim());
   }
 
   static String _validationDateValue(String raw) {
@@ -973,7 +1407,11 @@ abstract final class OdsSheetReader {
         : '$serial';
   }
 
-  static void _readOdsNamedMetadata(XmlElement spreadsheet, SmlWorkbook book) {
+  static void _readOdsNamedMetadata(
+    XmlElement spreadsheet,
+    SmlWorkbook book,
+    _OdsBudget budget,
+  ) {
     int? localScope(XmlElement element) {
       XmlElement? parent = element.parent;
       while (parent != null) {
@@ -1002,7 +1440,9 @@ abstract final class OdsSheetReader {
         }
         continue;
       }
-      if (name.startsWith('Excel_BuiltIn_')) continue;
+      if (name.startsWith('Excel_BuiltIn_') || name.startsWith('_xlnm.')) {
+        continue;
+      }
       final parsed = _odsRangeAddress(address);
       if (parsed == null || book.sheetByName(parsed.sheet) == null) continue;
       book.namedRanges.add(
@@ -1027,9 +1467,11 @@ abstract final class OdsSheetReader {
         _applyOdsPrintTitles(book, expression);
         continue;
       }
-      if (name.startsWith('Excel_BuiltIn_')) continue;
+      if (name.startsWith('Excel_BuiltIn_') || name.startsWith('_xlnm.')) {
+        continue;
+      }
       try {
-        final translated = _translateFormula('of:=$expression');
+        final translated = _translateFormula('of:=$expression', budget);
         if (translated == null || translated.isEmpty) continue;
         book.formulaNames.add(
           SmlFormulaName(
@@ -1048,83 +1490,55 @@ abstract final class OdsSheetReader {
       final target = _attribute(element, 'target-range-address', _table);
       final parsed = _odsRangeAddress(target);
       final sheet = parsed == null ? null : book.sheetByName(parsed.sheet);
-      if (sheet != null && sheet.autoFilter == null) {
-        final filter = SmlAutoFilter(range: parsed!.range);
-        final visibleByField = <int, Set<String>>{};
-        for (final condition in _descendants(
-          element,
-          'filter-condition',
-          _table,
-        )) {
-          final field = int.tryParse(
-            _attribute(condition, 'field-number', _table) ?? '',
-          );
-          final value = _attribute(condition, 'value', _table);
-          final operator = _attribute(condition, 'operator', _table) ?? '=';
-          if (field == null || value == null || field < 0) continue;
-          final column = filter.range.minCol + field;
-          final all = <String>{};
-          for (
-            var row = filter.range.minRow + 1;
-            row <= filter.range.maxRow;
-            row++
-          ) {
-            final text = sheet.cell(SmlCellRef(column, row)).asString;
-            if (text.isNotEmpty) all.add(text);
-          }
-          bool passes(String candidate) {
-            final left = double.tryParse(candidate);
-            final right = double.tryParse(value);
-            final compare = left != null && right != null
-                ? left.compareTo(right)
-                : candidate.compareTo(value);
-            return switch (operator) {
-              '=' => candidate == value,
-              '<>' || '!=' => candidate != value,
-              '<' => compare < 0,
-              '<=' => compare <= 0,
-              '>' => compare > 0,
-              '>=' => compare >= 0,
-              'empty' => candidate.isEmpty,
-              'not-empty' => candidate.isNotEmpty,
-              _ => true,
-            };
-          }
-
-          if (!const {
-            '=',
-            '<>',
-            '!=',
-            '<',
-            '<=',
-            '>',
-            '>=',
-            'empty',
-            'not-empty',
-          }.contains(operator)) {
-            continue;
-          }
-          final visible = all.where(passes).toSet();
-          visibleByField[field] = visibleByField.containsKey(field)
-              ? visibleByField[field]!.intersection(visible)
-              : visible;
-        }
-        for (final entry in visibleByField.entries) {
-          final column = filter.range.minCol + entry.key;
-          final all = <String>{};
-          for (
-            var row = filter.range.minRow + 1;
-            row <= filter.range.maxRow;
-            row++
-          ) {
-            final text = sheet.cell(SmlCellRef(column, row)).asString;
-            if (text.isNotEmpty) all.add(text);
-          }
-          final hidden = all.difference(entry.value);
-          if (hidden.isNotEmpty) filter.hiddenValues[entry.key] = hidden;
-        }
-        sheet.autoFilter = filter;
+      if (sheet == null) continue;
+      final condition = element.firstChild('filter', namespaceUri: _table);
+      // Other ranges only have a name.
+      final name = _attribute(element, 'name', _table) ?? '';
+      if (condition == null &&
+          name.isNotEmpty &&
+          !name.startsWith('__Anonymous') &&
+          _attribute(element, 'display-filter-buttons', _table) != 'true') {
+        continue;
       }
+      final filter = readOdsFilter(
+        condition,
+        sheet,
+        parsed!.range,
+        book.styles,
+      );
+      if (sheet.autoFilter == null) {
+        sheet.autoFilter = filter;
+      } else if (sheet.filterAt(filter.range.start) == null) {
+        sheet.importedTableFilters.add(filter);
+      }
+    }
+    for (final element in _descendants(
+      spreadsheet,
+      'data-pilot-table',
+      _table,
+    )) {
+      final place = _odsRangeAddress(
+        _attribute(element, 'target-range-address', _table),
+      );
+      final from = element.firstChild(
+        'source-cell-range',
+        namespaceUri: _table,
+      );
+      final source = from == null
+          ? null
+          : _odsRangeAddress(_attribute(from, 'cell-range-address', _table));
+      if (place == null || source == null) continue;
+      final sheet = book.sheetByName(place.sheet);
+      final tab = book.sheetByName(source.sheet);
+      if (sheet == null || tab == null) continue;
+      final pivot = OdsPivots.read(
+        element,
+        sheet,
+        place.range,
+        tab,
+        source.range,
+      );
+      if (pivot != null) sheet.pivots.add(pivot);
     }
   }
 
@@ -1207,10 +1621,15 @@ abstract final class OdsSheetReader {
   ) {
     final rules = <SmlConditionalRule>[];
     for (final format in _descendants(table, 'conditional-format', _calcext)) {
-      final range = _odsConditionalRange(
-        _attribute(format, 'target-range-address', _calcext),
-      );
-      if (range == null) continue;
+      final ranges = [
+        for (final target in _rangeList.allMatches(
+          _attribute(format, 'target-range-address', _calcext) ?? '',
+        ))
+          ?_odsRangeAddress(target[0])?.range,
+      ];
+      if (ranges.isEmpty) continue;
+      final range = ranges.first;
+      final others = ranges.sublist(1);
       for (final scale in _descendants(format, 'color-scale', _calcext)) {
         final stops = <SmlColorScaleStop>[];
         for (final entry in _descendants(
@@ -1224,7 +1643,7 @@ abstract final class OdsSheetReader {
               double.tryParse(_attribute(entry, 'value', _calcext) ?? '') ?? 0;
           stops.add(
             SmlColorScaleStop(
-              type: _attribute(entry, 'type', _calcext) ?? 'number',
+              type: _stopType(entry),
               value: value,
               colorRgb: color,
             ),
@@ -1234,6 +1653,7 @@ abstract final class OdsSheetReader {
           rules.add(
             SmlConditionalRule(
               range: range,
+              additionalRanges: others,
               kind: SmlConditionalKind.colorScale,
               colorScaleStops: List<SmlColorScaleStop>.unmodifiable(stops),
             ),
@@ -1247,7 +1667,7 @@ abstract final class OdsSheetReader {
         for (final entry in _descendants(icons, 'formatting-entry', _calcext)) {
           stops.add(
             SmlColorScaleStop(
-              type: _attribute(entry, 'type', _calcext) ?? 'number',
+              type: _stopType(entry),
               value:
                   double.tryParse(_attribute(entry, 'value', _calcext) ?? '') ??
                   0,
@@ -1259,6 +1679,7 @@ abstract final class OdsSheetReader {
           rules.add(
             SmlConditionalRule(
               range: range,
+              additionalRanges: others,
               kind: SmlConditionalKind.iconSet,
               iconSetType: type,
               colorScaleStops: List<SmlColorScaleStop>.unmodifiable(stops),
@@ -1273,7 +1694,7 @@ abstract final class OdsSheetReader {
               double.tryParse(_attribute(entry, 'value', _calcext) ?? '') ?? 0;
           stops.add(
             SmlColorScaleStop(
-              type: _attribute(entry, 'type', _calcext) ?? 'number',
+              type: _stopType(entry),
               value: value,
               colorRgb: '638EC6',
             ),
@@ -1285,6 +1706,7 @@ abstract final class OdsSheetReader {
           rules.add(
             SmlConditionalRule(
               range: range,
+              additionalRanges: others,
               kind: SmlConditionalKind.dataBar,
               colorScaleStops: List<SmlColorScaleStop>.unmodifiable(stops),
               dataBarColor: color,
@@ -1292,45 +1714,93 @@ abstract final class OdsSheetReader {
           );
         }
       }
-      for (final condition in _descendants(format, 'condition', _calcext)) {
-        final value = _attribute(condition, 'value', _calcext)?.trim();
-        final styleName = _attribute(condition, 'apply-style-name', _calcext);
+      final first = range.start.a1;
+      for (final condition in format.childElements) {
+        if (condition.namespaceUri != _calcext) continue;
+        final dates = condition.localName == 'date-is';
+        if (!dates && condition.localName != 'condition') continue;
+        final value = _attribute(
+          condition,
+          dates ? 'date' : 'value',
+          _calcext,
+        )?.trim();
+        final styleName = _attribute(
+          condition,
+          dates ? 'style' : 'apply-style-name',
+          _calcext,
+        );
         if (value == null || value.isEmpty || styleName == null) continue;
         final SmlConditionalKind kind;
         String formula;
         var formula2 = '';
         var rank = 10;
-        if (value.startsWith('formula-is(') && value.endsWith(')')) {
-          final period = _timePeriodToken(value, range.start.a1);
+        final base = _baseCell(condition, 'base-cell-address', _calcext);
+
+        /// [source] for the first cell of the rule.
+        String translated(String source) {
+          try {
+            final formula = _translateFormula('of:=${source.trim()}') ?? '';
+            return base == null
+                ? formula
+                : FormulaRefShift.shift(
+                    formula,
+                    rows: range.minRow - base.row,
+                    columns: range.minCol - base.col,
+                  );
+          } on OdsSheetFormatException {
+            return '';
+          }
+        }
+
+        /// The text in the brackets of a condition.
+        String text() {
+          final inner = value
+              .substring(value.indexOf('(') + 1, value.length - 1)
+              .trim();
+          return inner.length >= 2 &&
+                  inner.startsWith('"') &&
+                  inner.endsWith('"')
+              ? inner.substring(1, inner.length - 1).replaceAll('""', '"')
+              : inner;
+        }
+
+        String areas() =>
+            [for (final area in ranges) _absolute(area)].join(',');
+        if (dates) {
+          final period = _datePeriods[value];
+          final year = _years[value];
+          if (period == null && year == null) continue;
+          kind = period == null
+              ? SmlConditionalKind.expression
+              : SmlConditionalKind.timePeriod;
+          formula = period ?? 'YEAR($first)=YEAR(TODAY())$year';
+        } else if (value.startsWith('formula-is(') && value.endsWith(')')) {
+          final period = _timePeriodToken(value, first);
           if (period != null) {
             kind = SmlConditionalKind.timePeriod;
             formula = period;
           } else {
             kind = SmlConditionalKind.expression;
-            formula =
-                _translateFormula(
-                  'of:=${value.substring(11, value.length - 1)}',
-                ) ??
-                '';
+            formula = translated(value.substring(11, value.length - 1));
           }
         } else if (value.startsWith('<>') || value.startsWith('!=')) {
           kind = SmlConditionalKind.notEqual;
-          formula = value.substring(2).trim();
+          formula = translated(value.substring(2));
         } else if (value.startsWith('>=')) {
           kind = SmlConditionalKind.greaterOrEqual;
-          formula = value.substring(2).trim();
+          formula = translated(value.substring(2));
         } else if (value.startsWith('<=')) {
           kind = SmlConditionalKind.lessOrEqual;
-          formula = value.substring(2).trim();
+          formula = translated(value.substring(2));
         } else if (value.startsWith('>')) {
           kind = SmlConditionalKind.greaterThan;
-          formula = value.substring(1).trim();
+          formula = translated(value.substring(1));
         } else if (value.startsWith('<')) {
           kind = SmlConditionalKind.lessThan;
-          formula = value.substring(1).trim();
+          formula = translated(value.substring(1));
         } else if (value.startsWith('=')) {
           kind = SmlConditionalKind.equal;
-          formula = value.substring(1).trim();
+          formula = translated(value.substring(1));
         } else if ((value.startsWith('between(') ||
                 value.startsWith('not-between(')) &&
             value.endsWith(')')) {
@@ -1341,30 +1811,43 @@ abstract final class OdsSheetReader {
             value.indexOf('(') + 1,
             value.length - 1,
           );
-          final bounds = inner.split(RegExp(r'[,;]'));
+          var bounds = _splitArguments(inner, ',');
+          if (bounds.length != 2) bounds = _splitArguments(inner, ';');
           if (bounds.length != 2) continue;
-          formula = bounds[0].trim();
-          formula2 = bounds[1].trim();
+          formula = translated(bounds[0]);
+          formula2 = translated(bounds[1]);
+          if (formula2.isEmpty) continue;
         } else if ((value.startsWith('begins-with(') ||
                 value.startsWith('ends-with(')) &&
             value.endsWith(')')) {
           kind = value.startsWith('begins-with(')
               ? SmlConditionalKind.beginsWith
               : SmlConditionalKind.endsWith;
-          formula = value
-              .substring(value.indexOf('(') + 1, value.length - 1)
-              .trim();
-          if (formula.startsWith('"') && formula.endsWith('"')) {
-            formula = formula.substring(1, formula.length - 1);
-          }
+          formula = text();
         } else if (value.startsWith('contains-text(') && value.endsWith(')')) {
           kind = SmlConditionalKind.contains;
-          formula = value
-              .substring('contains-text('.length, value.length - 1)
-              .trim();
-          if (formula.startsWith('"') && formula.endsWith('"')) {
-            formula = formula.substring(1, formula.length - 1);
-          }
+          formula = text();
+        } else if (value.startsWith('not-contains-text(') &&
+            value.endsWith(')')) {
+          kind = SmlConditionalKind.expression;
+          final quoted = text()
+              .replaceAll('"', '""')
+              .replaceAllMapped(RegExp(r'[~*?]'), (match) => '~${match[0]}');
+          formula = 'ISERROR(SEARCH("$quoted",$first))';
+        } else if (value == 'is-error' || value == 'is-no-error') {
+          kind = SmlConditionalKind.expression;
+          formula = value == 'is-error'
+              ? 'ISERROR($first)'
+              : 'NOT(ISERROR($first))';
+        } else if (value == 'unique' && others.isEmpty) {
+          kind = SmlConditionalKind.expression;
+          formula = 'COUNTIF(${areas()},$first)=1';
+        } else if (value == 'above-equal-average' ||
+            value == 'below-equal-average') {
+          kind = SmlConditionalKind.expression;
+          formula =
+              '$first${value.startsWith('above') ? '>=' : '<='}'
+              'AVERAGE(${areas()})';
         } else if (value == 'duplicate') {
           kind = SmlConditionalKind.duplicate;
           formula = '';
@@ -1411,6 +1894,7 @@ abstract final class OdsSheetReader {
         rules.add(
           SmlConditionalRule(
             range: range,
+            additionalRanges: others,
             kind: kind,
             formula: formula,
             formula2: formula2,
@@ -1423,6 +1907,54 @@ abstract final class OdsSheetReader {
     }
     return rules;
   }
+
+  /// Addresses with spaces between them, and maybe in the names of the sheets.
+  static final _rangeList = RegExp(r"(?:'(?:[^']|'')*'|[^\s'])+");
+
+  static const _datePeriods = {
+    'today': 'today',
+    'yesterday': 'yesterday',
+    'tomorrow': 'tomorrow',
+    'last-7-days': 'last7Days',
+    'this-week': 'thisWeek',
+    'last-week': 'lastWeek',
+    'next-week': 'nextWeek',
+    'this-month': 'thisMonth',
+    'last-month': 'lastMonth',
+    'next-month': 'nextMonth',
+  };
+
+  static String _stopType(XmlElement entry) =>
+      switch (_attribute(entry, 'type', _calcext)) {
+        null => 'number',
+        'auto-minimum' => 'minimum',
+        'auto-maximum' => 'maximum',
+        final type => type,
+      };
+
+  static const _years = {'this-year': '', 'last-year': '-1', 'next-year': '+1'};
+
+  static SmlCellRef? _baseCell(XmlElement element, String name, String space) {
+    final match = RegExp(
+      r'\.\$?([A-Za-z]{1,3})\$?([0-9]{1,7})$',
+    ).firstMatch(_attribute(element, name, space) ?? '');
+    return match == null
+        ? null
+        : SmlCellRef.parse('${match.group(1)}${match.group(2)}');
+  }
+
+  static String _absolute(SmlRange range) => [range.start, range.end]
+      .map(
+        (ref) => ref.a1.replaceFirstMapped(
+          RegExp('([A-Z]+)([0-9]+)'),
+          (match) => '\$${match[1]}\$${match[2]}',
+        ),
+      )
+      .join(':');
+
+  /// The cells of an address like `Sheet.A1:Sheet.B2`.
+  static ({String sheet, SmlRange range})? rangeAddress(String? raw) =>
+      _odsRangeAddress(raw);
 
   static ({String sheet, SmlRange range})? _odsRangeAddress(String? raw) {
     if (raw == null || raw.isEmpty) return null;
@@ -1473,9 +2005,6 @@ abstract final class OdsSheetReader {
     );
   }
 
-  static SmlRange? _odsConditionalRange(String? raw) =>
-      _odsRangeAddress(raw)?.range;
-
   static Iterable<({int column, int repeat, String? styleName})> _cellStyleRuns(
     int column,
     int repeat,
@@ -1513,6 +2042,7 @@ abstract final class OdsSheetReader {
     XmlElement element,
     ZipReader zip,
     _OdsBudget budget,
+    OdsShapes? shapes,
   ) {
     Object? value;
     final valueType = _attribute(element, 'value-type', _office);
@@ -1534,7 +2064,7 @@ abstract final class OdsSheetReader {
         if (parsed == null) {
           throw const OdsSheetFormatException('Invalid ODS date');
         }
-        value = _excelSerial(parsed);
+        value = _excelSerial(parsed) - budget.firstDay;
       case 'time':
         value = _odfDurationDays(_attribute(element, 'time-value', _office));
         if (value == null) {
@@ -1547,7 +2077,10 @@ abstract final class OdsSheetReader {
           _ => throw const OdsSheetFormatException('Invalid ODS boolean'),
         };
       case 'string':
-        value = _attribute(element, 'string-value', _office) ?? _text(element);
+        // The attribute is empty for errors, whose name is only in the text.
+        value = _attribute(element, 'value-type', _calcext) == 'error'
+            ? _text(element)
+            : _attribute(element, 'string-value', _office) ?? _text(element);
       case null:
         value = _text(element);
       default:
@@ -1557,50 +2090,163 @@ abstract final class OdsSheetReader {
       throw const OdsSheetFormatException('ODS cell text limit');
     }
     if (value is String && value.isEmpty) value = null;
-    final formula = _translateFormula(_attribute(element, 'formula', _table));
+    final formula = _translateFormula(
+      _attribute(element, 'formula', _table),
+      budget,
+    );
     return (
       value: value,
       formula: formula,
       valueType: valueType,
       annotation: _readAnnotation(element),
-      images: _readImages(element, zip, budget),
+      images: _readImages(element, zip, budget, shapes),
       hyperlink: _readHyperlink(element),
     );
   }
 
   static String? _readHyperlink(XmlElement element) {
-    final link = _descendants(element, 'a', _textNs).firstOrNull;
+    final link = element.childElements
+        .where((child) => child.namespaceUri == _textNs)
+        .expand((child) => _descendants(child, 'a', _textNs))
+        .firstOrNull;
     final href = link == null ? null : _attribute(link, 'href', _xlink);
     if (href == null || href.isEmpty) return null;
     if (href.startsWith('#')) {
-      final target = href.substring(1).replaceFirst('.', '!');
-      return target.isEmpty ? null : target;
+      final target = href.substring(1);
+      final dot = target.lastIndexOf('.');
+      return target.isEmpty
+          ? null
+          : dot < 0
+          ? target
+          : '${target.substring(0, dot).replaceFirst(RegExp(r'^\$'), '')}!'
+                '${target.substring(dot + 1)}';
     }
     return href;
   }
+
+  /// The cell at a place on [sheet] in pixels, and the place within the cell.
+  static (SmlCellRef, double, double) _cellAt(
+    SmlWorksheet sheet,
+    double x,
+    double y,
+    double width,
+  ) {
+    // Sheets from right to left count from the other side.
+    final (left, top) = (
+      x < 0 ? math.max(0.0, -x - width / .75) : x,
+      math.max(0.0, y),
+    );
+    final (col, row) = (sheet.columnAt(left), sheet.rowAt(top));
+    return (
+      SmlCellRef(col, row),
+      left - sheet.columnLeft(col),
+      top - sheet.rowTop(row),
+    );
+  }
+
+  static SmlDrawing _picture(_OdsImage image, SmlCellRef at) => SmlDrawing(
+    visual: OfficeVisual(
+      kind: OfficeVisualKind.picture,
+      title: image.name,
+      imageBytes: image.bytes,
+      width: image.width,
+      height: image.height,
+    ),
+    col: at.col,
+    row: at.row,
+    offsetX: image.x,
+    offsetY: image.y,
+  );
+
+  static bool _isPicture(Uint8List bytes) =>
+      OfficeMedia.of(bytes) != null;
 
   static List<_OdsImage> _readImages(
     XmlElement element,
     ZipReader zip,
     _OdsBudget budget,
-  ) {
-    final images = <_OdsImage>[];
+    OdsShapes? shapes, {
+    bool inCell = true,
+  }) {
+    final images = <_OdsImage>[
+      for (final shape
+          in shapes?.read(element, inCell: inCell) ?? const <OdsShape>[])
+        (
+          name: '',
+          bytes: null,
+          chart: null,
+          shape: shape,
+          order: shape.order,
+          width: shape.width,
+          height: shape.height,
+          x: shape.x,
+          y: shape.y,
+        ),
+    ];
+    String? path(XmlElement? node) {
+      if (node == null) return null;
+      final href = _attribute(node, 'href', _xlink) ?? '';
+      final path = href.startsWith('./')
+          ? href.substring(2)
+          : href.startsWith('/')
+          ? href.substring(1)
+          : href;
+      return path.isEmpty ? null : path;
+    }
+
     for (final frame in _descendants(element, 'frame', _drawing)) {
-      final image = _descendants(frame, 'image', _drawing).firstOrNull;
-      if (image == null) continue;
-      final href = _attribute(image, 'href', _xlink);
-      if (href == null || href.isEmpty) continue;
-      final path = href.startsWith('/') ? href.substring(1) : href;
-      if (!zip.contains(path)) continue;
+      final object = path(frame.firstChild('object', namespaceUri: _drawing));
+      final picture = path(_descendants(frame, 'image', _drawing).firstOrNull);
+      final place = (
+        name: _attribute(frame, 'name', _drawing) ?? 'Picture',
+        width: _lengthToPoints(_attribute(frame, 'width', _svg)),
+        height: _lengthToPoints(_attribute(frame, 'height', _svg)),
+        x: OdsShapes.length(_attribute(frame, 'x', _svg)) ?? 0,
+        y: OdsShapes.length(_attribute(frame, 'y', _svg)) ?? 0,
+      );
+      // In a group, it is that of the group.
+      int? order;
+      for (
+        XmlElement? node = frame;
+        order == null && node != null && node.namespaceUri == _drawing;
+        node = node.parent
+      ) {
+        order = int.tryParse(_attribute(node, 'z-index', _drawing) ?? '');
+      }
       try {
-        final bytes = zip.read(path, maxBytes: 8 * 1024 * 1024);
-        if (bytes.isEmpty) continue;
+        if (object != null && zip.contains('$object/content.xml')) {
+          final root = _readXml(zip, '$object/content.xml', budget);
+          if (OdsCharts.isChart(root)) {
+            budget.image(0);
+            images.add((
+              name: place.name,
+              bytes: null,
+              chart: root,
+              shape: null,
+              order: order,
+              width: place.width ?? 360,
+              height: place.height ?? 180,
+              x: place.x,
+              y: place.y,
+            ));
+            continue;
+          }
+        }
+        if (picture == null || !zip.contains(picture)) continue;
+        final bytes = zip.read(picture, maxBytes: 8 * 1024 * 1024);
+        // Other objects come with a picture that may be of a format of its own.
+        if (bytes.isEmpty || object != null && !_isPicture(bytes)) continue;
         budget.image(bytes.length);
         images.add((
-          name: _attribute(frame, 'name', _drawing) ?? 'Picture',
+          name: place.name,
           bytes: bytes,
-          width: _lengthToPoints(_attribute(frame, 'width', _svg)) ?? 120,
-          height: _lengthToPoints(_attribute(frame, 'height', _svg)) ?? 90,
+          chart: null,
+          shape: null,
+          order: order,
+          width: place.width ?? 120,
+          height: place.height ?? 90,
+          x: place.x,
+          y: place.y,
         ));
       } on Object {
         // A missing or oversized picture must not hide readable cell data.
@@ -1646,317 +2292,16 @@ abstract final class OdsSheetReader {
     );
   }
 
-  static SmlCell? _createCell(
-    _OdsCellContent content,
-    String? styleName,
-    SmlStyleSheet engineStyles,
-    Map<String, XmlElement> styles,
-    Map<String, XmlElement> numberStyles,
-    _OdsBudget budget, {
-    required bool preserveEmptyStyle,
-  }) {
-    final (:value, :formula, :valueType, :annotation, images: _, :hyperlink) =
-        content;
-    // The named Default style on empty spreadsheet padding is not cell data.
-    if (value == null &&
-        formula == null &&
-        annotation == null &&
-        content.images.isEmpty &&
-        hyperlink == null &&
-        (styleName == null || styleName == 'Default')) {
-      return null;
-    }
-    final style = _styleChain(styles, 'table-cell', styleName);
-    final bold = _isBold(
-      _property(style, 'text-properties', 'font-weight', _fo),
-    );
-    final fontSize = _lengthToPoints(
-      _property(style, 'text-properties', 'font-size', _fo),
-    );
-    final color = _hex(_property(style, 'text-properties', 'color', _fo));
-    final fill = _hex(
-      _property(style, 'table-cell-properties', 'background-color', _fo),
-    );
-    final align = _align(
-      _property(style, 'paragraph-properties', 'text-align', _fo),
-    );
-    final wrap =
-        _property(style, 'table-cell-properties', 'wrap-option', _fo) == 'wrap';
-    final family = _family(
-      _property(style, 'text-properties', 'font-family', _fo),
-    );
-    final numFmt = _numberFormat(
-      _styleAttribute(style, 'data-style-name'),
-      numberStyles,
-      valueType,
-    );
-    // Inherited column/row defaults apply to real cells, but materializing
-    // every cell of a 16k-column padding run would create millions of empty
-    // cells. Only an explicit, non-default cell style can stand alone.
-    final styled =
-        preserveEmptyStyle &&
-        (bold ||
-            fontSize != null ||
-            color != null ||
-            fill != null ||
-            align != SmlHAlign.general ||
-            wrap ||
-            family != null ||
-            numFmt != null);
-
-    if (value == null &&
-        formula == null &&
-        !styled &&
-        annotation == null &&
-        content.images.isEmpty) {
-      return null;
-    }
-
-    final cell = SmlCell(ref: const SmlCellRef(0, 0));
-    if (value != null) {
-      cell.value = value;
-      cell.type = value is bool
-          ? SmlCellType.boolean
-          : value is num
-          ? SmlCellType.number
-          : SmlCellType.string;
-    }
-    if (formula != null) {
-      cell.formula = formula;
-      cell.type = SmlCellType.formula;
-    }
-    if (hyperlink != null) cell.hyperlink = hyperlink;
-    cell
-      ..fontBold = bold
-      ..horizontalAlign = align
-      ..wrapText = wrap;
-    if (fontSize != null) cell.fontSize = fontSize;
-    if (color != null) cell.fontRgb = color;
-    if (fill != null) cell.fillRgb = fill;
-    if (family != null) cell.fontFamily = family;
-    // xfFor searches existing style tables. Count that work before calling it,
-    // as a large set of distinct imported styles otherwise makes this quadratic.
-    budget.styleWork(
-      engineStyles.cellXfsAlign.length +
-          engineStyles.fillRgbs.length +
-          engineStyles.fontFamilies.length +
-          1,
-    );
-    cell.styleIndex = engineStyles.xfFor(
-      align: align,
-      fillRgb: fill ?? '',
-      fillColorExplicit: fill != null,
-      fontRgb: color ?? '',
-      fontColorExplicit: color != null,
-      bold: bold,
-      size: fontSize ?? 11,
-      fontFamily: family ?? '',
-      numFmtCode: numFmt,
-      wrapText: wrap,
-    );
-    cell.hasExplicitStyleIndex = true;
-    return cell;
-  }
-
-  static String? _translateFormula(String? raw) {
+  static String? _translateFormula(String? raw, [_OdsBudget? budget]) {
     if (raw == null || raw.isEmpty) return null;
     if (raw.length > 1024 * 1024) {
       throw const OdsSheetFormatException('ODS formula length limit');
     }
-    final equals = raw.indexOf('=');
-    if (equals < 0) throw const OdsSheetFormatException('Invalid ODS formula');
-    final formula = raw.substring(equals + 1);
-    final result = StringBuffer();
-    var quoted = false;
-    for (var i = 0; i < formula.length; i++) {
-      final char = formula[i];
-      if (char == '"') {
-        result.write(char);
-        if (quoted && i + 1 < formula.length && formula[i + 1] == '"') {
-          result.write(formula[++i]);
-        } else {
-          quoted = !quoted;
-        }
-      } else if (!quoted && char == '[') {
-        final end = formula.indexOf(']', i + 1);
-        if (end < 0) {
-          throw const OdsSheetFormatException('Invalid ODS reference');
-        }
-        result.write(
-          formula.substring(i + 1, end).split(':').map(_odfReference).join(':'),
-        );
-        i = end;
-      } else if (!quoted && char == ';') {
-        result.write(',');
-      } else if (!quoted &&
-          (i == 0 || !_formulaNameCharacter(formula.codeUnitAt(i - 1))) &&
-          (formula.startsWith('COM.MICROSOFT.', i) ||
-              formula.startsWith('ORG.OPENOFFICE.', i))) {
-        i += formula.startsWith('COM.MICROSOFT.', i)
-            ? 'COM.MICROSOFT.'.length - 1
-            : 'ORG.OPENOFFICE.'.length - 1;
-      } else {
-        result.write(char);
-      }
+    try {
+      return OdsFormula.read(raw, external: budget?.external);
+    } on FormatException catch (error) {
+      throw OdsSheetFormatException(error.message);
     }
-    if (quoted) {
-      throw const OdsSheetFormatException('Unterminated formula string');
-    }
-    final translated = result.toString();
-    return translated.trim().isEmpty ? null : translated;
-  }
-
-  static bool _formulaNameCharacter(int value) =>
-      value == 0x5f ||
-      (value >= 0x30 && value <= 0x39) ||
-      (value >= 0x41 && value <= 0x5a) ||
-      (value >= 0x61 && value <= 0x7a);
-
-  static String _odfReference(String raw) {
-    var reference = raw.trim();
-    if (reference.startsWith('.')) reference = reference.substring(1);
-    final dot = reference.lastIndexOf('.');
-    if (dot <= 0) return reference;
-    var sheet = reference.substring(0, dot).trim();
-    // ODF's absolute sheet marker is separate from the cell's absolute row
-    // and column markers, which remain unchanged in the XLSX reference.
-    if (sheet.startsWith(r'$')) sheet = sheet.substring(1);
-    final cell = reference.substring(dot + 1);
-    final quoted = sheet.startsWith("'") && sheet.endsWith("'");
-    if (quoted) {
-      sheet = sheet.substring(1, sheet.length - 1);
-    }
-    if (sheet.isEmpty) return cell;
-    return quoted || sheet.contains(' ') ? "'$sheet'!$cell" : '$sheet!$cell';
-  }
-
-  static String? _numberFormat(
-    String? name,
-    Map<String, XmlElement> numberStyles,
-    String? valueType,
-  ) {
-    final style = name == null ? null : numberStyles[name];
-    if (style == null) return valueType == 'percentage' ? '0.00%' : null;
-    switch (style.localName) {
-      case 'percentage-style':
-        return '${_zeros(style)}%';
-      case 'currency-style':
-        final symbol = _descendants(
-          style,
-          'currency-symbol',
-          _number,
-        ).map((element) => element.text).firstOrNull;
-        final decimals = _decimals(style);
-        final base = '#,##0${decimals == 0 ? '' : '.${'0' * decimals}'}';
-        if (symbol == r'$') {
-          return r'[$$-409]'
-              '$base'
-              r';[red]-[$$-409]'
-              '$base';
-        }
-        if (symbol == null || symbol.isEmpty) return base;
-        return '"$symbol"$base';
-      case 'date-style':
-        return _dateFormat(style);
-      case 'time-style':
-        return _timeFormat(style);
-      case 'number-style':
-        final decimals = _decimals(style);
-        final grouping = _descendants(
-          style,
-          'number',
-          _number,
-        ).any((element) => _attribute(element, 'grouping', _number) == 'true');
-        final integer = grouping ? '#,##0' : '0';
-        return decimals == 0 ? integer : '$integer.${'0' * decimals}';
-    }
-    return null;
-  }
-
-  /// Keeps the authored component order and literal text of an ODF date style.
-  static String _dateFormat(XmlElement style) {
-    final buffer = StringBuffer();
-    for (final child in style.childElements) {
-      if (child.namespaceUri != _number) continue;
-      final short = _attribute(child, 'style', _number) == 'short';
-      switch (child.localName) {
-        case 'year':
-          buffer.write(short ? 'YY' : 'YYYY');
-        case 'month':
-          final textual = _attribute(child, 'textual', _number);
-          buffer.write(
-            textual == 'true' || textual == '1'
-                ? (short ? 'MMM' : 'MMMM')
-                : (short ? 'M' : 'MM'),
-          );
-        case 'day':
-          buffer.write(short ? 'D' : 'DD');
-        case 'day-of-week':
-          buffer.write(
-            _attribute(child, 'style', _number) == 'long' ? 'DDDD' : 'DDD',
-          );
-        case 'hours':
-          buffer.write(short ? 'H' : 'HH');
-        case 'minutes':
-          buffer.write(short ? 'M' : 'MM');
-        case 'seconds':
-          buffer.write(short ? 'S' : 'SS');
-        case 'am-pm':
-          buffer.write('AM/PM');
-        case 'text':
-          // Each literal character is escaped, including format letters,
-          // quotes, slashes and semicolons; it cannot become an Excel token.
-          // Retain an empty component and any authored spaces exactly.
-          for (final code in child.text.runes) {
-            buffer.write('\\${String.fromCharCode(code)}');
-          }
-      }
-    }
-    return buffer.isEmpty ? 'DD.MM.YYYY' : buffer.toString();
-  }
-
-  static String _timeFormat(XmlElement style) {
-    final hours = _descendants(style, 'hours', _number).firstOrNull;
-    final minutes = _descendants(style, 'minutes', _number).firstOrNull;
-    final seconds = _descendants(style, 'seconds', _number).firstOrNull;
-    final elapsed = switch (_attribute(
-      style,
-      'truncate-on-overflow',
-      _number,
-    )) {
-      'false' || '0' => true,
-      _ => false,
-    };
-    String leading(XmlElement component, String symbol) {
-      final token = _attribute(component, 'style', _number) == 'long'
-          ? symbol * 2
-          : symbol;
-      return elapsed ? '[$token]' : token;
-    }
-
-    if (hours != null) {
-      return '${leading(hours, 'h')}${minutes == null ? '' : ':mm'}'
-          '${seconds == null ? '' : ':ss'}';
-    }
-    if (minutes != null && (seconds != null || elapsed)) {
-      final token = elapsed ? leading(minutes, 'm') : 'mm';
-      return '$token${seconds == null ? '' : ':ss'}';
-    }
-    if (seconds != null) return elapsed ? leading(seconds, 's') : 'ss';
-    return 'h:mm:ss';
-  }
-
-  static String _zeros(XmlElement style) {
-    final decimals = _decimals(style);
-    return decimals == 0 ? '0' : '0.${'0' * decimals}';
-  }
-
-  static int _decimals(XmlElement style) {
-    final number = _descendants(style, 'number', _number).firstOrNull;
-    final value = int.tryParse(
-      number?.getAttribute('decimal-places', namespaceUri: _number) ?? '',
-    );
-    return (value ?? 0).clamp(0, 10);
   }
 
   static double _excelSerial(DateTime value) {
@@ -2001,6 +2346,8 @@ abstract final class OdsSheetReader {
       // cells for rejection and decode an annotation's own story separately.
       // Nested hidden stories remain excluded by the shared ODF decoder.
       for (final child in element.childElements) {
+        // Shapes lie over a cell, and have texts of their own.
+        if (child.namespaceUri == _drawing) continue;
         for (final paragraph in readOdfParagraphs(
           child,
           budget,
@@ -2113,6 +2460,7 @@ abstract final class OdsSheetReader {
     }
 
     for (final child in master.childElements) {
+      if (_attribute(child, 'display', _style) == 'false') continue;
       if (child.localName == 'header') read(child, header: true);
       if (child.localName == 'footer') read(child, header: false);
     }
@@ -2168,7 +2516,7 @@ abstract final class OdsSheetReader {
     return text.toString().replaceAll(RegExp(r'[ \t]+'), ' ').trim();
   }
 
-  static SmlPageSetup _odsPageSetup(XmlElement layout) {
+  static SmlPageSetup _odsPageSetup(XmlElement layout, XmlElement? master) {
     final setup = SmlPageSetup();
     final properties = layout.firstChild(
       'page-layout-properties',
@@ -2193,21 +2541,60 @@ abstract final class OdsSheetReader {
     setup.marginRightIn = length('margin-right') ?? setup.marginRightIn;
     setup.marginTopIn = length('margin-top') ?? setup.marginTopIn;
     setup.marginBottomIn = length('margin-bottom') ?? setup.marginBottomIn;
+    // The text in the margins has a place of its own within them.
+    double? band(String name) {
+      final box = layout
+          .firstChild('$name-style', namespaceUri: _style)
+          ?.firstChild('header-footer-properties', namespaceUri: _style);
+      if (master == null || box == null) return null;
+      final shown = master.firstChild(name, namespaceUri: _style);
+      if (shown == null || _attribute(shown, 'display', _style) == 'false') {
+        return null;
+      }
+      final points =
+          _lengthToPoints(_attribute(box, 'min-height', _fo)) ??
+          _lengthToPoints(_attribute(box, 'height', _svg));
+      return points == null ? null : points / 72;
+    }
+
+    if (band('header') case final height?) {
+      setup
+        ..headerMarginIn = setup.marginTopIn
+        ..marginTopIn += height;
+    }
+    if (band('footer') case final height?) {
+      setup
+        ..footerMarginIn = setup.marginBottomIn
+        ..marginBottomIn += height;
+    }
+    final centered = properties.getAttribute(
+      'table-centering',
+      namespaceUri: _style,
+    );
+    setup
+      ..centerHorizontally = centered == 'horizontal' || centered == 'both'
+      ..centerVertically = centered == 'vertical' || centered == 'both'
+      ..printAcrossThenDown =
+          properties.getAttribute('print-page-order', namespaceUri: _style) ==
+          'ltr';
     final scale = properties.getAttribute('scale-to', namespaceUri: _style);
     if (scale != null) {
       setup.scale =
           int.tryParse(scale.replaceAll(RegExp(r'[^0-9]'), '')) ?? setup.scale;
     }
-    setup.fitToWidth =
-        int.tryParse(
-          properties.getAttribute('scale-to-X', namespaceUri: _style) ?? '',
-        ) ??
-        setup.fitToWidth;
-    setup.fitToHeight =
-        int.tryParse(
-          properties.getAttribute('scale-to-Y', namespaceUri: _style) ?? '',
-        ) ??
-        setup.fitToHeight;
+    int? pages(String name) =>
+        int.tryParse(properties.getAttribute(name, namespaceUri: _style) ?? '');
+    final across = pages('scale-to-X');
+    final down = pages('scale-to-Y');
+    final total = pages('scale-to-pages');
+    if ((across ?? 0) > 0 || (down ?? 0) > 0) {
+      setup
+        ..fitToPage = true
+        ..fitToWidth = across ?? 0
+        ..fitToHeight = down ?? 0;
+    } else if (total == 1) {
+      setup.fitToPage = true;
+    }
     final firstPage = int.tryParse(
       properties.getAttribute('first-page-number', namespaceUri: _style) ?? '',
     );
@@ -2342,9 +2729,328 @@ abstract final class OdsSheetReader {
   }
 }
 
+typedef _OdsLook = ({
+  bool bold,
+  bool italic,
+  double? size,
+  String? color,
+  String? fill,
+  SmlHAlign align,
+  bool wrap,
+  String? family,
+  bool locked,
+  bool visible,
+  int index,
+});
+
+/// The looks of the cells of a file, each of which is worked out once.
+class _OdsLooks {
+  _OdsLooks(
+    this.styles,
+    this.numberStyles,
+    this.fontFaces,
+    this.engine,
+    this.budget,
+  );
+
+  static const _style = OdsSheetReader._style;
+  static const _fo = OdsSheetReader._fo;
+
+  final Map<String, XmlElement> styles;
+  final Map<String, XmlElement> numberStyles;
+  final Map<String, String> fontFaces;
+  final SmlStyleSheet engine;
+  final _OdsBudget budget;
+  final _known = <(String, String?), _OdsLook>{};
+
+  /// The font of the style [chain], the nearest one first.
+  String? family(List<XmlElement> chain) {
+    for (final style in chain) {
+      final text = style.firstChild('text-properties', namespaceUri: _style);
+      final own = OdsSheetReader._family(
+        text?.getAttribute('font-family', namespaceUri: _fo),
+      );
+      if (own != null) return own;
+      final face = text?.getAttribute('font-name', namespaceUri: _style);
+      if (face != null) return fontFaces[face] ?? face;
+    }
+    return null;
+  }
+
+  _OdsLook _look(String name, String? valueType) {
+    final chain = OdsSheetReader._styleChain(styles, 'table-cell', name);
+    String? property(String kind, String name, [String space = _fo]) =>
+        OdsSheetReader._property(chain, kind, name, space);
+    final bold = OdsSheetReader._isBold(
+      property('text-properties', 'font-weight'),
+    );
+    final italic = OdsCellStyle.isItalic(chain);
+    final size = OdsSheetReader._lengthToPoints(
+      property('text-properties', 'font-size'),
+    );
+    final color = OdsSheetReader._hex(property('text-properties', 'color'));
+    final fill = OdsSheetReader._hex(
+      property('table-cell-properties', 'background-color'),
+    );
+    final align =
+        property('table-cell-properties', 'text-align-source', _style) ==
+            'value-type'
+        ? SmlHAlign.general
+        : OdsSheetReader._align(property('paragraph-properties', 'text-align'));
+    final wrap = property('table-cell-properties', 'wrap-option') == 'wrap';
+    final font = family(chain);
+    final formatName = OdsSheetReader._styleAttribute(chain, 'data-style-name');
+    final formatStyle = formatName == null ? null : numberStyles[formatName];
+    final format = formatStyle == null
+        ? switch (valueType) {
+            'percentage' => '0.00%',
+            'date' => 'yyyy-mm-dd',
+            'time' => 'hh:mm:ss',
+            _ => null,
+          }
+        : OdsNumberFormat.read(formatStyle, numberStyles);
+    final borders = OdsCellStyle.borders(chain);
+    final locked = OdsCellStyle.isLocked(chain);
+    // xfFor searches existing style tables. Count that work before calling it,
+    // as a large set of distinct imported styles otherwise makes this quadratic.
+    budget.styleWork(
+      engine.cellXfsAlign.length +
+          engine.fillRgbs.length +
+          engine.fontFamilies.length +
+          1,
+    );
+    final base = engine.xfFor(
+      align: align,
+      fillRgb: fill ?? '',
+      fillColorExplicit: fill != null,
+      fontRgb: color ?? '',
+      fontColorExplicit: color != null,
+      bold: bold,
+      italic: italic,
+      size: size ?? 11,
+      fontFamily: font ?? '',
+      numFmtCode: format == 'General' ? null : format,
+      wrapText: wrap,
+    );
+    return (
+      bold: bold,
+      italic: italic,
+      size: size,
+      color: color,
+      fill: fill,
+      align: align,
+      wrap: wrap,
+      family: font,
+      locked: locked,
+      visible:
+          bold ||
+          size != null ||
+          color != null ||
+          fill != null ||
+          align != SmlHAlign.general ||
+          wrap ||
+          font != null ||
+          format != null ||
+          !locked ||
+          borders.isNotEmpty,
+      index: engine.xfWithDecorations(
+        base,
+        borders: borders,
+        vertical: OdsCellStyle.vertical(chain),
+        underline: OdsCellStyle.underline(chain),
+        strike: OdsCellStyle.isStruck(chain),
+        rotation: OdsCellStyle.rotation(chain),
+        indent: OdsCellStyle.indentation(chain),
+        locked: locked,
+      ),
+    );
+  }
+
+  SmlCell? cell(
+    _OdsCellContent content,
+    String? styleName, {
+    required bool preserveEmptyStyle,
+  }) {
+    final (:value, :formula, :valueType, :annotation, :images, :hyperlink) =
+        content;
+    final blank =
+        value == null &&
+        formula == null &&
+        annotation == null &&
+        images.isEmpty;
+    // The named Default style on empty spreadsheet padding is not cell data.
+    if (blank &&
+        hyperlink == null &&
+        (styleName == null || styleName == 'Default')) {
+      return null;
+    }
+    final look = _known[(styleName ?? 'Default', valueType)] ??= _look(
+      styleName ?? 'Default',
+      valueType,
+    );
+    // Inherited column/row defaults apply to real cells, but materializing
+    // every cell of a 16k-column padding run would create millions of empty
+    // cells. Only an explicit, non-default cell style can stand alone.
+    if (blank && !(preserveEmptyStyle && look.visible)) return null;
+    final cell = SmlCell(ref: const SmlCellRef(0, 0));
+    if (value != null) {
+      cell.value = value;
+      cell.type = value is bool
+          ? SmlCellType.boolean
+          : value is num
+          ? SmlCellType.number
+          : SmlCellType.string;
+    }
+    if (formula != null) {
+      cell.formula = formula;
+      cell.type = SmlCellType.formula;
+    }
+    if (hyperlink != null) cell.hyperlink = hyperlink;
+    cell
+      ..fontBold = look.bold
+      ..horizontalAlign = look.align
+      ..wrapText = look.wrap
+      ..locked = look.locked;
+    if (look.italic) cell.fontItalic = true;
+    if (look.size case final size?) cell.fontSize = size;
+    if (look.color case final color?) cell.fontRgb = color;
+    if (look.fill case final fill?) cell.fillRgb = fill;
+    if (look.family case final family?) cell.fontFamily = family;
+    cell
+      ..styleIndex = look.index
+      ..hasExplicitStyleIndex = true;
+    return cell;
+  }
+}
+
 /// Bounds are shared across sheets, so short repeated markup cannot expand to
 /// hundreds of millions of cells or unbounded merge/dimension bookkeeping.
+/// The copy that a file has of the cells of another one, in a table of its own
+/// that is no sheet.
+class _OtherCells {
+  _OtherCells(this.url, this.path, this.sheet, this.table);
+
+  final String url;
+
+  /// The file as seen from the one with this table, if that is known.
+  final String? path;
+  final String sheet;
+  final XmlElement table;
+
+  static final _name = RegExp(r"^'((?:[^']|'')+)'#\$?(.+)$");
+
+  /// Those in [table], or null for one that is a sheet.
+  static _OtherCells? of(XmlElement table) {
+    final source = table.firstChild(
+      'table-source',
+      namespaceUri: OdsSheetReader._table,
+    );
+    final name = source == null
+        ? null
+        : _name.firstMatch(
+            OdsSheetReader._attribute(table, 'name', OdsSheetReader._table) ??
+                '',
+          );
+    if (name == null) return null;
+    final href = OdsSheetReader._attribute(
+      source!,
+      'href',
+      OdsSheetReader._xlink,
+    );
+    return _OtherCells(
+      name[1]!.replaceAll("''", "'"),
+      href == null || href.contains(':')
+          ? null
+          : href.startsWith('../')
+          ? href.substring(3)
+          : href,
+      OdsSheetReader._attribute(source, 'table-name', OdsSheetReader._table) ??
+          name[2]!,
+      table,
+    );
+  }
+
+  /// Gives [book] the values.
+  void read(SmlWorkbook book, ZipReader zip, _OdsBudget budget) {
+    final number = budget.externalWithCells(url);
+    final known = budget.externals[number - 1];
+    if (path case final path?
+        when SmlExternalBook(path).address == known.target) {
+      budget.externals[number - 1] = SmlExternalBook(
+        path,
+        sheets: known.sheets,
+      );
+    }
+    final sheets = budget.externals[number - 1].sheets;
+    final key = sheet.toLowerCase();
+    if (!sheets.any((name) => name.toLowerCase() == key)) sheets.add(sheet);
+    var row = 0;
+    for (final line in OdsSheetReader._descendants(
+      table,
+      'table-row',
+      OdsSheetReader._table,
+    )) {
+      final rows = OdsSheetReader._repeat(line, 'number-rows-repeated');
+      var col = 0;
+      for (final cell in line.childElements) {
+        if (cell.localName != 'table-cell' ||
+            cell.namespaceUri != OdsSheetReader._table) {
+          continue;
+        }
+        final cols = OdsSheetReader._repeat(cell, 'number-columns-repeated');
+        final value = OdsSheetReader._readCellContent(
+          cell,
+          zip,
+          budget,
+          null,
+        ).value;
+        if (value != null) {
+          budget.cells(rows * cols);
+          final failed =
+              OdsSheetReader._attribute(
+                cell,
+                'value-type',
+                OdsSheetReader._calcext,
+              ) ==
+              'error';
+          for (var r = row; r < row + rows; r++) {
+            for (var c = col; c < col + cols; c++) {
+              book.externalCellValues[(number, key, SmlCellRef(c, r).a1)] =
+                  failed ? FormulaErrorValue('$value') : value;
+            }
+          }
+        }
+        col += cols;
+      }
+      row += rows;
+    }
+  }
+}
+
 class _OdsBudget {
+  /// The other files whose cells formulas use.
+  final externals = <SmlExternalBook>[];
+
+  /// The number of the file at [url] in formulas.
+  int external(String url) {
+    final known = externals.indexWhere((book) => book.address == url);
+    if (known >= 0) return known + 1;
+    externals.add(SmlExternalBook(url));
+    return externals.length;
+  }
+
+  /// That of the file at [url] whose cells are here. LibreOffice can write
+  /// another folder for them than formulas have.
+  int externalWithCells(String url) {
+    String name(String url) => url.substring(url.lastIndexOf('/') + 1);
+    if (externals.any((book) => book.address == url)) return external(url);
+    final alike = [
+      for (final (index, book) in externals.indexed)
+        if (name(book.target) == name(url)) index + 1,
+    ];
+    return alike.length == 1 ? alike.single : external(url);
+  }
+
   int _cells = 0;
   int _comments = 0;
   int _dimensions = 0;
@@ -2358,20 +3064,10 @@ class _OdsBudget {
   int _images = 0;
   int _conditionalFormats = 0;
   int _validations = 0;
-  int _validationSourceCells = 0;
 
-  void validationSourceCells(int rows, int columns) {
-    // Check before multiplying: hostile coordinates must not wrap an int and
-    // turn an enormous range into an apparently small work charge.
-    if (rows <= 0 ||
-        columns <= 0 ||
-        rows > (2000000 - _validationSourceCells) ~/ columns) {
-      throw const OdsSheetFormatException(
-        'ODS validation source work limit (2000000 cells)',
-      );
-    }
-    _validationSourceCells += rows * columns;
-  }
+  /// The number that the first day of the workbook has when days are counted
+  /// from 1900: other than 0 if it counts them from 1904.
+  int firstDay = 0;
 
   void comments(int count) {
     if (count > 10000 - _comments) {
@@ -2413,8 +3109,8 @@ class _OdsBudget {
   }
 
   void validation() {
-    if (++_validations > 1000) {
-      throw const OdsSheetFormatException('ODS validation limit (1000)');
+    if (++_validations > 10000) {
+      throw const OdsSheetFormatException('ODS validation limit (10000)');
     }
   }
 

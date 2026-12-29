@@ -332,18 +332,20 @@ void main() {
           sheet: book.firstSheet,
           origin: _a1,
         );
-        for (final expression in [
-          'POWER(1e308,1000000000)',
-          'POWER("Infinity",2)',
-          'LN("Infinity")',
-          'EXP("Infinity")',
+        for (final (expression, code) in [
+          ('POWER(1e308,1000000000)', '#NUM!'),
+          ('EXP(1e308)', '#NUM!'),
+          // No number for Excel, only for the computer.
+          ('POWER("Infinity",2)', '#VALUE!'),
+          ('LN("Infinity")', '#VALUE!'),
+          ('EXP("NaN")', '#VALUE!'),
         ]) {
           expect(
             evaluateFormulaForCache(expression, context),
             isA<FormulaErrorValue>().having(
               (error) => error.code,
               'code',
-              '#NUM!',
+              code,
             ),
             reason: expression,
           );

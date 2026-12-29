@@ -183,17 +183,21 @@ void annotationAndAuthoredDateTests() {
     }
   });
 
-  test('covered cells cannot silently discard annotations', () {
-    expect(
-      () => OdsSheetReader.readBytes(
-        _ods(
-          '<t:table><t:table-row><t:table-cell t:number-columns-spanned="2"/>'
-          '<t:covered-table-cell><o:annotation><x:p>Hidden note</x:p>'
-          '</o:annotation></t:covered-table-cell></t:table-row></t:table>',
-        ),
+  test('what a merged cell hides stays in the file', () {
+    final sheet = OdsSheetReader.readBytes(
+      _ods(
+        '<t:table><t:table-row><t:table-cell t:number-columns-spanned="2"/>'
+        '<t:covered-table-cell o:value-type="float" o:value="4">'
+        '<o:annotation><x:p>Hidden note</x:p></o:annotation>'
+        '</t:covered-table-cell><t:table-cell o:value-type="float" '
+        'o:value="5"/></t:table-row></t:table>',
       ),
-      _invalidOds,
-    );
+    ).firstSheet;
+    expect(sheet.merges.single.a1, 'A1:B1');
+    expect(sheet.cellA1('B1').value, 4);
+    expect(sheet.cellA1('C1').value, 5);
+    expect(sheet.comments.single.text, 'Hidden note');
+    expect(sheet.comments.single.ref.a1, 'B1');
   });
 
   test(
@@ -746,21 +750,18 @@ void main() {
     },
   );
 
-  test(
-    'repeated formulas decline rather than cloning incorrect references',
-    () {
-      expect(
-        () => OdsSheetReader.readBytes(
-          _ods(
-            '<t:table><t:table-row t:number-rows-repeated="2"><t:table-cell '
-            't:formula="of:=[.B1]" o:value-type="float" o:value="3"/>'
-            '</t:table-row></t:table>',
-          ),
-        ),
-        _invalidOds,
-      );
-    },
-  );
+  test('repeated formulas refer to the same cells', () {
+    // The references are written out, so they do not move along.
+    final sheet = OdsSheetReader.readBytes(
+      _ods(
+        '<t:table><t:table-row t:number-rows-repeated="2"><t:table-cell '
+        't:formula="of:=[.B1]" o:value-type="float" o:value="3"/>'
+        '</t:table-row></t:table>',
+      ),
+    ).firstSheet;
+    expect(sheet.cellA1('A1').formula, 'B1');
+    expect(sheet.cellA1('A2').formula, 'B1');
+  });
 
   test('preserves ODF explicit spaces, tabs and paragraph boundaries', () {
     final sheet = OdsSheetReader.readBytes(
@@ -1179,7 +1180,7 @@ void defaultAndTimeTests() {
     expect(
       () => OdsSheetReader.readBytes(
         _ods(
-          '<t:table><t:table-column t:default-cell-style-name="Default" '
+          '<t:table><t:table-column t:default-cell-style-name="Own" '
                   't:number-columns-repeated="4096"/></t:table>' *
               50,
         ),
@@ -1706,6 +1707,13 @@ void conditionalFormatTests() {
   });
 }
 
+/// What the list of [rule], or else of the only one, offers.
+List<String> _offered(SmlWorkbook book, [SmlDataValidation? rule]) {
+  final sheet = book.firstSheet;
+  final of = rule ?? sheet.validations.single;
+  return SmlValidationCheck(book, sheet).items(of, of.range.start);
+}
+
 void validationTests() {
   test(
     'shared numeric rules on blank input cells survive an XLSX copy',
@@ -1743,7 +1751,7 @@ void validationTests() {
   test('blank validation references obey expansion and grid limits', () {
     for (final repeat in [
       't:number-columns-repeated="16385"',
-      't:number-rows-repeated="100001"',
+      't:number-rows-repeated="1048577"',
     ]) {
       final rowRepeat = repeat.contains('rows') ? repeat : '';
       final cellRepeat = repeat.contains('columns') ? repeat : '';
@@ -1812,11 +1820,33 @@ void validationTests() {
         '<t:table-row>${_value('Green')}</t:table-row></t:table>',
       ),
     );
-    expect(book.firstSheet.validations.single.listItems, ['Red', 'Green']);
+    expect(_offered(book), ['Red', 'Green']);
     final reopened = SheetDeserializer().readBytes(
       await OfficeIsolateSave.workbook(book, recalculate: false),
     );
-    expect(reopened.firstSheet.validations.single.listItems, ['Red', 'Green']);
+    expect(_offered(reopened), ['Red', 'Green']);
+    // The list follows the cells that it comes from.
+    book.sheets.last.cellA1('A2').value = 'Blue';
+    expect(_offered(book), ['Red', 'Blue']);
+  });
+
+  test('dates count from 1904 if the file says so', () {
+    final book = OdsSheetReader.readBytes(
+      _ods(
+        '<t:table t:name="Data"><t:table-row>'
+        '<t:table-cell o:value-type="date" o:date-value="1904-01-03" '
+        't:content-validation-name="v"/></t:table-row></t:table>',
+        extra:
+            '<t:calculation-settings><t:null-date '
+            't:date-value="1904-01-01"/></t:calculation-settings>'
+            '<t:content-validations><t:content-validation t:name="v" '
+            't:condition="of:cell-content-is-date() and '
+            'cell-content()&gt;1904-01-02"/></t:content-validations>',
+      ),
+    );
+    expect(book.uses1904Dates, isTrue);
+    expect(book.firstSheet.cellA1('A1').value, 2);
+    expect(book.firstSheet.validations.single.formula1, '1');
   });
 
   test('table-local definitions stay isolated and override shared names', () {
@@ -1993,30 +2023,29 @@ void validationTests() {
         '</t:table-row></t:table>',
       ),
     );
-    expect(book.sheets.first.validations.single.listItems, ['Red', 'Green']);
+    expect(_offered(book), ['Red', 'Green']);
   });
 
-  test('ODS validation source range is bounded before scanning empty cells', () {
-    expect(
-      () => OdsSheetReader.readBytes(
-        _ods(
-          '<t:table t:name="Data"><t:table-row><t:table-cell '
-          't:content-validation-name="v"><x:p>Pick</x:p></t:table-cell></t:table-row><t:content-validations>'
-          '<t:content-validation t:name="v" '
-          't:condition="of:cell-content-is-in-list(\$Lists.\$A\$1:.\$C\$1000000)"/>'
-          '</t:content-validations></t:table>'
-          '<t:table t:name="Lists"><t:table-row><t:table-cell>'
-          '<x:p>Red</x:p></t:table-cell></t:table-row></t:table>',
-        ),
-      ),
-      throwsA(
-        isA<OdsSheetFormatException>().having(
-          (error) => error.toString(),
-          'reason',
-          contains('validation source work limit'),
-        ),
+  test('lists may come from whole columns', () {
+    final cells = [
+      for (var i = 0; i < 3; i++)
+        '<t:table-cell t:content-validation-name="v$i"><x:p>Pick</x:p></t:table-cell>',
+    ].join();
+    final rules = [
+      for (var i = 0; i < 3; i++)
+        '<t:content-validation t:name="v$i" '
+            't:condition="of:cell-content-is-in-list([\$Lists.\$A\$1:.\$A\$1048576])"/>',
+    ].join();
+    final book = OdsSheetReader.readBytes(
+      _ods(
+        '<t:table t:name="Data"><t:table-row>$cells</t:table-row>'
+        '<t:content-validations>$rules</t:content-validations></t:table>'
+        '<t:table t:name="Lists"><t:table-row><t:table-cell>'
+        '<x:p>Red</x:p></t:table-cell></t:table-row></t:table>',
       ),
     );
+    expect(book.firstSheet.validations, hasLength(3));
+    expect(_offered(book, book.firstSheet.validations.last), ['Red']);
   });
 
   test('ODS range-source list validations resolve across sheets', () {
@@ -2035,38 +2064,12 @@ void validationTests() {
       ),
     );
     final validation = book.sheets.first.validations.single;
-    expect(validation.listItems, ['Red', 'Green']);
-    expect(validation.accepts('Green'), isTrue);
-    expect(validation.accepts('Blue'), isFalse);
-  });
-
-  test('ODS validation source work is shared across definitions', () {
-    final cells = [
-      for (var i = 0; i < 3; i++)
-        '<t:table-cell t:content-validation-name="v$i"><x:p>Pick</x:p></t:table-cell>',
-    ].join();
-    final rules = [
-      for (var i = 0; i < 3; i++)
-        '<t:content-validation t:name="v$i" '
-            't:condition="of:cell-content-is-in-list(\$Lists.\$A\$1:.\$A\$1000000)"/>',
-    ].join();
-    expect(
-      () => OdsSheetReader.readBytes(
-        _ods(
-          '<t:table t:name="Data"><t:table-row>$cells</t:table-row>'
-          '<t:content-validations>$rules</t:content-validations></t:table>'
-          '<t:table t:name="Lists"><t:table-row><t:table-cell>'
-          '<x:p>Red</x:p></t:table-cell></t:table-row></t:table>',
-        ),
-      ),
-      throwsA(
-        isA<OdsSheetFormatException>().having(
-          (error) => error.toString(),
-          'reason',
-          contains('validation source work limit'),
-        ),
-      ),
-    );
+    expect(_offered(book), ['Red', 'Green']);
+    final check = SmlValidationCheck(book, book.firstSheet);
+    bool accepts(String text) =>
+        check.accepts(validation, validation.range.start, text, text);
+    expect(accepts('Green'), isTrue);
+    expect(accepts('Blue'), isFalse);
   });
 
   test('ODS list validations become typed XLSX validations', () async {
@@ -2083,12 +2086,12 @@ void validationTests() {
       ),
     );
     final sheet = book.sheets.first;
-    expect(sheet.validations.length, 2);
+    expect(sheet.validations, hasLength(1));
     expect(sheet.validations.first.kind, SmlValidationKind.list);
     expect(sheet.validations.first.listItems, ['Red', 'Green']);
     expect(sheet.validations.first.allowBlank, isFalse);
     expect(sheet.validations.first.range.start.a1, 'A1');
-    expect(sheet.validations.last.range.start.a1, 'A2');
+    expect(sheet.validations.first.range.end.a1, 'A2');
     expect(sheet.validations.first.accepts('Green'), isTrue);
     expect(sheet.validations.first.accepts('Blue'), isFalse);
 
@@ -2219,7 +2222,7 @@ void metadataTests() {
       ),
     );
     final filter = book.sheets.first.autoFilter!;
-    expect(filter.hiddenValues[0], {'1.0'});
+    expect(filter.hiddenValues[0], {'1'});
     expect(filter.isRowHidden(book.sheets.first, 1), isTrue);
     expect(filter.isRowHidden(book.sheets.first, 2), isFalse);
 
@@ -2228,8 +2231,8 @@ void metadataTests() {
     final sheetXml = utf8.decode(
       archive.findFile('xl/worksheets/sheet1.xml')!.content as List<int>,
     );
-    expect(sheetXml, contains('<filter val="3.0"/>'));
-    expect(sheetXml, contains('<filter val="5.0"/>'));
+    expect(sheetXml, contains('<filter val="3"/>'));
+    expect(sheetXml, contains('<filter val="5"/>'));
   });
 
   test('ODS filter predicates become XLSX filter columns', () async {

@@ -138,23 +138,20 @@ bash tool/build_macos_local.sh --release
 
 ## Nightly builds
 
-[Download the rolling nightly prerelease](https://github.com/CrispStrobe/CrispCloud/releases/tag/nightly)
-for the latest published development build. The **Nightly** workflow checks
-`main` daily at **02:00 UTC** (03:00 CET / 04:00 CEST) or on manual dispatch
-from `main`. It compares the actual Git tag's commit, not GitHub's release
-`target_commitish` (which can simply be the branch name). An already published
-commit skips analysis, tests and platform builds; an incomplete publication is
-eligible for retry. All builders and the publisher use the same source commit.
+Find the newest [nightly downloads](https://github.com/CrispStrobe/CrispCloud/releases?q=nightly-&expanded=true)
+in GitHub Releases. Each snapshot lists the full source revision and links to
+the last verified download for each platform. A link marked **previous revision**
+keeps an older working package available while its replacement is being fixed.
 
-Only one public rolling nightly is retained. The Web package is required for
-publication; unavailable platform builds are listed in the notes, and no older
-platform binaries are silently carried over. Binaries and SHA-256 files are
-verified and privately staged before replacing the previous nightly. Nightly
-macOS DMG/ZIP and Android signing-certificate evidence are included when
-available. Intermediate Actions build artifacts have a five-day retention
-period. The app’s Nightly update channel compares the embedded Git revision
-against the published source commit and only offers a package for its own
-platform. Stable releases and App Store distribution remain separate.
+The [nightly workflow](.github/workflows/nightly.yml) checks main at 02:17 and
+09:37 UTC. A new revision needs verified Windows and web packages before it
+can be published. Windows must pass startup, parallel transfer and two 7 GiB
+ZIP checks. A repair can publish just the missing platforms for the same
+revision. Each snapshot has a unique tag, checksums and a build manifest.
+The previous rolling release remains available in the release history.
+
+[Build and recovery instructions](docs/nightly-operations.md) cover sibling
+updates, manual rebuilds, monitoring and independent TestFlight promotion.
 
 ## Tests
 

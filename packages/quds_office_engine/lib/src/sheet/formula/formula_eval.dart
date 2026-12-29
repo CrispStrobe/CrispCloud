@@ -1,8 +1,11 @@
 import '../model/sml_workbook.dart';
+import '../styles/sml_styles.dart';
 import 'dep_graph.dart';
 import 'formula_ast.dart';
 import 'formula_functions.dart';
 import 'formula_spill_placement.dart';
+import 'formula_tables.dart';
+import 'typed_cell_input.dart';
 
 /// Tokenizes an Excel formula (leading `=` optional).
 class FormulaLexer {
@@ -39,6 +42,18 @@ class FormulaLexer {
       } else if (ch == 0x5B &&
           _externalPrefix.matchAsPrefix(_src, _i) != null) {
         tokens.add(_externalRef());
+      } else if (ch == 0x5B && _tableColumnEnd() != null) {
+        final start = _raw;
+        final from = _i;
+        _i = _tableColumnEnd()!;
+        tokens.add(
+          FormulaToken(
+            FormulaTokenKind.name,
+            _src.substring(from, _i),
+            start: start,
+            end: _raw,
+          ),
+        );
       } else if (_isDigit(ch) || (ch == 0x2E && _peekIsDigit())) {
         tokens.add(_unqualifiedRowRange() ?? _number());
       } else if (_isIdentStart(ch)) {
@@ -213,20 +228,41 @@ class FormulaLexer {
     return _classifyRef(_src.substring(start, _i), start: rawStart, end: _raw);
   }
 
+  /// The place after the brackets at the current one. References to tables have
+  /// brackets within brackets, and an apostrophe before those of a name.
+  int _bracketsEnd() {
+    var depth = 0;
+    var end = _i;
+    while (end < _src.length) {
+      final char = _src[end++];
+      if (char == "'" && end < _src.length) {
+        end++;
+      } else if (char == '[') {
+        depth++;
+      } else if (char == ']' && --depth == 0) {
+        return end;
+      }
+    }
+    return _src.length;
+  }
+
+  /// The end of `[@Price]`, which people type within a table. What a name goes
+  /// on after is a file, as in `[Book.xlsx]Sheet1!A1`.
+  int? _tableColumnEnd() {
+    final end = _bracketsEnd();
+    return _src[end - 1] != ']' ||
+            end < _src.length && _isIdentPart(_src.codeUnitAt(end))
+        ? null
+        : end;
+  }
+
   FormulaToken _nameOrRef() {
     final int start = _i;
     final int rawStart = _raw;
     while (!_done && _isIdentPart(_src.codeUnitAt(_i))) {
       _i++;
     }
-    if (!_done && _src[_i] == '[') {
-      while (!_done && _src[_i] != ']') {
-        _i++;
-      }
-      if (!_done && _src[_i] == ']') {
-        _i++;
-      }
-    }
+    if (!_done && _src[_i] == '[') _i = _bracketsEnd();
     final lexeme = _src.substring(start, _i);
     final token = _classifyRef(lexeme, start: rawStart, end: _raw);
     if (token.kind != FormulaTokenKind.cell ||
@@ -419,7 +455,7 @@ class FormulaParser {
         break;
       }
       _eat();
-      final FormulaNode right = _expr(lbp + (tok.lexeme == '^' ? 0 : 1));
+      final FormulaNode right = _expr(lbp + 1);
       if (tok.lexeme == ':') {
         left = _rangeJoin(left, right);
       } else {
@@ -820,12 +856,19 @@ Object? evaluateFormula(String source, FormulaContext ctx) =>
 Object? evaluateFormulaForCache(String source, FormulaContext ctx) =>
     ctx.withErrorTypes(() {
       final origin = ctx.sheet.cellOrNull(ctx.origin);
-      ctx.legacyScalarIfNa =
-          origin?.excelIfNaMode == (formula: source, scalar: true);
-      ctx.evaluatedArrayIfNa = false;
+      ctx.legacyScalar = origin?.arrayMode == (formula: source, scalar: true);
+      ctx.evaluatedArray = false;
       try {
-        final formula = parseFormula(source, cellResult: true);
-        final result = formula.eval(ctx);
+        final formula = parseFormula(
+          FormulaTables.expand(source, ctx.workbook, ctx.sheet, ctx.origin),
+          cellResult: true,
+        );
+        var result = evaluateOperand(formula, ctx);
+        if (ctx.legacyScalar &&
+            result is FormulaSpill &&
+            !FormulaFunctions.maySpill(formula)) {
+          result = result.rows.firstOrNull?.firstOrNull;
+        }
         return FormulaFunctions.lambdaCellResult(result) ??
             (formula is CellNode ? 0.0 : null);
       } on Object catch (error) {
@@ -872,10 +915,13 @@ class FormulaEvaluator {
     if (cell.value != null && cell.value != cell.formula) {
       return cell.value;
     }
-    return evaluateFormula(
+    final result = evaluateFormula(
       cell.formula!,
       FormulaContext(workbook: book, sheet: sheet, origin: cell.ref),
     );
+    return result is FormulaSpill
+        ? result.rows.firstOrNull?.firstOrNull
+        : result;
   }
 
   /// Writes a typed value or formula into [cell] and caches the result.
@@ -887,7 +933,7 @@ class FormulaEvaluator {
   ) {
     final String trimmed = text.trim();
     if (trimmed.startsWith('=')) {
-      cell.excelIfNaMode = null;
+      cell.arrayMode = null;
       final context = FormulaContext(
         workbook: book,
         sheet: sheet,
@@ -895,8 +941,8 @@ class FormulaEvaluator {
       );
       final Object? result = evaluateFormulaForCache(trimmed, context);
       cell.formula = trimmed;
-      if (context.evaluatedArrayIfNa) {
-        cell.excelIfNaMode = (formula: trimmed, scalar: false);
+      if (context.evaluatedArray) {
+        cell.arrayMode = (formula: trimmed, scalar: false);
       }
       final placement = FormulaSpillPlacement(sheet);
       final scalar = placement.stage(cell.ref, result);
@@ -913,6 +959,20 @@ class FormulaEvaluator {
       final placement = FormulaSpillPlacement(sheet);
       placement.stage(cell.ref, null);
       placement.writeChildren(cell);
+    }
+    if (book.formulaLocale case final locale?) {
+      _applyTyped(book, cell, text, locale);
+      return;
+    }
+    // An apostrophe keeps what looks like a number or a formula a text.
+    final marked = text.startsWith("'") ? text.substring(1) : null;
+    if (marked != null &&
+        (marked.trimLeft().startsWith('=') ||
+            double.tryParse(marked.trim()) != null)) {
+      cell.formula = null;
+      cell.type = SmlCellType.string;
+      cell.value = marked;
+      return;
     }
     if (text.contains('\n')) {
       cell.formula = null;
@@ -943,6 +1003,53 @@ class FormulaEvaluator {
     cell.formula = null;
     cell.type = SmlCellType.string;
     cell.value = text;
+  }
+
+  static void _applyTyped(
+    SmlWorkbook book,
+    SmlCell cell,
+    String text,
+    String locale,
+  ) {
+    cell.formula = null;
+    final code = book.styles?.numberFormatCodeAt(cell.styleIndex) ?? 'General';
+    // Cells formatted as text take what is typed.
+    final (:value, :format) = code == '@'
+        ? (value: text.isEmpty ? null : text, format: null)
+        : readTypedCell(
+            text,
+            locale: locale,
+            uses1904Dates: book.uses1904Dates,
+          );
+    cell
+      ..value = value
+      ..type = switch (value) {
+        num() => SmlCellType.number,
+        bool() => SmlCellType.boolean,
+        _ => SmlCellType.string,
+      };
+    if (value is! num) return;
+    if (format == null) {
+      // As in Excel, 12 means 12 % in a cell that shows percentages.
+      if (code.contains('%') && value.abs() >= 1) cell.value = value / 100;
+    } else if (code == 'General') {
+      cell
+        ..styleIndex = (book.styles ??= SmlStyleSheet()).xfFor(
+          baseStyleIndex: cell.styleIndex,
+          numFmtCode: format,
+          align: cell.horizontalAlign,
+          fillRgb: cell.fillRgb,
+          fillColorExplicit: cell.hasExplicitFillColorEdit,
+          fontRgb: cell.fontRgb,
+          fontColorExplicit: cell.hasExplicitFontColorEdit,
+          bold: cell.fontBold,
+          size: cell.fontSize,
+          fontFamily: cell.fontFamily,
+          wrapText: cell.wrapText,
+          italic: cell.fontItalic,
+        )
+        ..hasExplicitStyleIndex = true;
+    }
   }
 
   /// recalculate API.

@@ -33,15 +33,33 @@ abstract final class PaintDrawingLine {
       ..strokeMiterLimit = style.miterLimit.isFinite && style.miterLimit >= 0
           ? style.miterLimit
           : 4;
-    if (style.dashLengths.isEmpty ||
-        style.dashLengths.length.isOdd ||
-        style.dashLengths.any((value) => !value.isFinite || value < 0)) {
+    dashes(
+      canvas,
+      path,
+      paint,
+      style.dashLengths,
+      capsIncludedInDash: style.capsIncludedInDash,
+    );
+  }
+
+  /// Draws [path] with dashes and spaces of these [lengths], in multiples of
+  /// the width of the line, or without gaps if there are none.
+  static void dashes(
+    Canvas canvas,
+    Path path,
+    Paint paint,
+    List<double> lengths, {
+    bool capsIncludedInDash = true,
+  }) {
+    if (lengths.isEmpty ||
+        lengths.length.isOdd ||
+        lengths.any((value) => !value.isFinite || value < 0)) {
       canvas.drawPath(path, paint);
       return;
     }
     // A zero native width is a device hairline, not a zero-length dash cycle.
-    final unit = width == 0 ? 1.0 : width;
-    final pattern = style.dashLengths.map((value) => value * unit).toList();
+    final unit = paint.strokeWidth == 0 ? 1.0 : paint.strokeWidth;
+    final pattern = lengths.map((value) => value * unit).toList();
     final period = pattern.fold<double>(0, (sum, value) => sum + value);
     for (final metric in path.computeMetrics()) {
       // Subpixel/untrusted dash periods must not create an unbounded paint
@@ -58,15 +76,14 @@ abstract final class PaintDrawingLine {
         final dash = pattern[index];
         final space = pattern[index + 1];
         final end = math.min(distance + dash, metric.length);
-        final capInset =
-            style.capsIncludedInDash && style.cap != DrawingLineCap.flat
+        final capInset = capsIncludedInDash && paint.strokeCap != StrokeCap.butt
             ? math.min(unit / 2, dash / 2)
             : 0.0;
         final start = math.min(distance + capInset, end);
         final stop = math.max(start, end - capInset);
         if (stop > start) {
           canvas.drawPath(metric.extractPath(start, stop), paint);
-        } else if (style.cap != DrawingLineCap.flat) {
+        } else if (paint.strokeCap != StrokeCap.butt) {
           final tangent = metric.getTangentForOffset(start);
           if (tangent != null) {
             canvas.drawPoints(PointMode.points, [tangent.position], paint);

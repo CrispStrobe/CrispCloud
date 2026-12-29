@@ -97,7 +97,7 @@ void main() {
     expect(graph.circular, isEmpty);
     expect(filename.value, '#VALUE!');
     expect(filename.type, SmlCellType.error);
-    expect(address.value, 'B2');
+    expect(address.value, r'$B$2');
     expect(row.value, 3);
     expect(column.value, 4);
 

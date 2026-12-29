@@ -35,6 +35,41 @@ on:
         type: boolean
         default: false
 
+  workflow_call:
+    inputs:
+      source_sha:
+        required: true
+        type: string
+      dry_run:
+        type: boolean
+        default: true
+      distribute_testflight:
+        type: boolean
+        default: false
+    secrets:
+      ASC_API_KEY_P8_BASE64:
+        required: true
+      ASC_APP_ID:
+        required: true
+      ASC_ISSUER_ID:
+        required: true
+      ASC_KEY_ID:
+        required: true
+      ASC_PROFILE_MACOS_BASE64:
+        required: true
+      ASC_PROFILE_MACOS_FILEPROVIDER_BASE64:
+        required: false
+      ASC_PROFILE_MACOS_FINDEREXT_BASE64:
+        required: true
+      ASC_PROFILE_MACOS_SHAREEXT_BASE64:
+        required: false
+      ASC_TEAM_ID:
+        required: true
+      MAC_SIGNING_P12_BASE64:
+        required: true
+      MAC_SIGNING_P12_PASSWORD:
+        required: true
+
 env:
   # The xcode-27 image starts steps without a UTF-8 locale, so codesign decodes
   # the identity name "...Ströbele..." as MacRoman ("Str√∂bele") and reports
@@ -57,10 +92,14 @@ jobs:
     # x86-only tooling found) only ship Xcode 26.x, so the store build runs on
     # GitHub's xcode-27 image (arm64) and fails before signing if the SDK is
     # older.
+    if: inputs.source_sha == '' || (github.ref == 'refs/heads/main' && inputs.source_sha == github.sha)
     runs-on: xcode-27
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
 
       - name: Select the newest Xcode 27 and require the macOS 27 SDK
         run: |
@@ -86,7 +125,7 @@ jobs:
           codesign --force --sign - "$RUNNER_TEMP/crispcloud-keychain-tests"
           "$RUNNER_TEMP/crispcloud-keychain-tests"
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
@@ -219,7 +258,7 @@ jobs:
           PATH="/usr/bin:$PATH" python3 tool/with_ci_apple_sqlite.py -- python3 tool/macos_distribution.py build --profile appstore -- --no-pub \
             --build-name="$VER" --build-number="$BUILD" \
             --dart-define=APP_VERSION="$VER+$BUILD" \
-            --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
+            --dart-define=GIT_HASH="$(git rev-parse HEAD)"
           APP=$(ls -d build/macos/Build/Products/Release/*.app | head -1)
           echo "APP=$APP" >> "$GITHUB_ENV"
           echo "built: $APP"
@@ -371,7 +410,7 @@ jobs:
 
       - name: Upload macOS source diagnostics
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos-release-source-diagnostics
           path: build/source-diagnostics/macos/
@@ -379,7 +418,7 @@ jobs:
           retention-days: 14
 
       - name: Upload .pkg artifact and crypto evidence
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: CrispCloud-macos-pkg
           path: |
@@ -441,7 +480,7 @@ jobs:
 
       - name: Retain live Apple export preflight evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos-apple-export-preflight
           path: build/export-compliance/apple-export-preflight.json

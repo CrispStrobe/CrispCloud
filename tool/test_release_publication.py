@@ -203,6 +203,51 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertIn("--file-reporter json:zip-events.json", live)
         self.assertIn('tool/verify_live_tests.py zip-events.json "$env:ZIP_TEST"', live)
 
+    def test_windows_nightly_requires_live_checks_and_smoke_before_upload(self):
+        jobs = workflow_jobs("nightly")
+        live = jobs["qualify-windows-live"]
+        package = jobs["build-windows"]
+        self.assertIn("uses: ./.github/workflows/windows-live.yml", live)
+        self.assertIn("source_sha: ${{ needs.check-changes.outputs.sha }}", live)
+        self.assertIn("ref: ${{ inputs.source_sha || github.sha }}", workflow_jobs("windows-live")["live"])
+        self.assertRegex(package, r"(?m)^    needs: .*\bqualify-windows-live\b")
+        steps = job_steps(package)
+        smoke = step_named(package, "Verify the packaged Windows app starts")
+        self.assertIn("windows_startup_smoke.ps1 -Archive crispcloud-nightly-windows-x64.zip", smoke)
+        checksum = step_named(package, "Checksum packaged binaries")
+        upload = next(step for step in steps if "name: nightly-windows-x64" in step)
+        self.assertLess(steps.index(step_named(package, "Package")), steps.index(smoke))
+        self.assertLess(steps.index(smoke), steps.index(checksum))
+        self.assertLess(steps.index(checksum), steps.index(upload))
+
+    def test_testflight_rebuilds_each_approved_source_through_apple_qualification(self):
+        jobs = workflow_jobs("testflight-promotion")
+        self.assertIn("github.ref == 'refs/heads/main'", jobs["approve"])
+        self.assertIn("environment: testflight", jobs["approve"])
+        for platform in ("ios", "macos"):
+            with self.subTest(platform=platform):
+                caller = jobs[f"promote-{platform}"]
+                self.assertIn("needs: approve", caller)
+                self.assertIn(f"inputs.platform == '{platform}'", caller)
+                self.assertIn(f"uses: ./.github/workflows/{platform}-release.yml", caller)
+                self.assertIn("source_sha: ${{ github.sha }}", caller)
+                self.assertIn("dry_run: false", caller)
+                self.assertIn("distribute_testflight: true", caller)
+                build = workflow_jobs(f"{platform}-release")["build-upload"]
+                self.assertIn("inputs.source_sha == github.sha", build)
+                self.assertIn("ref: ${{ inputs.source_sha || github.sha }}", build)
+                steps = job_steps(build)
+                compatibility = step_named(build, "Check crypto release inputs and compatibility")
+                boundary = step_named(build, "Check distribution component boundary")
+                upload = step_named(build, "Upload to App Store Connect")
+                self.assertIn("apple_export_preflight.py", upload)
+                distribute = step_named(build, "Distribute to reviewed internal and external TestFlight groups")
+                self.assertIn("TESTFLIGHT_INCLUDE_INTERNAL: '1'", distribute)
+                self.assertIn("ruby tool/testflight_external.rb", distribute)
+                self.assertLess(steps.index(compatibility), steps.index(upload))
+                self.assertLess(steps.index(boundary), steps.index(upload))
+                self.assertLess(steps.index(upload), steps.index(distribute))
+
     def test_windows_starts_immediately_but_upload_waits_for_checks(self):
         jobs = workflow_jobs("release")
         package = jobs["windows-package"]

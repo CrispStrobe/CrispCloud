@@ -12,6 +12,7 @@ Future<List<int>> _render(
   String preset, {
   bool flipH = false,
   String guides = '',
+  String line = '',
 }) async {
   final PmlShape shape = parseSlideShapes(
     '<p:sld xmlns:p="${OfficeNamespaces.p}" '
@@ -21,7 +22,7 @@ Future<List<int>> _render(
     '<a:xfrm flipH="${flipH ? 1 : 0}"><a:off x="381000" y="381000"/>'
     '<a:ext cx="1270000" cy="1270000"/></a:xfrm>'
     '<a:prstGeom prst="$preset"><a:avLst>$guides</a:avLst></a:prstGeom>'
-    '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>'
+    '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>$line'
     '</p:spPr></p:sp></p:spTree></p:cSld></p:sld>',
   ).single;
   await tester.pumpWidget(
@@ -118,8 +119,45 @@ void main() {
 
   testWidgets('chevron keeps its inward notch', (tester) async {
     final List<int> pixels = await _render(tester, 'chevron');
+    // The notch and the tip are half as deep as the shape is high.
     expect(_pixel(pixels, 35, 80), 0xFFFFFF);
-    expect(_pixel(pixels, 35, 35), 0xFF0000);
-    expect(_pixel(pixels, 80, 80), 0xFF0000);
+    expect(_pixel(pixels, 70, 80), 0xFFFFFF);
+    expect(_pixel(pixels, 45, 35), 0xFF0000);
+    expect(_pixel(pixels, 100, 80), 0xFF0000);
+  });
+
+  testWidgets('dashed lines have gaps, on straight and bent sides', (
+    tester,
+  ) async {
+    const line =
+        '<a:ln w="50800"><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill>'
+        '<a:custDash><a:ds d="500000" sp="500000"/></a:custDash></a:ln>';
+    for (final preset in ['rect', 'ellipse', 'star5']) {
+      final pixels = await _render(tester, preset, line: line);
+      var blue = 0;
+      for (var y = 20; y < 140; y++) {
+        for (var x = 20; x < 140; x++) {
+          if (_pixel(pixels, x, y) == 0x0000FF) blue++;
+        }
+      }
+      final whole = await _render(
+        tester,
+        preset,
+        line: line.replaceFirst(RegExp('<a:custDash>.*</a:custDash>'), ''),
+      );
+      var all = 0;
+      for (var y = 20; y < 140; y++) {
+        for (var x = 20; x < 140; x++) {
+          if (_pixel(whole, x, y) == 0x0000FF) all++;
+        }
+      }
+      expect(blue / all, closeTo(.5, .12), reason: preset);
+      if (preset == 'rect') {
+        // Dashes of twenty points begin at the corner.
+        expect(_pixel(pixels, 40, 30), 0x0000FF);
+        expect(_pixel(pixels, 60, 28), 0xFFFFFF);
+        expect(_pixel(pixels, 80, 30), 0x0000FF);
+      }
+    }
   });
 }
