@@ -470,9 +470,9 @@ jobs:
           ASC_PLATFORM: MAC_OS
           TESTFLIGHT_INCLUDE_INTERNAL: '1'
           TESTFLIGHT_WHAT_TO_TEST: >-
-            Check folder browsing, interrupted transfers and offline replay.
-            Try a watched folder, switch accounts and verify the sync summary.
-            Open Word documents with watermarks and check spreadsheet editing.
+            Open a Finder location, then try the built-in terminal and remote SSH.
+            Upload multiple files, pause and resume, then switch accounts.
+            Open an encrypted archive and check a spreadsheet in CrispOffice.
         run: |
           set -euo pipefail
           export ASC_BUILD_NUMBER="$(sed -n 's/^version: .*+//p' pubspec.yaml)"

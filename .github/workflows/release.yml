@@ -3,7 +3,7 @@ name: Release
 # Builds release artifacts for all platforms and creates a GitHub Release.
 #
 # Triggered by:
-#   - Pushing a tag like v0.1.0 → creates a full stable release
+#   - Pushing v0.1.0 creates a stable release. v0.1.0-rc.1 stays a prerelease.
 #   - Manual dispatch (workflow_dispatch) → creates a GitHub pre-release
 #
 # Artifacts:
@@ -136,18 +136,27 @@ jobs:
 
       - name: Determine tag and release flags
         id: meta
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+          REQUESTED_PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-            IS_PRERELEASE="false"
-          elif [[ -n "${{ inputs.tag }}" ]]; then
-            TAG="${{ inputs.tag }}"
-            IS_PRERELEASE="${{ inputs.prerelease }}"
-          else
-            TAG="v$(grep 'version:' pubspec.yaml | head -1 | awk '{print $2}' | cut -d'+' -f1)"
-            IS_PRERELEASE="true"
-          fi
+          set -euo pipefail
           APP_VERSION=$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | head -1)
+          VERSION="${APP_VERSION%%+*}"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            IS_PRERELEASE=false
+          else
+            TAG="${REQUESTED_TAG:-v$VERSION}"
+            IS_PRERELEASE="${REQUESTED_PRERELEASE:-true}"
+          fi
+          RC_PREFIX="v$VERSION-rc."
+          if [[ "$TAG" == "$RC_PREFIX"* && "${TAG#"$RC_PREFIX"}" =~ ^[1-9][0-9]*$ ]]; then
+            IS_PRERELEASE=true
+          elif [[ "$TAG" != "v$VERSION" ]]; then
+            echo "Release tag must match v$VERSION or v$VERSION-rc.N" >&2
+            exit 1
+          fi
           echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
@@ -158,7 +167,7 @@ jobs:
           APP_VERSION: ${{ steps.meta.outputs.app_version }}
         run: |
           VERSION="${APP_VERSION%%+*}"
-          if [[ "$TAG" == "v$VERSION" && -s "docs/releases/$VERSION.md" ]]; then
+          if [[ ( "$TAG" == "v$VERSION" || "$TAG" == "v$VERSION-rc."* ) && -s "docs/releases/$VERSION.md" ]]; then
             cp "docs/releases/$VERSION.md" changelog.md
             printf '\nBinary source revision `%s`.\n' "$(git rev-parse HEAD)" >> changelog.md
             exit 0
@@ -184,7 +193,9 @@ jobs:
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
           IS_PRERELEASE="${{ steps.meta.outputs.is_prerelease }}"
-          if ! git rev-parse "$TAG" >/dev/null 2>&1; then
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$GITHUB_SHA"
+          else
             git tag "$TAG"
             git push origin "$TAG"
           fi
