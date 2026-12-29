@@ -41,15 +41,18 @@ class _GatedLocal extends LocalOperationBackend {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  for (final mode in ['files', 'folders', 'merge']) {
-    final folders = mode != 'files';
+  for (final mode in ['files', 'folders', 'merge', 'skip']) {
     final merge = mode == 'merge';
+    final folders = mode == 'folders' || merge;
+    final skipExisting = mode == 'skip';
     test(
-      merge
-          ? 'local folder merges stream three children and preserve existing files'
-          : folders
-          ? 'one local folder selection streams three children before publishing any'
-          : 'local pane copy streams three files before publishing any',
+      switch (mode) {
+        'merge' => 'local folder merges stream three children and preserve existing files',
+        'folders' => 'one local folder selection streams three children before publishing any',
+        'skip' =>
+          'local copy skips existing files between three simultaneous streams',
+        _ => 'local pane copy streams three files before publishing any',
+      },
       () async {
         SharedPreferences.setMockInitialValues({});
         await InstallationIdentityService.instance.initialize();
@@ -64,7 +67,8 @@ void main() {
         );
         expect(source.identity, destination.identity);
         final files = <FileItem>[];
-        for (var i = 0; i < 4; i++) {
+        final retained = <String, String>{};
+        for (var i = 0; i < (skipExisting ? 5 : 4); i++) {
           final file = folders
               ? File(p.join(root, 'folder $i', 'sub', 'résumé.bin'))
               : File(p.join(root, 'résumé $i.bin'));
@@ -74,6 +78,11 @@ void main() {
             );
             await keep.parent.create(recursive: true);
             await keep.writeAsString('keep $i');
+          }
+          if (skipExisting && i.isOdd) {
+            final name = p.basename(file.path);
+            retained[name] = 'keep $i';
+            await File(p.join(output.path, name)).writeAsString('keep $i');
           }
           await file.parent.create(recursive: true);
           await file.writeAsBytes(Uint8List(1048577 + i)..[0] = i);
@@ -88,7 +97,10 @@ void main() {
           source: source,
           destination: destination,
           targetDirectory: output.path,
-          options: const FileOperationOptions(
+          options: FileOperationOptions(
+            fileConflict: skipExisting
+                ? FileConflictPolicy.skip
+                : FileConflictPolicy.ask,
             copyMethod: FileCopyMethod.stream,
             verifyContents: true,
           ),
@@ -117,6 +129,10 @@ void main() {
           expect(queue.usedSlots, 3);
           expect(source.started, hasLength(3));
           for (final item in files) {
+            if (retained.containsKey(item.name)) {
+              expect(source.started, isNot(contains(item.path)));
+              continue;
+            }
             expect(
               await File(p.join(output.path, relativePath(item))).exists(),
               isFalse,
@@ -144,7 +160,9 @@ void main() {
           final relative = relativePath(item);
           expect(
             await File(p.join(output.path, relative)).readAsBytes(),
-            await File(p.join(root, relative)).readAsBytes(),
+            retained.containsKey(relative)
+                ? retained[relative]!.codeUnits
+                : await File(p.join(root, relative)).readAsBytes(),
           );
         }
       },

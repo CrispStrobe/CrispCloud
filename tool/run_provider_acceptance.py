@@ -26,6 +26,7 @@ UPLOAD_CASES = [
         "one drop containing four folders",
         "one drop merging four existing folders",
         "two batches sharing an increase from two to four slots",
+        "a selection interleaved with existing files",
     )
 ]
 

@@ -1408,6 +1408,16 @@ class FileOperationService {
     var stopped = false;
     FileConflictResolution? allFiles;
     FileConflictResolution? allFolders;
+    bool parentSkipped(FileOperationEntry entry) => skippedDirectories.any(
+      (path) => source.isWithin(path, entry.source.path!),
+    );
+
+    bool skipsExisting(FileOperationEntry entry) => entry.source.isFolder
+        ? options.directoryConflict == DirectoryConflictPolicy.skip ||
+              allFolders?.decision == FileConflictDecision.skip
+        : options.fileConflict == FileConflictPolicy.skip ||
+              allFiles?.decision == FileConflictDecision.skip;
+
     // Concurrent siblings may need to create the very same missing parent.
     // Share only the in-flight check, never a stale directory snapshot.
     final creatingParents = <String, Future<void>>{};
@@ -1434,9 +1444,7 @@ class FileOperationService {
         onEntryComplete?.call(entry);
         return;
       }
-      if (skippedDirectories.any(
-        (path) => source.isWithin(path, entry.source.path!),
-      )) {
+      if (parentSkipped(entry)) {
         entry.outcome = FileOperationOutcome.skipped;
         entry.message = 'Parent directory was skipped.';
         onEntryComplete?.call(entry);
@@ -1466,17 +1474,19 @@ class FileOperationService {
         }
         var existing = await target.stat(entry.destination);
         _checkSources(source, target);
-        // Only a reviewed, automatic directory merge can proceed alongside
-        // earlier streams. Revalidate it below just as for a serial merge.
+        // A skip never writes the existing target. Still check type, links
+        // and protected paths below, and copy normally if it disappeared.
         final automaticMerge =
             entry.source.isFolder &&
             options.directoryConflict == DirectoryConflictPolicy.merge &&
             entry.existing?.isFolder == true &&
             existing?.isFolder == true &&
             existing?.isSymlink != true;
-        if (existing != null && deferConflict != null && !automaticMerge) {
-          // A target appeared since preview. Drain other writes before any
-          // dialog, apply-to-all decision, rename, backup or replacement.
+        if (existing != null &&
+            deferConflict != null &&
+            !automaticMerge &&
+            !skipsExisting(entry)) {
+          // Drain writes before prompting, renaming or replacing a target.
           deferConflict();
           return;
         }
@@ -2143,7 +2153,7 @@ class FileOperationService {
         entry.outcome == FileOperationOutcome.pending &&
         !entry.source.isFolder &&
         entry.source.isSymlink != true &&
-        entry.existing == null &&
+        (entry.existing == null || skipsExisting(entry)) &&
         entry.recovery == null &&
         entry.source.size != null;
 
@@ -2166,15 +2176,19 @@ class FileOperationService {
 
       final parent = target.paths.dirname(entry.destination);
       final deferred = <int>[];
-      // Use a spare slot to create or merge the
-      // next folder alongside earlier file streams, then wait for that folder
-      // before admitting any descendant. Late conflicts still drain the
-      // window before prompting, including decisions to skip a whole subtree.
+      // Resolve the next folder alongside earlier streams. Wait for its
+      // outcome before admitting children, including when skipping a subtree.
       var creatingFolder = false;
       bool ready(FileOperationEntry next) {
+        if (next.outcome == FileOperationOutcome.filtered ||
+            next.outcome == FileOperationOutcome.skipped ||
+            (skippedDirectories.isNotEmpty && parentSkipped(next))) {
+          return true;
+        }
         if (next.source.isFolder) {
           return orderedCopy &&
               (next.existing == null ||
+                  skipsExisting(next) ||
                   options.directoryConflict == DirectoryConflictPolicy.merge);
         }
         return independent(next) &&

@@ -361,7 +361,8 @@ enum _UploadScenario {
   folderDrops('four independent folder drops'),
   folderSelection('one drop containing four folders'),
   folderMerge('one drop merging four existing folders'),
-  competingBatches('two batches sharing an increase from two to four slots');
+  competingBatches('two batches sharing an increase from two to four slots'),
+  skipExisting('a selection interleaved with existing files');
 
   const _UploadScenario(this.description);
   final String description;
@@ -506,13 +507,26 @@ Future<void> _nextcloudParallelUpload(
   final local = LocalOperationBackend(_Local(), isCurrent: () => true);
   final sourceFiles = <File>[];
   final contents = <String, Uint8List>{};
-  final fileCount = competing ? 6 : 4;
+  final skipExisting = scenario == _UploadScenario.skipExisting;
+  final retained = <String>{};
+  final fileCount = competing
+      ? 6
+      : skipExisting
+      ? 5
+      : 4;
   for (var index = 0; index < fileCount; index++) {
     final name = folderDrops
         ? 'folder $index/same name.bin'
         : 'selected-$index.bin';
     final bytes = _bytes(1024 * 1024 + index + 17)..[0] = index;
-    contents[name] = bytes;
+    if (skipExisting && index.isOdd) {
+      retained.add(name);
+      final original = Uint8List.fromList([42, index]);
+      await sandbox.client.uploadFile(original, name, sandbox.path);
+      contents[name] = original;
+    } else {
+      contents[name] = bytes;
+    }
     final file = File('${root.path}/$name');
     if (folderDrops) await file.parent.create();
     await file.writeAsBytes(bytes);
@@ -562,7 +576,12 @@ Future<void> _nextcloudParallelUpload(
             ),
       destination: target,
       targetDirectory: sandbox.path,
-      options: const FileOperationOptions(verifyContents: true),
+      options: FileOperationOptions(
+        verifyContents: true,
+        fileConflict: skipExisting
+            ? FileConflictPolicy.skip
+            : FileConflictPolicy.ask,
+      ),
     );
     expect(plan.canExecute, isTrue, reason: plan.errors.join(', '));
     expect(plan.entries, hasLength(files.length * (folderDrops ? 2 : 1)));
@@ -668,9 +687,20 @@ Future<void> _nextcloudParallelUpload(
   expect(probe.active, 0);
   expect(
     probe.bytesByStage.values,
-    unorderedEquals(contents.values.map((bytes) => bytes.length)),
+    unorderedEquals([
+      for (final entry in contents.entries)
+        if (!retained.contains(entry.key)) entry.value.length,
+    ]),
   );
 
+  if (skipExisting) {
+    expect(
+      plans.single.entries
+          .where((e) => e.outcome == FileOperationOutcome.skipped)
+          .map((e) => e.source.name),
+      unorderedEquals(retained),
+    );
+  }
   final remote = await target.list(sandbox.path);
   if (folderDrops) {
     expect(

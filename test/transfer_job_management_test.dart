@@ -888,6 +888,75 @@ void main() {
   );
 
   test(
+    'skip all and excluded entries keep three independent copies running',
+    () async {
+      final source = _ParallelBackend('source')
+        ..file('/first', 'ask')
+        ..file('/a', 'a')
+        ..file('/taken', 'skip')
+        ..file('/old/sub/untouched', 'skip subtree')
+        ..file('/b', 'b')
+        ..file('/empty', '')
+        ..file('/c', 'c');
+      final target = _ParallelBackend('target')
+        ..file('/target/first', 'first')
+        ..file('/target/taken', 'taken')
+        ..file('/target/old/sub/untouched', 'original')
+        ..file('/target/c', 'removed after preview');
+      final plan = await _plan(
+        source,
+        target,
+        selected: ['/first', '/a', '/taken', '/old', '/b', '/empty', '/c'],
+        options: const FileOperationOptions(
+          directoryConflict: DirectoryConflictPolicy.skip,
+          minimumSize: 1,
+        ),
+      );
+      expect(plan.entries.last.existing, isNotNull);
+      target.bytes.remove('/target/c');
+      final transfers = await _notifier(
+        TransferJournal(MemoryTransferJournalStorage()),
+      );
+      await transfers.setConcurrency(3);
+      final paths = ['/target/a', '/target/b', '/target/c'];
+      final gates = paths.map(target.blockWrite).toList();
+      final decisions = <String>[];
+      final run = transfers.runFileOperation(
+        plan,
+        control: FileOperationControl(),
+        resolveDetailedConflict: (entry, existing) async {
+          decisions.add(entry.source.name);
+          return const FileConflictResolution(
+            FileConflictDecision.skip,
+            applyToAll: true,
+          );
+        },
+      );
+      try {
+        await Future.wait(paths.map(target.writing))
+            .timeout(const Duration(seconds: 5));
+        expect(transfers.usedSlots, 3);
+        expect(decisions, ['first']);
+      } finally {
+        for (final gate in gates) {
+          gate.complete();
+        }
+        await run;
+      }
+      expect(transfers.usedSlots, 0);
+      expect(target.writes, 3);
+      expect(target.bytes['/target/c'], utf8.encode('c'));
+      expect(target.bytes['/target/taken'], utf8.encode('taken'));
+      expect(
+        target.bytes['/target/old/sub/untouched'],
+        utf8.encode('original'),
+      );
+      expect(target.bytes, isNot(contains('/target/empty')));
+      expect(transfers.operations.single.totalBytes, 3);
+    },
+  );
+
+  test(
     'mixed selection overlaps a merge but drains before a file conflict',
     () async {
       final source = _ParallelBackend('source')

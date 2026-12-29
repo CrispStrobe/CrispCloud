@@ -87,7 +87,11 @@ the broader reservation on the destination.
 Within a single job, new files can transfer together even when the selection
 mixes loose files and folders. A spare slot can create a directory or merge
 one reviewed during preview while earlier files are still transferring.
-Existing files and folder decisions wait for active transfers to finish.
+When you choose **Skip** or apply a skip decision to all remaining conflicts,
+existing files no longer hold up unrelated copies. The queue checks each
+destination again. If a file disappeared since preview, it can be copied.
+Filtered entries also allow later files to start. Prompts and replacements
+still wait for active transfers to finish.
 Each child waits for its own directory. Skipping a directory skips all its
 children.
 
