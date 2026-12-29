@@ -2176,7 +2176,12 @@ class FileOperationService {
         source.supportsConcurrentReads &&
         target.supportsConcurrentWrites &&
         !options.requestsMetadataPreservation &&
-        !options.preallocate &&
+        // Each native writer reserves its own private stage before consuming
+        // the copy stream. Never infer that contract from preallocation support alone.
+        (!options.preallocate ||
+            (target.storageReference?.isLocal == true &&
+                target.capabilities.preallocate &&
+                target.supportsStagedVerification)) &&
         !verifiedBlocks &&
         reserved.length == plan.entries.length;
     bool independent(FileOperationEntry entry) =>

@@ -114,8 +114,15 @@ up credit. Separate jobs have independent limits. Verification reads and
 native or server-side copies are exempt. Providers that buffer data can
 upload it in bursts.
 
-Moves, metadata preservation, verified delta copies, preallocation and
-entries with recovery state stay sequential.
+With **Reserve destination disk space before copying**, each active file
+reserves its own temporary file on a supported local drive before writing
+any data. With three slots, up to three files can reserve space at once.
+The queue checks the actual bytes received before publishing a file.
+A short read cannot leave a zero-filled tail in a published copy. Cancelling
+discards unfinished preallocated files. Already completed copies remain.
+
+Moves, metadata preservation, verified delta copies and entries with
+recovery state stay sequential.
 Stopping after an error prevents new starts.
 Files already in flight may finish.
 

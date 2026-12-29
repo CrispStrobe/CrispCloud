@@ -42,6 +42,9 @@ can briefly exceed the selected rate.
 
 Local copies now run in parallel even when the destination does not exist
 yet. Jobs that need to create the same parent folder wait their turn.
+On supported local drives, copies can also run together with disk space
+reservation enabled. Each active file reserves space before its data is
+written. Cancelling removes unfinished reservations.
 
 Select several new folders in one copy or drop them separately.
 Files in different folders can transfer at the same time. Each new folder

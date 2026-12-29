@@ -12,6 +12,7 @@ import 'package:crisp_cloud/services/file_operation_backend.dart';
 import 'package:crisp_cloud/services/file_operation_service.dart';
 import 'package:crisp_cloud/services/installation_identity.dart';
 import 'package:crisp_cloud/services/local_file_service.dart';
+import 'package:crisp_cloud/services/native_file_primitives.dart';
 import 'package:crisp_cloud/services/transfer_journal.dart';
 import 'package:crisp_cloud/services/transfer_journal_storage.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -37,14 +38,17 @@ class _GatedLocal extends LocalOperationBackend {
   final ready = Completer<void>();
   final release = Completer<void>();
   final started = <String>{};
+  String? truncatePath;
+  late bool Function(String path) isStaged;
 
   @override
   Stream<List<int>> readFile(FileItem file) async* {
     await for (final chunk in super.readFile(file)) {
       yield chunk;
-      if (started.add(file.path!)) {
+      if (isStaged(file.path!) && started.add(file.path!)) {
         if (started.length == 3) ready.complete();
         await release.future;
+        if (file.path == truncatePath) return;
       }
     }
   }
@@ -53,7 +57,20 @@ class _GatedLocal extends LocalOperationBackend {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  for (final mode in ['files', 'folders', 'merge', 'skip', 'keep', 'new']) {
+  for (final mode in [
+    'files',
+    'folders',
+    'merge',
+    'skip',
+    'keep',
+    'new',
+    'allocate',
+    'cancelAllocated',
+    'shortAllocated',
+  ]) {
+    final cancelAllocated = mode == 'cancelAllocated';
+    final shortAllocated = mode == 'shortAllocated';
+    final allocate = cancelAllocated || shortAllocated || mode == 'allocate';
     final newDirectory = mode == 'new';
     final merge = mode == 'merge';
     final folders = mode == 'folders' || merge;
@@ -61,6 +78,10 @@ void main() {
     final skipExisting = mode == 'skip';
     test(
       switch (mode) {
+        'allocate' => 'parallel local copies reserve three private stages before publication',
+        'shortAllocated' => 'short preallocated stream fails without publishing a zero tail or losing siblings',
+        'cancelAllocated' =>
+          'cancelling parallel reservations removes all three stages',
         'new' => 'local copy creates each missing parent once for three simultaneous streams',
         'merge' => 'local folder merges stream three children and preserve existing files',
         'folders' => 'one local folder selection streams three children before publishing any',
@@ -107,6 +128,7 @@ void main() {
         }
         String relativePath(FileItem item) =>
             folders ? p.join(item.name, 'sub', 'résumé.bin') : item.name;
+        if (shortAllocated) source.truncatePath = files.first.path;
         final plan = await const FileOperationService().prepare(
           files: files,
           source: source,
@@ -118,11 +140,20 @@ void main() {
                 : skipExisting
                 ? FileConflictPolicy.skip
                 : FileConflictPolicy.ask,
+            preallocate: allocate,
+            stopOnError: !shortAllocated,
             copyMethod: FileCopyMethod.stream,
             verifyContents: true,
           ),
         );
         expect(plan.errors, isEmpty);
+        // Recovery can hash a source before the destination writer starts.
+        // Only hold reads feeding a real staged write.
+        source.isStaged = (path) => plan.entries.any(
+          (entry) =>
+              entry.source.path == path &&
+              entry.recovery?['stagedPath'] != null,
+        );
         if (newDirectory) {
           expect(await output.parent.exists(), isFalse);
           expect(plan.hasFixedFileTargets, isFalse);
@@ -141,14 +172,26 @@ void main() {
         });
         final queue = container.read(transferProvider);
         await queue.setConcurrency(3);
-        final run = queue.runFileOperation(
-          plan,
-          control: FileOperationControl(),
-        );
+        final control = FileOperationControl();
+        final run = queue.runFileOperation(plan, control: control);
         try {
           await source.ready.future.timeout(const Duration(seconds: 15));
           expect(queue.usedSlots, 3);
           expect(source.started, hasLength(3));
+          if (allocate) {
+            final stages = await output
+                .list()
+                .where((e) => e is Directory)
+                .toList();
+            expect(stages, hasLength(3));
+            final lengths = <int>[];
+            for (final stage in stages) {
+              expect(p.basename(stage.path), startsWith('.crisp-transfer-'));
+              lengths.add(await File(p.join(stage.path, 'payload')).length());
+            }
+            expect(lengths, unorderedEquals(files.take(3).map((e) => e.size)));
+            if (cancelAllocated) control.cancel();
+          }
           for (final item in files) {
             if (keepBoth) {
               expect(
@@ -179,17 +222,40 @@ void main() {
           source.release.complete();
           await run;
         }
+        if (cancelAllocated) {
+          expect(
+            queue.savedJob(queue.operations.single.id)?.status,
+            TransferJobStatus.cancelled,
+          );
+          expect(await output.list().isEmpty, isTrue);
+          expect(source.started, hasLength(3));
+          expect(queue.usedSlots, 0);
+          for (final item in files) {
+            expect(await File(item.path!).length(), item.size);
+          }
+          return;
+        }
         expect(
           queue.savedJob(queue.operations.single.id)?.status,
-          TransferJobStatus.completed,
+          shortAllocated
+              ? TransferJobStatus.failed
+              : TransferJobStatus.completed,
         );
+        if (shortAllocated) {
+          expect(plan.entries.first.failed, isTrue);
+          expect(
+            await File(p.join(output.path, files.first.name)).exists(),
+            isFalse,
+          );
+          expect(await File(files.first.path!).length(), files.first.size);
+        }
         expect(queue.usedSlots, 0);
         if (newDirectory) {
           expect(destination.created, [output.parent.path, output.path]);
         }
         expect(
           await output.list().length,
-          keepBoth ? 2 * files.length : files.length,
+          keepBoth ? 2 * files.length : files.length - (shortAllocated ? 1 : 0),
         );
         if (keepBoth) {
           for (final item in files) {
@@ -213,7 +279,7 @@ void main() {
             expect(await keep.readAsString(), 'keep $i');
           }
         }
-        for (final item in files) {
+        for (final item in files.skip(shortAllocated ? 1 : 0)) {
           final relative = relativePath(item);
           expect(
             await File(p.join(output.path, relative)).readAsBytes(),
@@ -223,6 +289,7 @@ void main() {
           );
         }
       },
+      skip: allocate && !supportsNativePreallocation,
     );
   }
 }

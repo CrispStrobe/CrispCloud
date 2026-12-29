@@ -72,7 +72,7 @@ jobs:
             test/widget/archive_zip_space_test.dart test/widget/archive_background_creation_dialog_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'Windows path, digest or ZIP dialog checks failed' }
 
-      - name: Prove three local file streams overlap
+      - name: Check concurrent local copies, reservations and cleanup
         if: matrix.fixture == 'local copies'
         shell: pwsh
         run: |
@@ -84,7 +84,10 @@ jobs:
             'local folder merges stream three children and preserve existing files' `
             'local copy skips existing files between three simultaneous streams' `
             'local keep both streams three numbered copies without overwriting originals' `
-            'local copy creates each missing parent once for three simultaneous streams'
+            'local copy creates each missing parent once for three simultaneous streams' `
+            'parallel local copies reserve three private stages before publication' `
+            'cancelling parallel reservations removes all three stages' `
+            'short preallocated stream fails without publishing a zero tail or losing siblings'
 
       - name: Ensure parallel folder drops respect active child paths
         if: matrix.fixture == 'parallel uploads'

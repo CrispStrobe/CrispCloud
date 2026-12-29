@@ -32,8 +32,9 @@ With **Merge**, new files in existing folders can also transfer in parallel.
 Choose **Skip** to leave existing files alone or **Keep both** to copy
 under numbered names. Both options support parallel transfers.
 Local copies can use several slots even when CrispCloud needs to create
-the destination first. Choose **Job actions → Show files** to follow each
-active file. Set **Client streaming rate (KiB/s)** to share one limit across
+the destination first. With **Reserve destination disk space before copying**,
+each active file reserves its own space. Choose **Job actions → Show files**
+to follow each file. Set **Client streaming rate (KiB/s)** to share one limit across
 the files in a job. Leave it blank for unlimited streaming.
 See [queue limits](docs/transfer-queue.md#scheduling-and-parallelism).
 
