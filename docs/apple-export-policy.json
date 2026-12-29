@@ -15,7 +15,7 @@
   },
   "inventory_sha256": "caa6a0b021d67d00b7b072b18675e7b8413be8fff9853eb8472b1b4473a6d5b7",
   "pubspec_lock_sha256": "21409b810476e0c0dd2e444f5fe2bb95253c468f97b3bb21169a99e63219d451",
-  "reviewed_source_sha256": "fb91444e15fa94e0e7d028c97d445f899ef3b5ced82a00be0e986376ee5bcb9b",
+  "reviewed_source_sha256": "0599da92123672f29e579ab4cce2651078760c65ddc14ac7579364f3f1bc7359",
   "testflight": {
     "distribution_review": "no_france",
     "reference": "Reviewed external group b044f8c9-394b-47dd-a470-796fd052580a is invitation-only (publicLinkEnabled=false) and contains exactly the project owner (cstr+beta@mailbox.org), who is outside France. The previous public-link group 2649c41c-6c58-4dfd-b07a-03b2f537e73f had its public link disabled on 2026-11-08 and is not used for this release. On 2026-11-15 the existing internal group 66ef90c0-2fa6-4621-a976-c61f6573e1ca also contained exactly the same reviewed project owner. The internal tester resource ID is pinned below and membership is rechecked before assignment; this adds no recipients or public links.",
@@ -97,7 +97,8 @@
       "Transfers can share directory creation within a job. Jobs reserve the first missing ancestor. Content verification and encryption behavior are unchanged.",
       "One client streaming rate is shared across parallel copy streams in a job. Verification and encryption behavior are unchanged.",
       "Eligible local copies with disk preallocation can share queue slots. Each file retains its private stage and byte-count checks. Verification and encryption behavior are unchanged.",
-      "CrispOffice 300b9577322be8593208eac6dce2bde45f568d20 adds spreadsheet edit-protection password verification for Office and ODS formats. The crypto inventory records the verifier paths. Nightly publication, workflow pinning and independent Apple promotion retain the existing export checks."
+      "CrispOffice 300b9577322be8593208eac6dce2bde45f568d20 adds spreadsheet edit-protection password verification for Office and ODS formats. The crypto inventory records the verifier paths. Nightly publication, workflow pinning and independent Apple promotion retain the existing export checks.",
+      "Build 63 updates the app and CLI versions to 1.3.14 and requires the existing Windows live tests on the release commit before uploading Windows assets. Dependencies, cryptographic functionality and signing inputs are unchanged."
     ]
   }
 }

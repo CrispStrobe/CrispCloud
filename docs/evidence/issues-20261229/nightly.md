@@ -1,6 +1,6 @@
 # Nightly build and sibling review, 29 December 2026
 
-This review records the baseline before the nightly workflow changes. See [development notes](../../releases/unreleased.md) for the new behavior.
+This review records the baseline before the nightly workflow changes. See [1.3.14 notes](../../releases/1.3.14.md) for the new behavior.
 
 ## What the published release contains
 
