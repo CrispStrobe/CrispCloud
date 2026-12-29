@@ -10,6 +10,8 @@ add_executable(${BINARY_NAME} WIN32
   "context_menu_registration.cpp"
   "flutter_window.cpp"
   "file_operations.cpp"
+  "heif_codec.cpp"
+  "heif_conversion.cpp"
   "pdf_text.cpp"
   "main.cpp"
   "utils.cpp"
@@ -38,6 +40,7 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "shell32.lib" "ole32.lib" "uuid.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE "windowscodecs.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.

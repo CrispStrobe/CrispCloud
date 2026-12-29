@@ -56,6 +56,26 @@ if(CRISP_DROP_TEST_ONLY)
   return()
 endif()
 
+# Exercise the system HEIF codec without configuring Flutter plugins.
+option(CRISP_HEIF_TEST_ONLY "Configure only the native HEIF smoke test" OFF)
+if(CRISP_HEIF_TEST_ONLY)
+  enable_testing()
+  add_executable(crisp_heif_codec_test
+    "runner/tests/heif_codec_test.cpp"
+    "runner/heif_codec.cpp"
+  )
+  apply_standard_settings(crisp_heif_codec_test)
+  target_compile_definitions(crisp_heif_codec_test PRIVATE NOMINMAX)
+  target_include_directories(crisp_heif_codec_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runner")
+  target_link_libraries(crisp_heif_codec_test PRIVATE "windowscodecs.lib" "ole32.lib" "uuid.lib")
+  add_test(NAME crisp_heif_codec_test COMMAND crisp_heif_codec_test)
+  set_tests_properties(crisp_heif_codec_test PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/runner/tests"
+    SKIP_RETURN_CODE 77
+  )
+  return()
+endif()
+
 # Flutter library and tool build rules.
 set(FLUTTER_MANAGED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/flutter")
 add_subdirectory(${FLUTTER_MANAGED_DIR})

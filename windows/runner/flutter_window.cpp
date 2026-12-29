@@ -1,5 +1,6 @@
 #include "flutter_window.h"
 #include "file_operations.h"
+#include "heif_conversion.h"
 #include "pdf_text.h"
 
 #include <flutter/standard_method_codec.h>
@@ -31,6 +32,8 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   RegisterFileOperations(flutter_controller_->engine()->messenger());
   RegisterPdfText(flutter_controller_->engine()->messenger());
+  heif_conversion_ = std::make_unique<HeifConversionChannel>(
+      flutter_controller_->engine()->messenger(), GetHandle());
   external_open_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           flutter_controller_->engine()->messenger(),
@@ -63,6 +66,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  heif_conversion_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -74,6 +78,11 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == HeifConversionChannel::kResultMessage) {
+    if (heif_conversion_) heif_conversion_->DeliverResult();
+    return 0;
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

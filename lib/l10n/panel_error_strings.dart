@@ -19,7 +19,9 @@ String localizedPanelError(BuildContext context, AppError error) {
   }
   final language = Localizations.maybeLocaleOf(context)?.languageCode ?? 'en';
   var result =
-      (_messages[language] ?? _messages['en']!)[code.name] ?? error.message;
+      _messages[language]?[code.name] ??
+      _messages['en']![code.name] ??
+      error.message;
   for (final entry in error.arguments.entries) {
     result = result.replaceAll(
       '{${entry.key}}',
@@ -31,6 +33,7 @@ String localizedPanelError(BuildContext context, AppError error) {
 
 const Map<String, Map<String, String>> _messages = {
   'en': {
+    "volumeUnavailable": "The volume at {path} is unavailable. Reconnect it or open another folder.",
     "relaunchRequired": "CrispCloud was moved, replaced or deleted while it was running, so macOS no longer grants it folder access or shows the folder picker. Quit and reopen CrispCloud.",
     "fullTextSearchFailed": "Full-text search failed: {error}",
     "findFailed": "Find failed: {error}",
@@ -62,6 +65,7 @@ const Map<String, Map<String, String>> _messages = {
     "cloudSearchFailed": "Search failed: {error}",
   },
   'de': {
+    "volumeUnavailable": "Das Volume unter {path} ist nicht verfügbar. Verbinden Sie es erneut oder öffnen Sie einen anderen Ordner.",
     "relaunchRequired": "CrispCloud wurde während der Ausführung verschoben, ersetzt oder gelöscht. macOS gewährt deshalb keinen Ordnerzugriff mehr und zeigt keine Ordnerauswahl an. Beenden Sie CrispCloud und öffnen Sie es erneut.",
     "fullTextSearchFailed": "Volltextsuche fehlgeschlagen: {error}",
     "findFailed": "Dateisuche fehlgeschlagen: {error}",
@@ -94,6 +98,7 @@ const Map<String, Map<String, String>> _messages = {
     "cloudSearchFailed": "Suche fehlgeschlagen: {error}",
   },
   'fr': {
+    "volumeUnavailable": "Le volume {path} est indisponible. Reconnectez-le ou ouvrez un autre dossier.",
     "relaunchRequired": "CrispCloud a été déplacé, remplacé ou supprimé pendant son exécution : macOS ne lui accorde plus l’accès aux dossiers et n’affiche plus le sélecteur de dossier. Quittez puis rouvrez CrispCloud.",
     "fullTextSearchFailed": "Échec de la recherche en texte intégral : {error}",
     "findFailed": "Échec de la recherche de fichiers : {error}",
@@ -128,6 +133,7 @@ const Map<String, Map<String, String>> _messages = {
     "cloudSearchFailed": "Échec de la recherche : {error}",
   },
   'es': {
+    "volumeUnavailable": "El volumen {path} no está disponible. Vuelve a conectarlo o abre otra carpeta.",
     "relaunchRequired": "CrispCloud se movió, reemplazó o eliminó mientras se ejecutaba, por lo que macOS ya no le concede acceso a carpetas ni muestra el selector de carpetas. Cierra y vuelve a abrir CrispCloud.",
     "fullTextSearchFailed": "Error en la búsqueda de texto completo: {error}",
     "findFailed": "Error al buscar archivos: {error}",
@@ -161,6 +167,7 @@ const Map<String, Map<String, String>> _messages = {
     "cloudSearchFailed": "Error de búsqueda: {error}",
   },
   'pt': {
+    "volumeUnavailable": "O volume {path} está indisponível. Reconecte-o ou abra outra pasta.",
     "relaunchRequired": "O CrispCloud foi movido, substituído ou apagado enquanto estava em execução, por isso o macOS já não concede acesso a pastas nem mostra o seletor de pastas. Feche e reabra o CrispCloud.",
     "fullTextSearchFailed": "Falha na pesquisa de texto integral: {error}",
     "findFailed": "Falha ao procurar ficheiros: {error}",
@@ -194,6 +201,7 @@ const Map<String, Map<String, String>> _messages = {
     "cloudSearchFailed": "Falha na pesquisa: {error}",
   },
   'zh': {
+    "volumeUnavailable": "卷 {path} 不可用。请重新连接或打开其他文件夹。",
     "relaunchRequired": "CrispCloud 在运行期间被移动、替换或删除，因此 macOS 不再授予其文件夹访问权限，也不再显示文件夹选择器。请退出并重新打开 CrispCloud。",
     "fullTextSearchFailed": "全文搜索失败：{error}",
     "findFailed": "查找文件失败：{error}",
@@ -224,6 +232,7 @@ const Map<String, Map<String, String>> _messages = {
     "cloudSearchFailed": "搜索失败：{error}",
   },
   'ja': {
+    "volumeUnavailable": "ボリューム {path} を利用できません。再接続するか、別のフォルダを開いてください。",
     "relaunchRequired": "CrispCloud が実行中に移動、置き換え、または削除されたため、macOS はフォルダーへのアクセスを許可せず、フォルダー選択画面も表示しません。CrispCloud を終了して再度開いてください。",
     "fullTextSearchFailed": "全文検索に失敗しました: {error}",
     "findFailed": "ファイル検索に失敗しました: {error}",
@@ -254,6 +263,7 @@ const Map<String, Map<String, String>> _messages = {
     "cloudSearchFailed": "検索に失敗しました: {error}",
   },
   'ko': {
+    "volumeUnavailable": "볼륨 {path}을(를) 사용할 수 없습니다. 다시 연결하거나 다른 폴더를 여세요.",
     "relaunchRequired": "CrispCloud가 실행 중에 이동, 교체 또는 삭제되어 macOS가 더 이상 폴더 접근을 허용하거나 폴더 선택기를 표시하지 않습니다. CrispCloud를 종료한 후 다시 여세요.",
     "fullTextSearchFailed": "전체 텍스트 검색 실패: {error}",
     "findFailed": "파일 찾기 실패: {error}",
@@ -284,6 +294,7 @@ const Map<String, Map<String, String>> _messages = {
     "cloudSearchFailed": "검색 실패: {error}",
   },
   'ar': {
+    "volumeUnavailable": "وحدة التخزين {path} غير متاحة. أعد توصيلها أو افتح مجلدًا آخر.",
     "relaunchRequired": "تم نقل CrispCloud أو استبداله أو حذفه أثناء تشغيله، لذلك لم يعد macOS يمنحه الوصول إلى المجلدات أو يعرض منتقي المجلدات. أغلق CrispCloud ثم أعد فتحه.",
     "fullTextSearchFailed": "فشل البحث النصي الكامل: {error}",
     "findFailed": "فشل العثور على الملفات: {error}",

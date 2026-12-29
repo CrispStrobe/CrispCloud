@@ -33,11 +33,14 @@ import 'package:share_plus/share_plus.dart';
 import '../l10n/app_localizations.dart';
 import '../l10n/pdf_operations_strings.dart';
 import '../l10n/file_operations_strings.dart';
+import '../l10n/gallery_strings.dart';
 import '../l10n/storage_analyzer_strings.dart';
 import '../models/file_item.dart';
+import '../models/gallery.dart';
 import '../models/panel_side.dart';
 import '../l10n/workspace_ux_strings.dart';
 import '../providers/focus_area_provider.dart';
+import '../providers/gallery_media_provider.dart';
 import '../screens/keyboard_shortcuts.dart' show executeBrowserShortcut;
 import '../screens/screen_dialogs.dart' show viewSelectedFile;
 import '../services/keyboard_shortcut_service.dart';
@@ -47,6 +50,7 @@ import '../services/checksum_service.dart'
     show ChecksumService, ChecksumAlgorithm;
 import '../services/file_operation_backend.dart';
 import '../services/file_bytes_loader.dart';
+import '../services/gallery_media_service.dart';
 import '../services/panel_source_service.dart';
 import '../services/viewer_spool.dart';
 import 'file_origin_actions.dart';
@@ -85,6 +89,7 @@ import 'pdf_operations_dialog.dart';
 import 'share_link_dialog.dart' show showShareLinkDialog;
 import 'permissions_dialog.dart' show showPermissionsDialog;
 import 'file_attributes_dialog.dart';
+import 'gallery_export_dialog.dart';
 import 'version_history_dialog.dart' show showVersionHistoryDialog;
 import 'storage_analyzer_dialog.dart' show showFolderSizeDialog;
 
@@ -965,6 +970,34 @@ void showFileContextMenu(
         }),
       ),
     );
+  }
+
+  if (files.every((entry) => isGalleryImage(entry) && entry.extension != 'svg')) {
+    final requests = files
+        .map((entry) => tryCaptureGalleryMediaRequest(ref, side, entry))
+        .whereType<GalleryMediaRequest>()
+        .toList();
+    if (requests.length == files.length) {
+      items.add(
+        PopupMenuItem(
+          child: row(
+            Icons.transform,
+            context.galleryTr('Convert / resize copies'),
+          ),
+          onTap: () => Future<void>.delayed(Duration.zero, () async {
+            if (context.mounted && current()) {
+              await showGalleryExportDialog(
+                context,
+                ref,
+                side,
+                files,
+                capturedRequests: requests,
+              );
+            }
+          }),
+        ),
+      );
+    }
   }
 
   items.section = _MenuSection.open;

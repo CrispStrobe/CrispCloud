@@ -122,6 +122,15 @@ limits are in [provider setup](docs/PROVIDER_SETUP.md).
 - **PDF:** annotate, fill forms, organise pages and save copies.
 - **E-books:** EPUB editing and Kindle/FictionBook/comic reading.
 - **Images:** gallery, ratings, tags, comparison, contact sheets and editor hand-off.
+  Select up to 100 images, right-click **Convert / resize copies**, choose JPEG
+  or PNG, then **Convert to folder…** on desktop or **Create ZIP**. Existing
+  files are preserved. Turn on **Resize to fit** for photos over 16 MP.
+  The input limit is 40 MP and each input and output file is limited to 32 MiB.
+  HEIC and HEIF use Apple Image I/O or Windows Imaging Component. Windows
+  may require the HEIF and HEVC extensions. Other platforms depend on the
+  available system decoder.
+- **Local drives:** Refresh and Refresh All update the Local menu. If a Mac
+  volume is disconnected, reconnect it and retry or choose **Open Local Folder**.
 - **Terminal:** local PTY/ConPTY, sandboxed macOS shell and SSH sessions.
 - **Storage analyser:** treemap/sunburst and saved scans.
 - **Catalogues and CLI:** `crispcloud` (`crisp` alias) for headless operations,

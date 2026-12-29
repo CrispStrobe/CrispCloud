@@ -29,6 +29,7 @@
 		33CC10F32044A3C60003C045 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 33CC10F22044A3C60003C045 /* Assets.xcassets */; };
 		33CC10F62044A3C60003C045 /* MainMenu.xib in Resources */ = {isa = PBXBuildFile; fileRef = 33CC10F42044A3C60003C045 /* MainMenu.xib */; };
 		33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC11122044BFA00003C045 /* MainFlutterWindow.swift */; };
+		051EFA123C7A47A29D5A1471 /* HEIFConversion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 051EFA123C7A47A29D5A1470 /* HEIFConversion.swift */; };
 		3664D94CD0E7F0603BD306B5 /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F3B3120CC8556AF977EF8D4E /* Cocoa.framework */; };
 		4DE472FAD5CB7BFB34B8D10B /* Pods_RunnerTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = DCC7D61164E652A1F5A81AEF /* Pods_RunnerTests.framework */; };
 		5380BF974FF000C9BF19C2F0 /* FileProviderDomains.swift in Sources */ = {isa = PBXBuildFile; fileRef = 825293E605056A286D7291E5 /* FileProviderDomains.swift */; };
@@ -130,6 +131,7 @@
 		33CC10F52044A3C60003C045 /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.xib; name = Base; path = Base.lproj/MainMenu.xib; sourceTree = "<group>"; };
 		33CC10F72044A3C60003C045 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = Runner/Info.plist; sourceTree = "<group>"; };
 		33CC11122044BFA00003C045 /* MainFlutterWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainFlutterWindow.swift; sourceTree = "<group>"; };
+		051EFA123C7A47A29D5A1470 /* HEIFConversion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../apple/HEIFConversion.swift; sourceTree = SOURCE_ROOT; };
 		33CEB47222A05771004F2AC0 /* Flutter-Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Flutter-Debug.xcconfig"; sourceTree = "<group>"; };
 		33CEB47422A05771004F2AC0 /* Flutter-Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Flutter-Release.xcconfig"; sourceTree = "<group>"; };
 		33CEB47722A0578A004F2AC0 /* Flutter-Generated.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = "Flutter-Generated.xcconfig"; path = "ephemeral/Flutter-Generated.xcconfig"; sourceTree = "<group>"; };
@@ -285,6 +287,7 @@
 				CC003A002044A3C60003F001 /* CustomKeychainStore.swift */,
 				BB10A0002F00C1D20007A001 /* BiometricVaultKeychain.swift */,
 				33CC11122044BFA00003C045 /* MainFlutterWindow.swift */,
+				051EFA123C7A47A29D5A1470 /* HEIFConversion.swift */,
 				33E51913231747F40026EE4D /* DebugProfile.entitlements */,
 				33E51914231749380026EE4D /* Release.entitlements */,
 				CC002A002044A3C60003F001 /* PrivacyInfo.xcprivacy */,
@@ -736,6 +739,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */,
+				051EFA123C7A47A29D5A1471 /* HEIFConversion.swift in Sources */,
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
 				CC003A012044A3C60003F001 /* CustomKeychainStore.swift in Sources */,
 				BB10A0012F00C1D20007A001 /* BiometricVaultKeychain.swift in Sources */,

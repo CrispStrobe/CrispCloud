@@ -81,6 +81,7 @@ class MainFlutterWindow: NSWindow, NSDraggingSource {
     (NSApplication.shared.delegate as? AppDelegate)?.registerExternalOpenChannel(
       binaryMessenger: flutterViewController.engine.binaryMessenger)
     BiometricVaultKeychain.register(binaryMessenger: flutterViewController.engine.binaryMessenger)
+    HEIFChannel.register(messenger: flutterViewController.engine.binaryMessenger)
 
     // PDF text layer extraction (PDFKit). Scanned PDFs return an empty string.
     let pdfTextChannel = FlutterMethodChannel(
@@ -162,6 +163,14 @@ class MainFlutterWindow: NSWindow, NSDraggingSource {
       let manager = FileManager.default
       do {
         switch call.method {
+        case "mountedVolumePaths":
+          let options: FileManager.VolumeEnumerationOptions =
+            (args["includeHidden"] as? Bool == true) ? [] : [.skipHiddenVolumes]
+          let volumes = manager.mountedVolumeURLs(
+            includingResourceValuesForKeys: nil,
+            options: options
+          )
+          result(volumes?.map { $0.path })
         case "startFileDrag":
           guard let self = self, let paths = args["paths"] as? [String] else {
             throw NSError(domain: "CrispCloud", code: 7,

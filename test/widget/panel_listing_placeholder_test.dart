@@ -80,8 +80,11 @@ class _Auth extends ChangeNotifier implements AuthNotifier {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class _Local extends Fake implements LocalFileService {
+class _Local extends Fake
+    implements LocalFileService, LocalDirectorySnapshotReader {
   bool denied = false;
+  String? pickedPath;
+  String? ungrantedPath;
   final grants = <String?>[];
   @override
   String currentPath = '/opened';
@@ -92,7 +95,7 @@ class _Local extends Fake implements LocalFileService {
   @override
   Future<String> getSafeFallbackDirectory() async => '/opened';
   @override
-  Future<bool> hasAccessToPath(String path) async => true;
+  Future<bool> hasAccessToPath(String path) async => path != ungrantedPath;
   @override
   Future<bool> ensureAccess(String path) async => false;
   @override
@@ -103,10 +106,14 @@ class _Local extends Fake implements LocalFileService {
   }
 
   @override
+  Future<List<FileSystemEntity>?> listDirectorySnapshot(String path) =>
+      listDirectory(path);
+
+  @override
   Future<String?> requestDirectoryAccess({String? initialDirectory}) async {
     grants.add(initialDirectory);
     denied = false;
-    return initialDirectory;
+    return pickedPath ?? initialDirectory;
   }
 
   @override
@@ -142,7 +149,8 @@ void main() {
         drivesProvider.overrideWith((_) async => const <DriveEntry>[]),
         appBundleIntegrityProvider.overrideWithValue(
           AppBundleIntegrity(
-            executable: '/Applications/CrispCloud.app/Contents/MacOS/CrispCloud',
+            executable:
+                '/Applications/CrispCloud.app/Contents/MacOS/CrispCloud',
             launchedAt: launchedAt,
             modified: (_) => executableModified,
           ),
@@ -355,6 +363,61 @@ void main() {
     await unmount(tester);
   });
 
+  testWidgets(
+    'a different folder picked during grant becomes the pane location',
+    (tester) async {
+      final origin = panel.resolveStorageReference(
+        storageReferenceForSource(const LocalPanelSource('/locked')),
+        '/locked',
+      );
+      local.denied = true;
+      await panel.navigateToPath('/locked', origin: origin!);
+      local.pickedPath = '/another';
+      await mount(tester);
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Grant Access'));
+      await tester.pumpAndSettle();
+      expect(local.grants, ['/locked']);
+      expect(panel.currentPath, '/another');
+      expect(panel.activeTab?.path, '/another');
+      expect(panel.directoryListingError, isNull);
+      expect(panel.hasVerifiedDirectoryListing, isTrue);
+      await unmount(tester);
+    },
+    skip: !Platform.isMacOS,
+  );
+
+  testWidgets(
+    'an unmounted volume offers a different folder without asking for access',
+    (tester) async {
+      const missing = '/Volumes/CrispCloud-test-missing-volume/folder';
+      local.ungrantedPath = missing;
+      final origin = panel.resolveStorageReference(
+        storageReferenceForSource(const LocalPanelSource(missing)),
+        missing,
+      );
+      await tester.runAsync(
+        () => panel.navigateToPath(missing, origin: origin!),
+      );
+      await mount(tester);
+      expect(panel.currentPath, missing);
+      expect(
+        panel.directoryListingError?.code,
+        PanelErrorCode.volumeUnavailable,
+      );
+      expect(local.grants, isEmpty);
+      expect(find.text('Grant Access'), findsNothing);
+      expect(find.text('Open Local Folder'), findsOneWidget);
+      local.pickedPath = '/another';
+      await tester.runAsync(panel.pickLocalDirectory);
+      await tester.pumpAndSettle();
+      expect(local.grants, ['/opened']);
+      expect(panel.currentPath, '/another');
+      expect(panel.hasVerifiedDirectoryListing, isTrue);
+      await unmount(tester);
+    },
+    skip: !Platform.isMacOS,
+  );
+
   // Regression: the app bundle was trashed while the app kept running. macOS
   // then denied ~/Downloads and refused to show the folder picker, so Grant
   // Access spun briefly and did nothing.
@@ -423,10 +486,7 @@ void main() {
     local.denied = true;
     await panel.navigateToPath('/locked', origin: origin!);
     await mount(tester, mode: ViewMode.column);
-    expect(
-      panel.directoryListingError?.code,
-      PanelErrorCode.permissionDenied,
-    );
+    expect(panel.directoryListingError?.code, PanelErrorCode.permissionDenied);
     expect(find.textContaining('Quit and reopen'), findsNothing);
     expect(find.text('Grant Access'), findsOneWidget);
     await unmount(tester);

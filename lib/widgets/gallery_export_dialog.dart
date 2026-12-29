@@ -9,6 +9,7 @@ import '../providers/gallery_media_provider.dart';
 import '../services/gallery_device_export.dart';
 import '../services/gallery_export_service.dart';
 import '../services/gallery_media_service.dart';
+import '../services/gallery_folder_export.dart';
 
 Future<void> showGalleryExportDialog(
   BuildContext context,
@@ -16,13 +17,14 @@ Future<void> showGalleryExportDialog(
   PanelSide side,
   List<FileItem> files, {
   bool contactSheet = false,
+  List<GalleryMediaRequest>? capturedRequests,
 }) async {
   final GalleryExportService service;
   final List<GalleryMediaRequest> requests;
   try {
     final media = ref.read(galleryMediaServiceProvider);
     service = GalleryExportService(loadImage: media.loadImage);
-    requests = List<GalleryMediaRequest>.unmodifiable(files.map(
+    requests = List<GalleryMediaRequest>.unmodifiable(capturedRequests ?? files.map(
       (file) => captureGalleryMediaRequest(ref, side, file),
     ));
   } catch (_) {
@@ -72,7 +74,7 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
   final _width = TextEditingController(text: '2048');
   final _height = TextEditingController(text: '2048');
   GalleryExportFormat _format = GalleryExportFormat.jpeg;
-  bool _resize = true;
+  bool _resize = false;
   bool _upscale = false;
   double _quality = 90;
   int _quarterTurns = 0;
@@ -124,7 +126,7 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
     return null;
   }
 
-  Future<void> _prepare() async {
+  Future<void> _prepare({bool folder = false}) async {
     if (_busy || !(_formKey.currentState?.validate() ?? false)) return;
     final token = GalleryExportCancellation();
     setState(() {
@@ -139,27 +141,35 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
       if (mounted) setState(() => _progress = value);
     }
     try {
-      final report = widget.contactSheet
-        ? await widget.service.contactSheet(
-            widget.requests,
-            options: GalleryContactSheetOptions(columns: _columns,
-              cellWidth: _tileSize, cellHeight: _tileSize * 3 ~/ 4,
-              captions: _captions),
-            cancellation: token, onProgress: progress,
-          )
-        : await widget.service.convert(
-            widget.requests,
-            options: GalleryConversionOptions(
-              format: _format, quality: _quality.round(),
-              maxWidth: _resize ? int.parse(_width.text.trim()) : null,
-              maxHeight: _resize ? int.parse(_height.text.trim()) : null,
-              allowUpscale: _upscale, quarterTurns: _quarterTurns,
-              flipHorizontal: _flipHorizontal, flipVertical: _flipVertical,
-              brightness: _brightness, contrast: _contrast,
-              saturation: _saturation,
-            ),
-            cancellation: token, onProgress: progress,
-          );
+      final destination = folder ? await GalleryFolderExport.choose() : null;
+      if (!mounted || token.isCancelled || (folder && destination == null)) return;
+      final GalleryExportReport report;
+      if (widget.contactSheet) {
+        report = await widget.service.contactSheet(
+          widget.requests,
+          options: GalleryContactSheetOptions(columns: _columns,
+            cellWidth: _tileSize, cellHeight: _tileSize * 3 ~/ 4,
+            captions: _captions),
+          cancellation: token, onProgress: progress,
+        );
+      } else {
+        final options = GalleryConversionOptions(
+          format: _format, quality: _quality.round(),
+          maxWidth: _resize ? int.parse(_width.text.trim()) : null,
+          maxHeight: _resize ? int.parse(_height.text.trim()) : null,
+          allowUpscale: _upscale, quarterTurns: _quarterTurns,
+          flipHorizontal: _flipHorizontal, flipVertical: _flipVertical,
+          brightness: _brightness, contrast: _contrast, saturation: _saturation,
+        );
+        report = destination == null
+          ? await widget.service.convert(widget.requests, options: options,
+              cancellation: token, onProgress: progress)
+          : await widget.service.convertToFolder(widget.requests, options: options,
+              save: destination.save, cancellation: token, onProgress: progress);
+        if (mounted && destination != null && report.succeeded > 0) {
+          _saveStatus = _t('Saved to ${destination.directory}', 'Gespeichert in ${destination.directory}');
+        }
+      }
       if (mounted) setState(() => _report = report);
     } catch (error) {
       if (mounted) {
@@ -253,13 +263,11 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
                         'multipage files use their first frame or page.',
                       'PNG-Übersicht mit Dateinamen erstellen. Bei Animationen '
                         'und mehrseitigen Dateien wird das erste Bild verwendet.')
-                    : _t('Export new copies in a ZIP archive. EXIF, IPTC and XMP '
-                        'are omitted; animated and multipage files use their first '
-                        'frame or page. JPEG uses white behind transparency.',
-                      'Neue Kopien als ZIP-Archiv exportieren. EXIF, IPTC und XMP '
-                        'werden weggelassen; bei Animationen und mehrseitigen '
-                        'Dateien wird das erste Bild verwendet. Transparente '
-                        'Bereiche erhalten bei JPEG einen weißen Hintergrund.')),
+                    : _t('Create copies without EXIF, IPTC or XMP. Only the primary image or first frame is saved. JPEG uses white behind transparency.',
+                      'Kopien ohne EXIF, IPTC oder XMP erstellen. Nur das Hauptbild oder erste Einzelbild wird gespeichert. Bei JPEG wird Transparenz weiß.')),
+                  if (!widget.contactSheet && GalleryFolderExport.supported)
+                    Text(_t('Choose a folder for separate files. Existing names get a number.',
+                      'Für einzelne Dateien einen Ordner wählen. Bei gleichen Namen wird eine Nummer angehängt.')),
                   const SizedBox(height: 16),
                   if (widget.contactSheet) _sheetOptions() else _conversionOptions(),
                   const SizedBox(height: 12),
@@ -297,6 +305,12 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
                   if (_report?.hasOutput == true)
                     OutlinedButton(onPressed: _busy ? null : _prepare,
                       child: Text(_t('Create again', 'Erneut erstellen'))),
+                  if (!widget.contactSheet && GalleryFolderExport.supported)
+                    OutlinedButton.icon(
+                      onPressed: _busy ? null : () => _prepare(folder: true),
+                      icon: const Icon(Icons.folder_open),
+                      label: Text(_t('Convert to folder…', 'In Ordner konvertieren…')),
+                    ),
                   FilledButton.icon(
                     onPressed: _busy ? null :
                       (_report?.hasOutput == true ? _save : _prepare),
@@ -346,7 +360,9 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
           (value) => _quality = value, suffix: '${_quality.round()}'),
       SwitchListTile.adaptive(contentPadding: EdgeInsets.zero,
         title: Text(_t('Resize to fit', 'In Begrenzung einpassen')),
-        subtitle: Text(_t('Keep the aspect ratio', 'Seitenverhältnis beibehalten')),
+        subtitle: Text(_t(
+          'Keep proportions. Resize images above ${widget.service.limits.maxOutputPixels ~/ 1000000} MP.',
+          'Seitenverhältnis beibehalten. Bilder über ${widget.service.limits.maxOutputPixels ~/ 1000000} MP verkleinern.')),
         value: _resize,
         onChanged: _busy ? null : (value) => _change(() => _resize = value)),
       if (_resize) ...[
@@ -448,7 +464,10 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
   }
 
   Widget _reportView(GalleryExportReport report) {
-    final summary = report.cancelled
+    final summary = report.savedToFolder
+      ? _t('${report.cancelled ? "Stopped · " : ""}${report.succeeded} saved · ${report.failed} skipped',
+          '${report.cancelled ? "Gestoppt · " : ""}${report.succeeded} gespeichert · ${report.failed} übersprungen')
+      : report.cancelled
       ? _t('Export cancelled. No file was saved.', 'Export abgebrochen. Keine Datei gespeichert.')
       : !report.hasOutput
         ? _t('No images could be exported.', 'Es konnten keine Bilder exportiert werden.')
@@ -503,6 +522,11 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
       'Dieses Format kann hier nicht konvertiert werden.'),
     GalleryExportProblem.invalidImage => _t('The image could not be decoded.',
       'Das Bild konnte nicht dekodiert werden.'),
+    GalleryExportProblem.heifUnavailable => _t(
+      'HEIC decoding is unavailable. On Windows, check the HEIF and HEVC extensions.',
+      'HEIC-Dekodierung nicht verfügbar. Unter Windows HEIF- und HEVC-Erweiterungen prüfen.'),
+    GalleryExportProblem.writeFailed => _t('Could not write the copy. Check folder access and free space.',
+      'Kopie konnte nicht gespeichert werden. Ordnerzugriff und freien Speicher prüfen.'),
     GalleryExportProblem.readFailed => _t('The source file could not be read.',
       'Die Quelldatei konnte nicht gelesen werden.'),
     GalleryExportProblem.staleSource => _t('The source or connection changed. Reopen the export.',

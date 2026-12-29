@@ -84,7 +84,9 @@ void main() {
   late ProviderContainer container;
   late BrowserMenuStore menus;
   late SyncDatabase database;
+  late List<DriveEntry> drives;
   setUp(() async {
+    drives = const [];
     SharedPreferences.setMockInitialValues({});
     menus = BrowserMenuStore(storage: MemoryBrowserMenuStorage());
     await menus.ready;
@@ -111,7 +113,7 @@ void main() {
           TransferJournal(MemoryTransferJournalStorage()),
         ),
         syncProvider.overrideWith((ref) => _Sync(ref, database)),
-        drivesProvider.overrideWith((_) async => const <DriveEntry>[]),
+        drivesProvider.overrideWith((_) async => drives),
       ],
     );
     await container.read(transferProvider).ready;
@@ -144,6 +146,24 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets('Refresh All updates the shared drive inventory', (tester) async {
+    await mount(tester);
+    expect(await container.read(drivesProvider.future), isEmpty);
+    const mounted = DriveEntry(
+      path: '/Volumes/New',
+      label: 'New',
+      icon: Icons.storage,
+    );
+    drives = const [mounted];
+    final menu = tester.widget<ConfigurableBrowserMenu>(
+      find.byType(ConfigurableBrowserMenu),
+    );
+    menu.commands['workflow:refreshAll']!.onSelected!();
+    await tester.pumpAndSettle();
+
+    expect(await container.read(drivesProvider.future), [mounted]);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets('iPhone has one toolbar menu with access to the drawer', (
     tester,
