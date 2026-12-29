@@ -360,6 +360,20 @@ class FileOperationPlan {
   final String targetDirectory;
   bool _targetDirectoryExisted = false;
 
+  // Preview persists the original name so a late collision can advance the
+  // counter. That hint alone carries no staged data or resume checkpoint.
+  // Reconstructed plans do not have the live directory check from prepare().
+  bool _hasOnlyDuplicateHint(FileOperationEntry entry) {
+    final state = entry.recovery;
+    return _targetDirectoryExisted &&
+        options.fileConflict == FileConflictPolicy.keepBoth &&
+        !entry.source.isFolder &&
+        entry.existing == null &&
+        state != null &&
+        state.length == 1 &&
+        state['duplicateNameBase'] is String;
+  }
+
   bool get _canPipelineCopy =>
       _targetDirectoryExisted &&
       options.kind == FileOperationKind.copy &&
@@ -367,11 +381,17 @@ class FileOperationPlan {
       destination.supportsConcurrentWrites &&
       entries.isNotEmpty &&
       entries.every(
-        (entry) => entry.source.isSymlink != true && entry.recovery == null,
+        (entry) =>
+            entry.source.isSymlink != true &&
+            (entry.recovery == null || _hasOnlyDuplicateHint(entry)),
       );
 
+  // Keep the broad claim when a late collision could require another name.
   bool get _hasFreshTargets =>
-      _canPipelineCopy && entries.every((entry) => entry.existing == null);
+      _canPipelineCopy &&
+      entries.every(
+        (entry) => entry.existing == null && entry.recovery == null,
+      );
 
   /// A file conflict can ask for a different name in the shared parent.
   bool get hasFixedFileTargets =>
@@ -2154,7 +2174,7 @@ class FileOperationService {
         !entry.source.isFolder &&
         entry.source.isSymlink != true &&
         (entry.existing == null || skipsExisting(entry)) &&
-        entry.recovery == null &&
+        (entry.recovery == null || plan._hasOnlyDuplicateHint(entry)) &&
         entry.source.size != null;
 
     // One slot belongs to the job. Each additional live file must hold a

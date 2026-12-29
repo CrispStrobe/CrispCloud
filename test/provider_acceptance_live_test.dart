@@ -362,7 +362,8 @@ enum _UploadScenario {
   folderSelection('one drop containing four folders'),
   folderMerge('one drop merging four existing folders'),
   competingBatches('two batches sharing an increase from two to four slots'),
-  skipExisting('a selection interleaved with existing files');
+  skipExisting('a selection interleaved with existing files'),
+  keepBoth('a selection keeping both versions after a late conflict');
 
   const _UploadScenario(this.description);
   final String description;
@@ -507,6 +508,7 @@ Future<void> _nextcloudParallelUpload(
   final local = LocalOperationBackend(_Local(), isCurrent: () => true);
   final sourceFiles = <File>[];
   final contents = <String, Uint8List>{};
+  final keepBoth = scenario == _UploadScenario.keepBoth;
   final skipExisting = scenario == _UploadScenario.skipExisting;
   final retained = <String>{};
   final fileCount = competing
@@ -519,11 +521,12 @@ Future<void> _nextcloudParallelUpload(
         ? 'folder $index/same name.bin'
         : 'selected-$index.bin';
     final bytes = _bytes(1024 * 1024 + index + 17)..[0] = index;
-    if (skipExisting && index.isOdd) {
+    if (keepBoth || skipExisting && index.isOdd) {
       retained.add(name);
       final original = Uint8List.fromList([42, index]);
       await sandbox.client.uploadFile(original, name, sandbox.path);
       contents[name] = original;
+      if (keepBoth) contents['selected-$index (1).bin'] = bytes;
     } else {
       contents[name] = bytes;
     }
@@ -578,9 +581,11 @@ Future<void> _nextcloudParallelUpload(
       targetDirectory: sandbox.path,
       options: FileOperationOptions(
         verifyContents: true,
-        fileConflict: skipExisting
-            ? FileConflictPolicy.skip
-            : FileConflictPolicy.ask,
+        fileConflict: switch (scenario) {
+          _UploadScenario.skipExisting => FileConflictPolicy.skip,
+          _UploadScenario.keepBoth => FileConflictPolicy.keepBoth,
+          _ => FileConflictPolicy.ask,
+        },
       ),
     );
     expect(plan.canExecute, isTrue, reason: plan.errors.join(', '));
@@ -596,6 +601,17 @@ Future<void> _nextcloudParallelUpload(
       expect(plan.options.fileConflict, FileConflictPolicy.ask);
     }
     plans.add(plan);
+  }
+
+  if (keepBoth) {
+    // Another writer takes the last previewed name after review.
+    const taken = 'selected-3 (1).bin';
+    expect(plans.single.entries.last.destination, '${sandbox.path}/$taken');
+    final late = Uint8List.fromList([7, 8, 9]);
+    await sandbox.client.uploadFile(late, taken, sandbox.path);
+    retained.add(taken);
+    contents['selected-3 (2).bin'] = contents[taken]!;
+    contents[taken] = late;
   }
 
   final journal = _journal(root);

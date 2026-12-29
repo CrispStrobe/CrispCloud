@@ -30,7 +30,7 @@ continue to use the same digest format.
 The [Windows live tests](../../.github/workflows/windows-live.yml) workflow
 checks a single compressed 7 GiB file and a three-file 7 GiB selection
 without compression. It reads back both archives and compares every byte
-with the originals. Separate jobs check nine parallel upload scenarios,
+with the originals. Separate jobs check ten parallel upload scenarios,
 concurrent local copies and Windows file paths.
 
 ## Parallel uploads and local copies
@@ -42,6 +42,10 @@ new files in parallel when merging existing folders or selecting both files
 and folders. Choosing **Skip** or applying a skip decision to all remaining
 conflicts lets new files continue transferring in parallel. CrispCloud
 checks the destination again before skipping each file.
+
+Choose **Keep both** before starting to copy files under numbered names
+in parallel. If a number becomes unavailable after preview, CrispCloud
+checks for the next free number and preserves the file that arrived.
 
 Windows now resolves mixed path separators before renaming, preallocating
 or cloning files.

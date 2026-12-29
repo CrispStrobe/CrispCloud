@@ -82,7 +82,8 @@ jobs:
             'local pane copy streams three files before publishing any' `
             'one local folder selection streams three children before publishing any' `
             'local folder merges stream three children and preserve existing files' `
-            'local copy skips existing files between three simultaneous streams'
+            'local copy skips existing files between three simultaneous streams' `
+            'local keep both streams three numbered copies without overwriting originals'
 
       - name: Ensure parallel folder drops respect active child paths
         if: matrix.fixture == 'parallel uploads'

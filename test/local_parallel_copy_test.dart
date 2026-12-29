@@ -41,14 +41,16 @@ class _GatedLocal extends LocalOperationBackend {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  for (final mode in ['files', 'folders', 'merge', 'skip']) {
+  for (final mode in ['files', 'folders', 'merge', 'skip', 'keep']) {
     final merge = mode == 'merge';
     final folders = mode == 'folders' || merge;
+    final keepBoth = mode == 'keep';
     final skipExisting = mode == 'skip';
     test(
       switch (mode) {
         'merge' => 'local folder merges stream three children and preserve existing files',
         'folders' => 'one local folder selection streams three children before publishing any',
+        'keep' => 'local keep both streams three numbered copies without overwriting originals',
         'skip' =>
           'local copy skips existing files between three simultaneous streams',
         _ => 'local pane copy streams three files before publishing any',
@@ -79,7 +81,7 @@ void main() {
             await keep.parent.create(recursive: true);
             await keep.writeAsString('keep $i');
           }
-          if (skipExisting && i.isOdd) {
+          if (keepBoth || skipExisting && i.isOdd) {
             final name = p.basename(file.path);
             retained[name] = 'keep $i';
             await File(p.join(output.path, name)).writeAsString('keep $i');
@@ -98,7 +100,9 @@ void main() {
           destination: destination,
           targetDirectory: output.path,
           options: FileOperationOptions(
-            fileConflict: skipExisting
+            fileConflict: keepBoth
+                ? FileConflictPolicy.keepBoth
+                : skipExisting
                 ? FileConflictPolicy.skip
                 : FileConflictPolicy.ask,
             copyMethod: FileCopyMethod.stream,
@@ -129,6 +133,22 @@ void main() {
           expect(queue.usedSlots, 3);
           expect(source.started, hasLength(3));
           for (final item in files) {
+            if (keepBoth) {
+              expect(
+                await File(p.join(output.path, item.name)).readAsString(),
+                retained[item.name],
+              );
+              expect(
+                await File(
+                  p.join(
+                    output.path,
+                    '${p.basenameWithoutExtension(item.name)} (1).bin',
+                  ),
+                ).exists(),
+                isFalse,
+              );
+              continue;
+            }
             if (retained.containsKey(item.name)) {
               expect(source.started, isNot(contains(item.path)));
               continue;
@@ -147,7 +167,24 @@ void main() {
           TransferJobStatus.completed,
         );
         expect(queue.usedSlots, 0);
-        expect(await output.list().length, files.length);
+        expect(
+          await output.list().length,
+          keepBoth ? 2 * files.length : files.length,
+        );
+        if (keepBoth) {
+          for (final item in files) {
+            final copy = File(
+              p.join(
+                output.path,
+                '${p.basenameWithoutExtension(item.name)} (1).bin',
+              ),
+            );
+            expect(
+              await copy.readAsBytes(),
+              await File(item.path!).readAsBytes(),
+            );
+          }
+        }
         if (merge) {
           for (var i = 0; i < files.length; i++) {
             final keep = File(

@@ -95,6 +95,11 @@ still wait for active transfers to finish.
 Each child waits for its own directory. Skipping a directory skips all its
 children.
 
+With **Keep both** selected before preview, independent numbered copies
+can share the available slots. If another writer takes a previewed name,
+the queue waits for active files to finish before choosing a new number.
+It skips numbers already reserved for other files in the selection.
+
 Moves, metadata preservation, verified delta copies, preallocation,
 per-operation rate limiting and entries with recovery state stay sequential.
 Stopping after an error prevents new starts.

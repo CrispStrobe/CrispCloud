@@ -888,6 +888,91 @@ void main() {
   );
 
   test(
+    'keep both reserves sibling counters when a previewed name is taken',
+    () async {
+      final source = _ParallelBackend('source')
+        ..file('/alpha/a.txt', 'one')
+        ..file('/beta/a.txt', 'two')
+        ..file('/gamma/a.txt', 'three');
+      final target = _ParallelBackend('target')
+        ..file('/target/a.txt', 'original');
+      final plan = await _plan(
+        source,
+        target,
+        options: const FileOperationOptions(
+          fileConflict: FileConflictPolicy.keepBoth,
+        ),
+      );
+      expect(plan.entries.map((entry) => entry.destination), [
+        '/target/a (1).txt',
+        '/target/a (2).txt',
+        '/target/a (3).txt',
+      ]);
+      target.file('/target/a (2).txt', 'late');
+      final transfers = await _notifier(
+        TransferJournal(MemoryTransferJournalStorage()),
+      );
+      await transfers.setConcurrency(3);
+      await transfers.runFileOperation(plan, control: FileOperationControl());
+      expect(target.bytes, {
+        '/target/a.txt': utf8.encode('original'),
+        '/target/a (1).txt': utf8.encode('one'),
+        '/target/a (2).txt': utf8.encode('late'),
+        '/target/a (3).txt': utf8.encode('three'),
+        '/target/a (4).txt': utf8.encode('two'),
+      });
+      expect(transfers.usedSlots, 0);
+    },
+  );
+
+  for (final rebuilt in [true, false]) {
+    test(
+      rebuilt
+          ? 'keep both serializes rebuilt plans'
+          : 'keep both respects saved checkpoints',
+      () async {
+        final source = _ParallelBackend('source')
+          ..file('/a', 'one')
+          ..file('/b', 'two');
+        final target = _ParallelBackend('target')
+          ..file('/target/a', 'original')
+          ..file('/target/b', 'original');
+        final plan = await _plan(
+          source,
+          target,
+          options: const FileOperationOptions(
+            fileConflict: FileConflictPolicy.keepBoth,
+          ),
+        );
+        if (!rebuilt) {
+          plan.entries.last.recovery!['phase'] = 'prepared';
+        }
+        var requests = 0;
+        await const FileOperationService().execute(
+          rebuilt
+              ? FileOperationPlan(
+                  source: source,
+                  destination: target,
+                  targetDirectory: plan.targetDirectory,
+                  entries: plan.entries,
+                  options: plan.options,
+                  errors: const [],
+                )
+              : plan,
+          control: FileOperationControl(),
+          tryBorrowCopySlot: () {
+            requests++;
+            return null;
+          },
+        );
+        expect(requests, 0);
+        expect(target.bytes['/target/a (1)'], utf8.encode('one'));
+        expect(target.bytes['/target/b (1)'], utf8.encode('two'));
+      },
+    );
+  }
+
+  test(
     'skip all and excluded entries keep three independent copies running',
     () async {
       final source = _ParallelBackend('source')
