@@ -20,6 +20,33 @@ def encoded(*values):
 
 
 class ProfileTests(unittest.TestCase):
+    def test_runpaths_exclude_machine_specific_toolchains_and_source_paths(self):
+        binaries = [Path('Runner'), Path('PlugIns/Share')]
+        portable = ' path /usr/lib/swift (offset 12)\n path @loader_path/Frameworks (offset 12)\n'
+        with mock.patch.object(subprocess, 'check_output', return_value=portable) as inspect:
+            distribution.check_runtime_paths(binaries)
+            inspect.assert_called_once_with(
+                ['otool', '-arch', 'all', '-l', 'Runner', 'PlugIns/Share'], text=True)
+            for path in ('/var/run/cryptex/Metal.xctoolchain/usr/lib/swift/macosx',
+                         '/Users/build/Library/DerivedData', '/Volumes/Build Drive/Swift'):
+                inspect.return_value = portable + f'Share (architecture arm64):\n path {path} (offset 12)\n'
+                with self.assertRaisesRegex(ValueError, 'LC_RPATH'):
+                    distribution.check_runtime_paths(binaries)
+
+    def test_plugin_privacy_manifest_must_be_a_packaged_plist(self):
+        with tempfile.TemporaryDirectory() as d:
+            frameworks = Path(d)
+            manifest = frameworks / 'cryptography_flutter.framework/Resources/PrivacyInfo.xcprivacy'
+            distribution.check_plugin_privacy(frameworks)
+            manifest.parent.mkdir(parents=True)
+            for content in (None, b'broken', plistlib.dumps([])):
+                if content is not None:
+                    manifest.write_bytes(content)
+                with self.assertRaisesRegex(ValueError, 'privacy manifest'):
+                    distribution.check_plugin_privacy(frameworks)
+            manifest.write_bytes(plistlib.dumps({'NSPrivacyTracking': False}))
+            distribution.check_plugin_privacy(frameworks)
+
     def test_archive_rejects_newer_objects_even_when_first_member_is_compatible(self):
         archive = Path('static library.a')
         older = ' cmd LC_VERSION_MIN_MACOSX\n cmdsize 16\n version 10.15\n sdk 26.0\n'

@@ -114,13 +114,35 @@ def check_archive(archive):
         raise ValueError(f'{archive} contains objects requiring macOS {newest}, above {MINIMUM_MACOS}')
 
 
+def check_runtime_paths(binaries):
+    # Check all slices together, including extensions that inherit the app's
+    # CocoaPods settings. A developer toolchain is never a runtime dependency.
+    output = subprocess.check_output(
+        ['otool', '-arch', 'all', '-l', *map(str, binaries)], text=True)
+    for path in re.findall(r'^\s*path (.+) \(offset \d+\)$', output, re.M):
+        if '.xctoolchain/' in path or path.startswith(('/Users/', '/Volumes/', '/Applications/')):
+            raise ValueError(f'Build-machine path in LC_RPATH: {path}')
+
+
+def check_plugin_privacy(frameworks):
+    plugin = frameworks / 'cryptography_flutter.framework'
+    if plugin.is_dir():
+        manifest = plugin / 'Resources/PrivacyInfo.xcprivacy'
+        try:
+            data = plistlib.loads(manifest.read_bytes())
+        except (OSError, plistlib.InvalidFileException) as error:
+            raise ValueError(f'Missing or invalid plugin privacy manifest: {manifest}') from error
+        if not isinstance(data, dict):
+            raise ValueError(f'Missing or invalid plugin privacy manifest: {manifest}')
+
+
 def check_minimum_macos(app):
     contents = app / 'Contents'
     info = plistlib.loads((contents / 'Info.plist').read_bytes())
     if info.get('LSMinimumSystemVersion') != MINIMUM_MACOS:
         raise ValueError(f'LSMinimumSystemVersion must be {MINIMUM_MACOS}')
     main = contents / 'MacOS' / info['CFBundleExecutable']
-    checked_main = False
+    binaries = []
     # Include helpers in Resources and extension executables as well as frameworks.
     magics = {bytes.fromhex(value) for value in ('feedface', 'feedfacf', 'cafebabe', 'cafebabf')}
     magics.update({magic[::-1] for magic in magics})
@@ -132,9 +154,10 @@ def check_minimum_macos(app):
                 continue
         output = subprocess.check_output(['vtool', '-show-build', str(path)], text=True)
         check_build_versions(path.relative_to(app), output)
-        checked_main |= path == main
-    if not checked_main:
+        binaries.append(path)
+    if main not in binaries:
         raise ValueError('Missing Mach-O application executable')
+    check_runtime_paths(binaries)
 
 
 def verify(profile, app):
@@ -146,6 +169,7 @@ def verify(profile, app):
     validate(profile, {'CRISP_DISTRIBUTION': profile, 'CRISP_ENABLE_FUSE': str(enabled).lower()})
     components.check_artifact(app, fuse_opt_in=enabled, apple_store=profile == 'appstore')
     frameworks = app / 'Contents/Frameworks'
+    check_plugin_privacy(frameworks)
     if profile == 'github' and (frameworks / 'FlutterMacOS.framework').is_dir():
         # A stale Store native-assets cache would otherwise leave a signed
         # direct app that can launch but fails on the first PTY operation.
