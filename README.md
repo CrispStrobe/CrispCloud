@@ -26,10 +26,10 @@ at once. The default is three. A multi-file upload stays in one job, which
 shows how many slots it uses. Raising the limit takes effect during an upload.
 Running batches share spare slots, and paused jobs show how many they still
 reserve. After **Start Copy** accepts a drop from Windows Explorer, the pane
-is ready for another drop. Separate drops of new files or independent folders
-can upload together to the same existing cloud folder. Copies between local
-panes also share the available slots. Choose **Job actions → Show files** to
-follow each active file.
+is ready for another drop. New folders can upload together to the same
+existing cloud folder, whether you drop them together or separately.
+Copies between local panes also share the available slots. Choose **Job
+actions → Show files** to follow each active file.
 See [queue limits](docs/transfer-queue.md#scheduling-and-parallelism).
 
 **Create archive** now accepts ordinary files selected in a native pane when
@@ -153,7 +153,7 @@ platform. Stable releases and App Store distribution remain separate.
 ## Tests
 
 Run [Windows live tests](.github/workflows/windows-live.yml) from GitHub
-Actions to check two 7 GiB ZIP cases, six concurrent upload scenarios and
+Actions to check two 7 GiB ZIP cases, seven concurrent upload scenarios and
 parallel local copies. The job summaries list the verified live tests.
 
 ```bash

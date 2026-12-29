@@ -2109,10 +2109,12 @@ class FileOperationService {
     // Same-account cloud copies may use provider-native operations whose
     // concurrency contract differs from streaming reads and writes. Local
     // copies have private stages and planning rejects source/target cycles.
+    final freshFolders =
+        tryBorrowCopySlot != null && plan.hasIsolatedFolderTargets;
     final localCopies =
         source.identity == target.identity &&
         target.storageReference?.isLocal == true &&
-        (plan.hasFixedFileTargets || plan.hasIsolatedFolderTargets);
+        (freshFolders || plan.hasFixedFileTargets);
     final canOverlap =
         tryBorrowCopySlot != null &&
         (canStatSourceForRead || localCopies) &&
@@ -2150,6 +2152,21 @@ class FileOperationService {
 
       final parent = target.paths.dirname(entry.destination);
       final deferred = <int>[];
+      // Plans list parents before children. Use a spare slot to create the
+      // next folder alongside earlier file streams, then wait for that folder
+      // before admitting any descendant. Late conflicts still drain the
+      // window before prompting, including decisions to skip a whole subtree.
+      var creatingFolder = false;
+      bool ready(FileOperationEntry next) {
+        if (next.source.isFolder) return freshFolders;
+        return independent(next) &&
+            (freshFolders ||
+                target.samePath(
+                  parent,
+                  target.paths.dirname(next.destination),
+                ));
+      }
+
       index = await _runCopyWindow(
         start: index,
         eligible: (i) =>
@@ -2157,15 +2174,16 @@ class FileOperationService {
             !stopped &&
             !control.isCancelled &&
             deferred.isEmpty &&
-            independent(plan.entries[i]) &&
-            target.samePath(
-              parent,
-              target.paths.dirname(plan.entries[i].destination),
-            ),
+            !creatingFolder &&
+            ready(plan.entries[i]),
         borrow: tryBorrowCopySlot,
         watch: watchCopySlots,
-        run: (i) =>
-            executeEntry(plan.entries[i], deferConflict: () => deferred.add(i)),
+        run: (i) async {
+          final next = plan.entries[i];
+          if (next.source.isFolder) creatingFolder = true;
+          await executeEntry(next, deferConflict: () => deferred.add(i));
+          if (next.source.isFolder) creatingFolder = false;
+        },
       );
       deferred.sort();
       for (final i in deferred) {

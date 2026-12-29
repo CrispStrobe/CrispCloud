@@ -41,67 +41,90 @@ class _GatedLocal extends LocalOperationBackend {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('local pane copy streams three files before publishing any', () async {
-    SharedPreferences.setMockInitialValues({});
-    await InstallationIdentityService.instance.initialize();
-    final temp = await Directory.systemTemp.createTemp('crisp-local-copy-');
-    addTearDown(() => temp.delete(recursive: true));
-    final root = await temp.resolveSymbolicLinks();
-    final output = await Directory(p.join(root, 'copies')).create();
-    final source = _GatedLocal();
-    final destination = LocalOperationBackend(
-      LocalFileService(),
-      isCurrent: () => true,
+  for (final folders in [false, true]) {
+    test(
+      folders
+          ? 'one local folder selection streams three children before publishing any'
+          : 'local pane copy streams three files before publishing any',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        await InstallationIdentityService.instance.initialize();
+        final temp = await Directory.systemTemp.createTemp('crisp-local-copy-');
+        addTearDown(() => temp.delete(recursive: true));
+        final root = await temp.resolveSymbolicLinks();
+        final output = await Directory(p.join(root, 'copies')).create();
+        final source = _GatedLocal();
+        final destination = LocalOperationBackend(
+          LocalFileService(),
+          isCurrent: () => true,
+        );
+        expect(source.identity, destination.identity);
+        final files = <FileItem>[];
+        for (var i = 0; i < 4; i++) {
+          final file = folders
+              ? File(p.join(root, 'folder $i', 'sub', 'résumé.bin'))
+              : File(p.join(root, 'résumé $i.bin'));
+          await file.parent.create(recursive: true);
+          await file.writeAsBytes(Uint8List(1048577 + i)..[0] = i);
+          files.add(
+            (await source.stat(folders ? file.parent.parent.path : file.path))!,
+          );
+        }
+        String relativePath(FileItem item) =>
+            folders ? p.join(item.name, 'sub', 'résumé.bin') : item.name;
+        final plan = await const FileOperationService().prepare(
+          files: files,
+          source: source,
+          destination: destination,
+          targetDirectory: output.path,
+          options: const FileOperationOptions(
+            copyMethod: FileCopyMethod.stream,
+            verifyContents: true,
+          ),
+        );
+        expect(plan.errors, isEmpty);
+        final journal = TransferJournal(MemoryTransferJournalStorage());
+        final container = ProviderContainer(
+          overrides: [transferJournalProvider.overrideWithValue(journal)],
+        );
+        addTearDown(() async {
+          container.dispose();
+          await journal.closeWrites();
+        });
+        final queue = container.read(transferProvider);
+        await queue.setConcurrency(3);
+        final run = queue.runFileOperation(
+          plan,
+          control: FileOperationControl(),
+        );
+        try {
+          await source.ready.future.timeout(const Duration(seconds: 15));
+          expect(queue.usedSlots, 3);
+          expect(source.started, hasLength(3));
+          for (final item in files) {
+            expect(
+              await File(p.join(output.path, relativePath(item))).exists(),
+              isFalse,
+            );
+          }
+        } finally {
+          source.release.complete();
+          await run;
+        }
+        expect(
+          queue.savedJob(queue.operations.single.id)?.status,
+          TransferJobStatus.completed,
+        );
+        expect(queue.usedSlots, 0);
+        expect(await output.list().length, files.length);
+        for (final item in files) {
+          final relative = relativePath(item);
+          expect(
+            await File(p.join(output.path, relative)).readAsBytes(),
+            await File(p.join(root, relative)).readAsBytes(),
+          );
+        }
+      },
     );
-    expect(source.identity, destination.identity);
-    final files = <FileItem>[];
-    for (var i = 0; i < 4; i++) {
-      final file = File(p.join(root, 'résumé $i.bin'));
-      await file.writeAsBytes(Uint8List(1048577 + i)..[0] = i);
-      files.add((await source.stat(file.path))!);
-    }
-    final plan = await const FileOperationService().prepare(
-      files: files,
-      source: source,
-      destination: destination,
-      targetDirectory: output.path,
-      options: const FileOperationOptions(
-        copyMethod: FileCopyMethod.stream,
-        verifyContents: true,
-      ),
-    );
-    expect(plan.errors, isEmpty);
-    final journal = TransferJournal(MemoryTransferJournalStorage());
-    final container = ProviderContainer(
-      overrides: [transferJournalProvider.overrideWithValue(journal)],
-    );
-    addTearDown(() async {
-      container.dispose();
-      await journal.closeWrites();
-    });
-    final queue = container.read(transferProvider);
-    await queue.setConcurrency(3);
-    final run = queue.runFileOperation(plan, control: FileOperationControl());
-    try {
-      await source.ready.future.timeout(const Duration(seconds: 15));
-      expect(queue.usedSlots, 3);
-      expect(source.started, hasLength(3));
-      expect(await output.list().where((e) => e is File).isEmpty, isTrue);
-    } finally {
-      source.release.complete();
-      await run;
-    }
-    expect(
-      queue.savedJob(queue.operations.single.id)?.status,
-      TransferJobStatus.completed,
-    );
-    expect(queue.usedSlots, 0);
-    expect(await output.list().length, files.length);
-    for (final item in files) {
-      expect(
-        await File(p.join(output.path, item.name)).readAsBytes(),
-        await File(item.path!).readAsBytes(),
-      );
-    }
-  });
+  }
 }

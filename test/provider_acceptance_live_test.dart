@@ -359,6 +359,7 @@ enum _UploadScenario {
   resize('a pane selection when the limit rises from one to three'),
   independentDrops('four independent native drops'),
   folderDrops('four independent folder drops'),
+  folderSelection('one drop containing four folders'),
   competingBatches('two batches sharing an increase from two to four slots');
 
   const _UploadScenario(this.description);
@@ -484,12 +485,18 @@ Future<void> _nextcloudParallelUpload(
   _ProviderFixture fixture,
   _UploadScenario scenario,
 ) async {
-  final folderDrops = scenario == _UploadScenario.folderDrops;
+  final folderDrops =
+      scenario == _UploadScenario.folderDrops ||
+      scenario == _UploadScenario.folderSelection;
   final separateDrops =
-      folderDrops || scenario == _UploadScenario.independentDrops;
+      scenario == _UploadScenario.folderDrops ||
+      scenario == _UploadScenario.independentDrops;
   final competing = scenario == _UploadScenario.competingBatches;
   final dropped =
-      scenario == _UploadScenario.drop || separateDrops || competing;
+      scenario == _UploadScenario.drop ||
+      folderDrops ||
+      separateDrops ||
+      competing;
   final endpoint = Uri.parse(_endpoint('NEXTCLOUD'));
   final root = await _fixtureRoot();
   final sandbox = await _openSandbox(fixture, root);
@@ -544,7 +551,7 @@ Future<void> _nextcloudParallelUpload(
       options: const FileOperationOptions(verifyContents: true),
     );
     expect(plan.canExecute, isTrue, reason: plan.errors.join(', '));
-    expect(plan.entries, hasLength(folderDrops ? 2 : files.length));
+    expect(plan.entries, hasLength(files.length * (folderDrops ? 2 : 1)));
     if (selections.length > 1) {
       expect(plan.options.fileConflict, FileConflictPolicy.ask);
     }

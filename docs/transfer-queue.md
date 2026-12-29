@@ -84,10 +84,15 @@ Another job targeting `Photos/cover.jpg` waits for the `Photos` job to finish.
 Mixed file and folder selections, existing targets and recovery plans keep
 the broader reservation on the destination.
 
-Within a job, directories and conflicts form barriers. A late conflict waits
-for active siblings before prompting. Moves, metadata preservation, verified
-delta copies, preallocation, per-operation rate limiting and entries with
-recovery state stay sequential. Stopping after an error prevents new starts.
+In a single copy of new folders, a free slot can create the next directory
+while earlier files are still transferring. Each child waits for its own
+directory. This lets several small folders use all available slots without
+changing the order of the selection. A late conflict waits for active
+copies before prompting. Skipping a directory skips all its children.
+
+Moves, metadata preservation, verified delta copies, preallocation,
+per-operation rate limiting and entries with recovery state stay sequential.
+Stopping after an error prevents new starts.
 Files already in flight may finish.
 
 ### Selection bar and multi-cloud transfers

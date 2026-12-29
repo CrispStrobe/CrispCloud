@@ -888,6 +888,59 @@ void main() {
   );
 
   test(
+    'a late folder conflict drains earlier copies and skip protects children',
+    () async {
+      final source = _ParallelBackend('source')
+        ..file('/alpha/a', 'a')
+        ..file('/beta/sub/b', 'b')
+        ..file('/gamma/c', 'c');
+      final target = _ParallelBackend('target');
+      final plan = await _plan(
+        source,
+        target,
+        selected: ['/alpha', '/beta', '/gamma'],
+        options: const FileOperationOptions(
+          directoryConflict: DirectoryConflictPolicy.ask,
+        ),
+      );
+      expect(plan.hasIsolatedFolderTargets, isTrue);
+      target.file('/target/beta/existing', 'original');
+      final gate = target.blockWrite('/target/alpha/a');
+      var leases = 0;
+      final decisions = <String>[];
+      final run = const FileOperationService().execute(
+        plan,
+        control: FileOperationControl(),
+        tryBorrowCopySlot: () {
+          leases++;
+          return () => leases--;
+        },
+        resolveConflict: (entry, existing) async {
+          expect(target.bytes['/target/alpha/a'], utf8.encode('a'));
+          expect(leases, 0);
+          decisions.add(entry.source.name);
+          return FileConflictDecision.skip;
+        },
+      );
+      try {
+        await target
+            .writing('/target/alpha/a')
+            .timeout(const Duration(seconds: 5));
+        expect(decisions, isEmpty);
+      } finally {
+        gate.complete();
+        await run;
+      }
+      expect(decisions, ['beta']);
+      expect(target.directories, isNot(contains('/target/beta/sub')));
+      expect(target.bytes['/target/beta/existing'], utf8.encode('original'));
+      expect(target.bytes['/target/gamma/c'], utf8.encode('c'));
+      expect(target.writes, 2);
+      expect(leases, 0);
+    },
+  );
+
+  test(
     'late conflicts drain running siblings before asking in plan order',
     () async {
       final source = _ParallelBackend('source')
