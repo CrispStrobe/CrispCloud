@@ -19,7 +19,7 @@ import 'package:watcher/watcher.dart';
 
 import 'automation_rule_service.dart';
 import 'log_service.dart';
-import 'macos_app_store.dart';
+import 'distribution_capabilities.dart';
 
 // ---------------------------------------------------------------------------
 // TriggerContext — what fired a rule
@@ -448,15 +448,10 @@ class AutomationEngine {
 
   /// RunCommandAction handler — desktop only.
   Future<void> _handleRunCommand(String command, TriggerContext ctx) async {
-    if (kIsWeb) {
-      _log.warn('RunCommandAction not supported on web');
-      return;
-    }
-    if (Platform.isMacOS && isMacAppStoreBuild()) {
-      _log.warn(
-        'RunCommandAction is disabled in the sandboxed Mac App Store build',
-      );
-      return;
+    if (!currentDistribution.canSpawnHostProcesses) {
+      // Imported and scheduled rules must record a failure, never a successful
+      // run for an action that this edition cannot execute.
+      throw UnsupportedError('External commands are disabled in this edition.');
     }
     final args = command.split(RegExp(r'\s+'));
     final executable = args.first;

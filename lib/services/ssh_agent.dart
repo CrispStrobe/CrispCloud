@@ -28,7 +28,7 @@ class SshAgentException implements Exception {
   String toString() => message;
 
   static const unsupported =
-      'SSH agent access requires the Linux or macOS native app.';
+      'SSH agent access requires Linux or the direct macOS download.';
   static const unavailable =
       'No SSH agent is available. Start an agent and set SSH_AUTH_SOCK before opening CrispCloud.';
   static const connection = 'Could not connect to the local SSH agent.';

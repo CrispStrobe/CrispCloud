@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/custom_toolbar_command.dart';
-import 'macos_app_store.dart';
+import 'distribution_capabilities.dart';
 
 class CommandExecutionResult {
   const CommandExecutionResult({
@@ -159,14 +159,8 @@ class RunningToolbarCommand extends ChangeNotifier {
     CommandProcessStarter? processStarter,
     int maxOutputBytes = 256 * 1024,
   }) async {
-    if (kIsWeb ||
-        (!Platform.isMacOS && !Platform.isWindows && !Platform.isLinux)) {
-      throw UnsupportedError('Command execution requires the desktop app.');
-    }
-    if (Platform.isMacOS && isMacAppStoreBuild()) {
-      throw UnsupportedError(
-        'Custom commands are not available in the sandboxed Mac App Store build.',
-      );
+    if (!currentDistribution.canSpawnHostProcesses) {
+      throw UnsupportedError('External commands are disabled in this edition.');
     }
     if (maxOutputBytes < 1 || maxOutputBytes > 4 * 1024 * 1024) {
       throw ArgumentError.value(maxOutputBytes, 'maxOutputBytes');

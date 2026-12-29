@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../services/distribution_capabilities.dart';
 import '../l10n/commander_strings.dart';
 import '../models/command_extension.dart';
 import '../models/file_item.dart';
@@ -81,6 +82,7 @@ Future<void> showCommandExtensionRunDialog(
   CommandExtensionAction action, {
   CommandInvocationContext? captured,
 }) async {
+  if (!currentDistribution.canUseExternalTools) return;
   try {
     final store = ref.read(commandExtensionStoreProvider);
     if (!store.isActionCurrent(action)) {
@@ -139,42 +141,44 @@ List<PopupMenuEntry<T>> buildCommandExtensionMenuItems<T>(
   final actions = ref
       .read(commandExtensionStoreProvider)
       .actions(CommandExtensionCapability.contextMenu);
-  for (final action in actions) {
-    result.add(
-      PopupMenuItem<T>(
-        key: ValueKey(
-          'extension-menu-${action.extensionId}-${action.command.id}',
-        ),
-        onTap: () => unawaited(
-          Future<void>.delayed(Duration.zero, () async {
-            if (context.mounted) {
-              await showCommandExtensionRunDialog(
-                context,
-                ref,
-                side,
-                action,
-                captured: captured,
-              );
-            }
-          }),
-        ),
-        child: ListTile(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          leading: const Icon(Icons.extension, size: 20),
-          title: Text(
-            action.command.label,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
+  if (currentDistribution.canUseExternalTools) {
+    for (final action in actions) {
+      result.add(
+        PopupMenuItem<T>(
+          key: ValueKey(
+            'extension-menu-${action.extensionId}-${action.command.id}',
           ),
-          subtitle: Text(
-            action.extensionName,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+          onTap: () => unawaited(
+            Future<void>.delayed(Duration.zero, () async {
+              if (context.mounted) {
+                await showCommandExtensionRunDialog(
+                  context,
+                  ref,
+                  side,
+                  action,
+                  captured: captured,
+                );
+              }
+            }),
+          ),
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.extension, size: 20),
+            title: Text(
+              action.command.label,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            subtitle: Text(
+              action.extensionName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
         ),
-      ),
-    );
+      );
+    }
   }
   final pluginItems = ref
       .read(pluginRegistryProvider)

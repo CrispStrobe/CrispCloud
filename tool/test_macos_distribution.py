@@ -79,7 +79,11 @@ class ProfileTests(unittest.TestCase):
                 distribution.check_entitlements(profile, {'com.apple.security.app-sandbox': sandbox})
 
     def test_store_rejects_debug_and_direct_loader_capabilities(self):
-        for key in ['com.apple.security.cs.disable-library-validation', 'com.apple.security.cs.allow-unsigned-executable-memory', 'get-task-allow']:
+        for key in ['com.apple.security.cs.disable-library-validation',
+                    'com.apple.security.cs.allow-unsigned-executable-memory',
+                    'com.apple.security.cs.allow-jit', 'com.apple.security.automation.apple-events',
+                    'com.apple.security.temporary-exception.files.absolute-path.read-write',
+                    'get-task-allow']:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 distribution.check_entitlements('appstore', {'com.apple.security.app-sandbox': True, key: True})
 
@@ -87,6 +91,22 @@ class ProfileTests(unittest.TestCase):
         root = distribution.ROOT / 'macos'
         for profile, name in distribution.ENTITLEMENTS.items():
             distribution.check_entitlements(profile, plistlib.loads((root / name).read_bytes()))
+
+    def test_direct_flutter_bundle_must_have_a_pty_and_sandboxed_extensions(self):
+        with tempfile.TemporaryDirectory() as d:
+            app = Path(d) / 'CrispCloud.app'
+            distribution.stage('github', app / 'Contents/Resources', encoded('CRISP_DISTRIBUTION=github'))
+            frameworks = app / 'Contents/Frameworks'
+            (frameworks / 'FlutterMacOS.framework').mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, 'missing the native PTY'):
+                distribution.verify('github', app)
+            (frameworks / 'flutter_pty2.framework').mkdir()
+            (frameworks / 'flutter_pty2.framework/flutter_pty2').write_bytes(b'fixture')
+            (app / 'Contents/PlugIns/FinderExtension.appex').mkdir(parents=True)
+            with mock.patch.object(subprocess, 'run'), mock.patch.object(
+                    subprocess, 'check_output', return_value=plistlib.dumps({})):
+                with self.assertRaisesRegex(ValueError, 'must be sandboxed'):
+                    distribution.verify('github', app)
 
     @unittest.skipUnless(sys.platform == 'darwin', 'native macOS signing acceptance')
     def test_real_signed_native_apps_obey_profile_boundary(self):

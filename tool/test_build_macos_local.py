@@ -18,6 +18,12 @@ class LocalMacBuildTest(unittest.TestCase):
         (self.root / 'bin').mkdir()
         shutil.copy2(SOURCE, self.root / 'tool/build_macos_local.sh')
         (self.root / 'pubspec.yaml').write_text('version: 1.3.4+39\n')
+        (self.root / 'calls.jsonl').touch()
+        (self.root / 'tool/macos_distribution.py').write_text("""
+import runpy, sys
+sys.argv.insert(1, 'profile')
+runpy.run_path('record.py')
+""")
         helper = self.root / 'record.py'
         helper.write_text('''import json,os,pathlib,sys
 name=sys.argv[1]; args=sys.argv[2:]
@@ -29,6 +35,7 @@ elif name=='signer':
  key='TEST_PREFLIGHT_EXIT' if args==['--check'] else 'TEST_SIGN_EXIT'
  sys.exit(int(os.environ.get(key,'0')))
 elif name=='codesign':sys.exit(int(os.environ.get('TEST_VERIFY_EXIT','0')))
+elif name=='profile' and args[0]=='verify':sys.exit(int(os.environ.get('TEST_PROFILE_EXIT','0')))
 elif name=='flutter':
  mode='Debug' if '--debug' in args else 'Profile' if '--profile' in args else 'Release'
  (root/'build/macos/Build/Products'/mode/'CrispCloud.app').mkdir(parents=True)
@@ -54,6 +61,8 @@ elif name=='flutter':
         self.assertEqual(calls[1]['configuration'], 'Debug')
         self.assertEqual(calls[4]['configuration'], 'Debug')
         self.assertIn('--debug', calls[3]['args'])
+        self.assertIn('--dart-define=CRISP_DISTRIBUTION=appstore', calls[3]['args'])
+        self.assertIn('--dart-define=CRISP_ENABLE_FUSE=false', calls[3]['args'])
         self.assertIn('--dart-define=VALUE=two words', calls[3]['args'])
         self.assertIn('--test-requirement', calls[5]['args'])
         self.assertIn('certificate leaf[subject.OU] = "N9XSJ4M3GT"', calls[5]['args'][calls[5]['args'].index('--test-requirement')+1])
@@ -80,10 +89,31 @@ elif name=='flutter':
         self.assertNotEqual(result.returncode,0)
         self.assertEqual([x['tool'] for x in calls],['ps'])
 
+    def test_direct_release_uses_same_profile_for_build_and_verification(self):
+        result, calls = self.run_build('--release','--distribution=github','--fuse','--launch')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls[3]['args'][:5], ['build','--profile','github','--fuse','--'])
+        self.assertIn('--dart-define=GIT_HASH=abc12345', calls[3]['args'])
+        self.assertEqual(calls[-2]['args'][:3], ['verify','--profile','github'])
+        self.assertEqual(calls[-1]['tool'], 'open')
+
+    def test_profile_verification_failure_never_launches(self):
+        result, calls = self.run_build('--release','--launch',TEST_PROFILE_EXIT='1')
+        self.assertNotEqual(result.returncode,0)
+        self.assertNotIn('open',[x['tool'] for x in calls])
+
+    def test_invalid_profiles_rejected_before_build(self):
+        for args in [('--debug','--distribution=github'), ('--fuse',),
+                     ('--distribution=unknown',), ('--dart-define=CRISP_DISTRIBUTION=github',)]:
+            result, calls = self.run_build(*args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(calls, [])
+
     def test_release_without_launch_is_default(self):
         result,calls=self.run_build()
         self.assertEqual(result.returncode,0,result.stderr)
-        self.assertIn('--release',next(x['args'] for x in calls if x['tool']=='flutter'))
+        self.assertEqual(calls[3]['args'][:4], ['build','--profile','appstore','--'])
+        self.assertEqual(calls[-1]['args'][:3], ['verify','--profile','appstore'])
         self.assertNotIn('open',[x['tool'] for x in calls])
 
 if __name__ == '__main__':unittest.main()

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:crisp_cloud/services/distribution_capabilities.dart';
 import 'package:crisp_cloud/services/ssh_agent.dart';
 import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,6 +17,20 @@ Matcher agentError(String message) => isA<SshAgentException>().having(
 
 void main() {
   final data = Uint8List.fromList(utf8.encode('SSH challenge 日本語'));
+
+  test('system agent access remains restricted to Linux and direct macOS', () {
+    final expected = currentDistribution.platform == 'linux' ||
+        (currentDistribution.platform == 'macos' &&
+            currentDistribution.profile == 'github');
+    expect(SshAgentConnection.supported, expected);
+    if (!expected) {
+      expect(SshAgentConnection.available, isFalse);
+      expect(
+        () => SshAgentConnection.system(isCurrent: () => true),
+        throwsA(agentError(SshAgentException.unsupported)),
+      );
+    }
+  });
 
   test('agent identities probe before signing and return actual Ed25519 signatures', () async {
     final fixture = AgentFixture();

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:crisp_cloud/services/distribution_capabilities.dart';
 import 'package:crisp_cloud/l10n/app_localizations.dart';
 import 'package:crisp_cloud/models/panel_side.dart';
 import 'package:crisp_cloud/providers/custom_command_provider.dart';
@@ -126,6 +127,16 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+  }
+
+  if (!currentDistribution.canUseExternalTools) {
+    desktopTest('restored commands stay disabled even with desktop UI overrides', (tester) async {
+      await mount(tester);
+      expect(binding.enabled, isFalse);
+      expect(binding.onSelected, isNull);
+      expect(starts, 0);
+    });
+    return;
   }
 
   desktopTest(

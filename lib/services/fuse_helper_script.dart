@@ -19,6 +19,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'distribution_capabilities.dart';
 import 'log_service.dart';
 
 class FuseHelperScript {
@@ -27,6 +28,9 @@ class FuseHelperScript {
   /// Write the platform-appropriate helper script for [mountPoint] and
   /// return the path to the written file.
   static Future<String> writeScript(String mountPoint) async {
+    if (!currentDistribution.canMountExternalFilesystems) {
+      throw UnsupportedError('Mount helpers are unavailable in this edition.');
+    }
     final dir = Directory.systemTemp;
     final suffix = DateTime.now().millisecondsSinceEpoch.toRadixString(36);
     final String scriptPath;

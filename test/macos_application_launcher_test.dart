@@ -6,7 +6,10 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test('recognizes application directories only on supported platforms', () {
-    final launcher = MacApplicationLauncher(supported: true);
+    final launcher = MacApplicationLauncher(
+      supported: true,
+      run: (_, _) async => fail('Recognition must not launch an application'),
+    );
     expect(
       launcher.isApplicationBundle(
         FileItem(name: 'Viewer.APP', isFolder: true),

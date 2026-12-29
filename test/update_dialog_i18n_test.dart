@@ -1,3 +1,4 @@
+import 'package:crisp_cloud/services/distribution_capabilities.dart';
 import 'package:crisp_cloud/l10n/app_localizations.dart';
 import 'package:crisp_cloud/l10n/update_dialog_strings.dart';
 import 'package:crisp_cloud/providers/update_provider.dart';
@@ -55,6 +56,10 @@ void main() {
         ),
       ));
       await tester.pumpAndSettle();
+      if (!currentDistribution.canUseExternalUpdater) {
+        expect(find.text(entry.value), findsNothing);
+        return;
+      }
       expect(find.text(entry.value), findsOneWidget);
       if (entry.key == 'ar') {
         expect(Directionality.of(tester.element(find.text(entry.value))),

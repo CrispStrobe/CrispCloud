@@ -15,13 +15,20 @@ The full transport, recovery, tmux and packaging contract is preserved in the
 | Linux desktop | Unix PTY; built-in shell if PTY setup fails | Direct TCP |
 | Windows desktop | ConPTY; built-in shell if ConPTY fails | Direct TCP |
 | Android | Built-in sandbox shell | Direct TCP |
-| iOS | Bundled `ios_system` + Dash shell | Direct TCP |
+| iOS and iPadOS | Built-in sandbox shell | Direct TCP |
 | Web/PWA | Built-in in-memory shell | User-supplied secure WebSocket gateway |
 
-The built-in shell never launches a host process. It supports navigation, file
-inspection, basic file operations, pipelines/redirection and bounded
-utilities. It does not provide `sudo`, background jobs or arbitrary external
-programs.
+The Mac App Store, iOS and TestFlight builds open the **Built-in shell**.
+Use `help` to list its commands. It supports `ls`, `cd`, `cat`, `grep`, `cp`,
+`mv`, pipes and redirection within the app's accessible folders. It cannot
+run a script file, spawn a host program, start background jobs or use `sudo`.
+A saved workspace reopens with the same restrictions.
+
+The direct macOS download enables the native PTY and
+[external terminal launch](external-terminal.md). This choice comes from the
+build profile and stays the same even when the App Store receipt is absent.
+Direct desktop installations can run local tmux from a host shell if installed.
+**Browse tmux sessions** always uses SSH and runs tmux on the remote host.
 
 ## Open and use
 
@@ -40,7 +47,8 @@ terminal and is restored when the terminal is hidden.
 
 CrispCloud uses `dartssh2` with host-key verification. Supported features:
 
-- password and key authentication, including the local SSH agent;
+- password and private-key authentication, plus local SSH agent access on
+  Linux and the direct macOS download,
 - saved profiles and OpenSSH config import;
 - jump hosts;
 - window resizing and keepalive;
@@ -81,7 +89,7 @@ exited remote process is still running.
 
 - The browser cannot open raw TCP. A secure WebSocket gateway is mandatory.
 - The built-in shell is not a full Unix environment.
-- iOS host-process execution is intentionally unavailable.
+- Apple Store builds exclude the native Dash interpreter and local PTY access.
 - Windows ConPTY is implemented upstream but remains experimentally marked;
   packaged smoke tests are required.
 - The terminal does not restore an exited process after reconnect.

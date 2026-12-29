@@ -6,7 +6,7 @@ import 'package:path/path.dart' as p;
 
 import '../models/command_entry.dart';
 import '../models/custom_toolbar_command.dart';
-import 'macos_app_store.dart';
+import 'distribution_capabilities.dart';
 import 'toolbar_command_runner.dart';
 
 export '../models/command_entry.dart';
@@ -54,15 +54,7 @@ class NativeCommandEntryHost implements CommandEntryHost {
 
   @override
   String? get platform =>
-      kIsWeb ||
-          !const {
-            'linux',
-            'macos',
-            'windows',
-          }.contains(Platform.operatingSystem) ||
-          isMacAppStoreBuild()
-      ? null
-      : Platform.operatingSystem;
+      currentDistribution.canUseExternalTools ? Platform.operatingSystem : null;
 
   @override
   List<String> get searchPath {
@@ -74,6 +66,7 @@ class NativeCommandEntryHost implements CommandEntryHost {
 
   @override
   Future<CommandEntryFileIdentity?> inspect(String path) async {
+    if (platform == null) return null;
     try {
       final resolved = await File(path).resolveSymbolicLinks();
       final stat = await FileStat.stat(resolved);

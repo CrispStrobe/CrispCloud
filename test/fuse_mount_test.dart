@@ -19,6 +19,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:crisp_cloud/services/distribution_capabilities.dart';
 import 'package:crisp_cloud/services/cloud_storage_interface.dart';
 import 'package:crisp_cloud/services/fuse_mount_service.dart';
 import 'package:crisp_cloud/services/fuse_helper_script.dart';
@@ -93,8 +94,7 @@ void main() {
   group('FuseMountService.isSupported', () {
     test('returns false on web', () {
       if (!kIsWeb) {
-        final expected =
-            Platform.isMacOS || Platform.isLinux || Platform.isWindows;
+        final expected = currentDistribution.canMountExternalFilesystems;
         expect(FuseMountService.isSupported, expected);
       }
     });
@@ -790,7 +790,12 @@ void main() {
     });
 
     test('macOS script documents macFUSE requirement', () async {
-      if (!Platform.isMacOS || kIsWeb) return;
+      if (kIsWeb || !Platform.isMacOS) return;
+      if (!currentDistribution.canMountExternalFilesystems) {
+        await expectLater(FuseHelperScript.writeScript('/tmp/crispcloud_test'),
+            throwsUnsupportedError);
+        return;
+      }
       final path = await FuseHelperScript.writeScript('/tmp/crispcloud_test');
       addTearDown(() async {
         final f = File(path);

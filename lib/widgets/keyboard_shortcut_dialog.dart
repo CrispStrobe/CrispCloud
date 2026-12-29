@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../services/distribution_capabilities.dart';
 import '../l10n/app_localizations.dart';
 import '../l10n/command_entry_strings.dart';
 import '../l10n/workspace_ux_strings.dart';
@@ -67,6 +68,12 @@ class _KeyboardShortcutDialogState
     final s = WorkspaceUxStrings(context);
     final l = AppLocalizations.of(context)!;
     final actions = shortcutSettingsActions
+        .where(
+          (action) =>
+              currentDistribution.canSpawnHostProcesses ||
+              (action != ShortcutAction.commandEntry &&
+                  !commandEntryShortcutActions.contains(action)),
+        )
         .where(
           (action) => '${s.action(action)} ${service.browserDisplayAll(action)}'
               .toLowerCase()

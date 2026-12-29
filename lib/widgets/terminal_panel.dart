@@ -31,6 +31,7 @@ import '../providers/ssh_forwarding_profiles_provider.dart';
 import '../providers/focus_area_provider.dart';
 import '../services/ssh_terminal_service.dart';
 import '../services/ssh_forwarding_profiles.dart';
+import '../services/distribution_capabilities.dart';
 import '../services/terminal_backends.dart';
 import '../services/terminal_menu.dart';
 import '../services/keyboard_shortcut_service.dart';
@@ -62,6 +63,10 @@ export '../models/ssh_terminal_config.dart';
 export 'ssh_terminal_connect_dialog.dart';
 
 final _terminalFocusOwnerProvider = StateProvider<Object?>((ref) => null);
+
+final localTerminalOpenerProvider = Provider<LocalTerminalOpener>(
+  (_) => openLocalTerminal,
+);
 
 /// Mounts the terminal on first use, then preserves its session while hidden.
 class TerminalPanelHost extends ConsumerStatefulWidget {
@@ -206,14 +211,7 @@ class _TerminalPanelState extends ConsumerState<TerminalPanel> {
   Set<PhysicalKeyboardKey> get _mappedKeyPresses =>
       ref.read(terminalKeyBindingPressesProvider);
 
-  bool get _desktop =>
-      !kIsWeb &&
-      switch (defaultTargetPlatform) {
-        TargetPlatform.linux ||
-        TargetPlatform.macOS ||
-        TargetPlatform.windows => true,
-        _ => false,
-      };
+  bool get _useHostShell => currentDistribution.canSpawnHostProcesses;
 
   bool get _mobile =>
       !kIsWeb &&
@@ -584,6 +582,7 @@ class _TerminalPanelState extends ConsumerState<TerminalPanel> {
     _lastSshConfig = null;
     _publishPaneState();
     final files = ref.read(localFileServiceProvider);
+    final open = ref.read(localTerminalOpenerProvider);
     final sources = workspace == null ? _localSources() : <PanelSource>[];
     final connecting = _session.connect(
       (columns, rows) async {
@@ -597,13 +596,13 @@ class _TerminalPanelState extends ConsumerState<TerminalPanel> {
           throw StateError('Shell connection was cancelled.');
         }
         return kIsWeb
-            ? openLocalTerminal(directory, columns, rows)
-            : openScopedLocalTerminal(files, directory, columns, rows);
+            ? open(directory, columns, rows)
+            : openScopedLocalTerminal(
+                files, directory, columns, rows, opener: open,
+              );
       },
-      kind: !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS
-          ? TerminalSessionKind.ios
-          : TerminalSessionKind.local,
-      label: context.terminalTr('Local shell'),
+      kind: TerminalSessionKind.local,
+      label: context.terminalTr(_useHostShell ? 'Local shell' : 'Built-in shell'),
     );
     final terminal = _session.terminal;
     await connecting;
@@ -1377,6 +1376,15 @@ class _TerminalPanelState extends ConsumerState<TerminalPanel> {
     _scheduleMenuUpdate();
   }
 
+  String get _localActionLabel {
+    final restart = _workspace == null && _canDisconnect &&
+        _session.kind != TerminalSessionKind.ssh;
+    if (!_useHostShell || _session.kind == TerminalSessionKind.sandbox) {
+      return restart ? 'Restart built-in shell' : 'Start built-in shell';
+    }
+    return restart ? 'Restart local shell' : 'Start local shell';
+  }
+
   String _statusText() => switch (_session.status) {
     TerminalSessionStatus.idle => context.terminalTr('Terminal'),
     TerminalSessionStatus.connecting => context.terminalTr('Connecting…'),
@@ -1504,11 +1512,9 @@ class _TerminalPanelState extends ConsumerState<TerminalPanel> {
     final backendLabel = _session.kind == TerminalSessionKind.ios
         ? context.workspaceTr('iOS shell')
         : context.terminalTr(
-            _session.kind == TerminalSessionKind.sandbox
-                ? 'Built-in shell'
-                : _desktop
+            _useHostShell && !_session.isSandbox
                 ? 'Local shell'
-                : 'Terminal',
+                : 'Built-in shell',
           );
     final rememberedSsh = _awaitingExplicitStart ? _lastSshConfig : null;
     final connectionLabel = rememberedSsh != null
@@ -1655,27 +1661,7 @@ class _TerminalPanelState extends ConsumerState<TerminalPanel> {
                       PopupMenuItem(
                         value: _PanelAction.local,
                         child: Text(
-                          context.terminalTr(
-                            _workspace != null
-                                ? _session.kind == TerminalSessionKind.sandbox
-                                      ? 'Start built-in shell'
-                                      : 'Start local shell'
-                                : _session.kind == TerminalSessionKind.sandbox
-                                ? _canDisconnect
-                                      ? 'Restart built-in shell'
-                                      : 'Start built-in shell'
-                                : (_session.kind == TerminalSessionKind.local ||
-                                          _session.kind ==
-                                              TerminalSessionKind.ios) &&
-                                      _canDisconnect
-                                ? 'Restart local shell'
-                                : _desktop ||
-                                      (!kIsWeb &&
-                                          defaultTargetPlatform ==
-                                              TargetPlatform.iOS)
-                                ? 'Start local shell'
-                                : 'Start built-in shell',
-                          ),
+                          context.terminalTr(_localActionLabel),
                         ),
                       ),
                       if (ref
@@ -1763,12 +1749,14 @@ class _TerminalPanelState extends ConsumerState<TerminalPanel> {
                           enabled: _session.portForwarding != null,
                           child: Text(context.sshForwardTr('Port forwarding')),
                         ),
-                      PopupMenuItem(
-                        value: _PanelAction.shellSetup,
-                        child: Text(
-                          context.terminalShellTr('Shell integration setup'),
+                      if (_session.kind == TerminalSessionKind.ssh ||
+                          (_useHostShell && !_session.isSandbox))
+                        PopupMenuItem(
+                          value: _PanelAction.shellSetup,
+                          child: Text(
+                            context.terminalShellTr('Shell integration setup'),
+                          ),
                         ),
-                      ),
                       if (_nativeTmux == null)
                         PopupMenuItem(
                           value: _PanelAction.history,
@@ -2165,11 +2153,7 @@ class _TerminalPanelState extends ConsumerState<TerminalPanel> {
                                             context.terminalTr(
                                               _lastSshConfig != null
                                                   ? 'Reconnect SSH'
-                                                  : _desktop ||
-                                                        (!kIsWeb &&
-                                                            defaultTargetPlatform ==
-                                                                TargetPlatform
-                                                                    .iOS)
+                                                  : _useHostShell
                                                   ? 'Start local shell'
                                                   : 'Start built-in shell',
                                             ),

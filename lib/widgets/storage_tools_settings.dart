@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../services/distribution_capabilities.dart';
 import '../providers/core_providers.dart';
 import '../providers/panel_provider.dart';
 import '../models/file_item.dart';
@@ -20,14 +21,15 @@ class StorageToolsSettings extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) => Column(
     children: [
-      ListTile(
-        leading: const Icon(Icons.terminal),
-        title: Text(context.commanderTr('Command-line tools')),
-        onTap: () => showDialog<void>(
-          context: context,
-          builder: (_) => const _CliDialog(),
+      if (currentDistribution.canInstallCli)
+        ListTile(
+          leading: const Icon(Icons.terminal),
+          title: Text(context.commanderTr('Command-line tools')),
+          onTap: () => showDialog<void>(
+            context: context,
+            builder: (_) => const _CliDialog(),
+          ),
         ),
-      ),
       ListTile(
         leading: const Icon(Icons.restore),
         title: Text(context.commanderTr('Restore metadata from sidecar')),

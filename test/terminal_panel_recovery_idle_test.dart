@@ -5,6 +5,7 @@ import 'package:crisp_cloud/models/tmux_session_options.dart';
 import 'package:crisp_cloud/providers/core_providers.dart';
 import 'package:crisp_cloud/providers/focus_area_provider.dart';
 import 'package:crisp_cloud/providers/panel_provider.dart';
+import 'package:crisp_cloud/services/distribution_capabilities.dart';
 import 'package:crisp_cloud/services/secure_storage_service.dart';
 import 'package:crisp_cloud/services/terminal_connection.dart';
 import 'package:crisp_cloud/services/terminal_session.dart';
@@ -101,7 +102,7 @@ void main() {
     expect(fixture.localSourceReads, 0);
     expect(find.text('Ready to start a session.'), findsOneWidget);
     expect(
-      find.text(kIsWeb ? 'Start built-in shell' : 'Start local shell'),
+      find.text(currentDistribution.canSpawnHostProcesses ? 'Start local shell' : 'Start built-in shell'),
       findsOneWidget,
     );
     expect(find.textContaining('Starting the built-in'), findsNothing);

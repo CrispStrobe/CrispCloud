@@ -45,6 +45,14 @@ It does **not** claim that the upstream package necessarily fails to compile for
 physical iOS devices. Upstream documents simulator verification separately from
 physical-device runtime verification.
 
+### macOS distribution profiles
+
+`patches/0003-macos-profile.patch` restricts the local PTY to direct macOS
+distribution. The native asset hook reads the Runner build override during
+AOT builds and omits the PTY unless the profile is explicitly `github`.
+The Flutter JIT host can test both profiles. The Dart API checks the same
+distribution define before it resolves any native PTY symbols.
+
 ### Windows standard-handle isolation
 
 `patches/0002-conpty-standard-handles.patch` sets `STARTF_USESTDHANDLES` in
@@ -70,15 +78,16 @@ Every other C source remains byte-for-byte identical to that release.
 ## Reproduction and updates
 
 To reconstruct this directory, download the archive, verify the SHA-256 above,
-and copy its `lib/`, `hook/`, `src/`, `pubspec.yaml` and `LICENSE`. Apply both patches
+and copy its `lib/`, `hook/`, `src/`, `pubspec.yaml` and `LICENSE`. Apply all three patches
 from the resulting package directory:
 
 ```sh
 patch -p1 < patches/0001-desktop-only.patch
 patch -p1 < patches/0002-conpty-standard-handles.patch
+patch -p1 < patches/0003-macos-profile.patch
 ```
 
-Keep this provenance file, the supplementary Dart license, both patches, and the
+Keep this provenance file, the supplementary Dart license, all three patches, and the
 local `tool/verify_mobile_assets.dart` regression when updating the archive.
 Keep the application's dependency and override pinned to the reviewed release;
 review source and licensing again before changing that version.
@@ -86,7 +95,7 @@ review source and licensing again before changing that version.
 Run the focused checks from the application root after `flutter pub get`:
 
 ```sh
-flutter test test/terminal_process_test.dart \
+flutter test --dart-define=CRISP_DISTRIBUTION=github test/terminal_process_test.dart \
   test/terminal_native_assets_test.dart
 ```
 

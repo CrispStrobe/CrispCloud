@@ -1,6 +1,7 @@
 import 'new_document_dialog.dart';
 import 'document_conversion_dialog.dart';
 import 'document_history_dialog.dart';
+import '../services/distribution_capabilities.dart';
 import '../l10n/document_workspace_strings.dart';
 // lib/widgets/command_palette.dart
 //
@@ -371,11 +372,13 @@ class _CommandPaletteState extends ConsumerState<CommandPalette> {
         icon: Icons.view_column_outlined,
         action: () => showPanelViewDialog(widget.parentContext, ref, side),
       ),
-      _Command(
-        name: context.commanderTr("Custom commands"),
-        icon: Icons.terminal,
-        action: () => showCustomCommandsDialog(widget.parentContext, ref, side),
-      ),
+      if (currentDistribution.canUseExternalTools)
+        _Command(
+          name: context.commanderTr("Custom commands"),
+          icon: Icons.terminal,
+          action: () =>
+              showCustomCommandsDialog(widget.parentContext, ref, side),
+        ),
       _Command(
         name: context.extensionTr('Extensions'),
         icon: Icons.extension,

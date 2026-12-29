@@ -1,9 +1,13 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'distribution_capabilities.dart';
 import 'ssh_agent.dart';
 
-bool get sshAgentSupported => Platform.isLinux || Platform.isMacOS;
+// The sandbox has no grant to a host agent socket. Never probe the user's
+// SSH_AUTH_SOCK or resume a saved forwarding request in a Store build.
+bool get sshAgentSupported =>
+    Platform.isLinux || (Platform.isMacOS && !currentDistribution.isMacAppStore);
 
 bool get sshAgentAvailable =>
     sshAgentSupported &&

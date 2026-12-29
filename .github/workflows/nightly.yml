@@ -403,7 +403,7 @@ jobs:
     needs: [check-changes, test, crypto-hardware-macos]
     if: needs.check-changes.outputs.macos == 'true'
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -437,9 +437,14 @@ jobs:
 
       - run: flutter config --enable-macos-desktop
       - run: flutter pub get --enforce-lockfile
-      - run: flutter build macos --release --no-pub --dart-define=APP_VERSION="$APP_VERSION" --dart-define=GIT_HASH="$(git rev-parse HEAD)"
+      - run: python3 tool/macos_distribution.py build --profile github --fuse -- --no-pub --dart-define=APP_VERSION="$APP_VERSION" --dart-define=GIT_HASH="$(git rev-parse HEAD)"
         env:
           APP_VERSION: ${{ needs.check-changes.outputs.app_version }}
+      - name: Verify direct macOS profile and startup
+        run: |
+          APP=build/macos/Build/Products/Release/CrispCloud.app
+          python3 tool/macos_distribution.py verify --profile github --app "$APP"
+          tool/macos_startup_smoke.sh "$APP" 12
 
       - name: Package (.zip + .dmg)
         run: |
@@ -647,7 +652,7 @@ jobs:
           git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
 
       - run: flutter pub get --enforce-lockfile
-      - run: flutter build ios --release --no-pub --no-codesign --dart-define=APP_VERSION="$APP_VERSION" --dart-define=GIT_HASH="$(git rev-parse HEAD)"
+      - run: flutter build ios --release --dart-define=CRISP_DISTRIBUTION=appstore --dart-define=CRISP_ENABLE_FUSE=false --no-pub --no-codesign --dart-define=APP_VERSION="$APP_VERSION" --dart-define=GIT_HASH="$(git rev-parse HEAD)"
         env:
           APP_VERSION: ${{ needs.check-changes.outputs.app_version }}
 
@@ -659,6 +664,7 @@ jobs:
             echo "::error::Expected one complete unsigned iOS app bundle"
             exit 1
           fi
+          python3 tool/check_distribution_components.py --apple-store --artifact "${apps[0]}"
           # Preserve the existing unsigned .app ZIP delivery, but put the
           # bundle at the archive root for direct extraction.
           cd build/ios/iphoneos

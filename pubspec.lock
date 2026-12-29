@@ -250,7 +250,7 @@ packages:
     source: path
     version: "0.1.0"
   crisp_ios_shell:
-    dependency: "direct main"
+    dependency: "direct dev"
     description:
       path: "packages/crisp_ios_shell"
       relative: true

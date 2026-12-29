@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart' show NumberFormat;
 import 'package:path/path.dart' as p;
 
+import '../services/distribution_capabilities.dart';
 import '../l10n/archive_creation_strings.dart';
 import '../l10n/archive_job_strings.dart';
 import '../l10n/archive_external_packer_strings.dart';
@@ -88,7 +89,8 @@ Future<void> showArchiveCreationDialog(
             : null,
         onViewJobs: () => showArchiveJobsDialog(context, ref),
         onExternalPacker:
-            !kIsWeb &&
+            currentDistribution.canUseExternalTools &&
+                !kIsWeb &&
                 const {
                   TargetPlatform.linux,
                   TargetPlatform.macOS,

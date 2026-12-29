@@ -27,6 +27,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:crisp_cloud/services/distribution_capabilities.dart';
 import 'package:crisp_cloud/providers/veracrypt_mount_provider.dart';
 import 'package:crisp_cloud/services/veracrypt_mount_service.dart';
 
@@ -580,8 +581,7 @@ void main() {
       if (kIsWeb) {
         expect(VeraCryptMountService.isDesktopPlatform, isFalse);
       } else {
-        final expected =
-            Platform.isLinux || Platform.isMacOS || Platform.isWindows;
+        final expected = currentDistribution.canMountExternalFilesystems;
         expect(VeraCryptMountService.isDesktopPlatform, expected);
       }
     });

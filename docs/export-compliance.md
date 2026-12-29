@@ -8,6 +8,20 @@ product and distribution. The repository records an intended outside-France
 Apple release route; it does not establish the app's live store availability or
 historical distribution.
 
+## Current policy and historical reviews
+
+As reviewed on 29 December 2026, [the structured policy](apple-export-policy.json)
+records `not_required`, both Apple plists set `ITSAppUsesNonExemptEncryption`
+to false, and the planned distribution excludes France. The app uses encryption
+beyond Apple system libraries. The policy records the project assessment for
+this route. Preserve the questionnaire and supporting evidence for the
+actual submitted binary. Verify the [Apple documentation requirements](https://developer.apple.com/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption/)
+again if the product or territories change.
+
+The profile split removes local executable integrations from Store builds.
+Bundled vault, container, backup, archive, SSH and cloud encryption remain in
+scope. Earlier dated reviews below describe their original snapshots.
+
 ## 12 November 2026: KeePass changes the review scope
 
 The app now opens and edits existing KeePass `.kdbx` databases using vendored
@@ -18,14 +32,9 @@ authentication or a new file extension for an unchanged viewer. The full
 algorithm and source delta is recorded in [crypto-dependencies.md](crypto-dependencies.md#keepass-kdbx-databases)
 and [the dated source review](crypto-source-review-2026-11-12.md).
 
-There is no retained post-KeePass Apple questionnaire result or new government
-classification in this review. The structured policy therefore records
-`documentation.status=unreviewed`. Both existing
-`ITSAppUsesNonExemptEncryption=false` values and the recorded outside-France
-territory settings remain unchanged as the proposed route, not a newly approved
-answer. Source-evidence checks may pass; Apple upload and external TestFlight
-distribution remain blocked until the questionnaire result is recorded. The
-historical November 8 availability and tester evidence is not a fresh live check.
+At the November review, the post-KeePass questionnaire was outstanding.
+The structured policy subsequently recorded the outside-France assessment.
+Historical territory and tester evidence cannot replace the live preflight.
 
 Use these facts when completing the next review; the exact questions shown by
 App Store Connect determine the final entry. [9][10][11][15]
@@ -304,14 +313,10 @@ request CCATS, submit an app or change store territories.
 
 ### Apple upload evidence
 
-The machine-readable release decision is
-[`apple-export-policy.json`](apple-export-policy.json). Its
-`france.prior_distribution_review` and `testflight.distribution_review` are
-currently **pending**. The existing `false`
-source-plist values express the intended outside-France route, not a completed
-review. The live upload and external TestFlight gates block their respective
-pending reviews; source and offline artifact checks can still run. Do not
-change a pending value merely to make a gate pass.
+The [machine-readable decision](apple-export-policy.json) records
+`no_prior_distribution` for the France history review and `no_france` for
+TestFlight. If evidence changes, reopen the relevant assessment. Pending
+reviews block submission even when offline checks pass.
 
 The publication gate must enforce these requirements, separately from ordinary
 source checks:

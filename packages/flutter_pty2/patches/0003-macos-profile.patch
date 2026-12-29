@@ -1,0 +1,59 @@
+diff --git a/hook/build.dart b/hook/build.dart
+index 6c89cdd0..4e7ac346 100644
+--- a/hook/build.dart
++++ b/hook/build.dart
+@@ -1,3 +1,5 @@
++import 'dart:io';
++
+ import 'package:code_assets/code_assets.dart';
+ import 'package:hooks/hooks.dart';
+ import 'package:native_toolchain_c/native_toolchain_c.dart';
+@@ -17,6 +19,26 @@ void main(List<String> arguments) async {
+         targetOS != OS.windows) {
+       return;
+     }
++    // Flutter enables linking for AOT builds. Hooks do not receive Dart
++    // defines, so use the same override as Runner and track it for rebuilds.
++    // The JIT test host must be able to exercise the direct profile.
++    if (targetOS == OS.macOS && input.config.linkingEnabled) {
++      final config = File.fromUri(
++        input.packageRoot.resolve(
++          '../../macos/Flutter/ephemeral/Distribution.xcconfig',
++        ),
++      );
++      if (!config.existsSync()) {
++        if (config.parent.existsSync()) {
++          output.dependencies.add(config.parent.uri);
++        }
++        return;
++      }
++      output.dependencies.add(config.uri);
++      if (!config.readAsLinesSync().contains('CRISP_BUILD_PROFILE = github')) {
++        return;
++      }
++    }
+     final platformSources = switch (targetOS) {
+       OS.windows => const [
+         'src/windows/pty_windows_commandline.c',
+diff --git a/lib/src/pty.dart b/lib/src/pty.dart
+index f836a272..029d8893 100644
+--- a/lib/src/pty.dart
++++ b/lib/src/pty.dart
+@@ -9,11 +9,14 @@ import 'package:flutter_pty2/src/pty_spawn_options.dart';
+ abstract final class Pty {
+   /// Spawns a process in a PTY and returns once the native session is ready.
+   static Future<PtySession> spawn(PtySpawnOptions options) {
+-    // Match hook/build.dart: mobile builds intentionally contain no PTY asset.
+-    if (!(Platform.isLinux || Platform.isMacOS || Platform.isWindows)) {
++    // Check before resolving FFI bindings. Apple Store builds have no PTY.
++    const profile = String.fromEnvironment('CRISP_DISTRIBUTION');
++    if (!(Platform.isLinux ||
++        Platform.isWindows ||
++        (Platform.isMacOS && profile == 'github'))) {
+       return Future.error(
+         const PtyUnsupportedException(
+-          'Local PTY shells are available on desktop only. Use SSH on mobile.',
++          'Local PTY shells require a direct desktop build. Use SSH instead.',
+         ),
+       );
+     }

@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crisp_cloud/services/distribution_capabilities.dart';
 import 'package:crisp_cloud/services/terminal_backends.dart';
 import 'package:crisp_cloud/services/terminal_connection.dart';
 import 'package:crisp_cloud/services/terminal_session.dart';
@@ -18,6 +19,13 @@ void main() {
   test('web cannot start a local shell', () async {
     expect(await web_stub.startShell('/', columns: 120, rows: 30), isNull);
   });
+
+  if (!currentDistribution.canSpawnHostProcesses) {
+    test('restricted distributions cannot open a PTY directly', () async {
+      expect(await startShell(Directory.systemTemp.path), isNull);
+    });
+    return;
+  }
 
   group('Local desktop PTY', () {
     late Directory directory;
@@ -204,7 +212,7 @@ while IFS= read -r reply; do :; done
         expect(await output, contains('INT_HANDLED'));
       });
     }, skip: !(Platform.isLinux || Platform.isMacOS));
-  }, skip: !(Platform.isLinux || Platform.isMacOS || Platform.isWindows));
+  });
 }
 
 Future<File> _script(Directory directory, String contents) =>

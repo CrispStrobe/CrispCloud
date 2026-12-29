@@ -9,46 +9,62 @@ the other. The project's own AGPL-3.0 licence remains unchanged.
 | `appstore` (default) | App Sandbox, user-selected files and bookmarks | Refused; no helper compiled or bundled |
 | `github` | Host runs without App Sandbox, with hardened runtime | Only with explicit compile-time `--fuse` opt-in |
 
-The current App Store dependency boundary excludes the removed LGPL libsmb2
-backend and the optional LGPL-header FUSE helper. Existing iOS Bison exceptions
-and native notices remain complete. This targeted packaging policy is not a
-claim of blanket App Store approval or an audit of every upstream source byte.
-Approved GPL/LGPL components may be considered for the GitHub edition, with
-the applicable source, notices, modification/relinking and distribution duties.
-No removed dependency is restored merely because the channel permits it.
+## What changes by edition
 
-## Build
+The [Dart capability policy](../lib/services/distribution_capabilities.dart)
+uses the real operating system and `CRISP_DISTRIBUTION`. Only `github`
+grants host access on macOS. Missing and unknown values keep Store restrictions.
+iOS always uses the restricted policy. Receipts, saved preferences, menu
+imports and UI platform overrides cannot grant access.
+
+| Capability | Store and TestFlight | Direct Mac |
+| --- | --- | --- |
+| Local terminal | Built-in commands | Host PTY with built-in fallback |
+| Remote SSH, SFTP and remote tmux | Yes | Yes |
+| Local SSH agent | No | When available |
+| Encrypted archives, KeePass and supported VeraCrypt reads | Yes | Yes |
+| External converters, packers and configured executables | No | Subject to tool checks |
+| Finder locations through File Provider | macOS | When available |
+| System mounts and external VeraCrypt | No | Requires installed tools |
+| CLI installation and GitHub update checks | Disabled | Available to the direct build |
+
+Both editions retain the CrispCloud name. Linux and Windows retain their
+desktop tools. Browser and mobile builds have no general host command runner.
+
+## Build and verification
+
+Local Mac development uses `bash tool/build_macos_local.sh --debug` or
+`bash tool/build_macos_local.sh --release`. These sign and verify the
+sandboxed app with the installed development identity. For a locally signed
+direct edition use `bash tool/build_macos_local.sh --release --distribution=github`.
+Add `--fuse` to include the optional bridge. Use an isolated output
+if the existing app is running. See [local signing](local-macos-keychain-signing.md).
+
+The release workflows use `tool/macos_distribution.py` to coordinate Dart
+defines and Runner entitlements. CI builds each profile independently.
+The GitHub release, standalone binary and nightly jobs select `github` with
+FUSE enabled. The Mac App Store workflow selects `appstore`. iOS builds
+select `appstore` and exclude the standalone native shell test package.
+The direct app can include a FUSE bridge without bundling the drivers.
+
+Check both policies on macOS. The PTY fixtures write input before the first
+prompt, so CI selects the system POSIX shell for these tests. The app
+continues to use the configured login shell.
 
 ```sh
-python3 tool/macos_distribution.py build --profile appstore -- --no-pub
-python3 tool/macos_distribution.py build --profile github -- --no-pub
-python3 tool/macos_distribution.py build --profile github --fuse -- --no-pub
+for profile in appstore github; do
+  SHELL=/bin/sh flutter test --no-pub --dart-define="CRISP_DISTRIBUTION=$profile" \
+    test/distribution_capabilities_test.dart test/distribution_host_access_test.dart \
+    test/terminal_native_assets_test.dart test/terminal_fallback_test.dart \
+    test/terminal_process_test.dart || exit 1
+done
 ```
 
-`--flutter /path/to/flutter` selects a toolchain. Arguments after `--` are
-forwarded to Flutter. The wrapper supplies `CRISP_DISTRIBUTION` and
-`CRISP_ENABLE_FUSE`, temporarily overrides only the Runner target's release
-entitlements, and restores its generated override even if the compiler fails.
-The Finder extension retains its own sandbox. A native build phase rejects
-mismatched Dart/native profiles and writes signed `CrispDistribution.json`
-metadata into the application resources. A subsequent default build removes
-any old FUSE helper.
-
-Release packaging verifies the actual signed host entitlements, helper
-presence, profile metadata and the existing component exclusions. It does not
-trust a filename or the metadata alone. Local signing selects the same profile
-from the built app. For example:
-
-```sh
-bash tool/sign_macos_local.sh build/macos/Build/Products/Release/CrispCloud.app
-python3 tool/macos_distribution.py verify --profile github \
-  --app build/macos/Build/Products/Release/CrispCloud.app
-```
-
-The GitHub Release workflow selects `github --fuse`; App Store/TestFlight macOS
-builds select `appstore`. iOS App Store builds explicitly disable FUSE. Existing
-release tags are immutable: `v1.3.4` retains its earlier sandboxed macOS recipe;
-these profile changes apply to subsequent builds of this source.
+The native build stage rejects incompatible defines. Packaging verifies the
+signed app against the expected profile, entitlements, component restrictions
+and `CrispDistribution.json`. Check the [App Review list](app-store-readiness.md)
+against the final binary. The existing AGPL licence and third-party rights
+review apply separately in each channel. See [dependency boundaries](distribution-license-cleanup-20261115.md).
 
 ## Access, signing and data
 

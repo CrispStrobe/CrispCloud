@@ -2,9 +2,10 @@
 > **Detailed reference.** See [terminal.md](terminal.md) for the current overview. This file preserves the pre-rewrite detail and historical qualification notes.
 
 
-CrispCloud uses a terminal emulator connected to an interactive pseudo-terminal
-(PTY). Local desktop shells run through `flutter_pty2`; remote shells run through
-the existing `dartssh2` connection and host-key trust service. `xterm2` handles
+CrispCloud connects its terminal emulator to a built-in shell, a desktop
+pseudo-terminal (PTY) or an SSH connection. Direct desktop builds use
+`flutter_pty2` for local sessions. Remote shells use the existing `dartssh2`
+connection and host-key trust service. `xterm2` handles
 the terminal screen, escape sequences, keyboard input and selection.
 
 The old panel appended text, stripped SSH escape sequences and sent complete
@@ -56,21 +57,17 @@ listed on a dependency's package page.
 | macOS desktop | Unix PTY in an unsandboxed build; built-in sandbox shell in the App Store build | Direct SSH TCP connection |
 | Windows desktop | ConPTY with the available Windows command shell; built-in shell if ConPTY fails | Direct SSH TCP connection |
 | Android | Built-in sandbox shell (no host process) | Direct SSH TCP connection |
-| iOS | Embedded `ios_system` + Dash with bundled commands (no host process) | Direct SSH TCP connection |
+| iOS and iPadOS | Built-in sandbox shell | Direct SSH TCP connection |
 | Web/PWA | Built-in in-memory shell | SSH through an explicitly configured secure WebSocket gateway |
 
-The built-in Dart shell is used on Android, the web, and sandboxed desktop
-builds that cannot spawn a host shell. It is implemented in Dart over a
-small filesystem boundary (`sandbox_shell_fs.dart`), never launches a process
-and therefore does not weaken App Sandbox or App Store review. On desktop the
-real PTY is still preferred; if `forkpty`/`tcsetattr` is denied, the terminal
-falls back to the built-in shell instead of failing. The status line says
-"Sandbox shell" so the distinction is visible.
+Android, web and Apple Store builds open the Dart shell directly. The
+filesystem boundary in `sandbox_shell_fs.dart` handles local commands
+without launching a process. Only direct desktop builds attempt to start a
+PTY. If that fails, the terminal falls back to the built-in shell. The status
+line identifies this connection as **Sandbox shell**.
 
-The iOS backend is separately labelled **iOS shell** and uses a bundled native
-runtime. Its directory grants and explicitly reviewed cloud workspaces are
-described in [Embedded iOS shell and staged workspaces](ios-shell.md). It has no
-companion-app dependency. Workspaces are also available in other native builds.
+See [iOS shell and staged workspaces](ios-shell.md) for directory grants and
+reviewed cloud uploads. Workspaces are available in other native builds too.
 
 The built-in shell supports navigation and file inspection (`pwd`, `cd`, `ls`,
 `cat`, `head`, `tail`, `wc`, `grep`, `find`, `stat`, `file`, `xxd`/`hexdump`),
@@ -579,8 +576,10 @@ and direct TCP or explicit WebSocket gateway transport.
 
 ### Local SSH agent and agent forwarding
 
-On native Linux/macOS, **SSH agent** uses the agent named by the application's
-`SSH_AUTH_SOCK` environment variable. Start and populate the agent outside
+On Linux and the direct macOS download, **SSH agent** uses the application’s
+`SSH_AUTH_SOCK` environment variable. The Mac App Store build disables agent
+access and agent forwarding. Change saved agent profiles to password or
+private-key authentication before reconnecting there. Start the agent outside
 CrispCloud, then launch CrispCloud with that environment. The app does not start
 an agent, search key files, execute `ssh-add`, or copy private keys. An unavailable
 agent, empty supported key list, refused signature or timeout produces an
@@ -927,8 +926,8 @@ The Bash helper uses a scalar prompt-hook fallback on Bash 4.4–5.0 and array
 hooks on Bash 5.1+. The Zsh hook reports the previous command's status and
 returns success so subsequent prompt hooks still run.
 
-The built-in Dart shell and embedded iOS Dash are not Bash or Zsh. The setup
-scripts do not enable automatic command tracking in those backends. Other
+The built-in Dart shell has no Bash or Zsh setup option. Connect to an
+SSH session to use setup scripts with a compatible remote shell. Other
 shells can emit compatible markers themselves. Multiplexers and shell themes
 may filter or replace markers; verify the resulting behavior in the intended
 environment instead of assuming it from ordinary PTY attachment.

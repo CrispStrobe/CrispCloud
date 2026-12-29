@@ -12,6 +12,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:crisp_cloud/services/distribution_capabilities.dart';
 import 'package:crisp_cloud/services/auto_update_service.dart';
 
 // ---------------------------------------------------------------------------
@@ -79,6 +80,21 @@ AutoUpdateService _svc(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  if (!currentDistribution.canUseExternalUpdater) {
+    test('external release discovery is disabled for every saved channel', () async {
+      final service = _svc([_release(tag: 'v9.9.9')]);
+      for (final channel in UpdateChannel.values) {
+        await service.saveChannel(channel);
+        await service.setAutoCheckEnabled(true);
+        expect(await service.isAutoCheckEnabled(), isFalse);
+        expect(await service.getLatestRelease(channel: channel), isNull);
+        expect(await service.checkForUpdate(channel: channel), isNull);
+        expect(await service.checkOnStartup(), isNull);
+      }
+    });
+    return;
+  }
 
   group('Rolling nightly updates', () {
     const commit = 'a79fca948d8ce58c76a15de5482c5db0e8efdaf5';

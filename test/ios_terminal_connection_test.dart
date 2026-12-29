@@ -1,12 +1,14 @@
 import 'dart:async';
 
-import 'package:crisp_cloud/services/ios_terminal_connection.dart';
+import 'package:crisp_cloud/services/distribution_capabilities.dart';
 import 'package:crisp_cloud/services/terminal_backends.dart';
 import 'package:crisp_cloud/services/terminal_connection.dart';
 import 'package:crisp_ios_shell/crisp_ios_shell.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/ios_terminal_connection.dart';
 
 class _Session extends Fake implements IosShellSession {
   final controller = StreamController<String>();
@@ -86,41 +88,42 @@ void main() {
   });
 
   test(
-    'iOS routing uses the embedded engine and never starts a host process',
+    'the app never starts Dash and checks the signed host policy before PTY startup',
     () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      final native = _Session();
-      final expected = IosTerminalConnection(native);
+      var nativeCalls = 0;
+      const channel = MethodChannel('crisp_ios_shell/control');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (_) async {
+        nativeCalls++;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      var hostAttempts = 0;
       final connection = await openLocalTerminal(
-        '/Documents',
-        100,
-        30,
-        startHostShell: (_, {columns = 80, rows = 24}) async =>
-            throw StateError('host process'),
-        startIosShell: (path, columns, rows) async {
-          expect((path, columns, rows), ('/Documents', 100, 30));
-          return expected;
+        '/Documents', 100, 30,
+        startHostShell: (_, {columns = 80, rows = 24}) async {
+          hostAttempts++;
+          return null;
         },
       );
-      expect(connection, same(expected));
+      expect(hostAttempts, currentDistribution.canSpawnHostProcesses ? 1 : 0);
+      expect(connection.terminalBackend, TerminalBackend.sandbox);
+      final output = connection.output.join();
+      await connection.write('echo test | cat\rsh script.sh\r./script.sh\rexit\r');
+      final text = await output;
+      expect(text, contains('test\r\n'));
+      expect(text, contains('sh: command not found'));
+      expect(text, contains('./script.sh: command not found'));
+      expect(nativeCalls, 0);
       await connection.close();
     },
   );
 
   test(
-    'iOS startup failures remain visible without switching interpreters',
+    'standalone iOS shell adapter propagates startup failures',
     () async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       final error = PlatformException(code: 'session_busy');
-      await expectLater(
-        openLocalTerminal(
-          '/Documents',
-          80,
-          24,
-          startIosShell: (_, _, _) async => throw error,
-        ),
-        throwsA(same(error)),
-      );
       await expectLater(
         IosTerminalConnection.open(
           '/Documents',

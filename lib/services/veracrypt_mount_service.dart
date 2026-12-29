@@ -19,7 +19,7 @@ import 'package:flutter/foundation.dart';
 
 import 'log_service.dart';
 import 'native_system.dart';
-import 'macos_app_store.dart';
+import 'distribution_capabilities.dart';
 
 // ---------------------------------------------------------------------------
 // Exception
@@ -205,18 +205,13 @@ class VeraCryptMountService {
   // ---------------------------------------------------------------------------
 
   /// True when VeraCrypt mounts are supported on the current platform.
-  static bool get isDesktopPlatform {
-    if (kIsWeb) return false;
-    // VeraCrypt integration invokes a separately installed privileged tool.
-    // That model is not eligible for the sandboxed Mac App Store build.
-    if (Platform.isMacOS && isMacAppStoreBuild()) return false;
-    return Platform.isLinux || Platform.isMacOS || Platform.isWindows;
-  }
+  static bool get isDesktopPlatform =>
+      currentDistribution.canMountExternalFilesystems;
 
   void _requireDesktop() {
     if (!isDesktopPlatform) {
       throw UnsupportedError(
-          'VeraCrypt mounts are only supported on Linux, macOS, and Windows.');
+          'VeraCrypt system mounts are unavailable in this edition.');
     }
   }
 

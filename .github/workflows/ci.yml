@@ -848,8 +848,8 @@ jobs:
           test/ssh_shared_forwarding_profiles_test.dart
           test/ssh_shared_channel_cleanup_test.dart
           test/ssh_agent_channel_test.dart test/ssh_agent_profiles_test.dart
-          test/ssh_agent_route_test.dart test/ssh_agent_test.dart
-          test/ssh_agent_widget_test.dart test/ssh_public_key_auth_test.dart
+          test/ssh_agent_route_test.dart
+          test/ssh_public_key_auth_test.dart
           test/ssh_forwarding_panel_test.dart test/ssh_forwarding_profiles_test.dart
           test/ssh_forwarding_profiles_widget_test.dart
           test/terminal_search_test.dart test/terminal_search_bar_test.dart
@@ -912,7 +912,11 @@ jobs:
   # ---------- macOS + iOS (both on macos-15-intel) ----------
   build-macos:
     if: github.event.pull_request.draft != true
-    name: Build + launch macOS
+    name: Build + launch macOS (${{ matrix.profile }})
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [appstore, github]
     runs-on: macos-15-intel
     # A release build on an Intel runner takes 43 to 48 minutes; at 50 it was
     # cancelled on main and on PRs (2026-12-22).
@@ -955,22 +959,37 @@ jobs:
       - name: Match App Store dependency integration
         run: flutter config --no-enable-swift-package-manager
       - run: flutter pub get
+      - name: Check desktop capability policy
+        # The POSIX PTY tests send input before the first prompt. Use a
+        # predictable login shell independent of interactive zsh startup.
+        env:
+          SHELL: /bin/sh
+        run: >-
+          flutter test --no-pub --dart-define=CRISP_DISTRIBUTION=${{ matrix.profile }}
+          test/distribution_capabilities_test.dart test/terminal_native_assets_test.dart
+          test/distribution_host_access_test.dart test/terminal_fallback_test.dart
+          test/widget/browser_menu_command_context_test.dart test/widget/storage_tools_settings_test.dart
+          test/auto_update_test.dart test/update_dialog_test.dart test/update_dialog_i18n_test.dart
+          test/ssh_agent_test.dart test/ssh_agent_widget_test.dart
+          test/terminal_process_test.dart
       - name: Check macOS startup smoke test behavior
         run: bash test/macos_startup_smoke_test.sh
       - name: Check native FUSE helper signing
+        if: matrix.profile == 'github'
         run: bash test/macos_fuse_bridge_signing_test.sh
       - name: Check native FUSE directory pagination
+        if: matrix.profile == 'github'
         run: |
           clang -std=c11 -O2 -Wall -Wextra -Werror -I macos/vendor test/fuse_bridge_readdir_test.c -o /tmp/crispcloud-fuse-readdir-test
           /tmp/crispcloud-fuse-readdir-test
       - name: macOS regression tests
+        if: matrix.profile == 'github'
         run: >-
-          flutter test --concurrency=2 --dart-define=CRISP_ENABLE_FUSE=true
+          flutter test --concurrency=2 --dart-define=CRISP_DISTRIBUTION=github --dart-define=CRISP_ENABLE_FUSE=true
           test/native_ffi_crypto_test.dart
           test/finder_extension_test.dart
           test/local_file_service_test.dart
           test/xdg_test.dart
-          test/terminal_process_test.dart
           test/terminal_session_test.dart
           test/terminal_widget_test.dart
           test/screen_session_options_test.dart test/screen_session_command_test.dart
@@ -984,8 +1003,8 @@ jobs:
           test/ssh_shared_forwarding_profiles_test.dart
           test/ssh_shared_channel_cleanup_test.dart
           test/ssh_agent_channel_test.dart test/ssh_agent_profiles_test.dart
-          test/ssh_agent_route_test.dart test/ssh_agent_test.dart
-          test/ssh_agent_widget_test.dart test/ssh_public_key_auth_test.dart
+          test/ssh_agent_route_test.dart
+          test/ssh_public_key_auth_test.dart
           test/ssh_forwarding_panel_test.dart test/ssh_forwarding_profiles_test.dart
           test/ssh_forwarding_profiles_widget_test.dart
           test/terminal_search_test.dart test/terminal_search_bar_test.dart
@@ -1013,9 +1032,16 @@ jobs:
           test/native_preview_error_localization_test.dart
       # The Apple export preflight requires the compiled Dart runtime to embed
       # this checkout's version+build and commit, as the release workflows do.
-      - run: |
-          flutter build macos --release \
+      - name: Build and verify signed macOS profile
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          args=(--profile "$PROFILE")
+          if [[ "$PROFILE" == github ]]; then args+=(--fuse); fi
+          python3 tool/macos_distribution.py build "${args[@]}" -- --no-pub \
             --dart-define=APP_VERSION="$(sed -n 's/^version: *//p' pubspec.yaml)" --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
+
+          python3 tool/macos_distribution.py verify --profile "$PROFILE" --app build/macos/Build/Products/Release/CrispCloud.app
 
       # pod install on the runner prints local podspec JSON with an older json
       # gem, so plugin pod checksums differ from the committed (reviewed) lock.
@@ -1053,14 +1079,14 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: macos-source-diagnostics
+          name: macos-source-diagnostics-${{ matrix.profile }}
           path: build/source-diagnostics/macos/
           if-no-files-found: ignore
           retention-days: 14
 
       - uses: actions/upload-artifact@v4
         with:
-          name: crispcloud-macos-release
+          name: crispcloud-macos-release-${{ matrix.profile }}
           path: |
             crispcloud-macos-release.zip
             build/export-compliance/
@@ -1099,8 +1125,7 @@ jobs:
     name: Build iOS (no-codesign)
     runs-on: macos-15-intel
     timeout-minutes: 60
-    # Reuse the native job’s verified frameworks on cold cache runs.
-    needs: [analyze, ios-terminal-native]
+    needs: analyze
 
     steps:
       - uses: actions/checkout@v5
@@ -1112,17 +1137,6 @@ jobs:
         uses: ./.github/actions/setup-ebook-rust
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
-
-      - name: Cache verified embedded shell frameworks
-        uses: actions/cache@v5
-        with:
-          path: |
-            packages/crisp_ios_shell/ios/Frameworks
-            packages/crisp_ios_shell/ios/Resources/BuildProvenance.json
-            packages/crisp_ios_shell/.build/downloads
-          key: ios-shell-${{ runner.arch }}-${{ hashFiles('packages/crisp_ios_shell/tool/**', 'packages/crisp_ios_shell/patches/**', 'packages/crisp_ios_shell/ios/Resources/commands.plist') }}
-          restore-keys: |
-            ios-shell-${{ runner.arch }}-
 
       - name: Cache Flutter SDK + pub
         uses: actions/cache@v5
@@ -1164,7 +1178,7 @@ jobs:
 
       - name: Install pods (retry on CDN rate limit)
         run: |
-          flutter build ios --release --no-codesign --config-only \
+          flutter build ios --release --dart-define=CRISP_DISTRIBUTION=appstore --dart-define=CRISP_ENABLE_FUSE=false --no-codesign --config-only \
             --dart-define=APP_VERSION="$(sed -n 's/^version: *//p' pubspec.yaml)" --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
           tool/pod_install_with_retry.sh ios
 
@@ -1172,19 +1186,8 @@ jobs:
       # this checkout's version+build and commit, as the release workflows do.
       - name: Build iOS (no code sign)
         run: |
-          flutter build ios --release --no-codesign \
+          flutter build ios --release --dart-define=CRISP_DISTRIBUTION=appstore --dart-define=CRISP_ENABLE_FUSE=false --no-codesign \
             --dart-define=APP_VERSION="$(sed -n 's/^version: *//p' pubspec.yaml)" --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
-
-      - name: Verify embedded shell framework loading
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import subprocess
-          apps = list(Path('build/ios/iphoneos').glob('*.app'))
-          if len(apps) != 1:
-              raise SystemExit(f'Expected one iOS app, found {len(apps)}')
-          subprocess.run(['python3', 'packages/crisp_ios_shell/tool/check_packaging.py', str(apps[0])], check=True)
-          PY
 
       - name: Archive .app for later signing
         run: |
@@ -1194,6 +1197,7 @@ jobs:
             echo "::error::Expected one complete unsigned iOS app bundle"
             exit 1
           fi
+          python3 tool/check_distribution_components.py --apple-store --artifact "${apps[0]}"
           cd build/ios/iphoneos
           zip -r -y "$GITHUB_WORKSPACE/crispcloud-ios-nosign.zip" "${apps[0]##*/}"
 

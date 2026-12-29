@@ -10,6 +10,7 @@ import 'package:xterm2/xterm.dart';
 import 'package:crisp_cloud/providers/core_providers.dart';
 import 'package:crisp_cloud/providers/focus_area_provider.dart';
 import 'package:crisp_cloud/providers/terminal_provider.dart';
+import 'package:crisp_cloud/services/distribution_capabilities.dart';
 import 'package:crisp_cloud/services/sandbox_shell.dart';
 import 'package:crisp_cloud/services/sandbox_shell_connection.dart';
 import 'package:crisp_cloud/services/secure_storage_service.dart';
@@ -86,7 +87,7 @@ void main() {
       await shell.dispose();
       await subscription.cancel();
     }
-  }, skip: !Platform.isMacOS);
+  }, skip: !Platform.isMacOS || !currentDistribution.canSpawnHostProcesses);
 
   testWidgets(
     'terminal sends raw typed input and cooperates with sticky pane focus',

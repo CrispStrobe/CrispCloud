@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crisp_cloud/l10n/external_terminal_strings.dart';
+import 'package:crisp_cloud/services/distribution_capabilities.dart';
 import 'package:crisp_cloud/services/external_terminal_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -27,6 +28,30 @@ void main() {
         'failure',
         expected,
       );
+
+  test(
+    'restricted builds reject saved configurations before probing a folder',
+    () async {
+      const host = NativeExternalTerminalHost();
+      expect(host.platform, isNull);
+      await expectLater(
+        const ExternalTerminalService().launch(
+          config(platform: 'macos'),
+          ExternalTerminalDirectory(
+            path: '/Documents',
+            isCurrent: () => true,
+            hasExistingAccess: () async => fail('attempted folder access'),
+          ),
+        ),
+        throwsA(failure(ExternalTerminalFailure.unsupported)),
+      );
+      await expectLater(
+        host.launch('/missing', const [], '/Documents'),
+        throwsA(failure(ExternalTerminalFailure.unsupported)),
+      );
+    },
+    skip: currentDistribution.canSpawnHostProcesses,
+  );
 
   test(
     'argv preserves quotes, Unicode and shell syntax as directory data',

@@ -1,43 +1,25 @@
-# Embedded iOS shell and staged workspaces
+# iOS shell and staged workspaces
 
-The iOS terminal uses a bundled `ios_system` runtime and the ported Dash shell,
-connected to the existing `xterm2` viewport through `TerminalConnection`.
-It runs inside CrispCloud. There are no a-Shell or iSH app integrations, URL
-schemes, companion-app requirements, or Linux virtual machines.
+The iPhone and iPad terminal opens the **Built-in shell** in the app sandbox.
+Use `help` to see the available commands. For example, `ls`, `cat`, `grep`,
+`cp` and `mv` work in accessible directories. Pipes and redirection also work.
+A downloaded script can be viewed as data. The local shell cannot execute
+script files, install programs or start an operating-system process.
+
+Use SSH for a full remote shell, including remote tmux and Screen. Commands
+in those sessions run on the connected server.
 
 ## Runtime and ownership
 
-`packages/crisp_ios_shell` owns the native runtime, pinned upstream sources,
-patches, command dictionary, input handling and bounded output transport.
-`IosTerminalConnection` adapts that API to the existing session lifecycle.
-`TerminalSession` still owns the viewport, input ordering, resize ordering,
-connection generations, final output and teardown. The UI identifies this
-backend as **iOS shell**, separately from the pure-Dart sandbox interpreter.
+The Dart shell connects to the existing `xterm2` viewport through
+`SandboxShellConnection`. Hiding the terminal keeps the session alive.
+Disconnecting closes the connection after any accepted command settles.
+Staged workspace files persist independently of the session.
 
-The package supplies shell syntax and the explicitly bundled commands. It does
-not launch arbitrary downloaded executables or promise a general Linux runtime.
-The initial input transport supplies canonical line editing; it is not a kernel
-PTY and should not be described as supporting every raw-mode/full-screen Unix
-program. See the package documentation for its command list and input limits.
-SSH remains available for a remote host's complete environment.
-
-There is one active native shell per app process. `ios_system` and its command
-ports retain process-wide state, including the working directory. CrispCloud
-passes absolute paths for its own file operations. A second native session
-receives an explicit busy error. Startup failures remain visible and do not
-silently switch the user to a different interpreter.
-
-Output is drained before the native session is released. Closing an unlistened
-or paused output stream still releases its native resources. Hiding the
-terminal preserves its session; disconnecting or disposing it closes that
-session. Moving the app to the background cancels the embedded session and
-releases its resources; saved workspace files remain available when the app
-returns to the foreground.
-
-If native shutdown cannot yet be confirmed, folder access remains leased and
-the terminal reports a cleanup failure. Disconnect retries cleanup; a new
-local session also waits for cleanup before starting the singleton runtime.
-Disposing the viewport does not discard an unfinished native shutdown.
+The standalone `packages/crisp_ios_shell` project retains its Dash and
+`ios_system` experiments. App builds exclude the native runtime. Mocked
+channel tests use an adapter under `test/support` to exercise cleanup
+and access-lease behavior independently of the shipping terminal.
 
 ## iOS folder access
 
@@ -49,9 +31,7 @@ fallback.
 
 Each operation receives its own access lease. A terminal keeps its grant until
 the engine exits; a concurrent transfer, preview or second reader cannot release
-the terminal's access. The native shell also owns an independently resolved
-bookmark lease through command cleanup, so Flutter engine teardown cannot revoke
-its grant by detaching the file plugin first. File-browser reads and mutations
+the terminal's access. File-browser reads and mutations
 use native coordination for document-provider URLs. A long-running terminal
 grant does not hold a provider-wide coordination lock. Symlinks and path ancestry
 are checked at the grant boundary; a textual path prefix is not proof of access.
@@ -100,20 +80,13 @@ replay an uncertain remote commit.
 ## Build and tests
 
 Use the Flutter version pinned in `.fvmrc`. The iOS app requires iOS 15 or newer.
-The shell package preparation tool downloads only pinned upstream source archives,
-verifies their hashes, and applies the reviewed local patches before compiling.
-It is a build-time operation, not a runtime code downloader.
-The package's [provenance and license notes](../packages/crisp_ios_shell/UPSTREAM.md)
-include the native utilities' own notices and Dash's GPL-2.0-or-later generated
-code; the runtime is not described as uniformly BSD licensed.
+The standalone shell package has its own
+[provenance and test instructions](../packages/crisp_ios_shell/UPSTREAM.md).
 
 ```sh
 flutter pub get
-python3 packages/crisp_ios_shell/tool/prepare.py
 
-(cd packages/crisp_ios_shell && flutter pub get && flutter test --coverage)
 (cd packages/crisp_ios_files && flutter pub get && flutter test --coverage)
-python3 -m unittest discover -s packages/crisp_ios_shell/tool/tests -v
 
 flutter test test/ios_terminal_connection_test.dart \
   test/terminal_backend_metadata_test.dart \
@@ -133,16 +106,14 @@ flutter test test/ios_terminal_connection_test.dart \
 flutter test --platform chrome test/terminal_workspace_web_test.dart
 
 swift test --package-path packages/crisp_ios_files/ios/ScopeCore
-packages/crisp_ios_shell/tool/test_native.sh SIMULATOR_UDID
 flutter build ios --release --no-codesign
 ```
 
-The package suites cover the native-channel contract, input, stream decoding,
-backpressure, errors and lifecycle. Workspace tests use real temporary files and
+Workspace tests use real temporary files and
 fake cloud backends to exercise recovery, identity, containment, reviewed content
 and remote conflicts. Folder tests cover bookmark/lease ownership and coordinated
-operations. Native simulator tests execute the actual embedded runtime on an iOS
-simulator; the device build separately checks the arm64 application linkage.
+operations. Check the packaged app for accidental Dash frameworks and confirm
+that the terminal shows **Sandbox shell** before distributing a device build.
 
 Before release, exercise the signed app on a physical iPhone or iPad: choose an
 external provider folder, relaunch with its grant, revoke access, open a staged

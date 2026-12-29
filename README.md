@@ -121,6 +121,15 @@ limits are in [provider setup](docs/PROVIDER_SETUP.md).
 - **Catalogues and CLI:** `crispcloud` (`crisp` alias) for headless operations,
   scans and CAF/Cathy/Catfish interchange.
 
+## Apple editions in development
+
+The Mac App Store and TestFlight builds use a sandboxed terminal, system
+folder grants and Finder locations. The direct Mac download adds a native
+shell, external tools and optional filesystem mounts. Both editions keep
+SSH, encrypted archives, KeePass and the built-in read-only VeraCrypt reader.
+The iOS build uses the built-in terminal for local commands and SSH for a
+remote shell. See [distribution profiles](docs/distribution-profiles.md).
+
 ## Build and run
 
 Prerequisites: Flutter **3.47.8** (see `.fvmrc`) and the platform toolchain.

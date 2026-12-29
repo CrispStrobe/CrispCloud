@@ -7,6 +7,8 @@ import 'dart:io';
 
 import 'package:flutter_pty2/flutter_pty2.dart';
 
+import '../services/distribution_capabilities.dart';
+
 /// An owned local shell and its terminal transport.
 ///
 /// [outputStream] is single-subscription. The PTY buffers startup output until
@@ -77,15 +79,14 @@ class ShellProcess {
 
 /// Starts the user's local desktop shell with an initial terminal geometry.
 ///
-/// Local process spawning is deliberately unavailable on Android and iOS;
-/// those platforms use the SSH transport. Sandboxed desktop builds may reject
-/// process creation, and the caller presents that error with the SSH option.
+/// Only desktop builds with explicit host access can open a PTY. Check here
+/// as well as in the router so direct calls cannot bypass distribution policy.
 Future<ShellProcess?> startShell(
   String workingDirectory, {
   int columns = 80,
   int rows = 24,
 }) async {
-  if (!(Platform.isMacOS || Platform.isWindows || Platform.isLinux)) {
+  if (!currentDistribution.canSpawnHostProcesses) {
     return null;
   }
 

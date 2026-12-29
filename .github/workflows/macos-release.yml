@@ -380,6 +380,9 @@ jobs:
             || { echo "::error::app-sandbox entitlement missing from the signed .app"; exit 1; }
           codesign --verify --deep --strict --verbose=2 "$APP" 2>&1 | tail -3
 
+      - name: Check distribution component boundary
+        run: python3 tool/macos_distribution.py verify --profile appstore --app build/macos/Build/Products/Release/CrispCloud.app
+
       - name: Build the signed .pkg
         run: |
           set -euo pipefail
@@ -432,9 +435,6 @@ jobs:
           xcrun altool --validate-app -f "$PKG" --type macos \
             --apiKey "${{ secrets.ASC_KEY_ID }}" --apiIssuer "${{ secrets.ASC_ISSUER_ID }}" \
             2>&1 | tail -20
-
-      - name: Check distribution component boundary
-        run: python3 tool/macos_distribution.py verify --profile appstore --app build/macos/Build/Products/Release/CrispCloud.app
 
       - name: Upload to App Store Connect
         if: github.event_name == 'push' || inputs.dry_run == false

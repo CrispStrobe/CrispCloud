@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:crisp_cloud/services/distribution_capabilities.dart';
 import 'package:crisp_cloud/services/fuse_mount_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -21,15 +22,22 @@ void main() {
             fuseTNonCommercialAcknowledged: true,
           ),
           // Opted-in builds reach normal client validation.
-          nativeMacFuseEnabled ? throwsArgumentError : throwsUnsupportedError,
+          nativeMacFuseEnabled &&
+                  currentDistribution.canMountExternalFilesystems
+              ? throwsArgumentError
+              : throwsUnsupportedError,
         );
         expect(await Directory(path).exists(), isFalse);
         expect(service.getMounts(), isEmpty);
         expect(
           availableMacMountBackends.contains(backend),
-          nativeMacFuseEnabled,
+          nativeMacFuseEnabled &&
+              currentDistribution.canMountExternalFilesystems,
         );
-        expect(availableMacMountBackends, contains(MacFuseBackend.rcloneNfs));
+        expect(
+          availableMacMountBackends.contains(MacFuseBackend.rcloneNfs),
+          currentDistribution.canMountExternalFilesystems,
+        );
       },
       skip: !Platform.isMacOS,
     );

@@ -1,3 +1,6 @@
+import '../services/distribution_capabilities.dart';
+import '../l10n/mount_dialog_strings.dart';
+
 import 'package:crisp_link_safety_flutter/crisp_link_safety_flutter.dart';
 
 import '../widgets/external_open_handler.dart';
@@ -1085,7 +1088,9 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
       case 'columns':
         showPanelViewDialog(context, ref, ref.read(activePanelProvider));
       case 'commands':
-        showCustomCommandsDialog(context, ref, ref.read(activePanelProvider));
+        if (currentDistribution.canUseExternalTools) {
+          showCustomCommandsDialog(context, ref, ref.read(activePanelProvider));
+        }
       case 'command_entry':
         if (commandEntryAvailable(ref)) showCommandEntryDialog(context, ref);
       case 'share':
@@ -1302,51 +1307,56 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
             GatheringStackStrings(context).text('title'),
           ),
         ),
-        PopupMenuItem(
-          value: 'command_entry',
-          enabled: commandEntryAvailable(ref),
-          child: _overflowItem(
-            Icons.terminal,
-            CommandEntryStrings(context).text('title'),
+        if (currentDistribution.canUseExternalTools)
+          PopupMenuItem(
+            value: 'command_entry',
+            enabled: commandEntryAvailable(ref),
+            child: _overflowItem(
+              Icons.terminal,
+              CommandEntryStrings(context).text('title'),
+            ),
           ),
-        ),
         PopupMenuItem(
           value: 'share',
           enabled: canShareSelection(ref),
           child: _overflowItem(Icons.share, shareLabel(context)),
         ),
-        PopupMenuItem(
-          value: 'external_compare',
-          enabled: const NativeCommandEntryHost().platform != null,
-          child: _overflowItem(
-            Icons.compare_arrows,
-            ExternalComparisonStrings(context).text('compare'),
+        if (currentDistribution.canUseExternalTools)
+          PopupMenuItem(
+            value: 'external_compare',
+            enabled: const NativeCommandEntryHost().platform != null,
+            child: _overflowItem(
+              Icons.compare_arrows,
+              ExternalComparisonStrings(context).text('compare'),
+            ),
           ),
-        ),
-        PopupMenuItem(
-          value: 'external_comparison_tools',
-          enabled: const NativeCommandEntryHost().platform != null,
-          child: _overflowItem(
-            Icons.tune,
-            ExternalComparisonStrings(context).text('title'),
+        if (currentDistribution.canUseExternalTools)
+          PopupMenuItem(
+            value: 'external_comparison_tools',
+            enabled: const NativeCommandEntryHost().platform != null,
+            child: _overflowItem(
+              Icons.tune,
+              ExternalComparisonStrings(context).text('title'),
+            ),
           ),
-        ),
-        PopupMenuItem(
-          value: 'external_edit',
-          enabled: const NativeCommandEntryHost().platform != null,
-          child: _overflowItem(
-            Icons.edit_note,
-            ExternalEditingStrings(context).text('openAction'),
+        if (currentDistribution.canUseExternalTools)
+          PopupMenuItem(
+            value: 'external_edit',
+            enabled: const NativeCommandEntryHost().platform != null,
+            child: _overflowItem(
+              Icons.edit_note,
+              ExternalEditingStrings(context).text('openAction'),
+            ),
           ),
-        ),
-        PopupMenuItem(
-          value: 'external_editing_sessions',
-          enabled: const NativeCommandEntryHost().platform != null,
-          child: _overflowItem(
-            Icons.edit_note_outlined,
-            ExternalEditingStrings(context).text('title'),
+        if (currentDistribution.canUseExternalTools)
+          PopupMenuItem(
+            value: 'external_editing_sessions',
+            enabled: const NativeCommandEntryHost().platform != null,
+            child: _overflowItem(
+              Icons.edit_note_outlined,
+              ExternalEditingStrings(context).text('title'),
+            ),
           ),
-        ),
         PopupMenuItem(
           value: 'menu_layout',
           child: _overflowItem(
@@ -1525,13 +1535,14 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
             context.commanderTr("Columns and view"),
           ),
         ),
-        PopupMenuItem(
-          value: 'commands',
-          child: _overflowItem(
-            Icons.terminal,
-            context.commanderTr("Custom commands"),
+        if (currentDistribution.canUseExternalTools)
+          PopupMenuItem(
+            value: 'commands',
+            child: _overflowItem(
+              Icons.terminal,
+              context.commanderTr("Custom commands"),
+            ),
           ),
-        ),
         PopupMenuItem(
           value: 'extensions',
           child: _overflowItem(
@@ -1583,7 +1594,12 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
         if (isDesktopPlatform)
           PopupMenuItem(
             value: 'mount',
-            child: _overflowItem(Icons.storage_rounded, l.mountAsDrive),
+            child: _overflowItem(
+              Icons.storage_rounded,
+              currentDistribution.isMacAppStore
+                  ? MountDialogStrings(context).text('finderTitle')
+                  : l.mountAsDrive,
+            ),
           ),
         PopupMenuItem(
           value: 'duplicates',
@@ -1997,22 +2013,23 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
                 );
               },
             ),
-            ListTile(
-              leading: const Icon(Icons.terminal),
-              title: Text(context.commanderTr("Custom commands")),
-              subtitle: Text(
-                context.commanderTr("Commands use verified local files."),
-                style: const TextStyle(fontSize: 11),
+            if (currentDistribution.canUseExternalTools)
+              ListTile(
+                leading: const Icon(Icons.terminal),
+                title: Text(context.commanderTr("Custom commands")),
+                subtitle: Text(
+                  context.commanderTr("Commands use verified local files."),
+                  style: const TextStyle(fontSize: 11),
+                ),
+                onTap: () {
+                  Navigator.pop(context);
+                  showCustomCommandsDialog(
+                    context,
+                    ref,
+                    ref.read(activePanelProvider),
+                  );
+                },
               ),
-              onTap: () {
-                Navigator.pop(context);
-                showCustomCommandsDialog(
-                  context,
-                  ref,
-                  ref.read(activePanelProvider),
-                );
-              },
-            ),
             ListTile(
               leading: const Icon(Icons.keyboard),
               title: Text(context.commanderTr("Keyboard Shortcuts")),

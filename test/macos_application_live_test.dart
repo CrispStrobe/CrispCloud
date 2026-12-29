@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:crisp_cloud/services/distribution_capabilities.dart';
 import 'package:crisp_cloud/services/macos_application_launcher.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -58,6 +59,7 @@ int main(void) {
       );
       expect(marker.readAsStringSync(), 'launched');
     },
-    skip: !Platform.isMacOS || Platform.environment['MACOS_APP_LIVE'] != '1',
+    skip: !Platform.isMacOS || !currentDistribution.canUseExternalTools ||
+        Platform.environment['MACOS_APP_LIVE'] != '1',
   );
 }

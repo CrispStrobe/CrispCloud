@@ -56,13 +56,22 @@ def app_profile(app):
 
 
 def check_entitlements(profile, entitlements):
+    if profile not in ENTITLEMENTS:
+        raise ValueError('Unknown macOS distribution profile')
     sandbox = entitlements.get('com.apple.security.app-sandbox', False)
     if profile == 'appstore' and sandbox is not True:
         raise ValueError('App Store app must be sandboxed')
-    if profile == 'appstore' and any(entitlements.get(key) for key in (
-            'com.apple.security.cs.disable-library-validation', 'com.apple.security.cs.allow-unsigned-executable-memory', 'get-task-allow',
-            'com.apple.security.get-task-allow')):
-        raise ValueError('App Store app contains direct/debug signing capabilities')
+    if profile == 'appstore':
+        for key, value in entitlements.items():
+            if value and (key.startswith('com.apple.security.temporary-exception.') or key in {
+                    'com.apple.security.cs.disable-library-validation',
+                    'com.apple.security.cs.allow-unsigned-executable-memory',
+                    'com.apple.security.cs.allow-jit',
+                    'com.apple.security.cs.allow-dyld-environment-variables',
+                    'com.apple.security.cs.disable-executable-page-protection',
+                    'com.apple.security.automation.apple-events',
+                    'get-task-allow', 'com.apple.security.get-task-allow'}):
+                raise ValueError(f'Unexpected Store signing capability: {key}')
     if profile == 'github' and sandbox is not False:
         raise ValueError('GitHub app must use direct-distribution entitlements')
 
@@ -74,13 +83,24 @@ def verify(profile, app):
         raise ValueError('Missing or mismatched signed distribution metadata')
     enabled = metadata['fuse']
     validate(profile, {'CRISP_DISTRIBUTION': profile, 'CRISP_ENABLE_FUSE': str(enabled).lower()})
-    components.check_artifact(app, fuse_opt_in=enabled)
+    components.check_artifact(app, fuse_opt_in=enabled, apple_store=profile == 'appstore')
+    frameworks = app / 'Contents/Frameworks'
+    if profile == 'github' and (frameworks / 'FlutterMacOS.framework').is_dir():
+        # A stale Store native-assets cache would otherwise leave a signed
+        # direct app that can launch but fails on the first PTY operation.
+        if not (frameworks / 'flutter_pty2.framework/flutter_pty2').is_file():
+            raise ValueError('Direct macOS app is missing the native PTY framework')
     helper = app / 'Contents/Resources/crispcloud_fuse_bridge'
     if helper.exists() != enabled:
         raise ValueError('FUSE helper disagrees with distribution metadata')
     subprocess.run(['codesign', '--verify', '--deep', '--all-architectures', '--strict', str(app)], check=True)
     data = subprocess.check_output(['codesign', '-d', '--entitlements', '-', '--xml', str(app)], stderr=subprocess.DEVNULL)
     check_entitlements(profile, plistlib.loads(data))
+    # Direct hosts must still keep their app extensions sandboxed.
+    for extension in (app / 'Contents/PlugIns').glob('*.appex'):
+        data = subprocess.check_output(['codesign', '-d', '--entitlements', '-', '--xml', str(extension)],
+                                       stderr=subprocess.DEVNULL)
+        check_entitlements('appstore', plistlib.loads(data))
     if enabled:
         subprocess.run(['codesign', '--verify', '--all-architectures', '--strict', str(helper)], check=True)
         data = subprocess.check_output(['codesign', '-d', '--entitlements', '-', '--xml', str(helper)], stderr=subprocess.DEVNULL)

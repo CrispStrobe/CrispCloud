@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:code_assets/code_assets.dart';
 import 'package:hooks/hooks.dart';
 import 'package:native_toolchain_c/native_toolchain_c.dart';
@@ -16,6 +18,26 @@ void main(List<String> arguments) async {
         targetOS != OS.macOS &&
         targetOS != OS.windows) {
       return;
+    }
+    // Flutter enables linking for AOT builds. Hooks do not receive Dart
+    // defines, so use the same override as Runner and track it for rebuilds.
+    // The JIT test host must be able to exercise the direct profile.
+    if (targetOS == OS.macOS && input.config.linkingEnabled) {
+      final config = File.fromUri(
+        input.packageRoot.resolve(
+          '../../macos/Flutter/ephemeral/Distribution.xcconfig',
+        ),
+      );
+      if (!config.existsSync()) {
+        if (config.parent.existsSync()) {
+          output.dependencies.add(config.parent.uri);
+        }
+        return;
+      }
+      output.dependencies.add(config.uri);
+      if (!config.readAsLinesSync().contains('CRISP_BUILD_PROFILE = github')) {
+        return;
+      }
     }
     final platformSources = switch (targetOS) {
       OS.windows => const [

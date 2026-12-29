@@ -13,6 +13,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../services/distribution_capabilities.dart';
 import '../l10n/access_and_fkey_strings.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -62,6 +63,20 @@ class _MountManagerDialog extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    if (currentDistribution.isMacAppStore) {
+      return AlertDialog(
+        content: const SizedBox(
+          width: 520,
+          child: SingleChildScrollView(child: _FinderLocationsSection()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(AppLocalizations.of(context)!.close),
+          ),
+        ],
+      );
+    }
     final mount = ref.watch(mountProvider);
 
     return AlertDialog(

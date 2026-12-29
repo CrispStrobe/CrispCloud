@@ -29,7 +29,7 @@ import 'cloud_storage_interface.dart';
 import 'fuse_filesystem.dart';
 import 'log_service.dart';
 import 'native_system.dart';
-import 'macos_app_store.dart';
+import 'distribution_capabilities.dart';
 
 // ---------------------------------------------------------------------------
 // Data model
@@ -39,9 +39,12 @@ import 'macos_app_store.dart';
 const nativeMacFuseEnabled = bool.fromEnvironment('CRISP_ENABLE_FUSE');
 
 /// Restricted runtime integration is absent from default builds.
-List<MacFuseBackend> get availableMacMountBackends => nativeMacFuseEnabled
-    ? MacFuseBackend.values
-    : const [MacFuseBackend.rcloneNfs];
+List<MacFuseBackend> get availableMacMountBackends {
+  if (!FuseMountService.isSupported) return const [];
+  return nativeMacFuseEnabled
+      ? MacFuseBackend.values
+      : const [MacFuseBackend.rcloneNfs];
+}
 
 enum MacFuseBackend {
   automatic,
@@ -198,13 +201,8 @@ class FuseMountService {
   /// Returns true only on macOS, Linux, and Windows when not running in a
   /// web context. Note that even when this returns true the user must have
   /// the appropriate native FUSE library installed.
-  static bool get isSupported {
-    if (kIsWeb) return false;
-    // macFUSE requires a kernel/system extension and a privileged helper.
-    // Neither is permitted in a Mac App Store build.
-    if (Platform.isMacOS && isMacAppStoreBuild()) return false;
-    return Platform.isMacOS || Platform.isLinux || Platform.isWindows;
-  }
+  static bool get isSupported =>
+      currentDistribution.canMountExternalFilesystems;
 
   // In-memory mount registry: mountPoint → entry.
   final Map<String, MountEntry> _mounts = {};
@@ -236,7 +234,7 @@ class FuseMountService {
   ///
   /// Returns null if available, or a human-readable error string if not.
   Future<String?> checkFuseAvailability() async {
-    if (!kIsWeb && Platform.isMacOS && isMacAppStoreBuild()) {
+    if (!kIsWeb && Platform.isMacOS && !isSupported) {
       return 'FUSE mounts are not available in the Mac App Store build. '
           'Use a direct-download build for macFUSE/FUSE-T mounts.';
     }
@@ -536,6 +534,7 @@ class FuseMountService {
 
   /// Remove a mount entry entirely (must be unmounted first).
   Future<void> removeMount(String mountPoint) async {
+    _requireDesktop();
     final canonical = _canonicalize(mountPoint);
     if (_pendingMounts.containsKey(canonical) ||
         _pendingUnmounts.containsKey(canonical) ||
@@ -563,6 +562,7 @@ class FuseMountService {
   /// Load persisted mount configurations from SharedPreferences.
   /// Does not automatically remount — call [mount] for each entry if desired.
   Future<void> loadPersistedMounts() async {
+    if (!isSupported) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getStringList(_prefKey) ?? [];
@@ -612,7 +612,7 @@ class FuseMountService {
     if (!isSupported) {
       throw TerminalMountUnsupportedError(
         TerminalMountCode.mountUnsupported,
-        'FUSE mounts are only available on macOS, Linux, and Windows desktop.',
+        'System mounts are unavailable in this edition.',
       );
     }
   }
@@ -907,6 +907,7 @@ class FuseMountService {
 
   @visibleForTesting
   Future<void> performPlatformUnmount(String mountPoint) async {
+    _requireDesktop();
     ProcessResult? result;
     if (Platform.isLinux) {
       // Try fusermount3 first, fall back to fusermount.

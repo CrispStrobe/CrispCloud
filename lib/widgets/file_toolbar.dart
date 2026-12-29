@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../services/distribution_capabilities.dart';
 import '../models/panel_side.dart';
 import '../l10n/app_localizations.dart';
 import '../providers/providers.dart';
@@ -46,19 +47,21 @@ class FileToolbar extends ConsumerWidget {
 
     // Build the list of toolbar action buttons (scrollable section)
     final actionButtons = <Widget>[
-      for (final command in commands)
+      if (currentDistribution.canUseExternalTools)
+        for (final command in commands)
+          IconButton(
+            icon: const Icon(Icons.terminal),
+            tooltip: command.label,
+            onPressed: command.requiresReview
+                ? () => showCustomCommandsDialog(context, ref, side)
+                : () => showCustomCommandRunDialog(context, ref, side, command),
+          ),
+      if (currentDistribution.canUseExternalTools)
         IconButton(
-          icon: const Icon(Icons.terminal),
-          tooltip: command.label,
-          onPressed: command.requiresReview
-              ? () => showCustomCommandsDialog(context, ref, side)
-              : () => showCustomCommandRunDialog(context, ref, side, command),
+          icon: const Icon(Icons.code),
+          tooltip: CommanderStrings.translate(context, 'Custom commands'),
+          onPressed: () => showCustomCommandsDialog(context, ref, side),
         ),
-      IconButton(
-        icon: const Icon(Icons.code),
-        tooltip: CommanderStrings.translate(context, 'Custom commands'),
-        onPressed: () => showCustomCommandsDialog(context, ref, side),
-      ),
       IconButton(
         icon: const Icon(Icons.extension),
         tooltip: context.extensionTr('Extensions'),

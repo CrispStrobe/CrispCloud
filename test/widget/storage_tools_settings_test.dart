@@ -1,3 +1,4 @@
+import 'package:crisp_cloud/services/distribution_capabilities.dart';
 import 'package:crisp_cloud/widgets/storage_tools_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,6 +13,11 @@ void main() {
           child: MaterialApp(home: Scaffold(body: StorageToolsSettings())),
         ),
       );
+      if (!currentDistribution.canInstallCli) {
+        expect(find.text('Command-line tools'), findsNothing);
+        expect(find.text('Restore metadata from sidecar'), findsOneWidget);
+        return;
+      }
       await tester.tap(find.text('Command-line tools'));
       await tester.pumpAndSettle();
       expect(find.byType(AlertDialog), findsOneWidget);

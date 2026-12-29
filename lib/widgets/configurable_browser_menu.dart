@@ -2,15 +2,30 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../services/distribution_capabilities.dart';
 import '../l10n/browser_menu_strings.dart';
 import '../models/browser_menu_layout.dart';
 import '../models/custom_toolbar_command.dart';
 import '../models/panel_side.dart';
 import '../providers/custom_command_provider.dart';
 import '../providers/providers.dart';
-import '../services/macos_app_store.dart';
 import 'windows_menu_accelerators.dart';
 import 'custom_command_dialog.dart';
+
+/// Keep imported layouts intact on disk while omitting host-only entries
+/// from the native menu, the Flutter menu, and the command picker.
+bool browserCommandAllowed(String? id) =>
+    id == null ||
+    currentDistribution.canUseExternalTools ||
+    (!id.startsWith('user:') &&
+        !const {
+          'action:commandEntry',
+          'workflow:customCommands',
+          'workflow:externalCompare',
+          'workflow:externalComparisonTools',
+          'workflow:externalEdit',
+          'workflow:externalEditingSessions',
+        }.contains(id));
 
 class BrowserMenuCommandBinding {
   const BrowserMenuCommandBinding({
@@ -48,7 +63,7 @@ BrowserMenuCommandBinding userBrowserMenuCommand(
         TargetPlatform.macOS,
         TargetPlatform.windows,
       }.contains(defaultTargetPlatform) ||
-      defaultTargetPlatform == TargetPlatform.macOS && isMacAppStoreBuild() ||
+      !currentDistribution.canUseExternalTools ||
       command.requiresReview) {
     return unavailable;
   }
@@ -114,6 +129,7 @@ List<PlatformMenuItem> configuredPlatformMenus(
     }
 
     for (final entry in entries) {
+      if (!browserCommandAllowed(entry.commandId)) continue;
       switch (entry.kind) {
         case BrowserMenuNodeKind.separator:
           flush();
@@ -269,50 +285,51 @@ class _ConfigurableBrowserMenuState extends State<ConfigurableBrowserMenu> {
       bool topLevel = false,
     }) => [
       for (final entry in entries)
-        switch (entry.kind) {
-          BrowserMenuNodeKind.separator => const Divider(height: 8),
-          BrowserMenuNodeKind.submenu => SubmenuButton(
-            key: ValueKey('browser-menu-${entry.id}'),
-            controller: identical(entry, layout.menus.firstOrNull)
-                ? _firstMenu
-                : null,
-            focusNode: identical(entry, layout.menus.firstOrNull)
-                ? _firstFocus
-                : null,
-            menuStyle: topLevel ? toolbarPopupStyle : null,
-            style: topLevel && inToolbar
-                ? const ButtonStyle(
-                    minimumSize: WidgetStatePropertyAll(Size(0, 36)),
-                    padding: WidgetStatePropertyAll(
-                      EdgeInsets.symmetric(horizontal: 10),
-                    ),
-                  )
-                : topLevel
-                ? null
-                : popupRowStyle,
-            menuChildren: children(entry.children),
-            child: topLevel && inToolbar
-                ? MenuAcceleratorLabel(
-                    windowsMenuAcceleratorLabel(
+        if (browserCommandAllowed(entry.commandId))
+          switch (entry.kind) {
+            BrowserMenuNodeKind.separator => const Divider(height: 8),
+            BrowserMenuNodeKind.submenu => SubmenuButton(
+              key: ValueKey('browser-menu-${entry.id}'),
+              controller: identical(entry, layout.menus.firstOrNull)
+                  ? _firstMenu
+                  : null,
+              focusNode: identical(entry, layout.menus.firstOrNull)
+                  ? _firstFocus
+                  : null,
+              menuStyle: topLevel ? toolbarPopupStyle : null,
+              style: topLevel && inToolbar
+                  ? const ButtonStyle(
+                      minimumSize: WidgetStatePropertyAll(Size(0, 36)),
+                      padding: WidgetStatePropertyAll(
+                        EdgeInsets.symmetric(horizontal: 10),
+                      ),
+                    )
+                  : topLevel
+                  ? null
+                  : popupRowStyle,
+              menuChildren: children(entry.children),
+              child: topLevel && inToolbar
+                  ? MenuAcceleratorLabel(
+                      windowsMenuAcceleratorLabel(
+                        strings.title(entry),
+                        usedAccelerators,
+                      ),
+                    )
+                  : Text(
                       strings.title(entry),
-                      usedAccelerators,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                  )
-                : Text(
-                    strings.title(entry),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+            ),
+            BrowserMenuNodeKind.command => command(
+              commands[entry.commandId] ??
+                  BrowserMenuCommandBinding(
+                    id: entry.commandId!,
+                    label: strings.unavailable(entry.commandId!),
                   ),
-          ),
-          BrowserMenuNodeKind.command => command(
-            commands[entry.commandId] ??
-                BrowserMenuCommandBinding(
-                  id: entry.commandId!,
-                  label: strings.unavailable(entry.commandId!),
-                ),
-            'browser-menu-entry-${entry.id}',
-          ),
-        },
+              'browser-menu-entry-${entry.id}',
+            ),
+          },
     ];
     List<Widget> menusFor({required bool toolbarMode}) => [
       ...children(layout.menus, topLevel: toolbarMode),
