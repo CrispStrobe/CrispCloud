@@ -848,8 +848,8 @@ jobs:
           test/ssh_shared_forwarding_profiles_test.dart
           test/ssh_shared_channel_cleanup_test.dart
           test/ssh_agent_channel_test.dart test/ssh_agent_profiles_test.dart
-          test/ssh_agent_route_test.dart
-          test/ssh_public_key_auth_test.dart
+          test/ssh_agent_route_test.dart test/ssh_agent_test.dart
+          test/ssh_agent_widget_test.dart test/ssh_public_key_auth_test.dart
           test/ssh_forwarding_panel_test.dart test/ssh_forwarding_profiles_test.dart
           test/ssh_forwarding_profiles_widget_test.dart
           test/terminal_search_test.dart test/terminal_search_bar_test.dart
@@ -968,6 +968,7 @@ jobs:
           flutter test --no-pub --dart-define=CRISP_DISTRIBUTION=${{ matrix.profile }}
           test/distribution_capabilities_test.dart test/terminal_native_assets_test.dart
           test/distribution_host_access_test.dart test/terminal_fallback_test.dart
+          test/widget/browser_menu_integration_test.dart
           test/widget/browser_menu_command_context_test.dart test/widget/storage_tools_settings_test.dart
           test/auto_update_test.dart test/update_dialog_test.dart test/update_dialog_i18n_test.dart
           test/ssh_agent_test.dart test/ssh_agent_widget_test.dart
