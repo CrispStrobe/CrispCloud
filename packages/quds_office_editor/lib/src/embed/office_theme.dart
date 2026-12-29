@@ -569,6 +569,11 @@ class OfficeStrings {
     this.insertSheetColumn = 'Insert column',
     this.deleteSheetRow = 'Delete row',
     this.deleteSheetColumn = 'Delete column',
+    this.fitColumns = 'Fit width to content',
+    this.hideColumns = 'Hide columns',
+    this.showColumns = 'Show hidden columns',
+    this.hideRows = 'Hide rows',
+    this.showRows = 'Show hidden rows',
     this.clearCells = 'Clear contents',
     this.mergeAndCenter = 'Merge & Center',
     this.unmergeCells = 'Unmerge Cells',
@@ -749,6 +754,9 @@ class OfficeStrings {
 
   /// insertSheetRow API.
   final String insertSheetRow;
+
+  /// Menu items for columns and rows of a sheet.
+  final String fitColumns, hideColumns, showColumns, hideRows, showRows;
 
   /// insertSheetColumn API.
   final String insertSheetColumn;
@@ -932,6 +940,11 @@ class OfficeStrings {
     insertSheetColumn: 'Insert column',
     deleteSheetRow: 'Delete row',
     deleteSheetColumn: 'Delete column',
+    fitColumns: 'Fit width to content',
+    hideColumns: 'Hide columns',
+    showColumns: 'Show hidden columns',
+    hideRows: 'Hide rows',
+    showRows: 'Show hidden rows',
     clearCells: 'Clear contents',
     mergeAndCenter: 'Merge & Center',
     unmergeCells: 'Unmerge Cells',
@@ -1033,6 +1046,11 @@ class OfficeStrings {
     insertSheetColumn: 'إدراج عمود',
     deleteSheetRow: 'حذف الصف',
     deleteSheetColumn: 'حذف العمود',
+    fitColumns: 'ملاءمة العرض للمحتوى',
+    hideColumns: 'إخفاء الأعمدة',
+    showColumns: 'إظهار الأعمدة المخفية',
+    hideRows: 'إخفاء الصفوف',
+    showRows: 'إظهار الصفوف المخفية',
     clearCells: 'مسح المحتوى',
     mergeAndCenter: 'دمج وتوسيط',
     unmergeCells: 'إلغاء الدمج',
@@ -1138,6 +1156,11 @@ class OfficeStrings {
     insertSheetColumn: 'Spalte einfügen',
     deleteSheetRow: 'Zeile löschen',
     deleteSheetColumn: 'Spalte löschen',
+    fitColumns: 'Breite an Inhalt anpassen',
+    hideColumns: 'Spalten ausblenden',
+    showColumns: 'Ausgeblendete Spalten einblenden',
+    hideRows: 'Zeilen ausblenden',
+    showRows: 'Ausgeblendete Zeilen einblenden',
     clearCells: 'Inhalte löschen',
     mergeAndCenter: 'Verbinden und zentrieren',
     unmergeCells: 'Zellverbund aufheben',

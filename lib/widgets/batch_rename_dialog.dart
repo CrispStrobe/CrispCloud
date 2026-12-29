@@ -23,7 +23,6 @@ import '../services/rename_preset_store.dart';
 import 'rename_history_dialog.dart';
 import 'rename_names_dialog.dart';
 import 'rename_text_dialog.dart';
-import '../l10n/batch_rename_strings.dart';
 
 /// A single, reviewable plan combines masks, counters, replacement and case.
 /// The storage origin is captured when the dialog opens and never re-resolved
@@ -119,7 +118,9 @@ class _BatchRenameDialogState extends ConsumerState<BatchRenameDialog> {
     try {
       _origin = widget.capturedOrigin ?? _panel.captureOperationOrigin(_files);
       if (_origin?.isCurrent == false) {
-        throw StateError('The original storage account disconnected. Reconnect it before reviewing this rename.');
+        throw StateError(
+          'The original storage account disconnected. Reconnect it before reviewing this rename.',
+        );
       }
       if (_origin == null) {
         _originError = 'These items no longer have a verified storage source. Refresh the panel.';
@@ -255,9 +256,6 @@ class _BatchRenameDialogState extends ConsumerState<BatchRenameDialog> {
       _preset = null;
     });
   }
-
-  String _t(String key, [Map<String, Object> values = const {}]) =>
-      BatchRenameStrings(context).text(key, values);
 
   @override
   Widget build(BuildContext context) {

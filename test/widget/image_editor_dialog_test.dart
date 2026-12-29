@@ -263,7 +263,7 @@ class _Harness {
     crop.rotate();
     await _until(
       tester,
-      () => crop.canUndo && !crop.rotateCtrl.isAnimating,
+      () => crop.canUndo && tester.binding.transientCallbackCount == 0,
       reason: 'quarter-turn animation and crop history',
     );
     expect(

@@ -25,6 +25,22 @@ String encodeSpreadsheetString(String text) => text
       return '_x${hex.toUpperCase()}_';
     });
 
+/// A part of a text with its font, or with that of the cell.
+typedef SmlRichStringPart = ({
+  String text,
+  ({
+    String family,
+    double size,
+    bool bold,
+    bool italic,
+    bool strike,
+    String underline,
+    String rgb,
+    SmlRunVerticalPosition position,
+  })?
+  font,
+});
+
 /// Native text and run properties for one imported XLSX string.
 class SmlRichString {
   SmlRichString._(this.text, this._source, this.runs);
@@ -35,6 +51,63 @@ class SmlRichString {
 
   /// Inline styles in source order. Null properties inherit the cell font.
   final List<SmlRichStringRun> runs;
+
+  /// A text of [parts], as files other than XLSX have it.
+  factory SmlRichString.of(List<SmlRichStringPart> parts) {
+    XmlElement element(
+      String name, {
+      Map<String, String> attributes = const {},
+      List<XmlNode>? children,
+    }) => XmlElement(
+      localName: name,
+      namespaceUri: OfficeNamespaces.x,
+      attributes: [
+        for (final MapEntry(:key, :value) in attributes.entries)
+          XmlAttribute(localName: key, value: value),
+      ],
+      children: children,
+    );
+    XmlElement value(String name, String value) =>
+        element(name, attributes: {'val': value});
+    final item = element('si');
+    final runs = <SmlRichStringRun>[];
+    for (final (:text, :font) in parts) {
+      final properties = font == null
+          ? null
+          : element(
+              'rPr',
+              children: [
+                value('rFont', font.family),
+                if (font.bold) element('b'),
+                if (font.italic) element('i'),
+                if (font.strike) element('strike'),
+                if (font.rgb.isNotEmpty)
+                  element('color', attributes: {'rgb': 'FF${font.rgb}'}),
+                value('sz', '${font.size}'),
+                if (font.underline.isNotEmpty) value('u', font.underline),
+                if (font.position != SmlRunVerticalPosition.baseline)
+                  value('vertAlign', font.position.name),
+              ],
+            );
+      item.children.add(
+        element(
+          'r',
+          children: [
+            ?properties,
+            element('t')
+              ..setAttribute('space', 'preserve', prefix: 'xml')
+              ..text = encodeSpreadsheetString(text),
+          ],
+        ),
+      );
+      runs.add(SmlRichStringRun._(text, properties));
+    }
+    return SmlRichString._(
+      [for (final part in parts) part.text].join(),
+      item,
+      List.unmodifiable(runs),
+    );
+  }
 
   /// Reads either a shared string item or an inline string.
   static ({String text, SmlRichString? rich}) read(XmlPullReader reader) {

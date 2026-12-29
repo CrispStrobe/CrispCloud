@@ -8,8 +8,8 @@ import '../l10n/access_and_fkey_strings.dart';
 import '../l10n/commander_strings.dart';
 import '../l10n/navigation_strings.dart';
 import '../l10n/panel_error_strings.dart';
+import '../l10n/panel_header_strings.dart';
 import '../models/panel_side.dart';
-import '../providers/panel_source_provider.dart';
 import '../providers/providers.dart';
 import '../screens/screen_dialogs.dart' show showConnectionDialogScreen;
 import '../services/panel_source_service.dart';
@@ -165,15 +165,13 @@ class PanelListingPlaceholder extends ConsumerWidget {
                       storageReferenceForClient(current.client) != storage) {
                     return;
                   }
-                  ref
-                      .read(panelSourceProvider(side).notifier)
-                      .setSource(
-                        RemotePanelSource(
-                          providerName: providerName,
-                          client: client,
-                          path: storage.root,
-                        ),
-                      );
+                  panel.openRemoteAccount(
+                    RemotePanelSource(
+                      providerName: providerName,
+                      client: client,
+                      path: storage.root,
+                    ),
+                  );
                 }
               : () => showConnectionDialogScreen(context, targetSide: side),
         ),
@@ -252,7 +250,18 @@ class PanelListingPlaceholder extends ConsumerWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              if (state == PanelListingState.disconnected) ...[
+              if (state == PanelListingState.chooseFolder ||
+                  (state == PanelListingState.disconnected &&
+                      (panel.activeTab?.isCloudSetup == true ||
+                          panel.activeTab?.storage == null))) ...[
+                const SizedBox(height: 8),
+                Text(
+                  PanelHeaderStrings(context).text(
+                    'Connect an account or open a local folder in this pane. After connecting, choose More commands → Start folder.',
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              ] else if (state == PanelListingState.disconnected) ...[
                 const SizedBox(height: 8),
                 Text(
                   navigation.text('unavailable'),

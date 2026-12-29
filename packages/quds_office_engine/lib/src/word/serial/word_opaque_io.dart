@@ -15,8 +15,14 @@ abstract final class WordOpaqueIo {
     XmlPullReader reader,
     OpcPackage package,
     String owner,
+  ) => of(XmlDocument.readElement(reader), package, owner);
+
+  /// The [element] with the parts of the [package] that it names.
+  static WmlOpaqueBlock of(
+    XmlElement element,
+    OpcPackage package,
+    String owner,
   ) {
-    final XmlElement element = XmlDocument.readElement(reader);
     final RelationshipCollection ownerRelationships = package.relationshipsFor(
       owner,
     );
@@ -60,6 +66,23 @@ abstract final class WordOpaqueIo {
     );
   }
 
+  /// Whether [package] has all that [block] needs, as it was when read.
+  static bool fits(WmlOpaqueBlock block, OpcPackage package) =>
+      block.relationships.every(
+        (reference) =>
+            reference.targetMode == RelationshipTargetMode.external ||
+            _has(package, reference),
+      );
+
+  static bool _has(OpcPackage package, WmlOpaqueRelationship reference) {
+    final target = package.getPart(reference.target);
+    return target != null &&
+        target.contentType == reference.contentType &&
+        package.contentTypes.contentTypeFor(reference.target) ==
+            reference.contentType &&
+        crypto.sha256.convert(target.bytesView).toString() == reference.sha256;
+  }
+
   static void write(
     XmlWriter writer,
     WmlOpaqueBlock block,
@@ -74,13 +97,7 @@ abstract final class WordOpaqueIo {
     // the original content. Unrelated bytes at the same URI are not a copy.
     for (final WmlOpaqueRelationship reference in block.relationships) {
       if (reference.targetMode == RelationshipTargetMode.external) continue;
-      final PackagePart? target = package.getPart(reference.target);
-      if (target == null ||
-          target.contentType != reference.contentType ||
-          package.contentTypes.contentTypeFor(reference.target) !=
-              reference.contentType ||
-          crypto.sha256.convert(target.bytesView).toString() !=
-              reference.sha256) {
+      if (!_has(package, reference)) {
         throw StateError(
           'Cannot save preserved ${element.localName} from ${block.sourcePartUri}: '
           'payload ${reference.target} is missing or changed in the destination package',

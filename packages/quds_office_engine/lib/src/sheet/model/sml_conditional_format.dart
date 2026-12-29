@@ -645,7 +645,7 @@ class _ConditionalFormulas {
   }
 
   bool _allowed(FormulaNode node, SmlWorksheet sheet) => switch (node) {
-    LiteralNode() => true,
+    LiteralNode() || ValueNode() => true,
     ExternalCellNode() => true,
     CellNode() => _valid(node.ref),
     RangeNode() => _rangeAllowed(node.range),

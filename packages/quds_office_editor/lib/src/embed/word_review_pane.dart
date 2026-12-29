@@ -1020,13 +1020,13 @@ class _WordReviewPaneState extends State<WordReviewPane> {
       _changeQuery.trim().isNotEmpty;
 
   List<WmlRevision> _filteredChanges(List<WmlRevision> pending) {
-    final query = _changeQuery.trim().toLowerCase();
+    final query = _changeQuery.trim();
     return pending.where((revision) {
       return (_changeAuthor == null || revision.author == _changeAuthor) &&
           (_changeKind == null || revision.kind == _changeKind) &&
           (query.isEmpty ||
-              revision.text.toLowerCase().contains(query) ||
-              revision.author.toLowerCase().contains(query));
+              OfficeFind.contains(revision.text, query) ||
+              OfficeFind.contains(revision.author, query));
     }).toList();
   }
 

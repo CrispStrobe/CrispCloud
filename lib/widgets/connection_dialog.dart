@@ -45,6 +45,7 @@ import 'proxy_settings_dialog.dart';
 import 'file_encryption_recovery_dialog.dart';
 import '../l10n/app_localizations.dart';
 import '../l10n/s3_storage_class_strings.dart';
+import '../l10n/panel_header_strings.dart';
 import '../l10n/connection_dialog_extra_strings.dart';
 import '../l10n/connection_strings.dart';
 import '../l10n/connection_failure_strings.dart';
@@ -1821,20 +1822,32 @@ class _ConnectionDialogState extends ConsumerState<ConnectionDialog> {
       if (engineClient is InternxtClientAdapter) {
         engineClient.engine = _cloudEngine;
       }
-      if (_selectedProvider == CloudProvider.sftp && _sftpUsePrivateKey) {
-        await auth.loginSftpWithPrivateKey(
-          identity,
-          _sftpPrivateKey!,
-          _sftpKeyPassphraseController.text.isEmpty
-              ? null
-              : _sftpKeyPassphraseController.text,
-        );
-      } else {
-        await auth.login(
-          identity,
-          password,
-          _tfaController.text.isEmpty ? null : _tfaController.text,
-        );
+      await ref.read(panelLoginProvider).run(engineClient, () async {
+        if (_selectedProvider == CloudProvider.sftp && _sftpUsePrivateKey) {
+          await auth.loginSftpWithPrivateKey(
+            identity,
+            _sftpPrivateKey!,
+            _sftpKeyPassphraseController.text.isEmpty
+                ? null
+                : _sftpKeyPassphraseController.text,
+          );
+        } else {
+          await auth.login(
+            identity,
+            password,
+            _tfaController.text.isEmpty ? null : _tfaController.text,
+          );
+        }
+      });
+      if (!identical(auth.client, engineClient)) {
+        if (mounted) {
+          setState(() {
+            _isLoading = false;
+            _error = PanelHeaderStrings(context)
+                .text('Reconnect this account and try again.');
+          });
+        }
+        return;
       }
 
       // 5. Apply S3-specific settings after login
@@ -1859,11 +1872,8 @@ class _ConnectionDialogState extends ConsumerState<ConnectionDialog> {
       // 7. Refresh through the wrapper, after encryption has been installed.
       final active = ref.read(activePanelProvider);
       final other = oppositePanel(active);
-      // Prefer a local pane when the active pane already shows another cloud.
-      // The login flow is asynchronous: by this point auth listeners may
-      // have completed the right pane's first cloud listing and cleared its
-      // setup marker. Prefer the original dialog target; as a fallback, keep
-      // a local left pane intact when the right already owns the cloud.
+      // Prefer the original dialog target. Keep a local left pane intact
+      // when the right pane already owns the cloud connection.
       final left = ref.read(panelSourceProvider(PanelSide.local));
       final right = ref.read(panelSourceProvider(PanelSide.remote));
       final target =
@@ -1876,16 +1886,15 @@ class _ConnectionDialogState extends ConsumerState<ConnectionDialog> {
                     ref.read(panelSourceProvider(other)).isLocal
               ? other
               : active);
-      ref
-          .read(panelSourceProvider(target).notifier)
-          .setSource(
+      await ref
+          .read(panelProvider(target))
+          .openRemoteAccount(
             RemotePanelSource(
               providerName: auth.providerName,
               client: auth.client,
               path: auth.client.rootPath,
             ),
           );
-      await ref.read(panelProvider(target)).refresh();
 
       if (mounted) {
         Navigator.pop(context);

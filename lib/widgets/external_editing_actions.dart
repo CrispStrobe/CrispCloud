@@ -147,32 +147,31 @@ class ExternalEditingMenuAction {
         ),
       ],
     ),
-    onTap: () {
-      _handedOff = true;
-      unawaited(
-        Future<void>.delayed(Duration.zero, () async {
-          try {
-            if (!context.mounted) return;
-            await showExternalEditingDialog(
-              context,
-              service: ref.read(externalRemoteEditingServiceProvider),
-              source: _source,
-            );
-          } catch (error) {
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(ExternalEditingStrings(context).failure(error)),
-                ),
-              );
-            }
-          } finally {
-            _reviewOpen = false;
-          }
-        }),
-      );
-    },
+    onTap: () => unawaited(open()),
   );
+
+  Future<void> open() async {
+    _handedOff = true;
+    await Future<void>.delayed(Duration.zero);
+    try {
+      if (!context.mounted) return;
+      await showExternalEditingDialog(
+        context,
+        service: ref.read(externalRemoteEditingServiceProvider),
+        source: _source,
+      );
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(ExternalEditingStrings(context).failure(error)),
+          ),
+        );
+      }
+    } finally {
+      _reviewOpen = false;
+    }
+  }
 
   void menuClosed() {
     if (!_handedOff) _reviewOpen = false;

@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 
+import 'native_windows_path.dart';
+
 export 'native_copy_primitives_io.dart';
 
 typedef _RenameAt2Native = Int32 Function(
@@ -55,8 +57,10 @@ Future<bool> moveNativeNoReplace(String source, String destination) async {
     final lastError = kernel.lookupFunction<_LastErrorNative, _LastError>(
       'GetLastError',
     );
-    final from = _windowsPath(source).toNativeUtf16();
-    final to = _windowsPath(destination).toNativeUtf16();
+    final sourcePath = windowsFilesystemPath(source);
+    final destinationPath = windowsFilesystemPath(destination);
+    final from = sourcePath.toNativeUtf16();
+    final to = destinationPath.toNativeUtf16();
     try {
       // MOVEFILE_WRITE_THROUGH, without REPLACE_EXISTING or COPY_ALLOWED.
       if (move(from, to, 0x8) != 0) return true;
@@ -122,13 +126,4 @@ Future<bool> moveNativeNoReplace(String source, String destination) async {
     calloc.free(from);
     calloc.free(to);
   }
-}
-
-String _windowsPath(String path) {
-  final absolute = File(path).absolute.path;
-  if (absolute.startsWith(r'\\?\')) return absolute;
-  if (absolute.startsWith(r'\\')) {
-    return r'\\?\UNC\' + absolute.substring(2);
-  }
-  return r'\\?\' + absolute;
 }

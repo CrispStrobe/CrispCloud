@@ -510,15 +510,6 @@ class FileListTile extends ConsumerWidget {
     this.textStyle,
   });
 
-  String _buildSemanticLabel(FileItem f, bool selected, bool cursor) {
-    final type = f.isFolder ? 'Folder' : 'File';
-    final size = f.isFolder ? '' : ', ${formatBytes(f.size ?? 0)}';
-    final sel = selected ? ', selected' : '';
-    final collection = f.metadata?['collectionSource'];
-    final status = _collectionStatusLabel(f);
-    return '$type ${f.name}$size$sel${collection == null ? '' : ', $collection, ${f.path}'}${status.isEmpty ? '' : ', $status'}';
-  }
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final isRenaming = ref.watch(

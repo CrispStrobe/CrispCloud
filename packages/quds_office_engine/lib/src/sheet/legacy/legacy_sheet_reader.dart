@@ -11,12 +11,26 @@
 // closed because the CFB stream is not readable without the key.
 
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../../opc/ole/bounded_cfb_reader.dart';
+import '../../opc/ole/cfbf_reader.dart';
+import '../formula/formula_array_marks.dart';
+import '../formula/formula_ast.dart' show FormulaErrorValue;
 import '../formula/formula_eval.dart';
+import '../model/sml_analysis.dart';
+import '../model/sml_external_book.dart';
 import '../model/sml_workbook.dart';
+import '../serial/shape_anchor.dart';
+import '../serial/sheet_drawing_io.dart';
+import '../shared_strings.dart';
 import '../styles/sml_styles.dart';
+import 'biff_charts.dart';
+import 'biff_drawings.dart';
+import 'biff_formula.dart';
+import 'biff_shapes.dart';
+import 'biff_sheet_details.dart';
 
 /// Thrown when a legacy workbook cannot be read safely.
 class LegacySheetFormatException implements Exception {
@@ -56,22 +70,28 @@ abstract final class LegacySheetReader {
         'Not an OLE compound file or an Excel HTML workbook',
       );
     }
-    final BoundedCfbReader cfb;
+    final Uint8List? stream;
     try {
-      cfb = BoundedCfbReader(bytes);
+      final cfb = BoundedCfbReader(bytes);
+      stream =
+          cfb.readPath('Workbook') ??
+          cfb.readPath('Book') ??
+          cfb.readPath('workbook');
     } on FormatException catch (error) {
       throw LegacySheetFormatException(error.message);
+    } on CfbfException catch (error) {
+      throw LegacySheetFormatException('$error');
     }
-    final stream =
-        cfb.readPath('Workbook') ??
-        cfb.readPath('Book') ??
-        cfb.readPath('workbook');
     if (stream == null) {
       throw const LegacySheetFormatException(
         'No Workbook stream (encrypted or not a spreadsheet)',
       );
     }
-    return _BiffWorkbookParser(stream).parse();
+    try {
+      return _BiffWorkbookParser(stream).parse();
+    } on FormatException catch (error) {
+      throw LegacySheetFormatException(error.message);
+    }
   }
 }
 
@@ -303,16 +323,21 @@ class _BiffWorkbookParser {
   final List<_BiffXf> _xfs = <_BiffXf>[];
   final List<String> _strings = <String>[];
   final List<_BoundSheet> _sheets = <_BoundSheet>[];
-  final List<List<String>> _supBooks = <List<String>>[];
+  final List<_SupBook> _supBooks = <_SupBook>[];
+  final List<_BiffName> _names = <_BiffName>[];
   final Map<int, String> _paletteOverride = <int, String>{};
   final List<({int supBook, int first, int last})> _externSheets =
       <({int supBook, int first, int last})>[];
+  final BiffNames _formulaNames = BiffNames();
+  bool _locksStructure = false;
+  int? _activeSheet;
   bool _sawGlobals = false;
   bool _uses1904Dates = false;
   double? _defaultRowHeightPx;
 
   SmlWorkbook parse() {
     final records = _records(0, bytes.length);
+    final fonts = <Uint8List>[];
     for (var recordIndex = 0; recordIndex < records.length; recordIndex++) {
       final record = records[recordIndex];
       switch (record.id) {
@@ -335,10 +360,30 @@ class _BiffWorkbookParser {
         case 0x0085: // BOUNDSHEET
           final reader = _Reader(record.data);
           final position = reader.u32();
-          reader.u8(); // hidden state
+          final hidden = reader.u8() & 0x03 != 0;
           reader.u8(); // sheet type
           final name = _shortString(reader);
-          _sheets.add(_BoundSheet(name, position));
+          _sheets.add(_BoundSheet(name, position, hidden));
+        case 0x0012: // PROTECT
+          final reader = _Reader(record.data);
+          if (reader.remaining >= 2) _locksStructure = reader.u16() == 1;
+        case 0x003D: // WINDOW1
+          if (record.data.length >= 12) {
+            _activeSheet = (_Reader(record.data)..skip(10)).u16();
+          }
+        case 0x0018: // NAME
+          if (_BiffName.read(_joined(records, recordIndex)) case final name?) {
+            _names.add(name);
+          }
+        case 0x0023: // EXTERNNAME
+          final reader = _Reader(record.data);
+          if (_supBooks.isNotEmpty) {
+            var name = '';
+            if (reader.remaining > 8) name = _shortString(reader..skip(6));
+            _supBooks.last.names.add(name);
+          }
+        case 0x00EB: // MSODRAWINGGROUP
+          _drawingGroup.add(_joined(records, recordIndex));
         case 0x00FC: // SST
           _readSst(records, recordIndex);
         case 0x041E: // FORMAT
@@ -367,22 +412,25 @@ class _BiffWorkbookParser {
         case 0x01AE: // SUPBOOK
           final reader = _Reader(record.data);
           if (reader.remaining >= 2) {
-            final ctab = reader.u16();
-            if (ctab == 0x0401) {
-              // Internal reference: ctab-1 sheet names follow.
-              final names = <String>[];
-              var count = ctab - 1;
-              while (count > 0 && !reader.done) {
-                names.add(_shortString(reader));
-                count--;
-              }
-              _supBooks.add(names);
-            } else {
-              _supBooks.add(<String>[]);
+            final count = reader.u16();
+            final kind = reader.remaining >= 2 ? reader.u16() : 0;
+            final other = _SupBook(own: kind == 0x0401, addIn: kind == 0x3A01);
+            _supBooks.add(other);
+            if (!other.own && !other.addIn) {
+              _readOtherFile(_joined(records, recordIndex), count, other);
             }
           }
-        case 0x0017: // EXTERNSHEET
+        case 0x0059: // XCT
           final reader = _Reader(record.data);
+          if (reader.remaining >= 4 && _supBooks.isNotEmpty) {
+            _supBooks.last.tab = (reader..skip(2)).u16();
+          }
+        case 0x005A: // CRN
+          if (_supBooks.lastOrNull case final other? when other.target != null) {
+            _readOtherCells(_joined(records, recordIndex), other);
+          }
+        case 0x0017: // EXTERNSHEET
+          final reader = _Reader(_joined(records, recordIndex));
           if (reader.remaining >= 2) {
             final count = reader.u16();
             for (var i = 0; i < count && reader.remaining >= 6; i++) {
@@ -394,13 +442,15 @@ class _BiffWorkbookParser {
             }
           }
         case 0x0031: // FONT
-          _fonts.add(
-            _BiffFont.parse(record.data, _paletteColor),
-          );
+          fonts.add(record.data);
         case 0x000A: // EOF
           break;
       }
     }
+    // The colors that their numbers stand for come after the fonts.
+    _fonts.addAll([
+      for (final data in fonts) _BiffFont.parse(data, _paletteColor),
+    ]);
     if (!_sawGlobals && _sheets.isEmpty) {
       throw const LegacySheetFormatException('Missing BIFF workbook globals');
     }
@@ -425,6 +475,19 @@ class _BiffWorkbookParser {
       ),
       uses1904Dates: _uses1904Dates,
     );
+    for (final other in _supBooks) {
+      if (other.target case final target?) {
+        book.externalBooks.add(SmlExternalBook(target, sheets: other.sheets));
+        other.number = book.externalBooks.length;
+        other.values.forEach((cell, value) {
+          final (tab, address) = cell;
+          final sheet = other.sheets.elementAtOrNull(tab)?.toLowerCase();
+          if (sheet == null) return;
+          book.externalCellValues[(other.number, sheet, address)] = value;
+        });
+      }
+    }
+    _collectNames();
     final styles = book.styles!;
     final styleCache = <int, int>{};
     var sheetId = 0;
@@ -436,7 +499,331 @@ class _BiffWorkbookParser {
     if (book.sheets.isEmpty) {
       throw const LegacySheetFormatException('Workbook has no readable sheets');
     }
+    _defineNames(book);
+    _addCharts(book);
+    book.locksStructure = _locksStructure;
+    final active = _activeSheet;
+    if (active != null &&
+        active < book.sheets.length &&
+        !book.sheets[active].hidden) {
+      book.importedActiveSheetIndex = active;
+    }
     return book;
+  }
+
+  /// The data of the record at [index] with that of those that continue it.
+  static Uint8List _joined(List<_Record> records, int index) {
+    var end = index + 1;
+    while (end < records.length && records[end].id == 0x003C) {
+      end++;
+    }
+    if (end == index + 1) return records[index].data;
+    return Uint8List.fromList([
+      for (var i = index; i < end; i++) ...records[i].data,
+    ]);
+  }
+
+  /// The place and the [count] sheets of another file whose cells are used.
+  void _readOtherFile(Uint8List data, int count, _SupBook other) {
+    try {
+      final reader = _Reader(data)..skip(2);
+      final target = _otherTarget(_unicodeString(reader));
+      if (target == null) return;
+      for (var i = 0; i < count && reader.remaining >= 3; i++) {
+        other.sheets.add(_unicodeString(reader));
+      }
+      other.target = target;
+    } on FormatException {
+      // Its formulas keep their values.
+    }
+  }
+
+  /// A path of BIFF, whose parts are divided by characters with a meaning, as
+  /// a URL. Null for what is no file, such as the cells of other programs.
+  static String? _otherTarget(String path) {
+    if (path.trim().isEmpty) return null;
+    final encoded = path.startsWith('\x01');
+    if (!encoded && path.contains('\x03')) return null;
+    final units = path.runes.skip(encoded ? 1 : 0).toList();
+    final target = StringBuffer();
+    final plain = StringBuffer();
+    void close() {
+      final text = '$plain';
+      plain.clear();
+      target.write(
+        text.contains('://') ? Uri.encodeFull(text) : Uri.encodeComponent(text),
+      );
+    }
+
+    for (var i = 0; i < units.length; i++) {
+      final unit = units[i];
+      if (unit > 8) {
+        plain.writeCharCode(unit);
+        continue;
+      }
+      close();
+      switch (unit) {
+        case 1 when i + 1 < units.length:
+          final volume = String.fromCharCode(units[++i]);
+          target.write(volume == '@' ? 'file://' : 'file:///$volume:/');
+        case 2 || 3:
+          target.write('/');
+        case 4:
+          target.write('../');
+        case 5:
+          // The length of a long name comes before it.
+          i++;
+      }
+    }
+    close();
+    return target.isEmpty ? null : '$target';
+  }
+
+  /// The values that the file keeps of the cells in a row of another one.
+  static void _readOtherCells(Uint8List data, _SupBook other) {
+    try {
+      final reader = _Reader(data);
+      final last = reader.u8();
+      final first = reader.u8();
+      final row = reader.u16();
+      for (var col = first; col <= last && reader.remaining > 0; col++) {
+        final Object? value;
+        switch (reader.u8()) {
+          case 0x01:
+            value = reader.f64();
+          case 0x02:
+            value = _unicodeString(reader);
+          case 0x04:
+            value = reader.u8() != 0;
+            reader.skip(7);
+          case 0x10:
+            value = FormulaErrorValue(BiffFormula.errorText(reader.u8()));
+            reader.skip(7);
+          default:
+            value = null;
+            reader.skip(8);
+        }
+        if (value == null || value is double && !value.isFinite) continue;
+        other.values[(other.tab, SmlCellRef(col, row).a1)] = value;
+      }
+    } on FormatException {
+      // The rest of the row is not known.
+    }
+  }
+
+  /// Makes the sheets and names known that formulas have by their numbers.
+  void _collectNames() {
+    for (final entry in _externSheets) {
+      final own =
+          entry.supBook < _supBooks.length && _supBooks[entry.supBook].own;
+      String? name;
+      if (own && entry.first == 0xFFFF) {
+        name = BiffNames.deleted;
+      } else if (own &&
+          entry.first < _sheets.length &&
+          entry.last < _sheets.length) {
+        name = BiffNames.quoted(
+          _sheets[entry.first].name,
+          _sheets[entry.last].name,
+        );
+      } else if (_supBooks.elementAtOrNull(entry.supBook) case final other?
+          when other.target != null &&
+              entry.first == entry.last &&
+              entry.first < other.sheets.length) {
+        name = SmlExternalBook.reference(
+          other.number,
+          other.sheets[entry.first],
+        );
+      }
+      _formulaNames.sheets.add(name);
+    }
+    _formulaNames.names.addAll(_names.map((name) => name.name));
+    _formulaNames.external = (sheet, index) {
+      if (sheet >= _externSheets.length) return null;
+      final supBook = _externSheets[sheet].supBook;
+      if (supBook >= _supBooks.length) return null;
+      final book = _supBooks[supBook];
+      final names = book.own ? _formulaNames.names : book.names;
+      if (!book.own && !book.addIn || index < 1 || index > names.length) {
+        return null;
+      }
+      return names[index - 1];
+    };
+  }
+
+  /// Adds the names of the file, and what some of them say about its sheets.
+  void _defineNames(SmlWorkbook book) {
+    for (final name in _names) {
+      if (name.name.startsWith('_xlfn.') || name.tokens.isEmpty) continue;
+      final sheet = name.sheet == 0
+          ? null
+          : book.sheets.elementAtOrNull(name.sheet - 1);
+      final formula = BiffFormula.decode(name.tokens, _formulaNames);
+      if (formula == null || name.sheet > 0 && sheet == null) continue;
+      final areas = [
+        for (final part in _parts(formula))
+          ?_area(part),
+      ];
+      switch (name.name) {
+        case '_xlnm.Print_Area':
+          sheet?.printArea = areas.firstOrNull?.range;
+          continue;
+        case '_xlnm.Print_Titles':
+          for (final (sheet: _, :range) in areas) {
+            if (range.maxCol >= 255) {
+              sheet?.printTitleRows = SmlRange(
+                SmlCellRef(0, range.minRow),
+                SmlCellRef(0, range.maxRow),
+              );
+            } else {
+              sheet?.printTitleCols = SmlRange(
+                SmlCellRef(range.minCol, 0),
+                SmlCellRef(range.maxCol, 0),
+              );
+            }
+          }
+          continue;
+        case '_xlnm._FilterDatabase':
+          if (sheet != null && _filtered.contains(name.sheet - 1)) {
+            final range = areas.firstOrNull?.range;
+            if (range != null) sheet.autoFilter = SmlAutoFilter(range: range);
+          }
+          continue;
+      }
+      if (name.name.startsWith('_xlnm.')) continue;
+      final local = name.sheet > 0 ? name.sheet - 1 : null;
+      final attributes = {if (name.hidden) 'hidden': '1'};
+      final area = areas.length == 1 && !formula.contains(RegExp('[(,]'))
+          ? areas.single
+          : null;
+      if (area != null && book.sheetByName(area.sheet) != null) {
+        book.namedRanges.add(
+          SmlNamedRange(
+            name: name.name,
+            sheetName: area.sheet,
+            range: area.range,
+            localSheetId: local,
+            attributes: attributes,
+          ),
+        );
+      } else {
+        book.formulaNames.add(
+          SmlFormulaName(
+            name: name.name,
+            formula: formula,
+            localSheetId: local,
+            attributes: attributes,
+          ),
+        );
+      }
+    }
+  }
+
+  final Set<int> _filtered = <int>{};
+
+  final _charts =
+      <({SmlWorksheet sheet, BiffChartPlace place, List<_Record> records})>[];
+
+  /// Whether the records of a chart begin at [position].
+  bool _isChart(int position) =>
+      position >= 0 &&
+      position + 8 <= bytes.length &&
+      bytes[position] == 0x09 &&
+      bytes[position + 1] == 0x08 &&
+      bytes[position + 6] == 0x20 &&
+      bytes[position + 7] == 0;
+
+  final _shapes =
+      <SmlWorksheet, List<({int drawings, int charts, String anchor})>>{};
+
+  /// Puts the charts among the pictures, now that all cells are known, and then
+  /// the shapes among both.
+  void _addCharts(SmlWorkbook book) {
+    final before = <SmlWorksheet, int>{};
+    final shown = <SmlWorksheet, List<bool>>{};
+    for (final (:sheet, :place, :records) in _charts) {
+      final chart = BiffCharts.read(
+        records.map((record) => (id: record.id, data: record.data)),
+        book,
+        _formulaNames,
+        _paletteColor,
+      );
+      (shown[sheet] ??= []).add(chart != null);
+      if (chart == null) continue;
+      final drawing = SheetDrawingIo.addNativeChart(
+        book,
+        sheet,
+        chart.xml,
+        name: chart.title,
+        col: place.col,
+        row: place.row,
+        offsetX: place.x,
+        offsetY: place.y,
+        width: place.width,
+        height: place.height,
+        endMarker: place.end,
+        twoCellEditAs: place.moves,
+      );
+      final added = before[sheet] = (before[sheet] ?? 0) + 1;
+      sheet.drawings
+        ..removeLast()
+        ..insert(place.at + added - 1, drawing);
+    }
+    for (final MapEntry(key: sheet, value: shapes) in _shapes.entries) {
+      SheetDrawingIo.addShapes(book, sheet, [
+        for (final (:drawings, :charts, :anchor) in shapes)
+          (
+            below:
+                drawings +
+                (shown[sheet] ?? const []).take(charts).where((it) => it).length,
+            anchor: anchor,
+          ),
+      ], ShapeAnchor.namespaces);
+    }
+  }
+
+  final BytesBuilder _drawingGroup = BytesBuilder(copy: false);
+  late final BiffDrawings _drawings = BiffDrawings(_drawingGroup.takeBytes());
+
+  /// The parts of [formula] between commas, without the braces around it.
+  static Iterable<String> _parts(String formula) =>
+      formula.replaceAll(RegExp(r'^\(|\)$'), '').split(',');
+
+  static final _absolute = RegExp(
+    r"^(?:('(?:[^']|'')+'|[^'!:]+)!)?"
+    r'(?:\$([A-Z]+)\$([0-9]+)(?::\$([A-Z]+)\$([0-9]+))?'
+    r'|\$([A-Z]+):\$([A-Z]+)|\$([0-9]+):\$([0-9]+))$',
+  );
+
+  /// The cells that [text] stands for, if it is nothing but those.
+  static ({String sheet, SmlRange range})? _area(String text) {
+    final match = _absolute.firstMatch(text);
+    if (match == null) return null;
+    final raw = match[1] ?? '';
+    final sheet = raw.startsWith("'")
+        ? raw.substring(1, raw.length - 1).replaceAll("''", "'")
+        : raw;
+    final SmlRange range;
+    if (match[2] != null) {
+      final first = SmlCellRef.parse('${match[2]}${match[3]}');
+      range = SmlRange(
+        first,
+        match[4] == null
+            ? first
+            : SmlCellRef.parse('${match[4]}${match[5]}'),
+      );
+    } else if (match[6] != null) {
+      range = SmlRange(
+        SmlCellRef(SmlCellRef.parse('${match[6]}1').col, 0),
+        SmlCellRef(SmlCellRef.parse('${match[7]}1').col, SmlWorksheet.excelRowCount - 1),
+      );
+    } else {
+      range = SmlRange(
+        SmlCellRef(0, int.parse(match[8]!) - 1),
+        SmlCellRef(SmlWorksheet.excelColumnCount - 1, int.parse(match[9]!) - 1),
+      );
+    }
+    return (sheet: sheet, range: range);
   }
 
   SmlWorksheet _parseSheet(
@@ -445,12 +832,37 @@ class _BiffWorkbookParser {
     SmlStyleSheet styles,
     Map<int, int> styleCache,
   ) {
-    final sheet = SmlWorksheet(name: bound.name, sheetId: sheetId)
-      ..importedDefaultRowHeightPx = _defaultRowHeightPx;
+    final sheet = SmlWorksheet(
+      name: bound.name,
+      sheetId: sheetId,
+      hidden: bound.hidden,
+    )
+      ..importedDefaultRowHeightPx = _defaultRowHeightPx
+      ..nativeStyles = styles;
     if (bound.position <= 0 || bound.position >= bytes.length) {
       return sheet;
     }
     final records = _records(bound.position, bytes.length);
+    if (_isChart(bound.position)) {
+      // A chart that takes a whole sheet lies on an empty one here.
+      _charts.add((
+        sheet: sheet,
+        place: (
+          object: 0,
+          at: 0,
+          col: 0,
+          row: 0,
+          x: 0,
+          y: 0,
+          width: 720,
+          height: 450,
+          end: null,
+          moves: null,
+        ),
+        records: records,
+      ));
+      return sheet;
+    }
     final hasPrinterSettings = records.any(
       (record) => record.id == 0x004d && record.data.length > 2,
     );
@@ -466,22 +878,89 @@ class _BiffWorkbookParser {
     var paneRow = 0;
     var paneCol = 0;
     var frozen = false;
-    Uint8List? sharedTokens;
-    SmlCellRef? sharedOrigin;
-    int sharedFirstRow = 0;
-    int sharedLastRow = 0;
-    int sharedFirstCol = 0;
-    int sharedLastCol = 0;
+    // Formulas that several cells share, by the first of these cells.
+    final shared = <(int, int), Uint8List>{};
+    final arrays = <(int, int), ({SmlRange range, String formula})>{};
+    final members = <(SmlCell, (int, int))>[];
+    (int, int)? group;
+    final drawing = BytesBuilder(copy: false);
+    final objects = <BiffObject>[];
+    final charts = <int, List<_Record>>{};
+    final details = BiffSheetDetails(
+      sheet,
+      (tokens, origin) =>
+          BiffFormula.decode(tokens, _formulaNames, origin: origin),
+      _paletteColor,
+    );
     var pendingCol = -1;
-    for (final record in records) {
+    for (var index = 0; index < records.length; index++) {
+      final record = records[index];
       final reader = _Reader(record.data);
+      if (record.id == 0x003C) continue; // read with what it continues
+      var next = index + 1;
+      while (next < records.length && records[next].id == 0x003C) {
+        next++;
+      }
+      details.read(record.id, record.data, [
+        for (var i = index + 1; i < next; i++) records[i].data,
+      ]);
       switch (record.id) {
         case 0x000A: // EOF
           if (frozen) {
             if (paneRow > 0) sheet.freezeRows = paneRow;
             if (paneCol > 0) sheet.freezeCols = paneCol;
           }
+          for (final (cell, group) in members) {
+            if (arrays[group] case final array?) {
+              final start = array.range.start;
+              if (cell.ref.row == start.row && cell.ref.col == start.col) {
+                cell
+                  ..formula = array.formula
+                  ..spillRange = array.range;
+              } else {
+                cell.spillAnchor = start;
+              }
+              continue;
+            }
+            final tokens = shared[group];
+            if (tokens == null) continue;
+            _setFormula(
+              cell,
+              BiffFormula.decode(tokens, _formulaNames, origin: cell.ref),
+            );
+          }
+          details.finish();
+          if (drawing.isNotEmpty) {
+            final shapes = <({int drawings, int charts, String anchor})>[];
+            final places = _drawings.read(
+              drawing.takeBytes(),
+              sheet,
+              charts: charts.keys.toSet(),
+              objects: objects,
+              color: _paletteColor,
+              shapes: shapes,
+            );
+            if (shapes.isNotEmpty) _shapes[sheet] = shapes;
+            for (final place in places) {
+              _charts.add((
+                sheet: sheet,
+                place: place,
+                records: charts[place.object]!,
+              ));
+            }
+          }
+          if (details.hasFilter) _filtered.add(sheetId - 1);
           return sheet;
+        case 0x005D: // OBJ, which the records of a chart can follow
+          final chart = record.offset + 4 + record.data.length;
+          if (_isChart(chart)) charts[objects.length] = _records(chart, bytes.length);
+          objects.add(BiffObject(record.data));
+        case 0x01B6 when objects.isNotEmpty: // TXO, the text of an object
+          objects.last.readText(record.data, [
+            for (var i = index + 1; i < next; i++) records[i].data,
+          ], _textFont);
+        case 0x00EC: // MSODRAWING
+          drawing.add(_joined(records, index));
         case 0x002A: // PrintRowCol
           if (reader.remaining >= 2) {
             printSetup().printHeadings = reader.u16() == 1;
@@ -545,7 +1024,7 @@ class _BiffWorkbookParser {
             xf,
             styles,
             styleCache,
-          );
+          ).sourceRichString = _rich(index);
         case 0x0204: // LABEL
           final row = reader.u16();
           final col = reader.u16();
@@ -579,27 +1058,23 @@ class _BiffWorkbookParser {
           final result = reader.take(8);
           final marker = result[6] == 0xFF && result[7] == 0xFF;
           String? formula;
+          group = null;
           // FORMULA: rw, col, ixfe, result(8), grbit(2), chn(4), cce(2), rgce.
           if (reader.remaining >= 8) {
-            final grbit = reader.u16();
+            reader.u16(); // flags
             reader.u32(); // chn
             final cce = reader.u16();
             if (cce > 0 && reader.remaining >= cce) {
               final tokens = reader.take(cce);
-              formula = _decodeFormula(tokens, origin: SmlCellRef(col, row));
-              // A shared-formula master carries the tokens for the group.
-              if ((grbit & 0x0008) != 0) {
-                sharedTokens = tokens;
-                sharedOrigin = SmlCellRef(col, row);
+              group = BiffFormula.groupOf(tokens);
+              if (group == null) {
+                formula = BiffFormula.decode(
+                  tokens,
+                  _formulaNames,
+                  origin: SmlCellRef(col, row),
+                  extra: reader.take(reader.remaining),
+                );
               }
-            } else if (sharedTokens != null && sharedOrigin != null) {
-              // Child of a shared group: shift the master's relative refs.
-              formula = _shiftFormula(
-                sharedTokens,
-                row - sharedOrigin.row,
-                col - sharedOrigin.col,
-                origin: sharedOrigin,
-              );
             }
           }
           Object? value;
@@ -613,7 +1088,7 @@ class _BiffWorkbookParser {
               case 1:
                 value = result[2] != 0;
               case 2:
-                value = _errorText(result[2]);
+                value = BiffFormula.errorText(result[2]);
               default:
                 value = null;
             }
@@ -628,13 +1103,8 @@ class _BiffWorkbookParser {
             styleCache,
             overwrite: true,
           );
-          if (formula != null && formula.isNotEmpty) {
-            cell.formula = formula;
-            cell.type = cell.value is String &&
-                    FormulaEvaluator.hasErrorSpelling(cell.value)
-                ? SmlCellType.error
-                : SmlCellType.formula;
-          }
+          if (group != null) members.add((cell, group));
+          _setFormula(cell, formula);
         case 0x0207: // STRING (result of the preceding FORMULA)
           if (pendingRow >= 0) {
             final text = _unicodeString(reader);
@@ -653,7 +1123,7 @@ class _BiffWorkbookParser {
             sheet,
             row,
             col,
-            isError == 1 ? _errorText(value) : value != 0,
+            isError == 1 ? BiffFormula.errorText(value) : value != 0,
             xf,
             styles,
             styleCache,
@@ -677,6 +1147,22 @@ class _BiffWorkbookParser {
           reader.u16(); // first column
           reader.u16(); // last column
           final height = reader.u16() / 20;
+          if (reader.remaining >= 8) {
+            reader.u32();
+            // The look of cells that are not in the file.
+            final own = reader.u16() & 0x80 != 0;
+            final style = own
+                ? _ownStyle(reader.u16() & 0x0FFF, styles, styleCache)
+                : null;
+            if (style != null) {
+              sheet.row(row).nativeLayout = (
+                styleIndex: style,
+                customFormat: true,
+                thickTop: false,
+                thickBottom: false,
+              );
+            }
+          }
           final px = SmlWorksheet.rowHeightFromExcel(height);
           final baseline = sheet.importedDefaultRowHeightPx;
           // ROW records are written for every used row; only non-default
@@ -696,52 +1182,53 @@ class _BiffWorkbookParser {
           final first = reader.u16();
           final last = reader.u16();
           final width = reader.u16() / 256.0;
-          reader.u16(); // xf
+          final xf = reader.u16();
           reader.u16(); // flags
-          // A COLINFO covering the whole sheet is the default width; keeping
-          // it would turn every untouched column into an explicit width.
           // A record spanning dozens of columns is the sheet default, not an
           // explicit width for each column in the span.
           final broad = (last - first) >= 32;
+          if (width > 0 && broad) {
+            sheet.importDefaultColumnWidth(excelWidth: width);
+          }
           if (width > 0 && !broad) {
             for (var col = first; col <= last && col < 1024; col++) {
               sheet.importColumnWidth(col, width);
             }
           }
-        case 0x04BC: // SHRFMLA
-          if (reader.remaining >= 10) {
-            // ShrFmla: rwFirst(2), rwLast(2), colFirst(1), colLast(1),
-            // reserved(1), cUse(1), cce(2), rgce.
-            sharedFirstRow = reader.u16();
-            sharedLastRow = reader.u16();
-            sharedFirstCol = reader.u8();
-            sharedLastCol = reader.u8();
-            reader.u8(); // reserved
-            reader.u8(); // cUse
+          if (_ownStyle(xf, styles, styleCache) case final style?) {
+            for (var col = first; col <= last && col < 256; col++) {
+              (sheet.columnProperties[col] ??= {})['style'] = '$style';
+            }
+          }
+        case 0x04BC: // SHRFMLA, after the first formula of its cells
+          if (group != null && reader.remaining >= 10) {
+            reader.skip(8);
             final cce = reader.u16();
-            if (cce > 0 && reader.remaining >= cce) {
-              sharedTokens = reader.take(cce);
-              sharedOrigin = SmlCellRef(sharedFirstCol, sharedFirstRow);
-              final text = _decodeFormula(
-                sharedTokens,
-                origin: SmlCellRef(sharedFirstCol, sharedFirstRow),
+            if (reader.remaining >= cce) shared[group] = reader.take(cce);
+          }
+        case 0x0221: // ARRAY, after the formula of its first cell
+          if (group != null && reader.remaining >= 14) {
+            final top = reader.u16();
+            final bottom = reader.u16();
+            final left = reader.u8();
+            final right = reader.u8();
+            reader.skip(6);
+            final cce = reader.u16();
+            if (reader.remaining < cce) break;
+            final formula = BiffFormula.decode(
+              reader.take(cce),
+              _formulaNames,
+              origin: SmlCellRef(left, top),
+              extra: reader.take(reader.remaining),
+            );
+            if (formula != null) {
+              arrays[group] = (
+                range: SmlRange(
+                  SmlCellRef(left, top),
+                  SmlCellRef(right, bottom),
+                ),
+                formula: formula,
               );
-              if (text != null && text.isNotEmpty) {
-                for (var r = sharedFirstRow; r <= sharedLastRow; r++) {
-                  for (var c = sharedFirstCol; c <= sharedLastCol; c++) {
-                    final target = sheet.cell(SmlCellRef(c, r));
-                    if (target.formula == null) {
-                      target.formula = _shiftFormula(
-                        sharedTokens,
-                        r - sharedFirstRow,
-                        c - sharedFirstCol,
-                        origin: SmlCellRef(sharedFirstCol, sharedFirstRow),
-                      );
-                      target.type = SmlCellType.formula;
-                    }
-                  }
-                }
-              }
             }
           }
         case 0x00E5: // MERGEDCELLS
@@ -770,6 +1257,19 @@ class _BiffWorkbookParser {
       }
     }
     return sheet;
+  }
+
+  static void _setFormula(SmlCell cell, String? formula) {
+    if (formula == null) return;
+    cell
+      ..formula = formula
+      ..type =
+          cell.value is String && FormulaEvaluator.hasErrorSpelling(cell.value)
+          ? SmlCellType.error
+          : SmlCellType.formula;
+    if (mayTakeOneValue(formula)) {
+      cell.arrayMode = (formula: formula, scalar: true);
+    }
   }
 
   static double? _readDefaultRowHeight(_Reader reader) {
@@ -858,6 +1358,52 @@ class _BiffWorkbookParser {
     _applyStyle(cell, xfIndex, styles, styleCache);
   }
 
+  /// The look of a whole row or column, unless it is that of the workbook.
+  int? _ownStyle(int xfIndex, SmlStyleSheet styles, Map<int, int> styleCache) {
+    const normal = 15;
+    if (xfIndex == normal || math.max(xfIndex, normal) >= _xfs.length) {
+      return null;
+    }
+    final style = _styleIndex(xfIndex, styles, styleCache);
+    return style == _styleIndex(normal, styles, styleCache) ? null : style;
+  }
+
+  int _styleIndex(
+    int xfIndex,
+    SmlStyleSheet styles,
+    Map<int, int> styleCache,
+  ) => styleCache.putIfAbsent(xfIndex, () {
+    final xf = _xfs[xfIndex];
+    final font = _fontAt(xf.fontIndex);
+    final code = _formatCode(xf.formatIndex);
+    final fill = _fillRgb(xf);
+    final align = _align(xf);
+    final look = xf.look;
+    final base = styles.xfFor(
+      align: align,
+      fillRgb: fill,
+      fillColorExplicit: fill.isNotEmpty,
+      fontRgb: font?.color ?? '',
+      fontColorExplicit: (font?.color ?? '').isNotEmpty,
+      bold: font?.bold ?? false,
+      size: font?.size ?? 11,
+      fontFamily: font?.family ?? 'Calibri',
+      numFmtCode: code,
+      wrapText: look.wrap,
+      italic: font?.italic ?? false,
+    );
+    return styles.xfWithDecorations(
+      base,
+      borders: look.borders(_paletteColor),
+      vertical: look.vertical,
+      underline: font?.underline ?? '',
+      strike: font?.strike ?? false,
+      rotation: look.rotation,
+      indent: look.indent,
+      locked: look.locked,
+    );
+  });
+
   void _applyStyle(
     SmlCell cell,
     int xfIndex,
@@ -865,30 +1411,13 @@ class _BiffWorkbookParser {
     Map<int, int> styleCache,
   ) {
     if (xfIndex < 0 || xfIndex >= _xfs.length) return;
-    final engineIndex = styleCache.putIfAbsent(xfIndex, () {
-      final xf = _xfs[xfIndex];
-      final font = _fontAt(xf.fontIndex);
-      final code = _formatCode(xf.formatIndex);
-      final fill = _fillRgb(xf);
-      final align = _align(xf);
-      return styles.xfFor(
-        align: align,
-        fillRgb: fill,
-        fillColorExplicit: fill.isNotEmpty,
-        fontRgb: font?.color ?? '',
-        fontColorExplicit: (font?.color ?? '').isNotEmpty,
-        bold: font?.bold ?? false,
-        size: font?.size ?? 11,
-        fontFamily: font?.family ?? 'Calibri',
-        numFmtCode: code,
-      );
-    });
-    cell.styleIndex = engineIndex;
+    cell.styleIndex = _styleIndex(xfIndex, styles, styleCache);
     cell.hasExplicitStyleIndex = true;
     final xf = _xfs[xfIndex];
     final font = _fontAt(xf.fontIndex);
     if (font != null) {
       cell.fontBold = font.bold;
+      if (font.italic) cell.fontItalic = true;
       cell.fontSize = font.size;
       cell.fontFamily = font.family;
       if (font.color.isNotEmpty) {
@@ -898,8 +1427,42 @@ class _BiffWorkbookParser {
     }
     final fill = _fillRgb(xf);
     if (fill.isNotEmpty) cell.fillRgb = fill;
-    cell.horizontalAlign = _align(xf);
+    cell
+      ..horizontalAlign = _align(xf)
+      ..wrapText = xf.look.wrap
+      ..locked = xf.look.locked;
   }
+
+  /// The parts of the text with this number that have fonts of their own.
+  BiffTextFont? _textFont(int number) => _fontAt(number)?.ofText;
+
+  SmlRichString? _rich(int index) {
+    final runs = _runs[index];
+    if (runs == null) return null;
+    return _richStrings.putIfAbsent(index, () {
+      final text = _strings[index];
+      final parts = <SmlRichStringPart>[];
+      var start = 0;
+      _BiffFont? font;
+      for (final (place, number) in [...runs, (text.length, -1)]) {
+        final end = place.clamp(start, text.length);
+        if (end > start) {
+          parts.add((
+            text: text.substring(start, end),
+            font: font?.ofText,
+          ));
+        }
+        start = end;
+        if (number >= 0) font = _fontAt(number);
+      }
+      return parts.every((part) => part.font == null)
+          ? null
+          : SmlRichString.of(parts);
+    });
+  }
+
+  final Map<int, List<(int, int)>> _runs = <int, List<(int, int)>>{};
+  final Map<int, SmlRichString?> _richStrings = <int, SmlRichString?>{};
 
   String? _paletteColor(int index) {
     final override = _paletteOverride[index];
@@ -921,8 +1484,8 @@ class _BiffWorkbookParser {
     1 => SmlHAlign.left,
     2 => SmlHAlign.center,
     3 => SmlHAlign.right,
-    4 => SmlHAlign.center, // fill
-    5 => SmlHAlign.center, // justify
+    4 => SmlHAlign.left, // fill
+    5 => SmlHAlign.general, // justify
     6 => SmlHAlign.center, // center across selection
     _ => SmlHAlign.general,
   };
@@ -938,7 +1501,9 @@ class _BiffWorkbookParser {
       reader.u32(); // total refs
       final unique = reader.u32();
       for (var i = 0; i < unique; i++) {
-        _strings.add(reader.string());
+        final (text, runs) = reader.string();
+        _strings.add(text);
+        if (runs.isNotEmpty) _runs[i] = runs;
       }
     } on FormatException {
       // Keep the strings decoded so far; LABEL records still carry text.
@@ -948,15 +1513,20 @@ class _BiffWorkbookParser {
   List<_Record> _records(int start, int limit) {
     final out = <_Record>[];
     var pos = start;
+    var depth = 0;
     while (pos + 4 <= limit) {
       final id = bytes[pos] | (bytes[pos + 1] << 8);
       final length = bytes[pos + 2] | (bytes[pos + 3] << 8);
       if (pos + 4 + length > limit) break;
-      out.add(
-        _Record(id, pos, Uint8List.sublistView(bytes, pos + 4, pos + 4 + length)),
-      );
+      // Charts have records of their own within those of the sheet.
+      if (id == 0x0809) depth++;
+      if (depth <= 1) {
+        out.add(
+          _Record(id, pos, Uint8List.sublistView(bytes, pos + 4, pos + 4 + length)),
+        );
+      }
       pos += 4 + length;
-      if (id == 0x000A && out.length > 1) break; // EOF
+      if (id == 0x000A && --depth <= 0 && out.length > 1) break; // EOF
     }
     return out;
   }
@@ -1003,122 +1573,6 @@ class _BiffWorkbookParser {
     final bytes = reader.take(count);
     return String.fromCharCodes(bytes);
   }
-
-  String? _decodeFormula(Uint8List tokens, {SmlCellRef? origin}) {
-    try {
-      return _FormulaDecoder(
-        tokens,
-        _ixtiNames,
-        originRow: origin?.row ?? 0,
-        originCol: origin?.col ?? 0,
-      ).decode();
-    } on Object {
-      return null;
-    }
-  }
-
-  String? _shiftFormula(
-    Uint8List tokens,
-    int dRow,
-    int dCol, {
-    required SmlCellRef origin,
-  }) {
-    final text = _decodeFormula(tokens, origin: origin);
-    if (text == null || (dRow == 0 && dCol == 0)) return text;
-    return _shiftA1(text, dRow, dCol);
-  }
-
-  static String _shiftA1(String formula, int dRow, int dCol) {
-    final out = StringBuffer();
-    var i = 0;
-    var inString = false;
-    while (i < formula.length) {
-      final ch = formula[i];
-      if (ch == '"') {
-        inString = !inString;
-        out.write(ch);
-        i++;
-        continue;
-      }
-      if (!inString) {
-        final match = RegExp(
-          r'^(\$?)([A-Za-z]{1,3})(\$?)([0-9]+)',
-        ).firstMatch(formula.substring(i));
-        if (match != null) {
-          final before = i > 0 ? formula[i - 1] : '';
-          if (!RegExp(r'[A-Za-z0-9_]').hasMatch(before)) {
-            final colAbs = match.group(1)!.isNotEmpty;
-            final rowAbs = match.group(3)!.isNotEmpty;
-            final col = _columnIndex(match.group(2)!) + (colAbs ? 0 : dCol);
-            final row = int.parse(match.group(4)!) - 1 + (rowAbs ? 0 : dRow);
-            if (col >= 0 && row >= 0) {
-              out.write(
-                '${colAbs ? '\$' : ''}${_columnLetters(col)}'
-                '${rowAbs ? '\$' : ''}${row + 1}',
-              );
-              i += match.end;
-              continue;
-            }
-          }
-        }
-      }
-      out.write(ch);
-      i++;
-    }
-    return out.toString();
-  }
-
-  static int _columnIndex(String letters) {
-    var index = 0;
-    for (final rune in letters.toUpperCase().runes) {
-      index = index * 26 + (rune - 64);
-    }
-    return index - 1;
-  }
-
-  static String _columnLetters(int index) {
-    var value = index + 1;
-    var letters = '';
-    while (value > 0) {
-      final remainder = (value - 1) % 26;
-      letters = String.fromCharCode(65 + remainder) + letters;
-      value = (value - 1) ~/ 26;
-    }
-    return letters;
-  }
-
-  /// Resolve each EXTERNSHEET index to a sheet name (empty for external books).
-  List<String> get _ixtiNames {
-    final names = <String>[];
-    for (final entry in _externSheets) {
-      if (entry.supBook < 0 || entry.supBook >= _supBooks.length) {
-        names.add('');
-        continue;
-      }
-      final book = _supBooks[entry.supBook];
-      final index = entry.first;
-      if (book.isEmpty) {
-        // Internal SUPBOOK without embedded names: index the workbook's sheets.
-        names.add(
-          index >= 0 && index < _sheets.length ? _sheets[index].name : '',
-        );
-        continue;
-      }
-      names.add(index >= 0 && index < book.length ? book[index] : '');
-    }
-    return names;
-  }
-
-  static String _errorText(int code) => switch (code) {
-    0x00 => '#NULL!',
-    0x07 => '#DIV/0!',
-    0x0F => '#VALUE!',
-    0x17 => '#REF!',
-    0x1D => '#NAME?',
-    0x24 => '#NUM!',
-    0x2A => '#N/A',
-    _ => '#ERROR!',
-  };
 }
 
 extension on _Reader {
@@ -1130,8 +1584,74 @@ extension on _Reader {
   }
 }
 
+/// This workbook, another one, or the functions of add-ins.
+class _SupBook {
+  _SupBook({required this.own, required this.addIn});
+
+  final bool own;
+  final bool addIn;
+  final List<String> names = <String>[];
+
+  /// The other file that this is, its number in formulas, its sheets, and the
+  /// values of its cells by the numbers of their sheets.
+  String? target;
+  int number = 0;
+  final sheets = <String>[];
+  final values = <(int, String), Object>{};
+
+  /// The sheet whose cells come next.
+  int tab = 0;
+}
+
+/// A name with its formula, and the number of the sheet that it is for.
+class _BiffName {
+  _BiffName(this.name, this.sheet, this.tokens, {required this.hidden});
+
+  final String name;
+  final int sheet;
+  final Uint8List tokens;
+  final bool hidden;
+
+  static const _builtIn = <int, String>{
+    0x06: 'Print_Area',
+    0x07: 'Print_Titles',
+    0x0D: '_FilterDatabase',
+  };
+
+  static _BiffName? read(Uint8List data) {
+    try {
+      final bytes = BiffBytes(data);
+      final flags = bytes.u16();
+      bytes.u8(); // key
+      final length = bytes.u8();
+      final size = bytes.u16();
+      bytes.u16(); // reserved
+      final sheet = bytes.u16();
+      bytes.take(4); // lengths of texts that Excel no longer has
+      var name = bytes.text(length);
+      if (flags & 0x20 != 0) {
+        final code = name.codeUnitAt(0);
+        name = '_xlnm.${_builtIn[code] ?? 'Builtin$code'}';
+      }
+      return _BiffName(
+        name,
+        sheet,
+        // Macros have names, too, that are of no use here.
+        flags & 0x0E != 0 ? Uint8List(0) : bytes.take(size),
+        hidden: flags & 1 != 0,
+      );
+    } on FormatException {
+      // Formulas count the names, so that there has to be one.
+      return _BiffName('#NAME?', 0, Uint8List(0), hidden: true);
+    } on RangeError {
+      return _BiffName('#NAME?', 0, Uint8List(0), hidden: true);
+    }
+  }
+}
+
 class _BoundSheet {
-  _BoundSheet(this.name, this.position);
+  _BoundSheet(this.name, this.position, this.hidden);
+  final bool hidden;
   final String name;
   final int position;
 }
@@ -1143,13 +1663,30 @@ class _BiffFont {
     required this.color,
     required this.family,
     required this.italic,
+    required this.underline,
+    required this.strike,
+    required this.position,
   });
 
   final double size;
   final bool bold;
   final bool italic;
+  final String underline;
+  final bool strike;
   final String color;
   final String family;
+  final SmlRunVerticalPosition position;
+
+  BiffTextFont get ofText => (
+    family: family,
+    size: size,
+    bold: bold,
+    italic: italic,
+    strike: strike,
+    underline: underline,
+    rgb: color,
+    position: position,
+  );
 
   static _BiffFont parse(
     Uint8List data,
@@ -1160,8 +1697,8 @@ class _BiffFont {
     final attributes = reader.u16();
     final colorIndex = reader.u16();
     final weight = reader.u16();
-    reader.u16(); // escapement
-    reader.u8(); // underline
+    final escapement = reader.u16();
+    final underline = reader.u8();
     reader.u8(); // family
     reader.u8(); // charset
     reader.u8(); // reserved
@@ -1177,8 +1714,21 @@ class _BiffFont {
       size: height / 20,
       bold: (weight >= 700) || (attributes & 0x01) != 0,
       italic: (attributes & 0x02) != 0,
+      underline: switch (underline) {
+        0x01 => 'single',
+        0x02 => 'double',
+        0x21 => 'singleAccounting',
+        0x22 => 'doubleAccounting',
+        _ => '',
+      },
+      strike: (attributes & 0x08) != 0,
       color: rgb ?? '',
       family: name.isEmpty ? 'Calibri' : name,
+      position: switch (escapement) {
+        1 => SmlRunVerticalPosition.superscript,
+        2 => SmlRunVerticalPosition.subscript,
+        _ => SmlRunVerticalPosition.baseline,
+      },
     );
   }
 }
@@ -1191,6 +1741,7 @@ class _BiffXf {
     required this.isStyle,
     required this.fillPattern,
     required this.fillForeground,
+    required this.look,
   });
 
   final int fontIndex;
@@ -1199,6 +1750,7 @@ class _BiffXf {
   final bool isStyle;
   final int fillPattern;
   final int fillForeground;
+  final BiffCellLook look;
 
   static _BiffXf parse(Uint8List data) {
     final reader = _Reader(data);
@@ -1221,6 +1773,7 @@ class _BiffXf {
       isStyle: (flags & 0x0004) != 0,
       fillPattern: (brdbkg2 >> 26) & 0x3F,
       fillForeground: brdbkg3 & 0x007F,
+      look: BiffCellLook.read(data),
     );
   }
 }
@@ -1253,7 +1806,8 @@ class _SstReader {
 
   int _u16Across() => _byteAcross() | (_byteAcross() << 8);
 
-  String string() {
+  /// A text, and the numbers of the fonts from places in it on.
+  (String, List<(int, int)>) string() {
     final count = _u16Across();
     final flags = _byteAcross();
     final high = (flags & 0x01) != 0;
@@ -1262,46 +1816,23 @@ class _SstReader {
     final runs = rich ? _u16Across() : 0;
     final extLength = ext ? _u32Across() : 0;
     final codes = <int>[];
-    var remaining = count;
-    while (remaining > 0) {
-      while (_reader.done) {
+    var wide = high;
+    while (codes.length < count) {
+      if (_reader.done) {
         if (!_advance()) throw const FormatException('Truncated SST string');
-        // A CONTINUE that splits a string begins with a fresh flags byte.
-        final continuationFlags = _reader.u8();
-        if ((continuationFlags & 0x01) != 0) {
-          // Switch the remaining characters of this string to UTF-16; the
-          // decoder below reads two bytes per code unit from here on.
-          if (!high) {
-            for (var i = 0; i < remaining; i++) {
-              codes.add(_u16Across());
-            }
-            remaining = 0;
-          }
-        }
+        // The rest of a split string says again how wide its letters are.
+        wide = _reader.u8() & 0x01 != 0;
+        continue;
       }
-      if (remaining == 0) break;
-      if (high) {
-        if (_reader.remaining < 2) {
-          if (!_advance()) throw const FormatException('Truncated SST string');
-          _reader.u8();
-          continue;
-        }
-        codes.add(_reader.u16());
-        remaining--;
-      } else {
-        codes.add(_reader.u8());
-        remaining--;
-      }
+      codes.add(wide ? _reader.u16() : _reader.u8());
     }
-    if (runs > 0) {
-      for (var i = 0; i < runs * 4; i++) {
-        _byteAcross();
-      }
-    }
+    final fonts = [
+      for (var i = 0; i < runs; i++) (_u16Across(), _u16Across()),
+    ];
     for (var i = 0; i < extLength; i++) {
       _byteAcross();
     }
-    return String.fromCharCodes(codes);
+    return (String.fromCharCodes(codes), fonts);
   }
 
   int _u32Across() {
@@ -1311,311 +1842,6 @@ class _SstReader {
     final d = _byteAcross();
     return a | (b << 8) | (c << 16) | (d << 24);
   }
-}
-
-class _FormulaDecoder {
-  _FormulaDecoder(
-    this.tokens,
-    this.sheetNames, {
-    this.originRow = 0,
-    this.originCol = 0,
-  });
-
-  final Uint8List tokens;
-  final List<String> sheetNames;
-  final int originRow;
-  final int originCol;
-  final List<String> _stack = <String>[];
-  int _pos = 0;
-
-  String decode() {
-    while (_pos < tokens.length) {
-      _token();
-    }
-    return _stack.isEmpty ? '' : _stack.last;
-  }
-
-  void _push(String value) => _stack.add(value);
-
-  String _pop() {
-    if (_stack.isEmpty) throw const FormatException('Formula stack underflow');
-    return _stack.removeLast();
-  }
-
-  void _binary(String op) {
-    final right = _pop();
-    final left = _pop();
-    _push('($left$op$right)');
-  }
-
-  void _token() {
-    final id = tokens[_pos++];
-    switch (id) {
-      case 0x03:
-        _binary('+');
-      case 0x04:
-        _binary('-');
-      case 0x05:
-        _binary('*');
-      case 0x06:
-        _binary('/');
-      case 0x07:
-        _binary('^');
-      case 0x08:
-        _binary('&');
-      case 0x09:
-        _binary('<');
-      case 0x0A:
-        _binary('<=');
-      case 0x0B:
-        _binary('=');
-      case 0x0C:
-        _binary('>=');
-      case 0x0D:
-        _binary('>');
-      case 0x0E:
-        _binary('<>');
-      case 0x11:
-        _binary(':');
-      case 0x12:
-        _push('+${_pop()}');
-      case 0x13:
-        _push('-${_pop()}');
-      case 0x14:
-        _push('${_pop()}%');
-      case 0x15:
-        _push('(${_pop()})');
-      case 0x16:
-        _push('');
-      case 0x17: {
-        final count = tokens[_pos++];
-        final flags = tokens[_pos++];
-        final high = (flags & 0x01) != 0;
-        final codes = <int>[];
-        for (var i = 0; i < count; i++) {
-          if (high) {
-            codes.add(tokens[_pos] | (tokens[_pos + 1] << 8));
-            _pos += 2;
-          } else {
-            codes.add(tokens[_pos++]);
-          }
-        }
-        final text = String.fromCharCodes(codes);
-        _push('"${text.replaceAll('"', '""')}"');
-      }
-      case 0x19: {
-        // tAttr: grbit(1), data(2). fSum marks an AutoSum over the range
-        // already on the stack; Excel often emits this instead of tFuncVar.
-        final flags = tokens[_pos];
-        _pos += 3;
-        if ((flags & 0x10) != 0 && _stack.isNotEmpty) {
-          _push('SUM(${_pop()})');
-        } else if ((flags & 0x04) != 0 && _stack.length >= 2) {
-          // fChoose: the stack holds extra CHOOSE arguments; keep the value.
-        }
-      }
-      case 0x1C:
-        _pos += 1;
-        _push('#ERROR!');
-      case 0x1D:
-        _push(tokens[_pos++] != 0 ? 'TRUE' : 'FALSE');
-      case 0x1E:
-        _push('${tokens[_pos] | (tokens[_pos + 1] << 8)}');
-        _pos += 2;
-      case 0x1F: {
-        final value = ByteData.sublistView(tokens, _pos, _pos + 8)
-            .getFloat64(0, Endian.little);
-        _pos += 8;
-        _push('$value');
-      }
-      case 0x21:
-      case 0x41:
-      case 0x61: {
-        final index = tokens[_pos] | (tokens[_pos + 1] << 8);
-        _pos += 2;
-        final name = _functionName(index);
-        // tFunc carries no argument count; the function id fixes it.
-        final arity = _fixedArity[index] ?? 1;
-        final args = <String>[];
-        for (var i = 0; i < arity; i++) {
-          args.insert(0, _pop());
-        }
-        _push('$name(${args.join(',')})');
-      }
-      case 0x22:
-      case 0x42:
-      case 0x62: {
-        final argc = tokens[_pos++];
-        final index = tokens[_pos] | (tokens[_pos + 1] << 8);
-        _pos += 2;
-        final args = <String>[];
-        for (var i = 0; i < argc; i++) {
-          args.insert(0, _pop());
-        }
-        _push('${_functionName(index & 0x7FFF)}(${args.join(',')})');
-      }
-      case 0x24:
-      case 0x44:
-      case 0x64: {
-        final row = tokens[_pos] | (tokens[_pos + 1] << 8);
-        final col = tokens[_pos + 2] | (tokens[_pos + 3] << 8);
-        _pos += 4;
-        _push(_cellRef(col & 0x3FFF, row, col));
-      }
-      case 0x25:
-      case 0x45:
-      case 0x65: {
-        final row1 = tokens[_pos] | (tokens[_pos + 1] << 8);
-        final row2 = tokens[_pos + 2] | (tokens[_pos + 3] << 8);
-        final col1 = tokens[_pos + 4] | (tokens[_pos + 5] << 8);
-        final col2 = tokens[_pos + 6] | (tokens[_pos + 7] << 8);
-        _pos += 8;
-        _push(
-          '${_cellRef(col1 & 0x3FFF, row1, col1)}:'
-          '${_cellRef(col2 & 0x3FFF, row2, col2)}',
-        );
-      }
-      case 0x3A:
-      case 0x5A:
-      case 0x7A: {
-        final ixti = tokens[_pos] | (tokens[_pos + 1] << 8);
-        _pos += 2;
-        final row = tokens[_pos] | (tokens[_pos + 1] << 8);
-        final col = tokens[_pos + 2] | (tokens[_pos + 3] << 8);
-        _pos += 4;
-        _push(_cellRef3d(ixti, col & 0x3FFF, row, col));
-      }
-      case 0x3B:
-      case 0x5B:
-      case 0x7B: {
-        final ixti = tokens[_pos] | (tokens[_pos + 1] << 8);
-        _pos += 2;
-        final row1 = tokens[_pos] | (tokens[_pos + 1] << 8);
-        final row2 = tokens[_pos + 2] | (tokens[_pos + 3] << 8);
-        final col1 = tokens[_pos + 4] | (tokens[_pos + 5] << 8);
-        final col2 = tokens[_pos + 6] | (tokens[_pos + 7] << 8);
-        _pos += 8;
-        _push(
-          '${_cellRef3d(ixti, col1 & 0x3FFF, row1, col1)}:'
-          '${_cellRef3d(ixti, col2 & 0x3FFF, row2, col2)}',
-        );
-      }
-      case 0x23:
-      case 0x43:
-      case 0x63:
-        _pos += 4;
-        _push('#NAME?');
-      case 0x2A:
-      case 0x4A:
-      case 0x6A: // tRefErr
-        _pos += 4;
-        _push('#REF!');
-      case 0x2B:
-      case 0x4B:
-      case 0x6B: // tAreaErr
-        _pos += 8;
-        _push('#REF!');
-      case 0x3C:
-      case 0x5C:
-      case 0x7C: { // tRefErr3d
-        final ixti = tokens[_pos] | (tokens[_pos + 1] << 8);
-        _pos += 6;
-        _push('${_sheetPrefix(ixti)}#REF!');
-      }
-      case 0x3D:
-      case 0x5D:
-      case 0x7D: { // tAreaErr3d
-        final ixti = tokens[_pos] | (tokens[_pos + 1] << 8);
-        _pos += 10;
-        _push('${_sheetPrefix(ixti)}#REF!');
-      }
-      case 0x2C:
-      case 0x4C:
-      case 0x6C: {
-        // tRefN: signed row delta (2), signed column delta (1), flags (1).
-        final int rowDelta = _int16(tokens, _pos);
-        final int colDelta = _int8(tokens[_pos + 2]);
-        _pos += 4;
-        final int row = originRow + rowDelta;
-        final int col = originCol + colDelta;
-        if (row >= 0 && col >= 0) {
-          _push('${_letters(col)}${row + 1}');
-        } else {
-          _push('#REF!');
-        }
-      }
-      case 0x2D:
-      case 0x4D:
-      case 0x6D: {
-        // tAreaN: four deltas then flags.
-        final int row1 = originRow + _int16(tokens, _pos);
-        final int row2 = originRow + _int16(tokens, _pos + 2);
-        final int col1 = originCol + _int8(tokens[_pos + 4]);
-        final int col2 = originCol + _int8(tokens[_pos + 5]);
-        _pos += 7;
-        if (row1 >= 0 && row2 >= 0 && col1 >= 0 && col2 >= 0) {
-          _push('${_letters(col1)}${row1 + 1}:${_letters(col2)}${row2 + 1}');
-        } else {
-          _push('#REF!');
-        }
-      }
-      case 0x20:
-      case 0x40:
-      case 0x60:
-        // Array constant: skip safely.
-        _pos += 1;
-        throw const FormatException('Array constants are not decoded');
-      default:
-        throw FormatException('Unknown BIFF token 0x${id.toRadixString(16)}');
-    }
-  }
-
-  String _cellRef(int col, int row, int flags) {
-    // PtgRef col flags: bit 14 fColRel, bit 15 fRwRel.
-    final colAbs = (flags & 0x4000) == 0;
-    final rowAbs = (flags & 0x8000) == 0;
-    return '${colAbs ? '\$' : ''}${_letters(col)}${rowAbs ? '\$' : ''}${row + 1}';
-  }
-
-  String _sheetPrefix(int ixti) {
-    if (ixti < 0 || ixti >= sheetNames.length) return '';
-    final name = sheetNames[ixti];
-    if (name.isEmpty) return '';
-    return name.contains(' ') ? "'$name'!" : '$name!';
-  }
-
-  String _cellRef3d(int ixti, int col, int row, int flags) {
-    final ref = _cellRef(col, row, flags);
-    if (ixti >= 0 && ixti < sheetNames.length) {
-      final name = sheetNames[ixti];
-      if (name.isEmpty) return ref;
-      return name.contains(' ') ? "'$name'!$ref" : '$name!$ref';
-    }
-    return ref;
-  }
-
-  static String _letters(int index) {
-    var value = index + 1;
-    var out = '';
-    while (value > 0) {
-      final remainder = (value - 1) % 26;
-      out = String.fromCharCode(65 + remainder) + out;
-      value = (value - 1) ~/ 26;
-    }
-    return out;
-  }
-
-  static int _int16(Uint8List bytes, int offset) {
-    if (offset + 2 > bytes.length) {
-      throw const FormatException('Truncated token');
-    }
-    final value = bytes[offset] | (bytes[offset + 1] << 8);
-    return value >= 0x8000 ? value - 0x10000 : value;
-  }
-
-  static int _int8(int value) => value >= 0x80 ? value - 0x100 : value;
-
-  static String _functionName(int id) => _functions[id] ?? 'FUNC$id';
 }
 
 /// Paletted BIFF8 colours (index 8 = black … index 63).
@@ -1660,336 +1886,4 @@ const Map<int, String> _builtInFormats = <int, String>{
   47: 'mmss.0',
   48: '##0.0E+0',
   49: '@',
-};
-
-/// Fixed argument counts for tokens that use `tFunc` rather than `tFuncVar`.
-const Map<int, int> _fixedArity = <int, int>{
-  3: 1, // ISERROR
-  10: 0, // NA
-  19: 0, // PI
-  20: 1, // SQRT
-  21: 2, // POWER
-  22: 1, // EXP
-  23: 1, // LN
-  24: 1, // ABS
-  25: 1, // INT
-  26: 1, // SIGN
-  27: 2, // ROUND
-  30: 2, // REPT
-  32: 1, // LEN
-  33: 1, // VALUE
-  34: 0, // TRUE
-  35: 0, // FALSE
-  39: 2, // MOD
-  68: 1, // MONTH
-  69: 1, // YEAR
-  70: 1, // WEEKDAY
-  71: 1, // HOUR
-  72: 1, // MINUTE
-  73: 1, // SECOND
-  74: 0, // NOW
-  75: 1, // AREAS
-  76: 1, // ROWS
-  77: 1, // COLUMNS
-  82: 2, // SEARCH
-  86: 1, // TYPE
-  97: 2, // ATAN2
-  98: 1, // ASIN
-  99: 1, // ACOS
-  111: 1, // CHAR
-  112: 1, // LOWER
-  113: 1, // UPPER
-  114: 1, // PROPER
-  115: 2, // LEFT
-  116: 2, // RIGHT
-  118: 1, // TRIM
-  121: 1, // CODE
-  125: 2, // CELL
-  127: 1, // ISTEXT
-  128: 1, // ISNUMBER
-  129: 1, // ISBLANK
-  130: 1, // T
-  131: 1, // N
-  140: 1, // DATEVALUE
-  141: 1, // TIMEVALUE
-  162: 1, // CLEAN
-  169: 1, // COUNTA (var in practice; keep 1 for the common case)
-  183: 1, // PRODUCT (var)
-  189: 1, // DPRODUCT
-  190: 1, // ISNONTEXT
-  193: 1, // STDEVP
-  194: 1, // VARP
-  197: 2, // TRUNC
-  198: 1, // ISLOGICAL
-  212: 2, // ROUNDUP
-  213: 2, // ROUNDDOWN
-  216: 2, // RANK
-  221: 0, // TODAY
-  227: 1, // MEDIAN (var)
-  228: 1, // SUMPRODUCT (var)
-  229: 1, // SINH
-  230: 1, // COSH
-  231: 1, // TANH
-  232: 1, // ASINH
-  233: 1, // ACOSH
-  234: 1, // ATANH
-  269: 1, // AVEDEV
-  277: 2, // CONFIDENCE
-  279: 1, // EVEN
-  283: 1, // FISHER
-  284: 1, // FISHERINV
-  285: 2, // FLOOR
-  288: 2, // CEILING
-  298: 1, // ODD
-  299: 2, // PERMUT
-  318: 1, // DEVSQ
-  319: 1, // GEOMEAN
-  320: 1, // HARMEAN
-  321: 1, // SUMSQ
-  330: 1, // MODE
-  331: 2, // TRIMMEAN
-  342: 1, // RADIANS
-  343: 1, // DEGREES
-  350: 1, // ROMAN
-  353: 1, // PHONETIC
-};
-
-const Map<int, String> _functions = <int, String>{
-  0: 'COUNT',
-  1: 'IF',
-  2: 'ISNA',
-  3: 'ISERROR',
-  4: 'SUM',
-  5: 'AVERAGE',
-  6: 'MIN',
-  7: 'MAX',
-  8: 'ROW',
-  9: 'COLUMN',
-  10: 'NA',
-  11: 'NPV',
-  12: 'STDEV',
-  15: 'SIN',
-  16: 'COS',
-  17: 'TAN',
-  18: 'ATAN',
-  19: 'PI',
-  20: 'SQRT',
-  21: 'POWER',
-  22: 'EXP',
-  23: 'LN',
-  24: 'ABS',
-  25: 'INT',
-  26: 'SIGN',
-  27: 'ROUND',
-  28: 'LOOKUP',
-  29: 'INDEX',
-  30: 'REPT',
-  31: 'MID',
-  32: 'LEN',
-  33: 'VALUE',
-  34: 'TRUE',
-  35: 'FALSE',
-  36: 'AND',
-  37: 'OR',
-  38: 'NOT',
-  39: 'MOD',
-  48: 'TEXT',
-  56: 'FV',
-  57: 'PV',
-  58: 'NPER',
-  59: 'PMT',
-  60: 'RATE',
-  62: 'IRR',
-  63: 'MIRR',
-  64: 'MATCH',
-  65: 'DATE',
-  66: 'TIME',
-  67: 'DAY',
-  68: 'MONTH',
-  69: 'YEAR',
-  70: 'WEEKDAY',
-  71: 'HOUR',
-  72: 'MINUTE',
-  73: 'SECOND',
-  74: 'NOW',
-  75: 'AREAS',
-  76: 'ROWS',
-  77: 'COLUMNS',
-  78: 'OFFSET',
-  82: 'SEARCH',
-  83: 'TRANSPOSE',
-  86: 'TYPE',
-  97: 'ATAN2',
-  98: 'ASIN',
-  99: 'ACOS',
-  100: 'CHOOSE',
-  101: 'HLOOKUP',
-  102: 'VLOOKUP',
-  105: 'ISREF',
-  109: 'LOG',
-  111: 'CHAR',
-  112: 'LOWER',
-  113: 'UPPER',
-  114: 'PROPER',
-  115: 'LEFT',
-  116: 'RIGHT',
-  117: 'EXACT',
-  118: 'TRIM',
-  119: 'REPLACE',
-  120: 'SUBSTITUTE',
-  121: 'CODE',
-  124: 'FIND',
-  125: 'CELL',
-  126: 'ISERR',
-  127: 'ISTEXT',
-  128: 'ISNUMBER',
-  129: 'ISBLANK',
-  130: 'T',
-  131: 'N',
-  140: 'DATEVALUE',
-  141: 'TIMEVALUE',
-  142: 'SLN',
-  143: 'SYD',
-  144: 'DDB',
-  148: 'INDIRECT',
-  162: 'CLEAN',
-  163: 'MDETERM',
-  164: 'MINVERSE',
-  165: 'MMULT',
-  169: 'COUNTA',
-  183: 'PRODUCT',
-  184: 'FACT',
-  189: 'DPRODUCT',
-  190: 'ISNONTEXT',
-  193: 'STDEVP',
-  194: 'VARP',
-  197: 'TRUNC',
-  198: 'ISLOGICAL',
-  199: 'DCOUNTA',
-  204: 'USDOLLAR',
-  205: 'FINDB',
-  206: 'SEARCHB',
-  207: 'REPLACEB',
-  208: 'LEFTB',
-  209: 'RIGHTB',
-  210: 'MIDB',
-  211: 'LENB',
-  212: 'ROUNDUP',
-  213: 'ROUNDDOWN',
-  214: 'ASC',
-  215: 'DBCS',
-  216: 'RANK',
-  219: 'ADDRESS',
-  220: 'DAYS360',
-  221: 'TODAY',
-  222: 'VDB',
-  227: 'MEDIAN',
-  228: 'SUMPRODUCT',
-  229: 'SINH',
-  230: 'COSH',
-  231: 'TANH',
-  232: 'ASINH',
-  233: 'ACOSH',
-  234: 'ATANH',
-  235: 'DGET',
-  244: 'INFO',
-  247: 'DB',
-  252: 'FREQUENCY',
-  261: 'ERROR.TYPE',
-  269: 'AVEDEV',
-  270: 'BETADIST',
-  271: 'GAMMALN',
-  272: 'BETAINV',
-  273: 'BINOMDIST',
-  274: 'CHIDIST',
-  275: 'CHIINV',
-  276: 'COMBIN',
-  277: 'CONFIDENCE',
-  278: 'CRITBINOM',
-  279: 'EVEN',
-  280: 'EXPONDIST',
-  281: 'FDIST',
-  282: 'FINV',
-  283: 'FISHER',
-  284: 'FISHERINV',
-  285: 'FLOOR',
-  286: 'GAMMADIST',
-  287: 'GAMMAINV',
-  288: 'CEILING',
-  289: 'HYPGEOMDIST',
-  290: 'LOGNORMDIST',
-  291: 'LOGINV',
-  292: 'NEGBINOMDIST',
-  293: 'NORMDIST',
-  294: 'NORMSDIST',
-  295: 'NORMINV',
-  296: 'NORMSINV',
-  297: 'STANDARDIZE',
-  298: 'ODD',
-  299: 'PERMUT',
-  300: 'POISSON',
-  301: 'TDIST',
-  302: 'WEIBULL',
-  303: 'SUMXMY2',
-  304: 'SUMX2MY2',
-  305: 'SUMX2PY2',
-  306: 'CHITEST',
-  307: 'CORREL',
-  308: 'COVAR',
-  309: 'FORECAST',
-  310: 'FTEST',
-  311: 'INTERCEPT',
-  312: 'PEARSON',
-  313: 'RSQ',
-  314: 'STEYX',
-  315: 'SLOPE',
-  316: 'TTEST',
-  317: 'PROB',
-  318: 'DEVSQ',
-  319: 'GEOMEAN',
-  320: 'HARMEAN',
-  321: 'SUMSQ',
-  322: 'KURT',
-  323: 'SKEW',
-  324: 'ZTEST',
-  325: 'LARGE',
-  326: 'SMALL',
-  327: 'QUARTILE',
-  328: 'PERCENTILE',
-  329: 'PERCENTRANK',
-  330: 'MODE',
-  331: 'TRIMMEAN',
-  332: 'TINV',
-  336: 'CONCATENATE',
-  337: 'POWER',
-  342: 'RADIANS',
-  343: 'DEGREES',
-  344: 'SUBTOTAL',
-  345: 'SUMIF',
-  346: 'COUNTIF',
-  347: 'COUNTBLANK',
-  348: 'ISPMT',
-  350: 'ROMAN',
-  351: 'GETPIVOTDATA',
-  352: 'HYPERLINK',
-  353: 'PHONETIC',
-  354: 'AVERAGEA',
-  355: 'MAXA',
-  356: 'MINA',
-  357: 'STDEVPA',
-  358: 'VARPA',
-  359: 'STDEVA',
-  360: 'VARA',
-  361: 'BAHTTEXT',
-  362: 'THAIDAYOFWEEK',
-  363: 'THAIDIGIT',
-  364: 'THAIMONTHOFYEAR',
-  365: 'THAINUMSOUND',
-  366: 'THAINUMSTRING',
-  367: 'THAISTRINGLENGTH',
-  368: 'ISTHAIDIGIT',
-  369: 'ROUNDBAHTDOWN',
-  370: 'ROUNDBAHTUP',
-  371: 'THAIYEAR',
-  372: 'RTD',
 };

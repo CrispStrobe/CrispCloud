@@ -72,11 +72,35 @@ void main() {
   );
 
   test('changed opaque VML payload is refused before export', () {
-    final document = WordDeserializer().read(_package());
-    document.package!
+    void change(WmlDocument document) => document.package!
         .getPart('/word/media/legacy.png')!
         .writeBytes(Uint8List.fromList([9, 8, 7]));
-    expect(() => WordSerializer().writeBytes(document), throwsStateError);
+
+    // A shape with a pattern can't be written without the part.
+    final package = _package();
+    final part = package.getPart('/word/document.xml')!;
+    part.writeText(
+      part
+          .readText()
+          .replaceAll('v:shape', 'v:oval')
+          .replaceAll('<v:imagedata', '<v:fill type="tile"'),
+    );
+    final pattern = WordDeserializer().read(package);
+    change(pattern);
+    expect(() => WordSerializer().writeBytes(pattern), throwsStateError);
+
+    // A picture is still known, and becomes a new one.
+    final picture = WordDeserializer().read(_package());
+    change(picture);
+    final saved = OpcPackage.openBytes(WordSerializer().writeBytes(picture));
+    expect(
+      saved.getPart('/word/document.xml')!.readText(),
+      contains('<w:drawing'),
+    );
+    expect(
+      WordDeserializer().read(saved).visuals.single.visual.imageBytes,
+      _png,
+    );
   });
 
   test('VML pictures and rules survive repeated saves', () async {

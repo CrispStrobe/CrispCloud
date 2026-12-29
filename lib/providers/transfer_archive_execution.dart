@@ -101,7 +101,12 @@ extension _ArchiveExecution on TransferNotifier {
                   id: id,
                   operation: operation,
                   providerNames: transferProviderNames(plan),
-                  resourceClaims: transferResourceClaims(plan),
+                  resourceClaims: transferResourceClaims(
+                    plan,
+                    fixedArchiveOutput:
+                        recoveryJobId == null &&
+                        plan.entries.first.recovery?['archiveKind'] == 'create',
+                  ),
                   notBefore: job.scheduledAt,
                   maxRetries: 0,
                   retainCompletedTask: false,

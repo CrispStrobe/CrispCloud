@@ -4,6 +4,7 @@ import '../../opc/content_types.dart';
 import '../../opc/opc_archive.dart';
 import '../../opc/package_part.dart';
 import '../../opc/relationships.dart';
+import '../../visual/office_visual.dart';
 import '../../xml/namespaces.dart';
 import '../../xml/xml_node.dart';
 import '../properties/wml_properties.dart';
@@ -927,6 +928,16 @@ final class _PartPorter {
       ]) {
         story.forEach(_paragraph);
       }
+      for (final visuals in [
+        section.headerVisuals,
+        section.footerVisuals,
+        section.firstHeaderVisuals,
+        section.firstFooterVisuals,
+        section.evenHeaderVisuals,
+        section.evenFooterVisuals,
+      ]) {
+        visuals.forEach(_visual);
+      }
     }
     for (final note in [...document.footnotes, ...document.endnotes]) {
       _blocks(note.blocks);
@@ -947,6 +958,8 @@ final class _PartPorter {
       final block = blocks[index];
       if (block is WmlOpaqueBlock) {
         blocks[index] = _block(block);
+      } else if (block is WmlVisual) {
+        _visual(block);
       } else if (block is WmlParagraph) {
         _paragraph(block);
       } else {
@@ -966,8 +979,22 @@ final class _PartPorter {
           content: _block(inline.content),
           runPropertiesXml: inline.runPropertiesXml,
         );
+      } else if (inline is WmlRun) {
+        if (inline.inlineVisual case final visual?) _visual(visual);
       }
     }
+  }
+
+  void _visual(WmlVisual visual) {
+    final object = visual.visual.object;
+    if (object == null) return;
+    visual.visual.object = OfficeVisualObject(
+      _block(object.content),
+      object.preview,
+      width: object.width,
+      height: object.height,
+      picture: object.picture,
+    );
   }
 
   WmlOpaqueBlock _block(WmlOpaqueBlock block) {

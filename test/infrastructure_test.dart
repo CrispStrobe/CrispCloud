@@ -6,12 +6,10 @@
 // - ThumbnailService
 // - Delta sync (content hash comparison)
 
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:path/path.dart' as p;
 
 import 'package:crisp_cloud/services/cert_pinning_service.dart';
 import 'package:crisp_cloud/services/file_cache_service.dart';

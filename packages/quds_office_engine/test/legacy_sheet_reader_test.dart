@@ -31,7 +31,7 @@ void main() {
     expect(total.formula, 'SUM(B2:B5)');
     expect(total.value, 4000.75);
     expect(total.type, SmlCellType.formula);
-    expect(data.cellA1('B10').formula, '(B7/4)');
+    expect(data.cellA1('B10').formula, 'B7/4');
   });
 
   test('keeps number formats, merges, widths and row heights', () {
@@ -211,9 +211,9 @@ void sharedFormulaTests() {
       ).readAsBytesSync(),
     );
     final sheet = book.sheets.first;
-    expect(sheet.cellA1('B1').formula, '(A1*2)');
-    expect(sheet.cellA1('B2').formula, '(A2*2)');
-    expect(sheet.cellA1('B50').formula, '(A50*2)');
+    expect(sheet.cellA1('B1').formula, 'A1*2');
+    expect(sheet.cellA1('B2').formula, 'A2*2');
+    expect(sheet.cellA1('B50').formula, 'A50*2');
     expect(sheet.cellA1('B50').value, 100);
   });
 }

@@ -55,6 +55,32 @@ void main() {
       },
     );
 
+    test(
+      '$label spool preserves gaps, partial words and trailing zeros',
+      () async {
+        final spool = await create(2 * 1024 * 1024);
+        addTearDown(spool.dispose);
+        final expected = BytesBuilder();
+        for (final chunk in [
+          Uint8List(299999),
+          Uint8List(17)..[16] = 128,
+          Uint8List(4),
+          Uint8List(600000),
+          Uint8List(16)..[15] = 255,
+          Uint8List(321001),
+        ]) {
+          expected.add(chunk);
+          await spool.write(chunk);
+        }
+        await spool.finish();
+        final bytes = BytesBuilder();
+        await for (final chunk in spool.openRead()) {
+          bytes.add(chunk);
+        }
+        expect(bytes.takeBytes(), expected.takeBytes());
+      },
+    );
+
     test('$label spool captures input and refuses invalid reads', () async {
       final spool = await create(5);
       addTearDown(spool.dispose);

@@ -81,9 +81,12 @@ Choose **Copy** or **Move**, then review:
 - conflict policy;
 - metadata or capability warnings.
 
-**Start** runs in the foreground. **Queue** and **Schedule** are available for
-recoverable jobs. Unsupported destinations or unsafe writes are blocked before
-work starts.
+**Start** returns you to the panes once an ordinary copy, move or native file
+drop is in the queue. Browser drops and archive member reviews stay open.
+In **Operations**, use **Parallel transfers** to set a shared limit for files
+and jobs. The default is three. **Queue in background** and **Schedule** are
+available for eligible jobs. Unsupported destinations or unsafe writes are
+blocked before work starts.
 
 During conflicts you can skip, replace, keep both, rename or resume a verified
 partial transfer. Append means concatenate; it does not mean resume.

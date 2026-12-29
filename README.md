@@ -11,11 +11,47 @@ the web/PWA, with local, cloud, network and archive sources in one workspace.
 
 For **Windows x64**, download `crispcloud-windows-x64.zip` from the release,
 extract the entire folder and run `crisp_cloud.exe` alongside its DLLs and data.
-The ZIP contains an unsigned application.
+The ZIP contains an unsigned application. If Windows reports a missing
+`MSVCP140.dll`, `VCRUNTIME140.dll` or `VCRUNTIME140_1.dll`, install the
+[x64 Visual C++ Redistributable from Microsoft](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170)
+and reopen CrispCloud. Version 1.3.13 requires these libraries on the PC.
 
 This update keeps queued transfers tied to the selected accounts, recovers
 interrupted work and picks up local edits in watched folders. See the
 [transfer guide](docs/transfer-queue.md) for recovery and scheduling details.
+
+### In development
+
+[Unreleased changes](docs/releases/unreleased.md) include a Windows installer,
+an account-specific **More commands → Start folder** setting, a shorter editor
+menu and a preview before restoring saved tabs. SFTP opens at the server’s
+login directory by default. The quick copy and move dialogs identify both
+panes and keep the destination you reviewed. Press **F2** for full options.
+
+In **Operations**, set **Parallel transfers** to control how many files can run
+at once. The default is three. A multi-file upload stays in one job, which
+shows how many slots it uses. Raising the limit takes effect during an upload.
+Running batches share spare slots, and paused jobs show how many they still
+reserve. After **Start Copy** accepts a drop from Windows Explorer, the pane
+is ready for another drop. New folders can upload together to the same
+existing cloud folder, whether you drop them together or separately.
+With **Merge**, new files in existing folders can also transfer in parallel.
+Choose **Skip** to leave existing files alone or **Keep both** to copy
+under numbered names. Both options support parallel transfers.
+Local copies can use several slots even when CrispCloud needs to create
+the destination first. With **Reserve destination disk space before copying**,
+each active file reserves its own space. Choose **Job actions → Show files**
+to follow each file. Set **Client streaming rate (KiB/s)** to share one limit across
+the files in a job. Leave it blank for unlimited streaming.
+See [queue limits](docs/transfer-queue.md#scheduling-and-parallelism).
+
+**Create archive** now accepts ordinary files selected in a native pane when
+the pane omits the symbolic-link flag. For a large local ZIP, the dialog
+estimates space for the temporary and destination copies, shows free space
+where available and explains the lower limits for password-protected ZIPs.
+During packing, verification and saving you can see progress and estimated
+time remaining for each step. See
+[large ZIP limits and Windows tests](docs/archive-operation-queue.md#large-local-zip-files).
 
 ## Highlights
 
@@ -109,25 +145,37 @@ bash tool/build_macos_local.sh --release
 
 ## Nightly builds
 
-[Download the rolling nightly prerelease](https://github.com/CrispStrobe/CrispCloud/releases/tag/nightly)
-for the latest published development build. The **Nightly** workflow checks
-`main` daily at **02:00 UTC** (03:00 CET / 04:00 CEST) or on manual dispatch
-from `main`. It compares the actual Git tag's commit, not GitHub's release
-`target_commitish` (which can simply be the branch name). An already published
-commit skips analysis, tests and platform builds; an incomplete publication is
-eligible for retry. All builders and the publisher use the same source commit.
+Find the newest [nightly downloads](https://github.com/CrispStrobe/CrispCloud/releases?q=nightly-&expanded=true)
+in GitHub Releases. Each snapshot lists the full source revision and links to
+the last verified download for each platform. A link marked **previous revision**
+keeps an older working package available while its replacement is being fixed.
 
-Only one public rolling nightly is retained. The Web package is required for
-publication; unavailable platform builds are listed in the notes, and no older
-platform binaries are silently carried over. Binaries and SHA-256 files are
-verified and privately staged before replacing the previous nightly. Nightly
-macOS DMG/ZIP and Android signing-certificate evidence are included when
-available. Intermediate Actions build artifacts have a five-day retention
-period. The app’s Nightly update channel compares the embedded Git revision
-against the published source commit and only offers a package for its own
-platform. Stable releases and App Store distribution remain separate.
+The [nightly workflow](.github/workflows/nightly.yml) checks main at 02:17 and
+09:37 UTC. A new revision needs verified Windows and web packages before it
+can be published. Windows must pass startup, parallel transfer and two 7 GiB
+ZIP checks. A repair can publish just the missing platforms for the same
+revision. Each snapshot has a unique tag, checksums and a build manifest.
+The previous rolling release remains available in the release history.
+
+[Build and recovery instructions](docs/nightly-operations.md) cover sibling
+updates, manual rebuilds, monitoring and independent TestFlight promotion.
 
 ## Tests
+
+Run [Windows live tests](.github/workflows/windows-live.yml) from GitHub
+Actions to check two 7 GiB ZIP cases, twelve parallel upload scenarios,
+parallel downloads with and without disk reservation, and local copies. The job summaries list the verified live tests.
+
+Run `python3 tool/run_provider_acceptance.py` for loopback DAV and S3
+adapter checks, including presigned links, interrupted transfers and account changes. See
+[provider acceptance](docs/provider-acceptance.md) for the opt-in Nextcloud,
+S3, Google Drive, OneDrive, Dropbox and Internxt test setup.
+
+Before analyzing a fresh checkout, follow the
+[vendored package dependency steps in CI](.github/workflows/ci.yml).
+The proofing tests use their own development dependencies. If the analyzer
+cannot resolve `package:test/test.dart` there, run
+`(cd packages/quds_proofing_spacy && dart pub get)` from the repository root.
 
 ```bash
 flutter test                                  # unit and widget tests

@@ -464,7 +464,10 @@ void main() {
       SmlPivotTable(source: SmlRange.parse('A1:B3'), rowField: 0, dataField: 1),
     );
     final OpcPackage xlsx = SheetSerializer().write(book);
-    expect(xlsx.getPart('/xl/sparklines1.xml'), isNotNull);
+    expect(
+      xlsx.getPart('/xl/worksheets/sheet1.xml')!.readText(),
+      contains('x14:sparklineGroups'),
+    );
     expect(xlsx.getPart('/xl/pivotCache/pivotCacheDefinition1.xml'), isNotNull);
     expect(xlsx.getPart('/xl/pivotTables/pivotTable1.xml'), isNotNull);
     final SmlWorkbook openedBook = SheetDeserializer().read(xlsx);

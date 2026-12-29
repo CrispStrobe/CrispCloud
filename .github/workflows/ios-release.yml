@@ -34,6 +34,39 @@ on:
         type: boolean
         default: false
 
+  workflow_call:
+    inputs:
+      source_sha:
+        required: true
+        type: string
+      dry_run:
+        type: boolean
+        default: true
+      distribute_testflight:
+        type: boolean
+        default: false
+    secrets:
+      ASC_API_KEY_P8_BASE64:
+        required: true
+      ASC_APP_ID:
+        required: true
+      ASC_ISSUER_ID:
+        required: true
+      ASC_KEY_ID:
+        required: true
+      ASC_PROFILE_BASE64:
+        required: true
+      ASC_PROFILE_FILEPROVIDER_BASE64:
+        required: true
+      ASC_PROFILE_SHAREEXT_BASE64:
+        required: false
+      ASC_TEAM_ID:
+        required: true
+      DIST_CERT_P12_BASE64:
+        required: true
+      DIST_CERT_PASSWORD:
+        required: true
+
 env:
   # The xcode-27 image starts steps without a UTF-8 locale, so codesign decodes
   # the identity name "...Ströbele..." as MacRoman ("Str√∂bele") and reports
@@ -61,10 +94,19 @@ jobs:
     # x86-only tooling found) only ship Xcode 26.x, so the store build runs on
     # GitHub's xcode-27 image (arm64) and fails before signing if the SDK is
     # older.
+    if: inputs.source_sha == '' || (github.ref == 'refs/heads/main' && inputs.source_sha == github.sha)
     runs-on: xcode-27
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
+      - name: Cache pinned iOS shell sources
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: packages/crisp_ios_shell/.build/downloads
+          key: ios-shell-sources-${{ hashFiles('packages/crisp_ios_shell/tool/sources.json') }}
 
       - name: Select the newest Xcode 27 and require the iOS 27 SDK
         run: |
@@ -82,7 +124,7 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
@@ -228,7 +270,7 @@ jobs:
           PATH="/usr/bin:$PATH" flutter build ios --release --no-pub --config-only --no-codesign \
             --dart-define=CRISP_DISTRIBUTION=appstore --dart-define=CRISP_ENABLE_FUSE=false \
             --dart-define=APP_VERSION="$VER+$BUILD" \
-            --dart-define=GIT_HASH="$(git rev-parse --short HEAD)"
+            --dart-define=GIT_HASH="$(git rev-parse HEAD)"
           # Retried only on the CocoaPods CDN's rate limit (HTTP 429).
           tool/pod_install_with_retry.sh ios
           # Xcode 27 rejects (error, not warning) any target below iOS 15.0, and
@@ -337,7 +379,7 @@ jobs:
 
       - name: Upload iOS source diagnostics
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ios-release-source-diagnostics
           path: build/source-diagnostics/ios/
@@ -345,7 +387,7 @@ jobs:
           retention-days: 14
 
       - name: Upload IPA artifact and crypto evidence
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: CrispCloud-ios-ipa
           path: |
@@ -400,7 +442,7 @@ jobs:
 
       - name: Retain live Apple export preflight evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ios-apple-export-preflight
           path: build/export-compliance/apple-export-preflight.json

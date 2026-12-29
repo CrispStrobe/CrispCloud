@@ -68,6 +68,7 @@ extension _BrowserCommands on _FileBrowserScreenState {
       'editWith',
       context.commanderTr('Edit with…'),
       () => chooseEditorForSelection(context, ref),
+      available: () => editorChoiceTarget(_activePanel(ref)) != null,
     );
     add(
       'copyNames',
@@ -473,7 +474,14 @@ extension _BrowserCommands on _FileBrowserScreenState {
       ('terminal', ShortcutAction.terminal),
     ]) {
       final command = commands['workflow:$id'];
-      if (command == null) continue;
+      if (command == null ||
+          (action == ShortcutAction.chooseEditor &&
+              (editorChoiceTarget(_activePanel(ref))?.name
+                      .toLowerCase()
+                      .endsWith('.pdf') ??
+                  false))) {
+        continue;
+      }
       commands[command.id] = BrowserMenuCommandBinding(
         id: command.id,
         label: command.label,

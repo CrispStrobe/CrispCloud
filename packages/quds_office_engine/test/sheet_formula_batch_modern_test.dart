@@ -243,7 +243,10 @@ void main() {
         xml,
         contains('_xlfn.MAP({1,2;3,4},_xlfn.LAMBDA(_xlpm.xx,_xlpm.xx+B2))'),
       );
-      expect(xml, contains('_xlfn.LAMBDA(_xlpm.xx,_xlfn.LET(xx,2,xx))'));
+      expect(
+        xml,
+        contains('_xlfn.LAMBDA(_xlpm.xx,_xlfn.LET(_xlpm.xx,2,_xlpm.xx))'),
+      );
       expect(
         package.getPart('/xl/workbook.xml')!.readText(),
         contains('_xlfn.LAMBDA(_xlpm.xx,_xlpm.xx+1)'),

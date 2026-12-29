@@ -105,6 +105,7 @@ ForceCommand internal-sftp
                         "flutter",
                         "test",
                         "--no-pub",
+                        "--concurrency=1",
                         "--tags",
                         "live",
                         "--run-skipped",

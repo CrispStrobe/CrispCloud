@@ -1,0 +1,94 @@
+name: Prepare and publish a sibling refresh
+
+on:
+  workflow_call:
+    inputs:
+      source:
+        required: true
+        type: string
+    secrets:
+      # Fine-grained PAT restricted to CrispCloud, or a GitHub App installation
+      # token, with Contents and Pull requests write. A dedicated credential
+      # allows the ordinary PR workflows to run automatically.
+      SIBLING_UPDATE_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: github.repository == 'CrispStrobe/CrispCloud' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      revision: ${{ steps.detect.outputs.revision }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check installed pin against upstream
+        id: detect
+        env:
+          SOURCE: ${{ inputs.source }}
+        run: python3 tool/refresh_siblings.py detect "$SOURCE"
+      - name: Read the committed Flutter version
+        id: flutter
+        if: steps.detect.outputs.revision != '' && inputs.source != 'crisp-cloud-rs'
+        run: |
+          version="$(jq -er .flutter .fvmrc)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        if: steps.flutter.outputs.version != ''
+        with:
+          flutter-version: ${{ steps.flutter.outputs.version }}
+          channel: stable
+      - name: Resolve pins and run targeted compatibility checks
+        if: steps.detect.outputs.revision != ''
+        env:
+          SOURCE: ${{ inputs.source }}
+          BEFORE: ${{ steps.detect.outputs.before }}
+          REVISION: ${{ steps.detect.outputs.revision }}
+        run: |
+          python3 tool/refresh_siblings.py prepare "$SOURCE" \
+            --before "$BEFORE" --revision "$REVISION" --artifact "$RUNNER_TEMP/sibling-change"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.detect.outputs.revision != ''
+        with:
+          name: sibling-refresh-${{ inputs.source }}
+          path: ${{ runner.temp }}/sibling-change
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: prepare
+    permissions:
+      contents: write
+    if: needs.prepare.outputs.revision != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sibling-refresh-${{ inputs.source }}
+          path: ${{ runner.temp }}/sibling-change
+      - name: Publish a focused branch or pull request
+        env:
+          GH_TOKEN: ${{ secrets.SIBLING_UPDATE_TOKEN || github.token }}
+          BRANCH_ONLY: ${{ secrets.SIBLING_UPDATE_TOKEN == '' }}
+          SOURCE: ${{ inputs.source }}
+          REVISION: ${{ needs.prepare.outputs.revision }}
+          REPOSITORY: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          options=()
+          if [[ "$BRANCH_ONLY" == true ]]; then
+            options+=(--branch-only)
+          fi
+          python3 tool/refresh_siblings.py publish "$SOURCE" \
+            --artifact "$RUNNER_TEMP/sibling-change" --revision "$REVISION" \
+            --repository "$REPOSITORY" --default-branch "$DEFAULT_BRANCH" "${options[@]}"

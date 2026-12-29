@@ -252,16 +252,16 @@ const commanderCompletionTranslations = <String, List<String>>{
     "무제한",
     "غير محدود",
   ],
-  "Limits bytes fed to the copy stream. Verification and native/server-side copies are not limited; buffered uploads may still burst.":
+  "All files in this job share the limit. Verification and native or server-side copies are exempt. Buffered uploads may briefly exceed it.":
       [
-        "Begrenzt die dem Kopierstream zugeführten Bytes. Prüfung und native/serverseitige Kopien sind nicht begrenzt; gepufferte Uploads können weiterhin kurzzeitig schneller sein.",
-        "Limite les octets fournis au flux de copie. La vérification et les copies natives ou serveur ne sont pas limitées ; les envois mis en mémoire tampon peuvent avoir des pointes.",
-        "Limita los bytes del flujo de copia. No limita la verificación ni las copias nativas o del servidor; las cargas almacenadas en búfer pueden tener ráfagas.",
-        "Limita os bytes enviados ao fluxo de cópia. A verificação e as cópias nativas ou no servidor não são limitadas; envios em buffer podem ter picos.",
-        "限制送入复制流的字节数。验证及原生或服务器端复制不受限制；缓冲上传仍可能出现突发流量。",
-        "コピーストリームに渡すバイト数を制限します。検証とネイティブ・サーバー側コピーは対象外です。バッファ付きアップロードでは一時的に速度が上がる場合があります。",
-        "복사 스트림에 전달되는 바이트 수를 제한합니다. 검증과 네이티브·서버 측 복사는 제한하지 않으며 버퍼 업로드는 순간적으로 속도가 높아질 수 있습니다.",
-        "يحد من البايتات المرسلة إلى تدفق النسخ. لا يشمل التحقق أو النسخ الأصلي أو على الخادم؛ وقد تظل للرفع المخزن مؤقتًا دفعات سريعة.",
+        "Alle Dateien dieses Auftrags teilen sich das Limit. Prüfungen sowie native und serverseitige Kopien sind ausgenommen. Gepufferte Uploads können das Limit kurz überschreiten.",
+        "Tous les fichiers de cette tâche partagent la limite. Les vérifications et les copies natives ou côté serveur sont exclues. Les envois en mémoire tampon peuvent la dépasser brièvement.",
+        "Todos los archivos de esta tarea comparten el límite. Se excluyen la verificación y las copias nativas o en el servidor. Las subidas en búfer pueden superarlo brevemente.",
+        "Todos os arquivos desta tarefa compartilham o limite. A verificação e as cópias nativas ou no servidor ficam de fora. Envios em buffer podem excedê-lo por instantes.",
+        "此任务中的所有文件共享限速。验证、原生复制和服务器端复制不受限。缓冲上传可能短暂超出限速。",
+        "このジョブの全ファイルで上限を共有します。検証、ネイティブコピー、サーバー側のコピーは対象外です。バッファーを使うアップロードでは一時的に上限を超えることがあります。",
+        "이 작업의 모든 파일이 속도 제한을 공유합니다. 검증과 네이티브 또는 서버 측 복사는 제외됩니다. 버퍼링된 업로드는 잠시 제한을 초과할 수 있습니다.",
+        "تتشارك جميع ملفات هذه المهمة الحد نفسه. يُستثنى التحقق والنسخ الأصلي أو على الخادم. قد يتجاوز الرفع المخزّن مؤقتًا هذا الحد لفترة وجيزة.",
       ],
   "Literal text search scans the complete file with bounded memory. Regex, Office documents, and archive members use a 64 MiB text limit; files beyond it are reported. Symbolic links are not followed.":
       [

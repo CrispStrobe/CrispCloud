@@ -112,6 +112,18 @@ class TransferQueue extends ChangeNotifier {
   }
 
   int get maxConcurrent => _queue.maxConcurrent;
+  int get usedSlots => _queue.usedSlots;
+  int slotsFor(String taskId) => _queue.slotsFor(taskId);
+  bool tryExpandClaims(
+    String taskId,
+    List<shared.TransferResourceClaim> claims,
+  ) => _queue.tryExpandClaims(taskId, claims);
+
+  bool tryReserveNewPath(String taskId, shared.TransferResourceClaim claim) =>
+      _queue.tryExpandClaims(taskId, [claim], requireNewPath: true);
+
+  void Function() watchBorrowSlot(String taskId, void Function() wake) =>
+      _queue.watchBorrowSlot(taskId, wake);
   void Function()? tryBorrowSlot(String taskId) => _queue.tryBorrowSlot(taskId);
   int get maxRetries => _queue.maxRetries;
   Duration get retryBaseDelay => _queue.retryBaseDelay;

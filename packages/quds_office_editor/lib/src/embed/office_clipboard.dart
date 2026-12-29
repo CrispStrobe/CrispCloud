@@ -47,6 +47,7 @@ class OfficeClipboardCell {
     this.formula,
     this.type = SmlCellType.string,
     this.text = '',
+    this.source,
   });
 
   /// value API.
@@ -58,8 +59,11 @@ class OfficeClipboardCell {
   /// type API.
   final SmlCellType type;
 
-  /// text API.
+  /// The text as it is shown.
   final String text;
+
+  /// The copied cell of a sheet, with its place and format.
+  final SmlCell? source;
 }
 
 /// In-memory Office payload plus the last plain text written to the OS clipboard.
@@ -76,6 +80,8 @@ class OfficeClipboardPayload {
     this.shape,
     this.visual,
     this.slide,
+    this.workbook,
+    this.cut = false,
   }) : paragraphs = paragraphs ?? <List<OfficeClipboardSpan>>[],
        cells = cells ?? <List<OfficeClipboardCell>>[],
        wordBlocks = wordBlocks ?? <WmlBlock>[];
@@ -97,7 +103,7 @@ class OfficeClipboardPayload {
     final rows = WordTableClipboard.textRows(fragment);
     return OfficeClipboardPayload(
       kind: OfficeClipboardKind.richText,
-      plain: rows.map((row) => row.map(_quoteTsvField).join('\t')).join('\n'),
+      plain: writeTsv(rows),
       cells: [
         for (final row in rows)
           [
@@ -204,6 +210,12 @@ class OfficeClipboardPayload {
   /// slide API.
   final PmlSlide? slide;
 
+  /// The workbook of the copied [cells].
+  final SmlWorkbook? workbook;
+
+  /// Whether the [cells] were cut, so that their formulas move unchanged.
+  final bool cut;
+
   /// isEmpty API.
   bool get isEmpty {
     return plain.isEmpty &&
@@ -231,15 +243,40 @@ class OfficeClipboardPayload {
     return text.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n');
   }
 
-  /// parseTsv API.
+  /// The fields of a table that another program wrote as text. Fields with
+  /// tabs, line breaks or quotation marks are in quotation marks.
   static List<List<String>> parseTsv(String text) {
-    final List<String> lines = splitPlainLines(text);
-    while (lines.isNotEmpty && lines.last.isEmpty) {
-      lines.removeLast();
+    final all = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    final rows = <List<String>>[[]];
+    var at = 0;
+    while (true) {
+      final quoted = _quotedTsvField.matchAsPrefix(all, at);
+      if (quoted != null) {
+        rows.last.add(quoted[1]!.replaceAll('""', '"'));
+        at = quoted.end;
+      } else {
+        final end = all.indexOf(_tsvSeparator, at);
+        rows.last.add(all.substring(at, end < 0 ? all.length : end));
+        at = end < 0 ? all.length : end;
+      }
+      if (at == all.length) break;
+      if (all[at++] == '\n') rows.add([]);
     }
-    return <List<String>>[for (final String line in lines) line.split('\t')];
+    while (rows.isNotEmpty && rows.last.length == 1 && rows.last.single == '') {
+      rows.removeLast();
+    }
+    return rows;
   }
+
+  /// [rows] as text that [parseTsv] and other programs read.
+  static String writeTsv(List<List<String>> rows) =>
+      rows.map((row) => row.map(_quoteTsvField).join('\t')).join('\n');
 }
+
+final _tsvSeparator = RegExp('[\t\n]');
+
+// A mark at the beginning belongs to the text unless one ends the field.
+final _quotedTsvField = RegExp('"((?:[^"]|"")*)"(?=[\t\n]|\$)');
 
 final _quotedTsvCharacters = RegExp('[\t\r\n"]');
 

@@ -1,3 +1,6 @@
+import 'dart:io' show FileSystemException, Platform;
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart';
 
 import '../services/archive_creation_service.dart';
@@ -27,6 +30,22 @@ String archiveCreationText(
 }
 
 String archiveCreationError(BuildContext context, Object error) {
+  if (!kIsWeb && error is FileSystemException) {
+    final code = error.osError?.errorCode;
+    // Windows ERROR_DISK_FULL / ERROR_HANDLE_DISK_FULL and ERROR_FILE_TOO_LARGE.
+    // The corresponding POSIX errors are ENOSPC and EFBIG.
+    final full = Platform.isWindows ? code == 112 || code == 39 : code == 28;
+    final tooLarge = Platform.isWindows ? code == 223 : code == 27;
+    if (full || tooLarge) {
+      final message = archiveCreationText(
+        context,
+        full
+            ? 'The drive is full. Check free space on both the temporary drive and the destination, then try again.'
+            : 'The file is too large for this drive. Choose a drive that supports large files or split the selection.',
+      );
+      return error.path == null ? message : '$message\n${error.path}';
+    }
+  }
   if (error is! ArchiveCreationException) return error.toString();
   final key = switch (error.code) {
     ArchiveCreationError.invalidName => 'Enter a filename with the selected archive extension and no path separators.',
@@ -56,6 +75,16 @@ String archiveCreationError(BuildContext context, Object error) {
 }
 
 const _messages = <String, List<String>>{
+  'Free space in GiB · temporary drive {0} · destination {1}': [
+    'Freier Speicher in GiB · temporäres Laufwerk {0} · Ziel {1}',
+    'Espace libre en Gio · disque temporaire {0} · destination {1}',
+    'Espacio libre en GiB · unidad temporal {0} · destino {1}',
+    'Espaço livre em GiB · unidade temporária {0} · destino {1}',
+    '可用空间（GiB）· 临时驱动器 {0} · 目标位置 {1}',
+    '空き容量（GiB）· 一時ドライブ {0} · 保存先 {1}',
+    '여유 공간(GiB) · 임시 드라이브 {0} · 대상 {1}',
+    'المساحة المتاحة بوحدة GiB · القرص المؤقت {0} · الوجهة {1}',
+  ],
   'The archive was created. Recovery information: {0}': [
     'Das Archiv wurde erstellt. Wiederherstellungsinformationen: {0}',
     'L’archive a été créée. Informations de récupération : {0}',
@@ -75,6 +104,36 @@ const _messages = <String, List<String>>{
     '一時停止',
     '일시 정지',
     'إيقاف مؤقت',
+  ],
+  'The drive is full. Check free space on both the temporary drive and the destination, then try again.': [
+    'Das Laufwerk ist voll. Prüfen Sie den freien Speicherplatz auf dem Laufwerk für temporäre Dateien und am Ziel. Versuchen Sie es dann erneut.',
+    'Le disque est plein. Vérifiez l’espace libre sur le disque temporaire et à destination, puis réessayez.',
+    'La unidad está llena. Comprueba el espacio libre en la unidad temporal y en el destino y vuelve a intentarlo.',
+    'A unidade está cheia. Confira o espaço livre na unidade temporária e no destino e tente novamente.',
+    '磁盘已满。请检查临时磁盘和目标磁盘的可用空间，然后重试。',
+    'ドライブがいっぱいです。一時ファイル用ドライブと保存先の空き容量を確認してから再試行してください。',
+    '드라이브가 가득 찼습니다. 임시 드라이브와 대상 드라이브의 여유 공간을 확인한 후 다시 시도하세요.',
+    'محرك الأقراص ممتلئ. تحقق من المساحة المتاحة على محرك الملفات المؤقتة وفي الوجهة، ثم أعد المحاولة.',
+  ],
+  'The file is too large for this drive. Choose a drive that supports large files or split the selection.': [
+    'Die Datei ist für dieses Laufwerk zu groß. Wählen Sie ein Laufwerk, das große Dateien unterstützt, oder teilen Sie die Auswahl auf.',
+    'Le fichier est trop volumineux pour ce disque. Choisissez un disque compatible avec les fichiers volumineux ou divisez la sélection.',
+    'El archivo es demasiado grande para esta unidad. Elige una unidad que admita archivos grandes o divide la selección.',
+    'O arquivo é grande demais para esta unidade. Escolha uma unidade que aceite arquivos grandes ou divida a seleção.',
+    '文件超出此磁盘支持的大小。请选择支持大文件的磁盘，或将所选内容分成几批。',
+    'このドライブにはファイルが大きすぎます。大きなファイルに対応したドライブを選ぶか、選択項目を分けてください。',
+    '이 드라이브에 저장하기에는 파일이 너무 큽니다. 대용량 파일을 지원하는 드라이브를 선택하거나 선택 항목을 나누세요.',
+    'الملف أكبر مما يدعمه محرك الأقراص هذا. اختر محركًا يدعم الملفات الكبيرة أو قسّم العناصر المحددة.',
+  ],
+  'About {0} left in this step': [
+    'Noch etwa {0} in diesem Schritt',
+    'Environ {0} restantes pour cette étape',
+    'Quedan unos {0} para este paso',
+    'Restam cerca de {0} nesta etapa',
+    '此步骤还需约 {0}',
+    'このステップの残り時間は約 {0}',
+    '이 단계에 약 {0} 남음',
+    'متبقٍ نحو {0} لهذه الخطوة',
   ],
   'Resume': [
     'Fortsetzen',
@@ -686,6 +745,46 @@ const _messages = <String, List<String>>{
     '保存先: {0}',
     '대상: {0}',
     'الوجهة: {0}',
+  ],
+  'The listed sizes exceed the 8 GiB ZIP input limit. Select fewer files or split large files first.': [
+    'Die angezeigten Größen überschreiten die ZIP-Eingabegrenze von 8 GiB. Wählen Sie weniger Dateien aus oder teilen Sie große Dateien zuerst auf.',
+    'Les tailles indiquées dépassent la limite de 8 Gio de données en entrée pour ZIP. Sélectionnez moins de fichiers ou fractionnez d’abord les gros fichiers.',
+    'Los tamaños indicados superan el límite de entrada de 8 GiB de ZIP. Selecciona menos archivos o divide primero los archivos grandes.',
+    'Os tamanhos indicados ultrapassam o limite de entrada de 8 GiB do ZIP. Selecione menos ficheiros ou divida primeiro os ficheiros grandes.',
+    '所列大小超过 ZIP 的 8 GiB 输入上限。请减少所选文件，或先拆分大文件。',
+    '表示されているサイズは ZIP の入力上限である 8 GiB を超えています。選ぶファイルを減らすか、大きなファイルを先に分割してください。',
+    '표시된 크기가 ZIP 입력 한도인 8 GiB를 초과합니다. 파일을 더 적게 선택하거나 큰 파일을 먼저 분할하세요.',
+    'تتجاوز الأحجام المعروضة حد إدخال ZIP البالغ 8 GiB. حدد ملفات أقل أو قسّم الملفات الكبيرة أولًا.',
+  ],
+  'For more than 64 MiB per file or 256 MiB total, turn off ZIP password protection or choose smaller files.': [
+    'Bei mehr als 64 MiB pro Datei oder insgesamt mehr als 256 MiB deaktivieren Sie den ZIP-Passwortschutz oder verkleinern Sie die Auswahl.',
+    'Au-delà de 64 Mio par fichier ou de 256 Mio au total, désactivez la protection par mot de passe du ZIP ou réduisez la sélection.',
+    'Si se superan los 64 MiB por archivo o los 256 MiB en total, desactiva la protección por contraseña de ZIP o reduce la selección.',
+    'Acima de 64 MiB por ficheiro ou 256 MiB no total, desative a proteção do ZIP por palavra-passe ou reduza a seleção.',
+    '如果单个文件超过 64 MiB 或总大小超过 256 MiB，请关闭 ZIP 密码保护或缩小选择范围。',
+    'ファイルごとに 64 MiB、または合計で 256 MiB を超える場合は、ZIP のパスワード保護をオフにするか、選択範囲を小さくしてください。',
+    '파일당 64 MiB 또는 전체 256 MiB를 초과하면 ZIP 암호 보호를 끄거나 선택 범위를 줄이세요.',
+    'إذا تجاوز الحجم 64 MiB لكل ملف أو 256 MiB إجمالًا، فأوقف حماية ZIP بكلمة مرور أو قلّل حجم التحديد.',
+  ],
+  'For a large ZIP, check free space on the system temporary drive and the destination drive. Allow room for one copy on each, or two copies if they share a drive.': [
+    'Prüfen Sie bei großen ZIP-Dateien den freien Speicherplatz auf dem Laufwerk für temporäre Systemdateien und auf dem Ziellaufwerk. Planen Sie Platz für je eine Kopie ein oder für zwei Kopien, wenn es dasselbe Laufwerk ist.',
+    'Pour un gros ZIP, vérifiez l’espace libre sur le disque des fichiers temporaires du système et sur le disque de destination. Prévoyez une copie sur chacun, ou deux s’il s’agit du même disque.',
+    'Para un ZIP grande, comprueba el espacio libre en la unidad de archivos temporales del sistema y en la de destino. Deja espacio para una copia en cada una o para dos si es la misma unidad.',
+    'Para um ZIP grande, verifique o espaço livre na unidade dos ficheiros temporários do sistema e na unidade de destino. Reserve espaço para uma cópia em cada unidade, ou para duas se for a mesma unidade.',
+    '创建大型 ZIP 时，请检查系统临时文件所在驱动器和目标驱动器的可用空间。每个驱动器需留出一份副本的空间；如果是同一驱动器，则需留出两份。',
+    '大きな ZIP を作るときは、システムの一時フォルダーがあるドライブと保存先ドライブの空き容量を確認してください。それぞれにコピー 1 個分、同じドライブなら 2 個分の空きを確保してください。',
+    '대용량 ZIP을 만들 때는 시스템 임시 폴더가 있는 드라이브와 대상 드라이브의 여유 공간을 확인하세요. 각각 사본 1개 분량을, 같은 드라이브라면 사본 2개 분량을 확보하세요.',
+    'عند إنشاء ملف ZIP كبير، تحقق من المساحة المتاحة على محرك الملفات المؤقتة للنظام ومحرك الوجهة. خصص مساحة لنسخة واحدة على كل محرك، أو لنسختين إذا كان المحرك نفسه.',
+  ],
+  'ZIP verification keeps a copy on the system temporary drive and one on the destination drive. If compression saves little space, allow roughly {0} GiB on each drive, or {1} GiB if they share a drive.': [
+    'Bei der ZIP-Prüfung liegt je eine Kopie auf dem Laufwerk für temporäre Systemdateien und auf dem Ziellaufwerk. Spart die Komprimierung wenig Platz, rechnen Sie mit rund {0} GiB je Laufwerk oder {1} GiB, wenn es dasselbe Laufwerk ist.',
+    'La vérification du ZIP conserve une copie sur le disque des fichiers temporaires du système et une autre sur le disque de destination. Si la compression réduit peu la taille, prévoyez environ {0} Gio sur chaque disque, ou {1} Gio s’il s’agit du même disque.',
+    'Al verificar el ZIP se mantiene una copia en la unidad de archivos temporales del sistema y otra en la de destino. Si la compresión ahorra poco espacio, deja unos {0} GiB en cada una o {1} GiB si es la misma unidad.',
+    'A verificação do ZIP mantém uma cópia na unidade dos ficheiros temporários do sistema e outra na unidade de destino. Se a compressão poupar pouco espaço, preveja cerca de {0} GiB em cada unidade, ou {1} GiB se for a mesma unidade.',
+    '验证 ZIP 时，系统临时文件所在驱动器和目标驱动器上各有一份副本。如果压缩节省的空间很少，每个驱动器请预留约 {0} GiB；如果是同一驱动器，请预留约 {1} GiB。',
+    'ZIP の検証では、システムの一時フォルダーがあるドライブと保存先ドライブにコピーを 1 個ずつ保持します。圧縮でサイズがあまり減らない場合は、それぞれ約 {0} GiB、同じドライブなら約 {1} GiB の空きを確保してください。',
+    'ZIP을 검증할 때 시스템 임시 폴더가 있는 드라이브와 대상 드라이브에 사본을 하나씩 둡니다. 압축으로 공간이 거의 줄지 않으면 각각 약 {0} GiB를 확보하세요. 같은 드라이브라면 약 {1} GiB가 필요합니다.',
+    'يحتفظ التحقق من ZIP بنسخة على محرك الملفات المؤقتة للنظام ونسخة على محرك الوجهة. إذا كان الضغط يوفر مساحة قليلة، فخصص نحو {0} GiB لكل محرك، أو {1} GiB إذا كان المحرك نفسه.',
   ],
   'Local files only. Up to 64 MiB per file and 256 MiB total. Existing files are never replaced.':
       [

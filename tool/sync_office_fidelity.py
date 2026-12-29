@@ -2,7 +2,8 @@
 """Review or apply a guarded sync from an exact quds_office_suite commit.
 
 The default is a dry run. Existing pinned hashes and every changed unpinned
-file are checked before any write. Host customizations are never overwritten.
+file are checked before any write. An explicit option can reconcile declared
+host patches with incoming changes via a clean three-way merge.
 The manifest is written last, so an interrupted sync fails the normal gate.
 """
 from __future__ import annotations
@@ -145,7 +146,24 @@ def source_files(source, ref, names):
     return output
 
 
-def plan(source, target_root, ref, branch=None):
+def reconcile_local_patch(name, current, before, after):
+    if after is None:
+        raise SyncError(f'Upstream deleted a locally patched file: {name}; reconcile it first')
+    with tempfile.TemporaryDirectory(prefix='office-patch-') as directory:
+        paths = []
+        for label, data in (('host', current), ('base', before), ('upstream', after)):
+            path = Path(directory)/label
+            path.write_bytes(data)
+            paths.append(path)
+        result = subprocess.run(['git', 'merge-file', '-p', *paths], capture_output=True)
+    if result.returncode:
+        detail = result.stderr.decode(errors='replace').strip()
+        raise SyncError(f'Cannot reconcile local Office patch: {name}; '
+                        f'{detail or "three-way merge conflict"}')
+    return result.stdout
+
+
+def plan(source, target_root, ref, branch=None, *, reconcile_local_patches=False):
     manifest_path = target_root/'tool/office_fidelity_manifest.json'
     manifest = json.loads(manifest_path.read_text())
     independent = standalone_sources(manifest, target_root)
@@ -172,6 +190,7 @@ def plan(source, target_root, ref, branch=None):
                 raise SyncError(f'Manifest does not match its source commit: {name}')
     writes, deletes = {}, []
     retained_patches = {}
+    reconciled_patches = []
     hashes = {name: sha for name, sha in expected.items() if standalone_path(name, independent)}
     for name in names:
         safe_path(name)
@@ -183,10 +202,19 @@ def plan(source, target_root, ref, branch=None):
         after = incoming[name]
         current = path.read_bytes() if path.is_file() else None
         if name in patches and current != after:
-            if after != before:
+            if after == before:
+                retained_patches[name] = patches[name]
+                hashes[name] = expected[name]
+                continue
+            if not reconcile_local_patches:
                 raise SyncError(f'Upstream changed a locally patched file: {name}; reconcile it first')
-            retained_patches[name] = patches[name]
-            hashes[name] = expected[name]
+            merged = reconcile_local_patch(name, current, before, after)
+            reconciled_patches.append(name)
+            if merged != after:
+                retained_patches[name] = digest(after)
+            hashes[name] = digest(merged)
+            if current != merged:
+                writes[name] = merged
             continue
         if path.is_symlink() or (current not in (before, after)
                                  and not (current is None and name not in expected)):
@@ -206,7 +234,8 @@ def plan(source, target_root, ref, branch=None):
     if branch:
         result['source_branch'] = branch
     return {'before': base, 'after': target, 'writes': writes, 'deletes': deletes,
-            'manifest': result, 'manifest_path': manifest_path}
+            'manifest': result, 'manifest_path': manifest_path,
+            'reconciled_patches': reconciled_patches}
 
 
 def apply(target_root, change):
@@ -235,9 +264,10 @@ def apply(target_root, change):
                 os.unlink(temporary_name)
     for name in change['deletes']:
         (target_root/name).unlink()
-    data = json.dumps(change['manifest'], indent=2)+'\n'
     path = change['manifest_path']
-    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as temporary:
+    newline = '\r\n' if b'\r\n' in path.read_bytes() else '\n'
+    data = (json.dumps(change['manifest'], indent=2)+'\n').replace('\n', newline).encode()
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
         temporary.write(data)
         temporary.flush()
         os.fsync(temporary.fileno())
@@ -251,10 +281,14 @@ def main():
     parser.add_argument('--ref', required=True, help='source commit or feature branch to sync')
     parser.add_argument('--branch', help='human-readable source branch stored with the exact commit')
     parser.add_argument('--apply', action='store_true', help='apply a validated plan; default only prints it')
+    parser.add_argument('--reconcile-local-patches', action='store_true',
+                        help='three-way merge declared host patches; stop on conflicts or deletion')
     args = parser.parse_args()
-    change = plan(args.source, ROOT, args.ref, args.branch)
+    change = plan(args.source, ROOT, args.ref, args.branch,
+                  reconcile_local_patches=args.reconcile_local_patches)
     print(json.dumps({'from': change['before'], 'to': change['after'],
                       'write': list(change['writes']), 'delete': change['deletes'],
+                      'reconciled_patches': change['reconciled_patches'],
                       'pinned_files': len(change['manifest']['files']), 'applied': args.apply}, indent=2))
     if args.apply:
         apply(ROOT, change)

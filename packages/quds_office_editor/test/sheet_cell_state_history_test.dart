@@ -9,7 +9,10 @@ SheetEditorController _controller() {
     ..borderRgb = '0070C0'
     ..borderWidth = 1.5;
   book.firstSheet.cellA1('B1').value = 'Locked';
-  book.firstSheet.protection = SmlSheetProtection(enabled: true);
+  // Formats may change, but not the content of locked cells.
+  book.firstSheet.protection = SmlSheetProtection(
+    nativeAttributes: {'formatCells': '0'},
+  );
   final controller = SheetEditorController(workbook: book);
   addTearDown(controller.dispose);
   return controller;
@@ -47,6 +50,11 @@ void main() {
 
   test('row deletion undo restores cell lock and PDF border through redo', () {
     final controller = _controller();
+    // A protected sheet keeps its rows.
+    controller.deleteSheetRows(index: 0);
+    _expectCellState(controller, 'A1');
+    expect(controller.lastValidationError, isNotNull);
+    controller.protectSheet(enabled: false);
     controller.deleteSheetRows(index: 0);
     expect(controller.sheet.cellA1('A1').value, isNull);
     controller.undo();

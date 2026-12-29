@@ -116,6 +116,44 @@ void main() {
     await control.dispose();
   });
 
+  test('a stalled consumer does not hold the next pacing turn', () async {
+    final clock = _ManualClock();
+    final control = _Control();
+    final limiter = StreamRateLimiter(
+      bytesPerSecond: 4,
+      clock: () => clock.elapsed,
+      createTimer: clock.timer,
+    );
+    final slow = StreamIterator(
+      limiter.bind(Stream.value([1, 2]), control: control),
+    );
+    final first = slow.moveNext();
+    await _pump();
+    final fast = limiter
+        .bind(Stream.value([3, 4]), control: control)
+        .expand((slice) => slice)
+        .toList();
+    await _pump();
+    clock.advanceToNextTimer();
+    expect(await first, isTrue);
+    expect(slow.current, [1]);
+    for (var i = 0; i < 2; i++) {
+      await _pump();
+      expect(clock.activeTimers, 1);
+      clock.advanceToNextTimer();
+    }
+    expect(await fast, [3, 4]);
+    expect(clock.elapsed.inMilliseconds, 750);
+    final second = slow.moveNext();
+    await _pump();
+    clock.advanceToNextTimer();
+    expect(await second, isTrue);
+    expect(slow.current, [2]);
+    expect(await slow.moveNext(), isFalse);
+    expect(clock.elapsed.inMilliseconds, 1000);
+    await control.dispose();
+  });
+
   test(
     'separate file streams do not accumulate idle-time burst credit',
     () async {
@@ -260,6 +298,84 @@ void main() {
     );
 
     test(
+      'three live streams share one rate and rotate between slices',
+      () async {
+        source.bytes['/a'] = [1, 4];
+        source.bytes['/b'] = [2, 5];
+        source.bytes['/c'] = [3, 6];
+        final plan = await prepare();
+        var extra = 0;
+        final control = FileOperationControl();
+        final run = service.execute(
+          plan,
+          control: control,
+          tryBorrowCopySlot: () {
+            extra++;
+            return () => extra--;
+          },
+        );
+        try {
+          await _pump();
+          expect(extra, 2);
+          expect(createdLimiters, 1);
+          for (var i = 0; i < 6; i++) {
+            expect(clock.activeTimers, 1);
+            clock.advance(const Duration(milliseconds: 249));
+            await _pump();
+            expect(target.received, hasLength(i));
+            clock.advance(const Duration(milliseconds: 1));
+            await _pump();
+            expect(target.received, hasLength(i + 1));
+          }
+          expect(target.received.map((row) => row.$3), [1, 2, 3, 4, 5, 6]);
+          expect(clock.elapsed.inMilliseconds, 1500);
+          expect(extra, 0);
+          expect(clock.activeTimers, 0);
+        } finally {
+          control.cancel();
+          await run;
+        }
+      },
+    );
+
+    test(
+      'cancelling paused parallel streams releases all waiting slices',
+      () async {
+        source.bytes['/a'] = [1];
+        source.bytes['/b'] = [2];
+        source.bytes['/c'] = [3];
+        final plan = await prepare(rate: 1);
+        var extra = 0;
+        final control = FileOperationControl();
+        final run = service.execute(
+          plan,
+          control: control,
+          tryBorrowCopySlot: () {
+            extra++;
+            return () => extra--;
+          },
+        );
+        await _pump();
+        final borrowed = extra;
+        control.pause();
+        clock.advance(const Duration(hours: 1));
+        await _pump();
+        control.cancel();
+        await run;
+        expect(borrowed, 2);
+        expect(extra, 0);
+        expect(clock.activeTimers, 0);
+        expect(target.received, isEmpty);
+        expect(target.bytes, isEmpty);
+        expect(source.closedReads, 3);
+        expect(
+          plan.entries.map((e) => e.outcome),
+          everyElement(FileOperationOutcome.cancelled),
+        );
+      },
+    );
+
+    test(
       'cancelling a throttled move retains its source without advancing time',
       () async {
         source.bytes['/a'] = [1, 2, 3];
@@ -347,6 +463,10 @@ class _RateBackend extends FileOperationBackend {
   final bytes = <String, List<int>>{};
   final received = <(int, String, int)>[];
   int closedReads = 0;
+  @override
+  bool get supportsConcurrentReads => true;
+  @override
+  bool get supportsConcurrentWrites => true;
   @override
   Object get identity => this;
   @override

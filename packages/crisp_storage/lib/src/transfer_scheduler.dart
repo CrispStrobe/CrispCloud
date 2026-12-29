@@ -46,7 +46,8 @@ class TransferResourceClaim {
   }
 }
 
-/// An immutable-after-construction index of a task's reservation footprint.
+/// The task's original index stays immutable. Runtime claims accumulate in
+/// a separate index that belongs to a single active attempt.
 ///
 /// Namespace buckets and path tries avoid comparing every selected file with
 /// every file in another task. Read-only subtrees never need comparison, and
@@ -222,7 +223,11 @@ class TransferScheduler<T extends TransferOperation> {
 
   final List<ScheduledTransfer<T>> _pending = [];
   final Map<String, ScheduledTransfer<T>> _active = {};
-  final Map<String, Object> _extraSlots = {};
+  final Map<String, _TransferResourceIndex> _additionalClaims = {};
+  final Map<String, Set<Object>> _extraSlots = {};
+  final Map<String, void Function()> _slotWaiters = {};
+  final Map<String, int> _lastBorrow = {};
+  int _borrowSequence = 0;
   final List<ScheduledTransfer<T>> _completed = [];
   final Map<ScheduledTransfer<T>, Future<void>> _pendingPauseSignals = {};
   final Map<String, ScheduledTransfer<T>> _settlingPending = {};
@@ -471,43 +476,148 @@ class TransferScheduler<T extends TransferOperation> {
     notifyListeners();
   }
 
-  int get _usedSlots => _active.length + _extraSlots.length;
+  /// Total active task slots and borrowed slots.
+  int get usedSlots =>
+      _active.length +
+      _extraSlots.values.fold(0, (count, slots) => count + slots.length);
+
+  /// Slots currently reserved by this task, including its initial active slot.
+  int slotsFor(String taskId) =>
+      _active.containsKey(taskId) ? 1 + (_extraSlots[taskId]?.length ?? 0) : 0;
 
   int _activeCountForProvider(String provider) => _active.values.fold(
     0,
     (count, task) =>
-        count +
-        (task.providerNames.contains(provider)
-            ? (_extraSlots.containsKey(task.id) ? 2 : 1)
-            : 0),
+        count + (task.providerNames.contains(provider) ? slotsFor(task.id) : 0),
   );
 
-  /// A running job can borrow one free slot while two independent files run
-  /// under its existing path reservations and bandwidth context.
-  void Function()? tryBorrowSlot(String taskId) {
+  /// Atomically extend an active reservation through finalization.
+  /// Directory upgrades cover this job's own files. A new sibling name
+  /// must be disjoint even from this job's previous reservations.
+  bool tryExpandClaims(
+    String taskId,
+    List<TransferResourceClaim> claims, {
+    bool requireNewPath = false,
+  }) {
     final task = _active[taskId];
     if (_disposed ||
-        _paused ||
         task == null ||
+        task.operation.isCancelled ||
+        _finishing.contains(task)) {
+      return false;
+    }
+    final index = _TransferResourceIndex(claims);
+    if (_conflictsWithActive(
+      index,
+      excluding: requireNewPath ? null : taskId,
+    )) {
+      return false;
+    }
+    final previous = _additionalClaims[taskId];
+    if (previous == null) {
+      _additionalClaims[taskId] = index;
+    } else {
+      for (final claim in claims) {
+        previous._add(claim);
+      }
+    }
+    notifyListeners();
+    return true;
+  }
+
+  bool _conflictsWithActive(_TransferResourceIndex index, {String? excluding}) {
+    for (final active in _active.values) {
+      if (active.id == excluding) continue;
+      if (index.conflictsWith(active._resourceIndex)) return true;
+      final extra = _additionalClaims[active.id];
+      if (extra != null && index.conflictsWith(extra)) return true;
+    }
+    return false;
+  }
+
+  /// Register demand only while an active batch has a file ready to start.
+  /// A wake-up invites the caller to retry admission. It never grants a slot.
+  void Function() watchBorrowSlot(String taskId, void Function() wake) {
+    final task = _active[taskId];
+    if (_disposed || task == null || _finishing.contains(task)) return () {};
+    _slotWaiters[taskId] = wake;
+    return () {
+      if (!identical(_active[taskId], task) ||
+          !identical(_slotWaiters[taskId], wake)) {
+        return;
+      }
+      _slotWaiters.remove(taskId);
+      // The woken batch may fill only one slot, hit a late conflict, or
+      // stop. Let it retry synchronously before offering remaining capacity.
+      if (_slotWaiters.isNotEmpty && usedSlots < maxConcurrent) {
+        scheduleMicrotask(_wakeBorrower);
+      }
+    };
+  }
+
+  bool _canBorrow(String taskId) {
+    final task = _active[taskId];
+    if (task == null ||
         _finishing.contains(task) ||
         task.operation.isCancelled ||
-        task.operation.isPaused ||
-        _extraSlots.containsKey(taskId) ||
-        _usedSlots >= maxConcurrent) {
-      return null;
+        task.operation.isPaused) {
+      return false;
     }
     for (final provider in task.providerNames) {
       if ((_providerMinDelayMs[provider] ?? 0) > 0 ||
           _activeCountForProvider(provider) >=
               (_providerLimits[provider] ?? maxConcurrent)) {
-        return null;
+        return false;
       }
     }
+    return true;
+  }
+
+  // Prefer an eligible batch with fewer slots. When equally loaded, give
+  // the next turn to the batch that has gone longest without an extra slot.
+  String? _nextBorrower([String? requester]) {
+    if (_disposed || _paused || usedSlots >= maxConcurrent) return null;
+    // Also cover a synchronous request made inside the dispatch loop.
+    final now = _now();
+    if (_pending.any((pending) => _blockedReason(pending, now) == null)) {
+      return null;
+    }
+    String? best = requester;
+    for (final id in _slotWaiters.keys) {
+      if (id == requester || !_canBorrow(id)) continue;
+      if (best == null ||
+          slotsFor(id) < slotsFor(best) ||
+          (slotsFor(id) == slotsFor(best) &&
+              (_lastBorrow[id] ?? 0) < (_lastBorrow[best] ?? 0))) {
+        best = id;
+      }
+    }
+    return best;
+  }
+
+  void _wakeBorrower() {
+    if (_slotWaiters.isEmpty) return;
+    final next = _nextBorrower();
+    if (next != null) _slotWaiters[next]?.call();
+  }
+
+  /// Borrow a free slot for another independent file under the running task's
+  /// existing path reservations and bandwidth context.
+  ///
+  /// The returned release is safe to call again or after the task finishes.
+  void Function()? tryBorrowSlot(String taskId) {
+    if (!_canBorrow(taskId) || _nextBorrower(taskId) != taskId) return null;
+    _lastBorrow[taskId] = ++_borrowSequence;
+    final slots = _extraSlots.putIfAbsent(taskId, () => <Object>{});
     final reservation = Object();
-    _extraSlots[taskId] = reservation;
+    slots.add(reservation);
+    notifyListeners();
     return () {
-      if (!identical(_extraSlots[taskId], reservation)) return;
-      _extraSlots.remove(taskId);
+      if (!identical(_extraSlots[taskId], slots) ||
+          !slots.remove(reservation)) {
+        return;
+      }
+      if (slots.isEmpty) _extraSlots.remove(taskId);
       _processQueue();
     };
   }
@@ -535,7 +645,7 @@ class TransferScheduler<T extends TransferOperation> {
         _settlingPending[task.id] = task;
         unawaited(_finishTask(task, const TransferCancelled()));
       }
-      while (!_disposed && !_paused && _usedSlots < maxConcurrent) {
+      while (!_disposed && !_paused && usedSlots < maxConcurrent) {
         ScheduledTransfer<T>? next;
         final now = _now();
         for (final task in _pending) {
@@ -555,6 +665,7 @@ class TransferScheduler<T extends TransferOperation> {
       _processing = false;
       _scheduleNextWake();
       notifyListeners();
+      _wakeBorrower();
     }
   }
 
@@ -573,12 +684,8 @@ class TransferScheduler<T extends TransferOperation> {
         return 'Waiting for provider capacity';
       }
     }
-    for (final active in _active.values) {
-      if (task._resourceIndex.conflictsWith(active._resourceIndex)) {
-        return 'Path busy';
-      }
-    }
-    if (_usedSlots >= maxConcurrent) return 'Waiting for transfer slot';
+    if (_conflictsWithActive(task._resourceIndex)) return 'Path busy';
+    if (usedSlots >= maxConcurrent) return 'Waiting for transfer slot';
     return null;
   }
 
@@ -730,6 +837,9 @@ class TransferScheduler<T extends TransferOperation> {
       }
     } finally {
       if (identical(_active[task.id], task)) {
+        _additionalClaims.remove(task.id);
+        _slotWaiters.remove(task.id);
+        _lastBorrow.remove(task.id);
         _extraSlots.remove(task.id);
         _active.remove(task.id);
       }
@@ -760,6 +870,7 @@ class TransferScheduler<T extends TransferOperation> {
     _wakeTimer = null;
     _wakeAt = null;
     _closed.complete();
+    _slotWaiters.clear();
     cancelAll();
   }
 }

@@ -134,7 +134,7 @@ void main() {
 
   for (final framed in [false, true]) {
     test(
-      '${framed ? 'frame' : 'cell'} wraps without changing body word policy',
+      '${framed ? 'frame' : 'cell'} and body split words that are too wide',
       () {
         const text = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
         WmlParagraph paragraph() => WmlParagraph(
@@ -184,7 +184,12 @@ void main() {
         final lines = WordLayoutEngine(
           font: null,
         ).layout(document).pages.expand((page) => page.lines);
-        expect(lines.where((line) => line.paragraphIndex == 0), hasLength(1));
+        final inBody = lines.where((line) => line.paragraphIndex == 0);
+        expect(inBody.length, greaterThan(1));
+        expect(inBody.map((line) => line.text).join(), text);
+        for (final line in inBody) {
+          expect(line.x + line.width, lessThanOrEqualTo(200 - 24 + .01));
+        }
         final wrapped = lines
             .where((line) => line.paragraphIndex == 1)
             .toList();

@@ -111,6 +111,30 @@ void main() {
     await home.delete(recursive: true);
   });
 
+  test(
+    'interactive login waits for the selected pane before listing',
+    () async {
+      final login = container.read(panelLoginProvider);
+      await login.run(auth.client, () async {
+        auth.connect();
+        await Future<void>.delayed(Duration.zero);
+        expect(right.hasVerifiedDirectoryListing, isFalse);
+        expect(right.activeTab?.isCloudSetup, isTrue);
+      });
+      expect(login.pending(auth.client), isFalse);
+      await right.openRemoteAccount(
+        RemotePanelSource(
+          providerName: auth.providerName,
+          client: auth.client,
+          path: auth.client.rootPath,
+        ),
+      );
+      expect(right.hasVerifiedDirectoryListing, isTrue);
+      expect(right.activeTab?.isCloudSetup, isFalse);
+      expect(left.currentPath, home.path);
+    },
+  );
+
   test('fresh Windows workspace has local Home on the left only', () {
     expect(left.currentPath, home.path);
     expect(left.directoryStorage?.isLocal, isTrue);

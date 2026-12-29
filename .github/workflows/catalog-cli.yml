@@ -43,7 +43,21 @@ jobs:
       - uses: dart-lang/setup-dart@v1
         with:
           sdk: '3.13.7'
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Set up stable Rust
+        env:
+          RUSTUP_MAX_RETRIES: '4'
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
+          echo "CARGO_NET_RETRY=5" >> "$GITHUB_ENV"
+      - name: Cache locked Cargo downloads
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: catalog-crates-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/crisp_catalog/native/**/Cargo.lock') }}
       - name: Verify reviewed source boundary
         run: python3 tool/verify_catalog_sources.py
       - name: Check Rust contracts

@@ -127,11 +127,11 @@ abstract final class _BatchDatabase {
       'DSTDEV' || 'DSTDEVP' =>
         numbers.isEmpty
             ? _division
-            : FormulaFunctions._stdev(numbers, name == 'DSTDEVP'),
+            : FormulaFunctions._statistic(name.substring(1), numbers),
       _ =>
         numbers.isEmpty
             ? _division
-            : FormulaFunctions._variance(numbers, name == 'DVARP'),
+            : FormulaFunctions._statistic(name.substring(1), numbers),
     };
   }
 

@@ -4,6 +4,87 @@ All notable changes to `quds_office_editor` are documented here.
 
 ## Unreleased
 
+- Equations and tables of other programs in Word documents are seen, and are still there after
+  saving. Pictures of old Word documents are seen, too.
+- Several pictures in a paragraph, Chinese and Japanese text and very long words go on in the next
+  line, and no longer run off the page.
+- Old Windows pictures (WMF and EMF) are seen in documents, sheets and slides. Before, only those
+  with a bitmap inside were.
+- Raised and lowered letters on slides, as in x² and H₂O, stand above and below their line on the
+  screen, too.
+- Letters of charts on dark slides are light.
+- Charts in documents and on slides show all of their series, points and rings, with axes and
+  legends, as those on sheets do, and keep them when they are changed.
+- Slides show the numbers of their lists, and bullets of symbol fonts that are not there as
+  letters of others.
+- Dashed lines of shapes are drawn with their gaps.
+- Copies of a sheet have its text boxes, arrows and other shapes.
+- Corners, tips and notches of ready-made shapes are as large as the file says.
+- Text boxes, arrows and other shapes of sheets are shown, over and under the charts as
+  in their file, and sheets scroll as far as they go.
+- Charts and pictures on sheets that go to the left begin at the right side of their
+  cell, and follow the pointer when they are dragged.
+- Slides show stars, braces, clouds, callouts, bent lines and other ready-made shapes
+  as they are, not as rectangles, lines with their arrows, and shapes that are turned over.
+- Whole numbers that are too wide for their column are shown with an exponent
+  (`1.23E+11`) if they have no format, as they are printed, and not as `###`.
+- Each table of a sheet can have a filter, beside that of other cells.
+  `SheetEditorController.activeFilter` is that of the active cell, which
+  `filterSelection`, `hideFilterValues` and `clearFilter` change.
+- `SheetEditorController.insertChart` makes a chart of the selected cells or of those
+  around a single one, with all of their columns or rows, and `changeChartShape`
+  shows it in another shape. Changes of a chart keep all
+  of its series and can be undone.
+- `insertPivot` returns the pivot table, or null if there is no room, and
+  `changePivot`, `refreshPivots` and `removePivot` are new. All can be undone.
+- `addTable` takes the block of cells around the active one, finds its header and
+  refuses what cannot be a table. `changeTable`, `setTableTotals` and
+  `removeTable` are new. Tables grow with what is typed or pasted below or beside them, and
+  the first formula in a column fills it. All of that can be undone.
+- `addSparklines` draws the numbers of each selected row or of a column, and
+  `removeSparklines` takes them away.
+- `addSheet`, `duplicateSheet`, `moveSheet`, `deleteSheet`, `setSheetHidden` and
+  `setSheetTabColor` can be undone. Ctrl+Page Up and Page Down pass over hidden
+  sheets. Files that protect their sheets refuse all of that.
+- Replacing in sheets and slides can be undone, asks rules and locked cells, and
+  goes on behind the replaced place.
+- Protected sheets refuse formats, sorting, filters, pictures, comments and other
+  changes that their file does not allow. Pasted cells keep the format and the
+  lock of the cells they go into.
+- `addSlide`, `deleteSlide`, `addShape` and `addDrawing` can be undone.
+- Numbers, percentages, amounts, dates and times can be typed and pasted into
+  sheets as they are shown in the region. In German, `1,5` was text before. The
+  formula bar shows them in the same way.
+- Copied sheet cells keep their format, and their formulas point at the cells
+  beside the new place. Before, they stayed as they were. Cut formulas keep their
+  references. Other programs get the values as they are shown, not the formulas.
+- Text with line breaks, tabs or quotation marks stays in one cell when copied to
+  or from another program.
+- Copied cells fill a selection that is a multiple of them, and pass over rows
+  that a filter hides. Pasting is one step to undo. Ctrl+D and Ctrl+R fill down
+  and right.
+- The arrow of a sheet filter opens a menu to sort, search and choose values,
+  also with Alt+Down. Before, a click hid all values but the first. The arrow of
+  a cell with a list shows its items.
+- Rows that a filter hides leave no gap, the arrow keys pass over them, and
+  copying, clearing and formatting leave them alone.
+- Sorting or filtering with one selected cell takes the table around it. Before,
+  it did nothing. `removeDuplicatesInSelection` and the filter can be undone, and
+  sorting keeps italics and links.
+- Backspace takes the last point or accent of a letter, and whole emoji, also in
+  sheet cells and slides, where it left half a character.
+- Typing `geht's` in German gives `geht’s`, not `geht‘s`. French, Italian of
+  Switzerland, Greek, Russian, Persian, Polish and more get the quotation marks
+  of their language, and Hebrew abbreviations a geresh or gershayim: `צה״ל`.
+- `PdfFind` finds typographic quotation marks, spaces and hyphens with those of
+  a keyboard.
+- `WordEditorController.setTextCase` writes the selection or the word at the
+  caret in small or capital letters. `cycleTextCase` handles final sigma, ß, and
+  words that begin after a bracket, quotation mark or hyphen, and brings Greek
+  accents back that capitals do not show.
+- `PdfFind` finds Hebrew, Greek and Syriac words however they are marked, ignores
+  the case of all letters, not only A to Z, and takes Latin ligatures and the
+  long s for their letters. The filters for tracked changes ignore marks, too.
 - Everything about Zotero is there in German and Arabic: citations, the
   bibliography, search, notes, tags, and what Zotero answers. The language is
   that of `Localizations`; English is shown for the others. Citations begin in
@@ -1044,6 +1125,45 @@ All notable changes to `quds_office_editor` are documented here.
 - Selection highlighting is visible on white pages.
 - Header and footer edits force a full relayout so typed text lands in the
   correct band.
+- Inserting and deleting rows and columns moves everything that refers to them:
+  formulas, filters, rules, names, tables, charts, comments and hidden rows.
+  Before, only the cells moved. All selected rows or columns are deleted, not
+  only one, and rows that a filter hides stay. A protected sheet refuses unless
+  its file allows it.
+- Hidden columns leave no gap in a sheet, and the arrow keys pass over them. The
+  menu of the headers hides and shows rows and columns.
+- Long text in a sheet runs over the empty cells beside it, also while it is
+  typed. A number that is too wide is rounded, or shown as `###` if it cannot be.
+- Double-clicking the edge of a column or row header fits it to its content.
+- Lists of allowed values that come from cells, names or formulas offer their
+  values. Before, the menu showed the reference, and every input was refused.
+  Rules that only warn let the value in.
+- `SheetEditorController.onInputProblem` tells why a sheet refused something, and
+  `selectionSummary` sums up the selected cells. Studio shows both.
+- A selection in a sheet has an active cell, which is not shaded. Before, what was
+  typed went into its first cell, but was shown over its last one. Enter and Tab
+  go on within the selection, and Enter after Tab starts the next row.
+- In sheets, Ctrl+Enter fills the selection with what is typed, F4 fixes the
+  reference at the caret, Alt+= adds up, and Ctrl+; writes the date (Ctrl+. on
+  German keyboards) and Ctrl+Shift+; the time.
+- Delete and sorting leave the locked cells of a protected sheet alone.
+- The function buttons of Studio total the numbers above or beside the cell. The
+  others open an empty call. Before, they wrote ranges that made no sense, or
+  included their own cell.
+- Rules for input, conditional formats, names, comments, tables, sparklines, print
+  areas, locks, protection, series, goal seek, CSV and pivot tables count as
+  changes of the sheet and can be undone. Before, closing the file did not ask to
+  save them.
+- Protecting a sheet with a password stores it as Excel does, and a protected
+  sheet from a file asks for its password. Undo is no way around it.
+- `SheetEditorController.setValidation`, `validationAt` and `importRows`.
+- In Studio, dialogs choose what cells allow, set and ask for passwords, search a
+  goal, read CSV files (also from Windows in Greek, Hebrew and Arabic) and
+  summarize a table. Before, these buttons wrote a fixed list, goal or example.
+- The corner of a selection in a sheet can be dragged to continue its cells: also
+  days, the ends of months, names of days and months, and texts such as `Week 1`.
+  With Ctrl, a single number counts up and a series is copied. A double click
+  fills as far as the cells beside it go (`fillFrom`, `fillDownBesideNeighbor`).
 
 ## 1.6.0
 

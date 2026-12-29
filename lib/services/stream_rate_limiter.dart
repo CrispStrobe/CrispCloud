@@ -39,6 +39,7 @@ class StreamRateLimiter {
   final int bytesPerSecond;
   final Duration Function() _clock;
   final StreamRateTimerFactory _createTimer;
+  Future<void>? _tail;
 
   static Duration Function() _monotonicClock() {
     final watch = Stopwatch()..start();
@@ -56,10 +57,26 @@ class StreamRateLimiter {
       for (var offset = 0; offset < chunk.length;) {
         await control.checkpoint();
         final end = math.min(offset + sliceSize, chunk.length);
-        await _pace(end - offset, control);
+        await _charge(end - offset, control);
         yield chunk.sublist(offset, end);
         offset = end;
       }
+    }
+  }
+
+  // All streams in this job share one control and one timer. Queue just one
+  // slice per ready stream in arrival order. Release the turn before yielding
+  // so a slow destination cannot block the other files.
+  Future<void> _charge(int count, StreamRateControl control) async {
+    final previous = _tail;
+    final released = Completer<void>();
+    _tail = released.future;
+    try {
+      if (previous != null) await previous;
+      await _pace(count, control);
+    } finally {
+      if (identical(_tail, released.future)) _tail = null;
+      released.complete();
     }
   }
 

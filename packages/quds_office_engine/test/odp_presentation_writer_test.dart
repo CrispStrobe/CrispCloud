@@ -132,11 +132,12 @@ void main() {
     expect(content, contains('xlink:type="simple"'));
     expect(content, contains('Speaker note'));
     expect(content, contains('<text:a xlink:href="https://example.com/deck">'));
-    expect(content, contains('Q1'));
-    expect(content, contains('Q2'));
-    expect(content, contains('Label'));
-    expect(content, contains('Value'));
-    expect(content, contains('<draw:ellipse'));
+    final chart = package.getPart('/Object 1/content.xml')!.readText();
+    expect(chart, contains('Q1'));
+    expect(chart, contains('Q2'));
+    expect(content, contains('xlink:href="./Object 1"'));
+    expect(content, contains('<draw:custom-shape'));
+    expect(content, contains('draw:type="ellipse"'));
     final pageProperties = _pageProperties(XmlDocument.parse(content), 0);
     expect(
       pageProperties.getAttribute('type', namespaceUri: _smilNs),

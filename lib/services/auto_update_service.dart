@@ -83,11 +83,27 @@ class UpdateInfo {
       final htmlUrl = json['html_url'] as String? ?? '';
 
       final String? downloadUrl;
-      if (tag == 'nightly') {
+      final snapshot = tag.startsWith('nightly-');
+      if (tag == 'nightly' || snapshot) {
+        if (snapshot) {
+          final match = RegExp(r'^nightly-([0-9a-f]{40})-[0-9a-f]{12}$').firstMatch(tag);
+          if (match == null || match[1] != nightlySourceCommit(body)) return null;
+        }
         if (!pre || json['draft'] == true || nightlySourceCommit(body) == null) {
           return null;
         }
         downloadUrl = nightlyDownloadUrl(assets, currentPlatform);
+        if (snapshot && downloadUrl != null) {
+          final filename = Uri.parse(downloadUrl).pathSegments.last;
+          for (final name in ['nightly-manifest.json', '$filename.sha256']) {
+            final matches = assets.where((a) => a is Map && a['name'] == name);
+            if (matches.length != 1 ||
+                matches.single['state'] != 'uploaded' ||
+                (matches.single['size'] as int) <= 0) {
+              return null;
+            }
+          }
+        }
       } else {
         downloadUrl = _selectDownloadUrl(
           assets: assets,
@@ -98,7 +114,7 @@ class UpdateInfo {
       if (downloadUrl == null) return null;
 
       return UpdateInfo(
-        version: tag,
+        version: snapshot ? 'nightly' : tag,
         releaseNotes: body,
         downloadUrl: downloadUrl,
         publishedAt: published,
@@ -286,10 +302,15 @@ class AutoUpdateService {
 
   // ---- Public API ----------------------------------------------------------
 
-  /// Fetch all releases from GitHub and return the raw JSON list.
+  /// Find the first page with a release suitable for this channel and platform.
   /// Throws [AutoUpdateException] on API errors (rate-limit, 404, network).
-  Future<List<Map<String, dynamic>>> _fetchReleases() async {
-    final uri = Uri.parse('$_apiBase/releases?per_page=50');
+  Future<List<Map<String, dynamic>>> _fetchReleases({
+    required UpdateChannel channel,
+    required String platform,
+    bool skipRollingNightly = false,
+    int page = 1,
+  }) async {
+    final uri = Uri.parse('$_apiBase/releases?per_page=50&page=$page');
     final http.Response response;
     try {
       response = await _client.get(uri, headers: {
@@ -317,7 +338,16 @@ class AutoUpdateService {
       throw const AutoUpdateException('Unexpected GitHub API response format');
     }
 
-    return decoded.cast<Map<String, dynamic>>();
+    final entries = decoded.cast<Map<String, dynamic>>();
+    // Frequent snapshots can fill an entire page between stable releases.
+    // Always reconstruct the next URL on the configured repository.
+    if (entries.isNotEmpty && (response.headers['link'] ?? '').contains('rel="next"') &&
+        _pickRelease(entries, channel: channel, platform: platform,
+            skipRollingNightly: skipRollingNightly) == null) {
+      return _fetchReleases(channel: channel, platform: platform,
+          skipRollingNightly: skipRollingNightly, page: page + 1);
+    }
+    return entries;
   }
 
   /// Return the latest release according to the given [channel], or null if
@@ -329,7 +359,7 @@ class AutoUpdateService {
     // Web never updates — deployed via CI.
     if (platform == 'web') return null;
 
-    final releases = await _fetchReleases();
+    final releases = await _fetchReleases(channel: channel, platform: platform);
     return _pickRelease(releases, channel: channel, platform: platform);
   }
 
@@ -346,7 +376,8 @@ class AutoUpdateService {
     final platform = _currentPlatform();
     if (platform == 'web') return null;
 
-    final releases = await _fetchReleases();
+    final releases = await _fetchReleases(channel: channel, platform: platform,
+        skipRollingNightly: !isKnownNightlyCommit(currentCommit));
     await _recordCheckTime();
 
     final info = _pickRelease(
@@ -478,12 +509,13 @@ class AutoUpdateService {
       final isPre = release['prerelease'] as bool? ?? false;
       final tag = release['tag_name'] as String? ?? '';
 
-      if (isDraft || (skipRollingNightly && tag == 'nightly')) continue;
+      final nightly = tag == 'nightly' || tag.startsWith('nightly-');
+      if (isDraft || (skipRollingNightly && nightly)) continue;
 
       // Filter by channel.
       switch (channel) {
         case UpdateChannel.stable:
-          if (isPre || tag == 'nightly') continue;
+          if (isPre || nightly) continue;
         case UpdateChannel.beta:
           // stable + pre-release, but not nightly tags.
           if (tag.contains('nightly')) continue;

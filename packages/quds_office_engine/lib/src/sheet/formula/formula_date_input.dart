@@ -51,7 +51,7 @@ FormulaDateInput? parseFormulaDateInput(String raw, String locale) {
       _monthNames.indexWhere((pair) => pair.contains(name)) + 1;
   final named = _namedDate.firstMatch(text);
   if (named != null) {
-    return _validatedDate(
+    return validatedFormulaDate(
       int.parse(named[3]!),
       monthNumber(named[2]!),
       int.parse(named[1]!),
@@ -59,7 +59,7 @@ FormulaDateInput? parseFormulaDateInput(String raw, String locale) {
   }
   final monthYear = _namedMonthYear.firstMatch(text);
   if (monthYear != null) {
-    return _validatedDate(
+    return validatedFormulaDate(
       int.parse(monthYear[2]!),
       monthNumber(monthYear[1]!),
       1,
@@ -73,10 +73,10 @@ FormulaDateInput? parseFormulaDateInput(String raw, String locale) {
   final second = int.parse(numeric[2]!);
   final third = int.tryParse(numeric[3] ?? '');
   if (numeric[1]!.length == 4) {
-    return third == null ? null : _validatedDate(first, second, third);
+    return third == null ? null : validatedFormulaDate(first, second, third);
   }
   if (third == null && numeric[2]!.length == 4) {
-    return text.contains('.') ? null : _validatedDate(second, first, 1);
+    return text.contains('.') ? null : validatedFormulaDate(second, first, 1);
   }
   final monthFirst = RegExp(
     r'^en(?:[_-]US)?$',
@@ -85,10 +85,11 @@ FormulaDateInput? parseFormulaDateInput(String raw, String locale) {
   final year = third ?? DateTime.now().year;
   final month = monthFirst ? first : second;
   final day = monthFirst ? second : first;
-  return _validatedDate(year, month, day);
+  return validatedFormulaDate(year, month, day);
 }
 
-FormulaDateInput? _validatedDate(int year, int month, int day) {
+/// The date, if there is one. Two digits of a year are those from 1930 on.
+FormulaDateInput? validatedFormulaDate(int year, int month, int day) {
   if (year < 100) year += year < 30 ? 2000 : 1900;
   if (year < 1900 || year > 9999 || month < 1 || month > 12 || day < 1) {
     return null;

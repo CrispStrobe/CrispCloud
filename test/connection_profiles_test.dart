@@ -2,7 +2,6 @@
 //
 // Unit tests for ConnectionProfile model and ConnectionProfileService.
 
-import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 

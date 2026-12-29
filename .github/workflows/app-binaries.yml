@@ -2,6 +2,12 @@ name: CrispCloud binaries
 
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Build only the selected app binary
+        type: choice
+        options: [all, windows, web, linux, android, macos, ios]
+        default: all
   push:
     tags: ['app-v*']
 
@@ -13,6 +19,7 @@ env:
 
 jobs:
   web:
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'web'
     name: Web
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -38,6 +45,7 @@ jobs:
           retention-days: 14
 
   linux:
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'linux'
     name: Linux
     runs-on: ubuntu-22.04
     timeout-minutes: 45
@@ -68,49 +76,14 @@ jobs:
           retention-days: 14
 
   windows:
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'windows'
     name: Windows
-    runs-on: windows-latest
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup-ebook-rust
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
-      - name: Git auth
-        run: |
-          $token = "${{ secrets.GH_PAT || github.token }}"
-          git config --global url."https://x-access-token:$token@github.com/".insteadOf "https://github.com/"
-      - run: flutter pub get
-      - name: Patch pdfx CMake
-        shell: bash
-        run: |
-          for base in . "$PUB_CACHE" "$LOCALAPPDATA/Pub/Cache" "$HOME/.pub-cache"; do
-            [ -d "$base" ] || continue
-            TEMPLATE=$(find "$base" -path "*/pdfx*/DownloadProject.CMakeLists.cmake.in" 2>/dev/null | head -1)
-            if [ -n "$TEMPLATE" ]; then
-              sed -i 's/cmake_minimum_required(VERSION 2.8.12)/cmake_minimum_required(VERSION 3.14)/' "$TEMPLATE"
-              break
-            fi
-          done
-      - name: Build Windows
-        env:
-          CL: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
-        run: flutter build windows --release
-      - run: Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath crispcloud-windows-x64.zip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: crispcloud-windows-x64
-          path: crispcloud-windows-x64.zip
-          if-no-files-found: error
-          retention-days: 14
+    uses: ./.github/workflows/windows-binaries.yml
+    secrets:
+      GH_PAT: ${{ secrets.GH_PAT }}
 
   android:
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'android'
     name: Android
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -152,6 +125,7 @@ jobs:
           retention-days: 14
 
   macos:
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos'
     name: macOS
     runs-on: macos-15-intel
     timeout-minutes: 60
@@ -187,11 +161,17 @@ jobs:
           retention-days: 14
 
   ios:
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'ios'
     name: iOS unsigned
     runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
+      - name: Cache pinned iOS shell sources
+        uses: actions/cache@v5
+        with:
+          path: packages/crisp_ios_shell/.build/downloads
+          key: ios-shell-sources-${{ hashFiles('packages/crisp_ios_shell/tool/sources.json') }}
       - name: Select Xcode
         run: sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
       - uses: ./.github/actions/setup-ebook-rust

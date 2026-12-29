@@ -168,7 +168,7 @@ void main() {
         originalPath: '/remote/file.txt',
         provider: 'filen',
       );
-      final result = await svc.undo(svc.history.first.id, const UndoContext());
+      final result = await svc.undo(id, const UndoContext());
       expect(result.success, false);
       expect(result.message, contains('not reversible'));
     });

@@ -67,6 +67,14 @@ class _WorkspaceDialogState extends ConsumerState<WorkspaceDialog> {
     try {
       await action();
       await _load();
+    } on WorkspaceRestoreBlocked catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = context.commanderTr('Original source unavailable for {0}', [
+            _location(error.issues.first.tab),
+          ]);
+        });
+      }
     } catch (error) {
       if (mounted) setState(() => _error = error.toString());
     } finally {
@@ -147,16 +155,25 @@ class _WorkspaceDialogState extends ConsumerState<WorkspaceDialog> {
     });
   }
 
-  Future<void> _replaceGroup(SavedWorkspace group) async {
+  Future<void> _restoreGroup(
+    SavedWorkspace group, {
+    bool replace = false,
+  }) async {
     final keepProtected = await showDialog<bool>(
       context: context,
-      builder: (_) => const _ReplaceWorkspaceDialog(),
+      builder: (_) => _RestoreWorkspaceDialog(
+        name: group.name,
+        details: _groupDetails(group),
+        replace: replace,
+        checkLocations: () => _controller.previewGroup(group),
+        describe: (issue) => _location(issue.tab),
+      ),
     );
     if (keepProtected == null || !mounted) return;
     await _run(
       () => _controller.openGroup(
         group,
-        replace: true,
+        replace: replace,
         keepProtected: keepProtected,
       ),
     );
@@ -204,7 +221,9 @@ class _WorkspaceDialogState extends ConsumerState<WorkspaceDialog> {
   }
 
   String _location(WorkspaceTabSnapshot tab) {
-    if (tab.collectionId != null) return '${tab.label} · saved collection';
+    if (tab.collectionId != null) {
+      return '${tab.label} · ${context.commanderTr('Saved collection')}';
+    }
     final storage = tab.storage!;
     final panel = ref.read(panelProvider(widget.side));
     return '${panel.storageDisplayName(storage)} · ${tab.path}';
@@ -345,7 +364,7 @@ class _WorkspaceDialogState extends ConsumerState<WorkspaceDialog> {
     children: [
       Text(
         context.commanderTr(
-          "Save both panes, their tab order, accounts, locks, views and layout. Unavailable accounts stay unavailable when a group opens.",
+          "Save both panes, including their tabs, views and layout.",
         ),
       ),
       Align(
@@ -596,31 +615,29 @@ class _WorkspaceDialogState extends ConsumerState<WorkspaceDialog> {
     ),
   );
 
+  String _groupDetails(SavedWorkspace group) =>
+      context.commanderTr('Left: {0} tabs · {1}\nRight: {2} tabs · {3}', [
+        group.left.tabs.length,
+        _location(group.left.tabs[group.left.activeIndex]),
+        group.right.tabs.length,
+        _location(group.right.tabs[group.right.activeIndex]),
+      ]);
+
   Widget _groupCard(SavedWorkspace group, int index) => _card(
     item: group,
     section: 'groups',
     index: index,
     count: _catalog!.groups.length,
-    details: context.commanderTr(
-      'Left: {0} tabs · {1}\nRight: {2} tabs · {3}',
-      [
-        group.left.tabs.length,
-        _location(group.left.tabs[group.left.activeIndex]),
-        group.right.tabs.length,
-        _location(group.right.tabs[group.right.activeIndex]),
-      ],
-    ),
+    details: _groupDetails(group),
     update: () => _saveGroup(existing: group),
     remove: () => _store.removeGroup(group.id),
     actions: [
       TextButton(
-        onPressed: _busy
-            ? null
-            : () => _run(() => _controller.openGroup(group)),
+        onPressed: _busy ? null : () => _restoreGroup(group),
         child: Text(context.commanderTr("Append tabs")),
       ),
       TextButton(
-        onPressed: _busy ? null : () => _replaceGroup(group),
+        onPressed: _busy ? null : () => _restoreGroup(group, replace: true),
         child: Text(context.commanderTr("Replace tabs…")),
       ),
     ],
@@ -749,34 +766,98 @@ class _WorkspaceNameDialogState extends State<_WorkspaceNameDialog> {
   );
 }
 
-class _ReplaceWorkspaceDialog extends StatefulWidget {
-  const _ReplaceWorkspaceDialog();
+class _RestoreWorkspaceDialog extends StatefulWidget {
+  const _RestoreWorkspaceDialog({
+    required this.name,
+    required this.details,
+    required this.replace,
+    required this.checkLocations,
+    required this.describe,
+  });
+
+  final String name;
+  final String details;
+  final bool replace;
+  final Future<List<WorkspaceRestoreIssue>> Function() checkLocations;
+  final String Function(WorkspaceRestoreIssue) describe;
+
   @override
-  State<_ReplaceWorkspaceDialog> createState() =>
-      _ReplaceWorkspaceDialogState();
+  State<_RestoreWorkspaceDialog> createState() =>
+      _RestoreWorkspaceDialogState();
 }
 
-class _ReplaceWorkspaceDialogState extends State<_ReplaceWorkspaceDialog> {
+class _RestoreWorkspaceDialogState extends State<_RestoreWorkspaceDialog> {
   bool _keepProtected = true;
+  late final _preview = widget.checkLocations();
+
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    scrollable: true,
-    title: Text(context.commanderTr("Replace current tabs")),
-    content: CheckboxListTile(
-      contentPadding: EdgeInsets.zero,
-      value: _keepProtected,
-      onChanged: (value) => setState(() => _keepProtected = value ?? true),
-      title: Text(context.commanderTr("Keep pinned and locked tabs")),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: Text(context.commanderTr("Cancel")),
-      ),
-      FilledButton(
-        onPressed: () => Navigator.pop(context, _keepProtected),
-        child: Text(context.commanderTr("Replace tabs")),
-      ),
-    ],
+  Widget build(BuildContext context) => FutureBuilder(
+    future: _preview,
+    builder: (context, snapshot) {
+      final ready = snapshot.data?.isEmpty == true;
+      return AlertDialog(
+        scrollable: true,
+        title: Text(
+          context.commanderTr(
+            widget.replace ? 'Replace current tabs' : 'Review saved tab group',
+          ),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(widget.name, style: Theme.of(context).textTheme.titleMedium),
+            Text(widget.details),
+            const SizedBox(height: 8),
+            Text(
+              context.commanderTr('This also restores the saved pane layout.'),
+            ),
+            if (snapshot.hasError)
+              Text(context.commanderTr('Unable to check saved locations.'))
+            else if (!snapshot.hasData)
+              const LinearProgressIndicator()
+            else if (!ready) ...[
+              const SizedBox(height: 8),
+              Text(
+                context.commanderTr(
+                  'Reconnect unavailable accounts or import missing collections before restoring.',
+                ),
+              ),
+              for (final issue in snapshot.data!.take(8))
+                Text(
+                  context.commanderTr('Original source unavailable for {0}', [
+                    widget.describe(issue),
+                  ]),
+                ),
+            ],
+            if (widget.replace && ready)
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _keepProtected,
+                onChanged: (value) =>
+                    setState(() => _keepProtected = value ?? true),
+                title: Text(context.commanderTr('Keep pinned and locked tabs')),
+              ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(context.commanderTr('Cancel')),
+          ),
+          FilledButton(
+            key: const ValueKey('workspace-confirm-restore'),
+            onPressed: ready
+                ? () => Navigator.pop(context, _keepProtected)
+                : null,
+            child: Text(
+              context.commanderTr(
+                widget.replace ? 'Replace tabs' : 'Append tabs',
+              ),
+            ),
+          ),
+        ],
+      );
+    },
   );
 }

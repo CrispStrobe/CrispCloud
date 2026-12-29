@@ -44,7 +44,7 @@ class LinuxIntegrationService {
   static bool get isLinux => !kIsWeb && Platform.isLinux;
 
   String get _home {
-    if (_overrideHome != null) return _overrideHome!;
+    if (_overrideHome != null) return _overrideHome;
     return Platform.environment['HOME'] ?? '/tmp';
   }
 
@@ -52,15 +52,19 @@ class LinuxIntegrationService {
   // Installation paths
   // ---------------------------------------------------------------------------
 
-  String get _nautilusScriptPath =>
+  @visibleForTesting
+  String get nautilusScriptPath =>
       '$_home/.local/share/nautilus/scripts/Upload to CrispCloud';
 
-  String get _dolphinDesktopPath =>
+  @visibleForTesting
+  String get dolphinDesktopPath =>
       '$_home/.local/share/kservices5/ServiceMenus/crispcloud.desktop';
 
-  String get _thunarUcaPath => '$_home/.config/Thunar/uca.xml';
+  @visibleForTesting
+  String get thunarUcaPath => '$_home/.config/Thunar/uca.xml';
 
-  String get _desktopFilePath =>
+  @visibleForTesting
+  String get desktopFilePath =>
       '$_home/.local/share/applications/crispcloud.desktop';
 
   // ---------------------------------------------------------------------------
@@ -121,7 +125,7 @@ class LinuxIntegrationService {
       return false;
     }
 
-    _log.info('Installing Nautilus script', {'path': _nautilusScriptPath});
+    _log.info('Installing Nautilus script', {'path': nautilusScriptPath});
 
     const scriptContent = '''#!/usr/bin/env bash
 # CrispCloud Nautilus script
@@ -148,14 +152,14 @@ fi
 ''';
 
     try {
-      final file = File(_nautilusScriptPath);
+      final file = File(nautilusScriptPath);
       await file.parent.create(recursive: true);
       await file.writeAsString(scriptContent);
       // Make the script executable.
-      if (!setFileMode(_nautilusScriptPath, 0x1ed /* 0755 */)) {
+      if (!setFileMode(nautilusScriptPath, 0x1ed /* 0755 */)) {
         throw FileSystemException(
           'Could not mark the Nautilus script executable',
-          _nautilusScriptPath,
+          nautilusScriptPath,
         );
       }
       _log.info('Nautilus script installed successfully');
@@ -176,7 +180,7 @@ fi
     _log.info('Uninstalling Nautilus script');
 
     try {
-      final file = File(_nautilusScriptPath);
+      final file = File(nautilusScriptPath);
       if (await file.exists()) {
         await file.delete();
         _log.info('Nautilus script removed');
@@ -205,7 +209,7 @@ fi
       return false;
     }
 
-    _log.info('Installing Dolphin service menu', {'path': _dolphinDesktopPath});
+    _log.info('Installing Dolphin service menu', {'path': dolphinDesktopPath});
 
     const desktopContent = '''[Desktop Entry]
 Type=Service
@@ -220,7 +224,7 @@ Exec=crispcloud upload %U
 ''';
 
     try {
-      final file = File(_dolphinDesktopPath);
+      final file = File(dolphinDesktopPath);
       await file.parent.create(recursive: true);
       await file.writeAsString(desktopContent);
       _log.info('Dolphin service menu installed successfully');
@@ -241,7 +245,7 @@ Exec=crispcloud upload %U
     _log.info('Uninstalling Dolphin service menu');
 
     try {
-      final file = File(_dolphinDesktopPath);
+      final file = File(dolphinDesktopPath);
       if (await file.exists()) {
         await file.delete();
         _log.info('Dolphin service menu removed');
@@ -269,7 +273,7 @@ Exec=crispcloud upload %U
       return false;
     }
 
-    _log.info('Installing Thunar custom action', {'path': _thunarUcaPath});
+    _log.info('Installing Thunar custom action', {'path': thunarUcaPath});
 
     const actionXml = '''    <action>
         <icon>crispcloud</icon>
@@ -288,7 +292,7 @@ Exec=crispcloud upload %U
     </action>''';
 
     try {
-      final file = File(_thunarUcaPath);
+      final file = File(thunarUcaPath);
       await file.parent.create(recursive: true);
 
       String content;
@@ -339,7 +343,7 @@ $actionXml
     _log.info('Uninstalling Thunar custom action');
 
     try {
-      final file = File(_thunarUcaPath);
+      final file = File(thunarUcaPath);
       if (!await file.exists()) {
         _log.debug('Thunar uca.xml not found — nothing to remove');
         return true;
@@ -412,7 +416,7 @@ $actionXml
       return false;
     }
 
-    _log.info('Installing desktop file', {'path': _desktopFilePath});
+    _log.info('Installing desktop file', {'path': desktopFilePath});
 
     const desktopContent = '''[Desktop Entry]
 Name=CrispCloud
@@ -429,7 +433,7 @@ Keywords=cloud;storage;files;upload;download;sync;
 ''';
 
     try {
-      final file = File(_desktopFilePath);
+      final file = File(desktopFilePath);
       await file.parent.create(recursive: true);
       await file.writeAsString(desktopContent);
 

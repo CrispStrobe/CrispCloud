@@ -75,11 +75,13 @@ class _TableSortValue {
     String source,
     _TableSortNumbers? numbers, {
     required bool caseSensitive,
-  }) : text = caseSensitive ? source : source.toLowerCase(),
+  }) : text = source,
+       ignoreCase = !caseSensitive,
        number = numbers?.parse(source),
        numeric = numbers != null;
 
   final String text;
+  final bool ignoreCase;
   final _TableSortDecimal? number;
   final bool numeric;
 
@@ -97,7 +99,7 @@ class _TableSortValue {
     if (category != 0 || rank != 0) return category;
     final order = numeric
         ? number!.compareTo(other.number!)
-        : text.compareTo(other.text);
+        : compareOfficeText(text, other.text, ignoreCase: ignoreCase);
     return descending ? -order : order;
   }
 }

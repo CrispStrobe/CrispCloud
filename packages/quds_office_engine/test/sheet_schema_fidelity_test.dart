@@ -26,7 +26,7 @@ void _assertDrawingSchema(OpcPackage package) {
 }
 
 void main() {
-  test('saved table names use plain headers and retain referenced columns', () {
+  test('saved table names use plain headers, and formulas follow them', () {
     const uri = '/xl/worksheets/sheet1.xml';
     const tableUri = '/xl/tables/table1.xml';
     const x = OfficeNamespaces.x;
@@ -73,12 +73,12 @@ void main() {
           .firstChild('tableColumns')!
           .childrenNamed('tableColumn')
           .map((column) => column.getAttribute('name')),
-      ['New status', 'Old cost'],
+      ['New status', 'New cost'],
     );
     final reopened = SheetDeserializer().read(saved).firstSheet;
     expect(reopened.cellA1('A1').value, 'New status');
     expect(reopened.cellA1('B1').value, 'New cost');
-    expect(reopened.cellA1('D1').formula, 'SUM(Example[Old cost])');
+    expect(reopened.cellA1('D1').formula, 'SUM(Example[New cost])');
   });
 
   test('overlapping imported merges keep their first range and cell data', () {

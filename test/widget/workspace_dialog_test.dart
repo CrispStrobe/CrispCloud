@@ -141,10 +141,72 @@ void main() {
       await reveal(tester, find.text('Append tabs'));
       await tester.tap(find.text('Append tabs'));
       await tester.pumpAndSettle();
+      expect(find.text('Review saved tab group'), findsOneWidget);
+      expect(remote.currentPath, '/');
+      await tester.tap(find.byKey(const ValueKey('workspace-confirm-restore')));
+      await tester.pumpAndSettle();
       expect(remote.currentPath, '/one');
       expect(remote.tabs, hasLength(2));
     },
   );
+
+  testWidgets(
+    'replacement preview blocks an unavailable original account in German',
+    (tester) async {
+      final controller = harness.container.read(workspaceControllerProvider);
+      final store = harness.container.read(workspaceStoreProvider);
+      await store.saveGroup(await controller.captureGroup('Project work'));
+      final remote = harness.container.read(panelProvider(PanelSide.remote));
+      final left = harness.container.read(panelProvider(PanelSide.local));
+      final leftId = left.activeTabId;
+      final rightId = remote.activeTabId;
+      harness.cloud.current = false;
+
+      await mount(
+        tester,
+        const WorkspaceDialog(side: PanelSide.remote),
+        language: 'de',
+      );
+      final replace = find.text(
+        CommanderStrings.forLanguage('de', 'Replace tabs…'),
+      );
+      await reveal(tester, replace);
+      await tester.tap(replace);
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Ursprüngliche Quelle'), findsOneWidget);
+      final confirm = find.byKey(const ValueKey('workspace-confirm-restore'));
+      expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+      expect(left.activeTabId, leftId);
+      expect(remote.activeTabId, rightId);
+    },
+  );
+
+  testWidgets('restoration rechecks the original account after preview', (
+    tester,
+  ) async {
+    final controller = harness.container.read(workspaceControllerProvider);
+    final store = harness.container.read(workspaceStoreProvider);
+    await store.saveGroup(await controller.captureGroup('Project work'));
+    final left = harness.container.read(panelProvider(PanelSide.local));
+    final leftId = left.activeTabId;
+
+    await mount(tester, const WorkspaceDialog(side: PanelSide.remote));
+    await reveal(tester, find.text('Replace tabs…'));
+    await tester.tap(find.text('Replace tabs…'));
+    await tester.pumpAndSettle();
+    expect(find.text('Keep pinned and locked tabs'), findsOneWidget);
+    harness.cloud.current = false;
+    await tester.tap(find.byKey(const ValueKey('workspace-confirm-restore')));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('Original source unavailable for'),
+      findsOneWidget,
+    );
+    expect(left.activeTabId, leftId);
+    expect(left.tabs, hasLength(1));
+  });
 
   testWidgets(
     'profile editor blocks invalid widths and returns ordered metadata columns',

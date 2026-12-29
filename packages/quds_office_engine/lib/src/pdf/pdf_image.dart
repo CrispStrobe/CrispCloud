@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:image/image.dart' as img;
 
 import '../visual/office_emf_bitmap.dart';
+import '../visual/office_media.dart';
 
 import 'pdf_png_inflate.dart' if (dart.library.io) 'pdf_png_inflate_io.dart';
 
@@ -82,7 +83,10 @@ abstract final class PdfImageCodec {
     final raster = decodePng(bytes) ?? decodeJpeg(bytes);
     if (raster != null) return raster;
     final emf = OfficeEmfBitmap.decode(bytes);
-    if (emf == null) return null;
+    if (emf == null) {
+      final png = OfficeMedia.asPng(bytes);
+      return png == null ? null : decodePng(png);
+    }
     return PdfRaster(
       width: emf.width,
       height: emf.height,

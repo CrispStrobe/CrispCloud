@@ -614,6 +614,22 @@ Future<void> _viewFile(
   }
 }
 
+/// The alternate editor chooser always acts on a single verified file.
+FileItem? editorChoiceTarget(PanelNotifier panel) {
+  final selection = panel.selection;
+  final target = selection.isEmpty
+      ? panel.cursorItem
+      : selection.length == 1
+      ? selection.single
+      : null;
+  if (target == null ||
+      target.isFolder ||
+      panel.originForOperation(target) == null) {
+    return null;
+  }
+  return target;
+}
+
 /// Ctrl+Shift+F4: choose the text/code editor, hex editor or system editor.
 void chooseEditorForSelection(
   BuildContext context,
@@ -622,13 +638,12 @@ void chooseEditorForSelection(
 }) {
   final activePanel = ref.read(activePanelProvider);
   final panel = ref.read(panelProvider(activePanel));
-  final target =
-      panel.cursorItem ??
-      (panel.selection.isNotEmpty ? panel.selection.first : null);
-  if (target == null || target.isFolder) return;
+  final target = editorChoiceTarget(panel);
+  if (target == null) return;
+  final origin = panel.originForOperation(target)!;
   unawaited(() async {
     final prefs = await PdfOpenPreferences.load();
-    if (!context.mounted) return;
+    if (!context.mounted || !origin.isCurrent) return;
     if (alternateShortcut &&
         target.name.toLowerCase().endsWith('.pdf') &&
         prefs.shiftF4 == PdfAlternateEditAction.secondary) {
@@ -641,7 +656,13 @@ void chooseEditorForSelection(
         pdfBackend: prefs.secondaryEditor,
       );
     } else {
-      await showEditorChooser(context, ref, target, activePanel);
+      await showEditorChooser(
+        context,
+        ref,
+        target,
+        activePanel,
+        sourceOrigin: origin,
+      );
     }
   }());
 }

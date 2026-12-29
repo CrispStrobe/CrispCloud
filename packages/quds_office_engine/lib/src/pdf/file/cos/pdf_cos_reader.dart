@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'pdf_cos.dart';
@@ -153,9 +154,11 @@ class PdfCosReader {
           'Invalid stream length',
         );
       }
-      final int length = declared ?? _scanEndstream() - offset;
       final int start = offset;
-      final int end = (start + length).clamp(0, _len);
+      // Damaged files have lengths below zero or far beyond their end.
+      final int end = declared == null || declared < 0
+          ? _scanEndstream()
+          : start + math.min(declared, _len - start);
       offset = end;
       skipWsAndComments();
       if (_startsWith('endstream')) {

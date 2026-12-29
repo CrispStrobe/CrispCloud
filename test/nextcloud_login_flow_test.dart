@@ -18,6 +18,47 @@ http.Response _start({
 );
 
 void main() {
+  test('only a missing start route triggers a second request', () async {
+    for (final status in [401, 403, 404, 429, 500]) {
+      final paths = <String>[];
+      final client = MockClient((request) async {
+        paths.add(request.url.path);
+        return http.Response('private response', status);
+      });
+      await expectLater(
+        NextcloudLoginFlow.start(_server, client: client),
+        throwsA(
+          isA<NextcloudLoginFlowException>()
+              .having((e) => e.message, 'message', contains('HTTP $status'))
+              .having(
+                (e) => e.message,
+                'message',
+                isNot(contains('private response')),
+              ),
+        ),
+      );
+      expect(paths, [
+        '/nextcloud/index.php/login/v2',
+        if (status == 404) '/nextcloud/login/v2',
+      ]);
+    }
+  });
+
+  test('clean route also rejects cross-origin poll endpoints', () async {
+    var requests = 0;
+    final client = MockClient((request) async {
+      requests++;
+      return requests == 1
+          ? http.Response('', 404)
+          : _start(endpoint: 'https://other.example/poll');
+    });
+    await expectLater(
+      NextcloudLoginFlow.start(_server, client: client),
+      throwsA(isA<NextcloudLoginFlowException>()),
+    );
+    expect(requests, 2);
+  });
+
   test('starts, waits for approval and returns the app password', () async {
     var polls = 0;
     final requests = <http.Request>[];

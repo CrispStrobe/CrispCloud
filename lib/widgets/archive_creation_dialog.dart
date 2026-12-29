@@ -3,22 +3,28 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart' show NumberFormat;
 import 'package:path/path.dart' as p;
 
 import '../l10n/archive_creation_strings.dart';
 import '../l10n/archive_job_strings.dart';
 import '../l10n/archive_external_packer_strings.dart';
+import '../l10n/commander_strings.dart';
 import '../models/archive_operation.dart';
 import '../models/file_item.dart';
 import '../models/panel_side.dart';
 import '../providers/providers.dart';
 import '../services/archive_creation_service.dart';
 import '../services/archive_creation_batch.dart';
+import '../services/archive_service.dart';
+import '../services/archive_types.dart';
 import 'archive_external_packer_dialog.dart';
 import 'archive_jobs_dialog.dart';
+import 'archive_zip_space.dart';
 import '../services/file_operation_backend.dart';
 import '../services/file_operation_service.dart';
 import '../services/panel_source_service.dart';
+import '../utils/formatters.dart' show formatBytes, formatDuration, formatSpeed;
 
 Future<void> showArchiveCreationDialog(
   BuildContext context,
@@ -62,6 +68,7 @@ Future<void> showArchiveCreationDialog(
         destinationDirectory: directory,
         initialFormat: initialFormat,
         autoStart: autoStart,
+        transfers: transfers,
         onCreated: rememberSelection,
         onQueueBatch:
             !kIsWeb &&
@@ -127,6 +134,7 @@ class ArchiveCreationDialog extends StatefulWidget {
     this.autoStart = false,
     this.service = const ArchiveCreationService(),
     this.onCreated,
+    this.transfers,
     this.enqueue,
     this.onQueueBatch,
     this.onViewJobs,
@@ -141,6 +149,7 @@ class ArchiveCreationDialog extends StatefulWidget {
   final bool autoStart;
   final ArchiveCreationService service;
   final VoidCallback? onCreated;
+  final TransferNotifier? transfers;
 
   /// Returns only after the queue has durably accepted the original selection.
   /// The owner of this callback owns the resulting job, including its lifetime.
@@ -271,6 +280,51 @@ class _ArchiveCreationDialogState extends State<ArchiveCreationDialog> {
   void _stop() {
     _control?.cancel();
     setState(() {});
+  }
+
+  Widget _creationStatus(ArchiveCreationProgress? progress) {
+    String tr(String key) => archiveCreationText(context, key);
+    if (_cancelled) return Text(tr('Cancelling…'));
+    if (_admitting) return Text(tr('Queueing archive…'));
+    if (_paused) return Text(tr('Paused'));
+    final transfers = widget.transfers;
+    final job = _job;
+    if (progress == null && transfers != null && job != null) {
+      // Queue state can change before the worker emits its first event.
+      return ListenableBuilder(
+        listenable: transfers,
+        builder: (context, _) {
+          final reason = transfers.queueBlockedReason(job.id);
+          if (reason == null) return Text(tr('Scanning selection…'));
+          return Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            children: [
+              Text(context.commanderTr(reason)),
+              if (transfers.queuePaused)
+                TextButton(
+                  onPressed: () async {
+                    try {
+                      await transfers.setQueuePaused(false);
+                    } catch (error) {
+                      if (mounted) setState(() => _error = error);
+                    }
+                  },
+                  child: Text(context.commanderTr('Resume queue')),
+                ),
+            ],
+          );
+        },
+      );
+    }
+    return Text(
+      tr(switch (progress?.phase) {
+        ArchiveCreationPhase.packing => 'Packing…',
+        ArchiveCreationPhase.verifying => 'Verifying archive…',
+        ArchiveCreationPhase.saving => 'Saving verified archive…',
+        _ => 'Scanning selection…',
+      }),
+    );
   }
 
   ArchiveCreationOptions? _options() {
@@ -516,33 +570,204 @@ class _ArchiveCreationDialogState extends State<ArchiveCreationDialog> {
     ArchiveCreationCompression.lzma2 => 'LZMA2',
   };
 
+  // Keep the current phase and controls visible on small windows. Building
+  // the full editor on every progress event also re-lays out disabled fields.
+  List<Widget> _runningDetails(BuildContext context) {
+    final progress = _progress;
+    final operation = _job?.operation;
+    final fraction = progress == null || progress.total <= 0
+        ? null
+        : (progress.completed / progress.total).clamp(0.0, 1.0);
+    final speed = operation?.currentSpeed ?? 0;
+    final remaining = operation?.estimatedSecondsRemaining ?? 0;
+    return [
+      Semantics(liveRegion: true, child: _creationStatus(progress)),
+      const SizedBox(height: 8),
+      LinearProgressIndicator(value: fraction),
+      const SizedBox(height: 8),
+      if (progress != null && progress.isByteProgress)
+        Wrap(
+          spacing: 12,
+          runSpacing: 4,
+          children: [
+            if (fraction != null)
+              Text(
+                '${(fraction * 100).floor()}%',
+                key: const ValueKey('archive-create-phase-percent'),
+              ),
+            Text(
+              '${formatBytes(progress.completed)} / ${formatBytes(progress.total)}',
+              textDirection: TextDirection.ltr,
+            ),
+            if (!_paused && !_cancelled && speed > 0 && remaining > 0) ...[
+              Text(formatSpeed(speed), textDirection: TextDirection.ltr),
+              Text(
+                archiveCreationText(context, 'About {0} left in this step', [
+                  formatDuration(Duration(seconds: remaining.ceil())),
+                ]),
+              ),
+            ],
+          ],
+        ),
+      if (progress != null && progress.path.isNotEmpty)
+        Text(progress.path, maxLines: 2, overflow: TextOverflow.ellipsis),
+      const SizedBox(height: 12),
+      SelectableText(
+        archiveCreationText(context, 'Destination: {0}', [
+          _batch
+              ? widget.destinationDirectory
+              : widget.destination.paths.join(
+                  widget.destinationDirectory,
+                  _name.text,
+                ),
+        ]),
+      ),
+      if (_error != null)
+        Text(
+          archiveCreationError(context, _error!),
+          key: const ValueKey('archive-create-error'),
+          style: TextStyle(color: Theme.of(context).colorScheme.error),
+        ),
+    ];
+  }
+
+  String? _zipGuidance(BuildContext context) {
+    if (_batch) return null;
+
+    final seen = <String>{};
+    var listedBytes = 0;
+    var hasLargeFile = false;
+    var complete = true;
+    for (final file in widget.files) {
+      final path = file.path;
+      if (path != null && !seen.add(widget.source.pathKey(path))) continue;
+      // Only count a cached folder size for a single selection. With several
+      // selected rows, a folder's count could include other selected rows.
+      final size = file.isSymlink == true
+          ? null
+          : file.isFolder
+          ? (widget.files.length == 1 ? file.calculatedSize : null)
+          : file.size;
+      if (size == null || size < 0) {
+        complete = false;
+        continue;
+      }
+      listedBytes += size;
+      if (!file.isFolder && size > kArchiveReadLimit) hasLargeFile = true;
+    }
+
+    if (listedBytes > kArchiveStreamingLimit) {
+      return archiveCreationText(
+        context,
+        'The listed sizes exceed the 8 GiB ZIP input limit. Select fewer files or split large files first.',
+      );
+    }
+    if (_protect) {
+      if (complete &&
+          !hasLargeFile &&
+          listedBytes <= ArchiveService.maxExtractedBytes &&
+          !widget.files.any((file) => file.isFolder)) {
+        return null;
+      }
+      return archiveCreationText(
+        context,
+        'For more than 64 MiB per file or 256 MiB total, turn off ZIP password protection or choose smaller files.',
+      );
+    }
+
+    if (!complete) {
+      return archiveCreationText(
+        context,
+        'For a large ZIP, check free space on the system temporary drive and the destination drive. Allow room for one copy on each, or two copies if they share a drive.',
+      );
+    }
+    const bytesPerGiB = 1 << 30;
+    if (listedBytes < bytesPerGiB) return null;
+    final number = NumberFormat(
+      '0.#',
+      Localizations.localeOf(context).toLanguageTag(),
+    );
+    return archiveCreationText(
+      context,
+      'ZIP verification keeps a copy on the system temporary drive and one on the destination drive. If compression saves little space, allow roughly {0} GiB on each drive, or {1} GiB if they share a drive.',
+      [
+        number.format(listedBytes / bytesPerGiB),
+        number.format(2 * listedBytes / bytesPerGiB),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     String tr(String key, [List<Object?> values = const []]) =>
         archiveCreationText(context, key, values);
-    final enabled = !_busy && _result == null && _queuedCount == 0;
+    if (_busy) {
+      return PopScope(
+        canPop: false,
+        child: AlertDialog(
+          key: const ValueKey('archive-create-running'),
+          title: Text(tr('Create archive')),
+          content: SizedBox(
+            width: 560,
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: _runningDetails(context),
+              ),
+            ),
+          ),
+          actions: [
+            if (!_admitting) ...[
+              TextButton(
+                key: const ValueKey('archive-create-pause'),
+                onPressed: _cancelled ? null : _togglePause,
+                child: Text(tr(_paused ? 'Resume' : 'Pause')),
+              ),
+              TextButton(
+                key: const ValueKey('archive-create-stop'),
+                onPressed: _cancelled ? null : _stop,
+                child: Text(tr('Stop')),
+              ),
+              if (_job != null)
+                TextButton.icon(
+                  key: const ValueKey('archive-create-background-running'),
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.queue),
+                  label: Text(tr('Run in background')),
+                ),
+            ],
+          ],
+        ),
+      );
+    }
+    final enabled = _result == null && _queuedCount == 0;
     final streamedTar = ArchiveCreationService.supportsStreamedTarCreation(
       format: _format,
       source: widget.source,
       destination: widget.destination,
     );
-    final streamedCommon = ArchiveCreationService.supportsStreamedCreation(
-      format: _format,
-      source: widget.source,
-      destination: widget.destination,
-      password: _protect ? _password.text : null,
-      compression: _compression,
-    );
+    final nativeStreamedCommon =
+        ArchiveCreationService.supportsStreamedCreation(
+          format: _format,
+          source: widget.source,
+          destination: widget.destination,
+          compression: _compression,
+        );
+    final streamedCommon = nativeStreamedCommon && !_protect;
+    final zipGuidance =
+        enabled && nativeStreamedCommon && _format == ArchiveCreationFormat.zip
+        ? _zipGuidance(context)
+        : null;
     final streamedDisk = ArchiveCreationService.supportsStreamedDiskCreation(
       format: _format,
       source: widget.source,
       destination: widget.destination,
     );
-    final progress = _progress;
     final publicationWarning =
         _job?.publicationWarning ?? _result?.publicationWarning;
     return PopScope(
-      canPop: !_busy,
+      canPop: true,
       child: AlertDialog(
         title: Text(tr('Create archive')),
         content: SizedBox(
@@ -552,6 +777,51 @@ class _ArchiveCreationDialogState extends State<ArchiveCreationDialog> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (_queuedCount > 0) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    archiveJobText(context, 'Queued {0} archives.', [
+                      _queuedCount,
+                    ]),
+                    key: const ValueKey('archive-create-queued'),
+                  ),
+                  if (widget.onViewJobs != null)
+                    TextButton(
+                      onPressed: widget.onViewJobs,
+                      child: Text(archiveJobText(context, 'View jobs')),
+                    ),
+                ],
+                if (_validation != null || _error != null) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    _validation != null
+                        ? tr(_validation!)
+                        : archiveCreationError(context, _error!),
+                    key: const ValueKey('archive-create-error'),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ],
+                if (_result != null) ...[
+                  const SizedBox(height: 12),
+                  SelectableText(
+                    tr('Created and verified: {0}', [_result!.path]),
+                    key: const ValueKey('archive-create-success'),
+                  ),
+                  if (publicationWarning != null)
+                    Text(
+                      tr('The archive was created. Recovery information: {0}', [
+                        publicationWarning,
+                      ]),
+                      key: const ValueKey('archive-create-warning'),
+                    ),
+                ],
+                if (_queuedCount > 0 ||
+                    _result != null ||
+                    _error != null ||
+                    _validation != null)
+                  const SizedBox(height: 12),
                 Text(tr('Selected items: {0}', [widget.files.length])),
                 const SizedBox(height: 4),
                 for (final file in widget.files.take(5))
@@ -567,6 +837,16 @@ class _ArchiveCreationDialogState extends State<ArchiveCreationDialog> {
                 SelectableText(
                   tr('Destination: {0}', [widget.destinationDirectory]),
                 ),
+                if (zipGuidance != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    zipGuidance,
+                    key: const ValueKey('archive-create-zip-guidance'),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  if (!_protect && widget.destination is LocalOperationBackend)
+                    ArchiveZipSpace(directory: widget.destinationDirectory),
+                ],
                 if (widget.enqueue != null) ...[
                   const SizedBox(height: 8),
                   Text(
@@ -815,109 +1095,17 @@ class _ArchiveCreationDialogState extends State<ArchiveCreationDialog> {
                     ),
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
-                if (_busy) ...[
-                  const SizedBox(height: 12),
-                  LinearProgressIndicator(
-                    value: progress == null || progress.total == 0
-                        ? null
-                        : (progress.completed / progress.total).clamp(0, 1),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    tr(
-                      _cancelled
-                          ? 'Cancelling…'
-                          : _admitting
-                          ? 'Queueing archive…'
-                          : _paused
-                          ? 'Paused'
-                          : switch (progress?.phase) {
-                              ArchiveCreationPhase.packing => 'Packing…',
-                              ArchiveCreationPhase.verifying =>
-                                'Verifying archive…',
-                              ArchiveCreationPhase.saving =>
-                                'Saving verified archive…',
-                              _ => 'Scanning selection…',
-                            },
-                    ),
-                  ),
-                  if (progress != null)
-                    Text(
-                      progress.path,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                ],
-                if (_queuedCount > 0) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    archiveJobText(context, 'Queued {0} archives.', [
-                      _queuedCount,
-                    ]),
-                    key: const ValueKey('archive-create-queued'),
-                  ),
-                  if (widget.onViewJobs != null)
-                    TextButton(
-                      onPressed: widget.onViewJobs,
-                      child: Text(archiveJobText(context, 'View jobs')),
-                    ),
-                ],
-                if (_validation != null || _error != null) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    _validation != null
-                        ? tr(_validation!)
-                        : archiveCreationError(context, _error!),
-                    key: const ValueKey('archive-create-error'),
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ],
-                if (_result != null) ...[
-                  const SizedBox(height: 12),
-                  SelectableText(
-                    tr('Created and verified: {0}', [_result!.path]),
-                    key: const ValueKey('archive-create-success'),
-                  ),
-                  if (publicationWarning != null)
-                    Text(
-                      tr('The archive was created. Recovery information: {0}', [
-                        publicationWarning,
-                      ]),
-                      key: const ValueKey('archive-create-warning'),
-                    ),
-                ],
               ],
             ),
           ),
         ),
         actions: [
-          if (_busy && !_admitting) ...[
-            TextButton(
-              key: const ValueKey('archive-create-pause'),
-              onPressed: _cancelled ? null : _togglePause,
-              child: Text(tr(_paused ? 'Resume' : 'Pause')),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(_result),
+            child: Text(
+              tr(_result == null && _queuedCount == 0 ? 'Cancel' : 'Close'),
             ),
-            TextButton(
-              key: const ValueKey('archive-create-stop'),
-              onPressed: _cancelled ? null : _stop,
-              child: Text(tr('Stop')),
-            ),
-            if (_job != null)
-              TextButton.icon(
-                key: const ValueKey('archive-create-background-running'),
-                onPressed: () => Navigator.of(context).pop(),
-                icon: const Icon(Icons.queue),
-                label: Text(tr('Run in background')),
-              ),
-          ] else if (!_busy)
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(_result),
-              child: Text(
-                tr(_result == null && _queuedCount == 0 ? 'Cancel' : 'Close'),
-              ),
-            ),
+          ),
           if (enabled &&
               !_batch &&
               !_protect &&
@@ -938,7 +1126,7 @@ class _ArchiveCreationDialogState extends State<ArchiveCreationDialog> {
                 ]),
               ),
             ),
-          if (_result == null && _queuedCount == 0 && !_busy && !_batch) ...[
+          if (enabled && !_batch) ...[
             if (widget.enqueue != null)
               OutlinedButton.icon(
                 key: const ValueKey('archive-create-background'),

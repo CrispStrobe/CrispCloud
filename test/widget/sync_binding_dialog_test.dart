@@ -7,9 +7,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:crisp_cloud/l10n/app_localizations.dart';
+import 'package:crisp_cloud/l10n/sync_recovery_strings.dart';
 import 'package:crisp_cloud/providers/providers.dart';
 import 'package:crisp_cloud/services/cloud_storage_interface.dart';
 import 'package:crisp_cloud/services/sync_database.dart';
+import 'package:crisp_cloud/services/sync_engine.dart';
 import 'package:crisp_cloud/services/transfer_journal.dart';
 import 'package:crisp_cloud/services/transfer_journal_storage.dart';
 import 'package:crisp_cloud/widgets/sync_dialog.dart';
@@ -31,6 +33,15 @@ class _Auth extends ChangeNotifier implements AuthNotifier {
   CloudProvider get currentProvider => CloudProvider.sftp;
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _TestSync extends SyncNotifier {
+  _TestSync(Ref ref, SyncDatabase database) : super.forTesting(ref, database);
+
+  SyncResult? summary;
+
+  @override
+  SyncResult? get lastResult => summary ?? super.lastResult;
 }
 
 void main() {
@@ -58,9 +69,7 @@ void main() {
     container = ProviderContainer(
       overrides: [
         authProvider.overrideWith((_) => _Auth(cloud)),
-        syncProvider.overrideWith(
-          (ref) => SyncNotifier.forTesting(ref, database),
-        ),
+        syncProvider.overrideWith((ref) => _TestSync(ref, database)),
         transferJournalProvider.overrideWithValue(
           TransferJournal(MemoryTransferJournalStorage()),
         ),
@@ -95,6 +104,32 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  test('sync recovery labels cover every supported locale', () {
+    for (final locale in AppLocalizations.supportedLocales) {
+      for (final message in SyncRecoveryMessage.values) {
+        final translated = message.forLanguage(locale.languageCode);
+        expect(translated, isNotEmpty);
+        if (locale.languageCode != 'en') {
+          expect(translated, isNot(message.forLanguage('en')));
+        }
+      }
+    }
+  });
+
+  testWidgets('the sync summary points unresolved conflicts to review', (
+    tester,
+  ) async {
+    final sync = container.read(syncProvider) as _TestSync;
+    sync.summary = const SyncResult(conflicts: 2);
+    await open(tester);
+    expect(
+      find.text(SyncRecoveryMessage.conflicts.forLanguage('en')),
+      findsOneWidget,
+    );
+    expect(find.text('Compare and Review'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('a failed offline replay lists the affected paths on demand', (
     tester,
   ) async {
@@ -120,6 +155,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('report.txt'), findsOneWidget);
     expect(find.text('folder/notes.txt'), findsOneWidget);
+    expect(
+      find.text(SyncRecoveryMessage.offlineFailures.forLanguage('en')),
+      findsOneWidget,
+    );
     expect(find.textContaining('Bad state:'), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -128,11 +167,11 @@ void main() {
     'legacy pair requires a concrete source review before comparison',
     (tester) async {
       await open(tester);
-      final compare = find.byWidgetPredicate(
-        (widget) =>
-            widget is IconButton && widget.tooltip == 'Compare and Review',
+      final compare = find.ancestor(
+        of: find.text('Compare and Review'),
+        matching: find.byWidgetPredicate((widget) => widget is TextButton),
       );
-      expect(tester.widget<IconButton>(compare).onPressed, isNull);
+      expect(tester.widget<TextButton>(compare).onPressed, isNull);
       await tester.tap(find.text('Bind to connected account'));
       await tester.pumpAndSettle();
       expect(find.textContaining('reviewed-account'), findsOneWidget);
@@ -140,7 +179,7 @@ void main() {
       await tester.tap(find.text('Bind sources'));
       await tester.pumpAndSettle();
       expect((await database.getPair(pairId)).sourceBinding, isNotNull);
-      expect(tester.widget<IconButton>(compare).onPressed, isNotNull);
+      expect(tester.widget<TextButton>(compare).onPressed, isNotNull);
       expect(tester.takeException(), isNull);
     },
   );

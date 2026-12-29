@@ -10,8 +10,9 @@ import '../../xml/namespaces.dart';
 import '../../xml/xml_node.dart';
 import '../../xml/xml_reader.dart';
 import '../model/sml_workbook.dart';
+import 'sheet_shapes.dart';
 
-enum SheetPrintShapePreset { rightBrace, line, textRectangle, picture }
+enum SheetPrintShapePreset { rightBrace, line, textRectangle, picture, drawn }
 
 typedef SheetPrintGroupFrame = ({
   double left,
@@ -52,7 +53,73 @@ class SheetPrintShape {
     this.textbox,
     this.picture,
     this.groupFrame,
+    this.anchor = -1,
+    this.drawn,
   });
+
+  /// The shapes of [own], and those of [shapes] on [sheet] that are not among
+  /// them.
+  static List<SheetPrintShape> withAll(
+    List<SheetPrintShape> own,
+    List<SheetShape> shapes,
+    SmlWorksheet sheet,
+  ) {
+    // Groups can have shapes that are not known here, which lie among others.
+    Map<int, int> count(Iterable<int> anchors) {
+      final counts = <int, int>{};
+      for (final anchor in anchors) {
+        counts[anchor] = (counts[anchor] ?? 0) + 1;
+      }
+      return counts;
+    }
+
+    final known = count(own.map((shape) => shape.anchor));
+    final all = count(shapes.map((shape) => shape.anchor));
+    own = [
+      for (final shape in own)
+        if (known[shape.anchor]! >= (all[shape.anchor] ?? 0)) shape,
+    ];
+    known.removeWhere((anchor, count) => count < (all[anchor] ?? 0));
+    final others = <SheetPrintShape>[];
+    for (final shape in shapes) {
+      if (!shape.prints || known.containsKey(shape.anchor)) continue;
+      final (:start, :end) = shape.markersOn(sheet);
+      others.add(
+        SheetPrintShape._(
+          preset: SheetPrintShapePreset.drawn,
+          start: start,
+          end: end,
+          color: '000000',
+          flipHorizontal: false,
+          flipVertical: false,
+          bend: 0,
+          tip: 0,
+          anchor: shape.anchor,
+          drawn: shape,
+        ),
+      );
+    }
+    if (others.isEmpty) return own;
+    var next = 0;
+    return [
+      for (final shape in own) ...[
+        for (
+          ;
+          next < others.length && others[next].anchor < shape.anchor;
+          next++
+        )
+          others[next],
+        shape,
+      ],
+      ...others.skip(next),
+    ];
+  }
+
+  /// Which one of the drawings in the file it belongs to.
+  final int anchor;
+
+  /// A shape of any other kind.
+  final SheetShape? drawn;
 
   final SheetPrintShapePreset preset;
   final SmlDrawingMarker start;
@@ -77,12 +144,20 @@ class SheetPrintShape {
         part.length > 1024 * 1024) {
       return const [];
     }
+    var index = -1;
+    final anchors = <int>[];
     try {
       final root = XmlDocument.parse(
         part.readText(),
-        keepRootChild: (_, child) =>
-            child.namespaceUri == OfficeNamespaces.xdr &&
-            child.localName == 'twoCellAnchor',
+        keepRootChild: (_, child) {
+          index++;
+          if (child.namespaceUri != OfficeNamespaces.xdr ||
+              child.localName != 'twoCellAnchor') {
+            return false;
+          }
+          anchors.add(index);
+          return true;
+        },
       ).root;
       if (root == null ||
           root.namespaceUri != OfficeNamespaces.xdr ||
@@ -90,11 +165,12 @@ class SheetPrintShape {
         return const [];
       }
       return [
-        for (final anchor in root.childElements)
+        for (final (index, anchor) in root.childElements.indexed)
           if (anchor.firstChild('grpSp', namespaceUri: OfficeNamespaces.xdr)
               case final group?)
             ..._readGroup(
               part,
+              anchors[index],
               anchor,
               group,
               themeColors,
@@ -102,7 +178,7 @@ class SheetPrintShape {
               loadPictures,
             )
           else
-            ?_readAnchor(anchor, themeColors, themeFonts),
+            ?_readAnchor(anchors[index], anchor, themeColors, themeFonts),
       ];
     } on XmlParseException {
       return const [];
@@ -135,6 +211,7 @@ class SheetPrintShape {
   }
 
   static SheetPrintShape? _readAnchor(
+    int index,
     XmlElement anchor,
     List<String> themeColors,
     Map<String, String> themeFonts,
@@ -180,6 +257,7 @@ class SheetPrintShape {
         bend: 0,
         tip: 0,
         textbox: textbox,
+        anchor: index,
       );
     }
     if ((text?.text.trim().isNotEmpty ?? false) ||
@@ -262,6 +340,7 @@ class SheetPrintShape {
       flipVertical: flipped('flipV'),
       bend: bend / 100000,
       tip: tip / 100000,
+      anchor: index,
     );
   }
 
@@ -269,6 +348,7 @@ class SheetPrintShape {
   /// child's space is scaled against the printed grid later, after pagination.
   static Iterable<SheetPrintShape> _readGroup(
     PackagePart part,
+    int index,
     XmlElement anchor,
     XmlElement group,
     List<String> themeColors,
@@ -367,6 +447,7 @@ class SheetPrintShape {
         picture: picture,
         textbox: textbox,
         groupFrame: childFrame,
+        anchor: index,
       );
     }
   }

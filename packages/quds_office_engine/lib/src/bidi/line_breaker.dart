@@ -144,6 +144,11 @@ abstract final class LineBreaker {
     double spaceShrink = 1,
     bool justify = true,
     bool breakLongWords = false,
+
+    /// Split words that do not fit into a line which has at least this width.
+    /// Narrower lines, as those beside a picture, leave them whole, so that
+    /// they can go below it.
+    double breakLongWordsFrom = double.infinity,
     // False uses the longest fitting legal prefix, as Word does. The default
     // retains balanced paragraph breaking for PDF/report consumers.
     bool balanceLines = true,
@@ -219,7 +224,7 @@ abstract final class LineBreaker {
       _BreakControls.fromText(text, shaped),
       clusterStarts,
       localMeasure(measureLine),
-      breakLongWords,
+      breakLongWords ? 0 : breakLongWordsFrom,
       balanceLines,
       sourceOffset,
     );
@@ -519,6 +524,25 @@ abstract final class LineBreaker {
     double? firstLineWidth,
     double hardHyphenOverhang = 0,
   }) {
+    var whole = true;
+    for (var line = 1; whole && line < planned.length; line++) {
+      var width = 0.0;
+      for (var i = planned[line - 1]; i < planned[line]; i++) {
+        width += logical[i].advance;
+      }
+      width += _hyphenForBreak(logical, planned[line], hyphens)?.advance ?? 0;
+      whole =
+          width <= (line == 1 ? firstLineWidth ?? maxWidth : maxWidth) &&
+          (planned[line] == logical.length ||
+              _isClusterBoundary(
+                logical,
+                planned[line],
+                clusterStarts,
+                controls,
+              ));
+    }
+    // Most paragraphs have no such words.
+    if (whole) return planned;
     final boundaries = <int>[
       0,
       for (var i = 1; i < logical.length; i++)
@@ -1242,8 +1266,46 @@ abstract final class LineBreaker {
     if (isCombiningMark(next)) {
       return false;
     }
+    // Pictures stand for themselves (LB20), as ideographs do (LB14). Both
+    // stay with brackets and other punctuation next to them.
+    if (_standsAlone(cp) || _standsAlone(next)) {
+      return !_notAtStart.contains(next) && !_notAtEnd.contains(cp);
+    }
+    // Dashes between words, but not those in front of one.
+    if (cp >= 0x2012 && cp <= 0x2014) {
+      return i > 0 &&
+          !_isBreakSpace(glyphs[i - 1].codePoint) &&
+          !(next >= 0x2012 && next <= 0x2014) &&
+          !_notAtStart.contains(next);
+    }
     return false;
   }
+
+  /// Whether [cp] is a picture or a letter of a script without spaces.
+  static bool _standsAlone(int cp) =>
+      cp >= 0x2E80 &&
+      (cp <= 0xA4CF ||
+          cp >= 0xF900 && cp <= 0xFAFF ||
+          cp >= 0xFE30 && cp <= 0xFE4F ||
+          cp >= 0xFF00 && cp <= 0xFFEF ||
+          cp == 0xFFFC ||
+          cp >= 0x20000 && cp <= 0x3FFFF);
+
+  static final _notAtStart = Set.of(
+    '.,:;!?)]}%/\u00A0\u00B0\u00B7\u00BB\u2019\u201D\u2026\u2030\u2032\u2033'
+            '\u203A\u2060\u2103\u060C\u061B\u061F\u06D4\u05BE'
+            '\u3001\u3002\u3003\u3005\u3009\u300B\u300D\u300F\u3011\u3015'
+            '\u3017\u3019\u301E\u301F\u303B\u309B\u309C\u309D\u309E\u30FB'
+            '\u30FC\u30FD\u30FE\uFF01\uFF05\uFF09\uFF0C\uFF0E\uFF1A\uFF1B'
+            '\uFF1F\uFF3D\uFF5D\uFF5E\uFF60\uFF61\uFF63\uFF64\uFFE0'
+        .codeUnits,
+  );
+  static final _notAtEnd = Set.of(
+    '([{\$\u00A1\u00A3\u00A5\u00AB\u00BF\u2018\u201A\u201C\u201E\u2039'
+            '\u3008\u300A\u300C\u300E\u3010\u3014\u3016\u3018\u301D\uFF04'
+            '\uFF08\uFF3B\uFF5B\uFF5F\uFF62\uFFE1\uFFE5'
+        .codeUnits,
+  );
 
   static Map<int, ShapedGlyph> _hyphenGlyphs(
     String text,
@@ -1510,7 +1572,7 @@ class PreparedLineBreaker {
     this._controls,
     this._clusterStarts,
     this._measureLine,
-    this._breakLongWords,
+    this._breakLongWordsFrom,
     this._balanceLines,
     this._sourceOffset,
   );
@@ -1526,7 +1588,7 @@ class PreparedLineBreaker {
   final _BreakControls _controls;
   final GraphemeBoundaries _clusterStarts;
   final List<ShapedGlyph> Function(List<ShapedGlyph> glyphs)? _measureLine;
-  final bool _breakLongWords;
+  final double _breakLongWordsFrom;
   final bool _balanceLines;
   late final _measurements = _LineMeasurements(
     _logical,
@@ -1615,6 +1677,7 @@ class PreparedLineBreaker {
     final plan = lookahead && _plan.width != maxWidth
         ? _lookaheadPlan ??= _PreparedBreakPlan()
         : _plan;
+    final breakLongWords = maxWidth >= _breakLongWordsFrom - .001;
     if (plan.width != maxWidth) {
       plan.width = maxWidth;
       plan.offsets.clear();
@@ -1638,9 +1701,9 @@ class PreparedLineBreaker {
               _clusterStarts,
               _controls,
               (a, b) => _measurements.widthAt(from + a, from + b),
-              breakLongWords: _breakLongWords,
+              breakLongWords: breakLongWords,
             );
-      if (_breakLongWords) {
+      if (breakLongWords) {
         points = LineBreaker._constrainBreaks(
           chunk,
           points,
@@ -1659,7 +1722,7 @@ class PreparedLineBreaker {
           _hyphens,
           _controls,
           (a, b) => _measurements.at(from + a, from + b),
-          breakLongWords: _breakLongWords,
+          breakLongWords: breakLongWords,
         );
       }
       // The optimal suffix remains valid until the available width changes.

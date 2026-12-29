@@ -54,6 +54,7 @@ Future<FileOperationPlan?> showFileOperationDialog(
   bool archiveSourceMove = false,
   Map<PanelFileOrigin, List<FileItem>>? sourceGroups,
   PanelSide? externalDestinationSide,
+  ValueChanged<Future<void>>? onNativeDropQueued,
   PanelSide? lockedDestinationSide,
   bool Function()? isReviewCurrent,
   void Function(FileOperationPlan plan)? onPreparedPlan,
@@ -277,6 +278,7 @@ Future<FileOperationPlan?> showFileOperationDialog(
         sourceBackend: sourceBackend,
         onAccepted: rememberSelection,
         externalDestinationSide: externalDestinationSide,
+        onNativeDropQueued: onNativeDropQueued,
         lockedDestinationSide: lockedDestinationSide,
         isReviewCurrent: isReviewCurrent,
         onPreparedPlan: onPreparedPlan,
@@ -308,6 +310,7 @@ class FileOperationDialog extends ConsumerStatefulWidget {
     this.reviewGroup,
     this.onAccepted,
     this.externalDestinationSide,
+    this.onNativeDropQueued,
     this.lockedDestinationSide,
     this.isReviewCurrent,
     this.onPreparedPlan,
@@ -328,7 +331,7 @@ class FileOperationDialog extends ConsumerStatefulWidget {
   final String? destinationPath;
 
   /// Read-only snapshot source, e.g. archive members. Requires [sourceOrigin]
-  /// for the original account guard. These copies finish in this dialog.
+  /// for the original account guard. Snapshots normally finish in this dialog.
   final FileOperationBackend? sourceBackend;
   final List<FileReference> protectedSources;
   final bool allowBackground;
@@ -337,8 +340,12 @@ class FileOperationDialog extends ConsumerStatefulWidget {
 
   /// External sources belong to the drop, not to a pane. Only this explicitly
   /// captured destination is writable; the temporary source is never offered
-  /// as a destination and cannot be queued beyond its foreground lifetime.
+  /// as a destination.
   final PanelSide? externalDestinationSide;
+
+  /// A native drop can retain its access until this admitted transfer settles.
+  /// Browser handles and archive snapshots stay owned by the open review.
+  final ValueChanged<Future<void>>? onNativeDropQueued;
 
   /// A caller-reviewed destination stays fixed across source-account groups.
   /// Unlike a read-only external source, this also supports ordinary moves.
@@ -424,9 +431,7 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
   int? _total;
   FileOperationPlan? _plan;
 
-  late final String _verbText = widget.kind == FileOperationKind.copy
-      ? 'Copy'
-      : 'Move';
+  bool _detached = false;
   String get _verb => context.commanderTr(
     widget.kind == FileOperationKind.copy ? 'Copy' : 'Move',
   );
@@ -536,17 +541,21 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
     }
   }
 
-  FileOperationBackend _backend(PanelFileOrigin origin) => fileOperationBackend(
-    source: origin.source,
-    local: ref.read(localFileServiceProvider),
-    isCurrent: () =>
-        origin.isCurrent && (widget.isReviewCurrent?.call() ?? true),
-  );
+  FileOperationBackend _backend(PanelFileOrigin origin) {
+    // The queue may keep checking this account after the dialog is disposed.
+    final isReviewCurrent = widget.isReviewCurrent;
+    return fileOperationBackend(
+      source: origin.source,
+      local: ref.read(localFileServiceProvider),
+      isCurrent: () => origin.isCurrent && (isReviewCurrent?.call() ?? true),
+    );
+  }
 
   @override
   void dispose() {
-    if (widget.externalDestinationSide != null ||
-        widget.onForegroundPlan != null) {
+    if (!_detached &&
+        (widget.externalDestinationSide != null ||
+            widget.onForegroundPlan != null)) {
       _control.cancel();
     }
     _destination.dispose();
@@ -891,7 +900,7 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
   DetailedFileConflictResolver _resolveFor(FileOperationPlan plan) {
     final host = widget.hostContext;
     return (entry, existing) {
-      final ask = mounted
+      final ask = mounted && !_detached
           ? context
           : (host != null && host.mounted ? host : null);
       if (ask == null) {
@@ -912,13 +921,14 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
 
   /// Start leaves the screen free: the transfer continues in the queue (status
   /// bar shows progress) unless this dialog itself owns the run's lifetime —
-  /// snapshot/external sources, per-group reporting, or mixed-account groups.
+  /// browser handles, archive snapshots, per-group reporting or mixed accounts.
   bool get _detachOnStart =>
       widget.allowBackground &&
-      widget.sourceBackend == null &&
       widget.onForegroundPlan == null &&
-      widget.externalDestinationSide == null &&
-      widget.hostContext != null;
+      widget.hostContext != null &&
+      (widget.externalDestinationSide == null
+          ? widget.sourceBackend == null
+          : widget.onNativeDropQueued != null);
 
   Future<void> _start({bool background = false, DateTime? notBefore}) async {
     if (_busy || _finished) return;
@@ -951,11 +961,16 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
     FileOperationEntry? firstArrived;
     final errors = ref.read(errorProvider);
     final detach = !background && _detachOnStart;
+    final onNativeDropQueued = widget.onNativeDropQueued;
+    final onForegroundPlan = widget.onForegroundPlan;
+    final hasSnapshot = widget.sourceBackend != null;
+    final verb = _verb;
     setState(() {
       _running = true;
       _error = null;
     });
-    final future = notifier.runFileOperation(
+    late final Future<void> future;
+    future = notifier.runFileOperation(
       plan,
       control: _control,
       notBefore: notBefore,
@@ -964,7 +979,11 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
         if (plan.source.isCurrent && plan.destination.isCurrent) {
           _rememberSelection?.call();
         }
-        if ((background || detach) && mounted) Navigator.pop(context);
+        if ((background || detach) && mounted) {
+          if (detach) onNativeDropQueued?.call(future);
+          _detached = true;
+          Navigator.pop(context);
+        }
       },
       onProgress: (entry, bytes, total) {
         if (mounted) {
@@ -989,7 +1008,7 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
     Future<void> reportForeground() async {
       reported = true;
       try {
-        await widget.onForegroundPlan!(plan);
+        await onForegroundPlan!(plan);
       } catch (_) {
         _foregroundReportFailed = true;
         rethrow;
@@ -998,12 +1017,12 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
 
     try {
       await future;
-      if (!background && widget.onForegroundPlan != null) {
+      if (!background && onForegroundPlan != null) {
         await reportForeground();
       }
       // A member snapshot leaves its archive unchanged, so the archive pane
       // needs no reload (which would also reset its cursor and selection).
-      if (widget.sourceBackend == null || !_panel.isInArchive) {
+      if (!hasSnapshot || !_panel.isInArchive) {
         await _panel.refresh();
       }
       if (!identical(_panel, targetPanel)) await targetPanel.refresh();
@@ -1023,7 +1042,8 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
           _finished = true;
           _current = null;
         });
-        if (!background &&
+        if (!_detached &&
+            !background &&
             !plan.entries.any((entry) => entry.failed) &&
             !_foregroundReportFailed &&
             !_control.isCancelled) {
@@ -1037,7 +1057,7 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
         }
       }
     } catch (error) {
-      if (!reported && !background && widget.onForegroundPlan != null) {
+      if (!reported && !background && onForegroundPlan != null) {
         try {
           await reportForeground();
         } catch (_) {
@@ -1052,7 +1072,7 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
           _error = error.toString();
         });
       } else {
-        errors.addError('$_verbText failed: $error', cause: error);
+        errors.addError('$verb failed: $error', cause: error);
       }
     }
   }
@@ -1882,7 +1902,7 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
                           ),
                           hintText: context.commanderTr("Unlimited"),
                           helperText: context.commanderTr(
-                            "Limits bytes fed to the copy stream. Verification and native/server-side copies are not limited; buffered uploads may still burst.",
+                            "All files in this job share the limit. Verification and native or server-side copies are exempt. Buffered uploads may briefly exceed it.",
                           ),
                           helperMaxLines: 5,
                           border: const OutlineInputBorder(),

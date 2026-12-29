@@ -296,6 +296,43 @@ void main() {
     },
   );
 
+  testWidgets('numbers of lists stand before the text, on both sides', (
+    tester,
+  ) async {
+    for (final rtl in [false, true]) {
+      final shape = _shape()
+        ..text = 'Alpha\nBeta'
+        ..richText = [
+          for (final (text, color) in [('Alpha', 'FF0000'), ('Beta', '0000FF')])
+            PmlTextParagraph(
+              numbering: const PmlNumbering('arabicPeriod', startAt: 9),
+              bulletColor: '00FF00',
+              marginLeftPt: rtl ? 0 : 40,
+              marginRightPt: rtl ? 40 : 0,
+              indentPt: -40,
+              rightToLeft: rtl,
+              definedProperties: const {PmlParagraphProperty.direction},
+              runs: [PmlTextRun(text: text, fontSizePt: 20, color: color)],
+            ),
+        ];
+      await _mount(tester, shape);
+      final numbers = (await _inkBounds(tester, 0x00FF00))!;
+      final first = (await _inkBounds(tester, 0xFF0000))!;
+      final second = (await _inkBounds(tester, 0x0000FF))!;
+      if (rtl) {
+        expect(numbers.left, greaterThan(first.right));
+        expect(first.right, closeTo(second.right, 3));
+      } else {
+        expect(numbers.right, lessThanOrEqualTo(first.left));
+        // The second has three letters of twenty points, more than its place.
+        expect(first.left - numbers.left, closeTo(48, 3));
+        expect(first.left, closeTo(second.left, 3));
+      }
+      expect(numbers.top, lessThan(first.bottom));
+      expect(numbers.bottom, greaterThan(second.top));
+    }
+  });
+
   testWidgets('hanging indent preserves the wrap and continuation caret', (
     tester,
   ) async {
@@ -733,6 +770,46 @@ void main() {
     await _mount(tester, shape);
     expect(await _inkBounds(tester, 0x0000FF), isNotNull);
     expect(await _inkBounds(tester, 0xFF0000), isNull);
+  });
+
+  testWidgets('raised and lowered letters stand above and below the line', (
+    WidgetTester tester,
+  ) async {
+    Future<Rect> small(double baseline) async {
+      final shape = _shape()
+        ..text = 'xHx'
+        ..fontSizePt = 40;
+      shape.richText
+        ..clear()
+        ..add(
+          PmlTextParagraph(
+            runs: [
+              PmlTextRun(text: 'x', fontSizePt: 40, color: 'FF0000'),
+              PmlTextRun(
+                text: 'H',
+                fontSizePt: 40,
+                color: '0000FF',
+                baseline: baseline,
+              ),
+              PmlTextRun(text: 'x', fontSizePt: 40, color: 'FF0000'),
+            ],
+          ),
+        );
+      await _mount(tester, shape);
+      return (await _inkBounds(tester, 0x0000FF))!;
+    }
+
+    final plain = await small(0);
+    final raised = await small(.3);
+    final lowered = await small(-.25);
+    expect(raised.height, closeTo(plain.height * 2 / 3, 2));
+    expect(lowered.height, closeTo(plain.height * 2 / 3, 2));
+    // The letters of the test font are as high as their size.
+    expect(
+      lowered.bottom - raised.bottom,
+      closeTo(plain.height * (.3 + .25), 1.5),
+    );
+    expect(raised.bottom, lessThan(plain.bottom - 5));
   });
 
   testWidgets('rich runs without explicit size or ink inherit shape values', (

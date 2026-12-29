@@ -28,15 +28,15 @@ Object? _catchFormulaErrors(
   FormulaContext ctx, {
   required bool onlyNa,
 }) {
-  var value = args.firstOrNull?.eval(ctx);
+  var value = args.isEmpty ? null : evaluateOperand(args.first, ctx);
   // An unsupported expression must retain its authored Excel cache.
   final unsupported = FormulaErrorValue.unsupportedIn(value);
   if (unsupported != null) return unsupported;
   if (onlyNa && value is FormulaSpill) {
-    if (ctx.legacyScalarIfNa) {
+    if (ctx.legacyScalar) {
       value = value.rows.firstOrNull?.firstOrNull;
     } else {
-      ctx.evaluatedArrayIfNa = true;
+      ctx.usedArray();
     }
   }
 
@@ -170,9 +170,7 @@ int _sortArrayValue(Object? a, Object? b, int direction) {
   if (type != 0) return type * direction;
   final value = switch ((a, b)) {
     (final num a, final num b) => a == b ? 0 : a.compareTo(b),
-    (final String a, final String b) => a.toLowerCase().compareTo(
-      b.toLowerCase(),
-    ),
+    (final String a, final String b) => compareOfficeText(a, b),
     (final bool a, final bool b) => a == b ? 0 : (a ? 1 : -1),
     _ => 0,
   };

@@ -77,6 +77,32 @@ class PreparationTests(unittest.TestCase):
         self.assertEqual(destination.read_bytes(), expected)
         self.assertFalse(destination.with_suffix('.download').exists())
 
+    @mock.patch.object(prepare.time, 'sleep')
+    def test_retries_transient_failures_and_discards_short_reads(self, sleep):
+        destination = self.root / 'archive'
+        record = {'url': 'https://invalid.example/source', 'sha256': hashlib.sha256(b'ok').hexdigest()}
+        short = io.BytesIO(b'o')
+        short.headers = {'Content-Length': '2'}
+        responses = [prepare.urllib.error.URLError(TimeoutError()),
+                     prepare.urllib.error.HTTPError(record['url'], 503, 'busy', {}, None),
+                     short, io.BytesIO(b'ok')]
+        with mock.patch.object(prepare.urllib.request, 'urlopen', side_effect=responses):
+            prepare.download(record, destination)
+        self.assertEqual(destination.read_bytes(), b'ok')
+        self.assertEqual(sleep.call_args_list, [mock.call(2), mock.call(4), mock.call(8)])
+
+    @mock.patch.object(prepare.time, 'sleep')
+    def test_download_retry_limit_and_permanent_failure(self, sleep):
+        destination = self.root / 'archive'
+        record = {'url': 'https://invalid.example/source', 'sha256': '0' * 64}
+        for error, attempts in [(TimeoutError(), 4),
+                                (prepare.urllib.error.HTTPError(record['url'], 404, '', {}, None), 1)]:
+            with mock.patch.object(prepare.urllib.request, 'urlopen', side_effect=error) as fetch:
+                with self.assertRaises(type(error)):
+                    prepare.download(record, destination)
+                self.assertEqual(fetch.call_count, attempts)
+                self.assertFalse(destination.exists())
+
     def test_bad_download_preserves_cache_and_removes_partial(self):
         destination = self.root / 'source.tar.gz'
         destination.write_bytes(b'old')

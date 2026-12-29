@@ -29,6 +29,10 @@ class _Transfers extends ChangeNotifier implements TransferNotifier {
   @override
   int get maxConcurrent => 3;
   @override
+  int get usedSlots => 1;
+  @override
+  int slotsFor(String operationId) => operationId == operation.id ? 1 : 0;
+  @override
   List<String> get queuedIds => const [];
   @override
   bool isQueued(String id) => false;

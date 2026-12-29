@@ -46,6 +46,8 @@ class GDriveClientAdapter extends CloudStorageClient
   String? _clientSecret;
   DateTime? _tokenExpiry;
   bool _authenticated = false;
+  int _authGeneration = 0;
+  Future<void>? _refreshInFlight;
 
   /// Folder-ID stack: Google Drive uses file IDs, not paths.
   /// We maintain a map of path → folder ID for navigation.
@@ -107,12 +109,32 @@ class GDriveClientAdapter extends CloudStorageClient
 
   // --- Auth ---
 
+  int _resetAuthentication() {
+    _refreshInFlight = null;
+    _accessToken = null;
+    _refreshToken = null;
+    _tokenExpiry = null;
+    _email = null;
+    _authenticated = false;
+    _pathToId
+      ..clear()
+      ..['/'] = 'root';
+    return ++_authGeneration;
+  }
+
+  void _requireAuthGeneration(int generation) {
+    if (generation != _authGeneration) {
+      throw StateError('The original account is no longer connected.');
+    }
+  }
+
   @override
   Future<void> login(
     String identity,
     String password, {
     String? twoFactorCode,
   }) async {
+    final generation = _resetAuthentication();
     // identity format: "clientId|clientSecret" or just "clientId" for public clients
     // password: not used (OAuth2 — handled via browser redirect)
 
@@ -129,16 +151,19 @@ class GDriveClientAdapter extends CloudStorageClient
 
     // Check for stored refresh token first (re-auth without browser)
     final creds = await _config.readCredentials();
+    _requireAuthGeneration(generation);
     if (creds != null &&
         creds['refresh_token'] != null &&
         creds['client_id'] == _clientId) {
       _refreshToken = creds['refresh_token'];
       _email = creds['email'];
       try {
-        await _refreshAccessToken();
+        await _refreshAccessToken(generation: generation);
+        _requireAuthGeneration(generation);
         _authenticated = true;
         return;
       } catch (_) {
+        _requireAuthGeneration(generation);
         // Refresh failed — fall through to browser flow
       }
     }
@@ -150,11 +175,13 @@ class GDriveClientAdapter extends CloudStorageClient
       );
     }
 
-    await _browserOAuthFlow();
-    _authenticated = true;
+    await _browserOAuthFlow(generation);
+    _requireAuthGeneration(generation);
 
     // Fetch user email for display
-    await _fetchUserEmail();
+    await _fetchUserEmail(generation);
+    _requireAuthGeneration(generation);
+    _authenticated = true;
 
     // Persist credentials
     await _config.saveCredentials({
@@ -170,20 +197,17 @@ class GDriveClientAdapter extends CloudStorageClient
 
   @override
   Future<void> logout() async {
-    // Optionally revoke the token
-    if (_accessToken != null) {
+    final previousToken = _accessToken;
+    _resetAuthentication();
+    if (previousToken != null) {
       try {
         await http.post(
-          Uri.parse('https://oauth2.googleapis.com/revoke?token=$_accessToken'),
+          Uri.https('oauth2.googleapis.com', '/revoke', {
+            'token': previousToken,
+          }),
         );
       } catch (_) {}
     }
-    _accessToken = null;
-    _refreshToken = null;
-    _email = null;
-    _authenticated = false;
-    _pathToId.clear();
-    _pathToId['/'] = 'root';
   }
 
   @override
@@ -209,7 +233,9 @@ class GDriveClientAdapter extends CloudStorageClient
 
   /// Restore credentials from secure storage for auto-login.
   Future<bool> restoreCredentials() async {
+    final generation = _resetAuthentication();
     final creds = await _config.readCredentials();
+    if (generation != _authGeneration) return false;
     if (creds == null ||
         creds['refresh_token'] == null ||
         creds['refresh_token']!.isEmpty) {
@@ -221,11 +247,14 @@ class GDriveClientAdapter extends CloudStorageClient
     _email = creds['email'];
 
     try {
-      await _refreshAccessToken();
+      await _refreshAccessToken(generation: generation);
+      _requireAuthGeneration(generation);
       _authenticated = true;
       return true;
     } catch (e) {
-      _log.warn('Token refresh failed', e);
+      if (generation == _authGeneration) {
+        _log.warn('Token refresh failed', e);
+      }
       return false;
     }
   }
@@ -508,6 +537,8 @@ class GDriveClientAdapter extends CloudStorageClient
     do {
       final params = <String, String>{
         'q': 'starred=true and trashed=false',
+        'includeItemsFromAllDrives': 'true',
+        'supportsAllDrives': 'true',
         'fields': 'nextPageToken,files(id,name,mimeType,size,modifiedTime)',
         'pageSize': '1000',
         'orderBy': 'modifiedTime desc',
@@ -541,8 +572,10 @@ class GDriveClientAdapter extends CloudStorageClient
   /// Star or unstar a file by its ID.
   Future<void> setStarred(String fileId, bool starred) async {
     await _ensureToken();
-    final url = Uri.parse('$_apiBase/files/$fileId');
-    await http.patch(
+    final url = Uri.parse(
+      '$_apiBase/files/${Uri.encodeComponent(fileId)}?supportsAllDrives=true',
+    );
+    final response = await http.patch(
       url,
       headers: {
         'Authorization': 'Bearer $_accessToken',
@@ -550,6 +583,13 @@ class GDriveClientAdapter extends CloudStorageClient
       },
       body: json.encode({'starred': starred}),
     );
+    if (response.statusCode != 200) {
+      throw GDriveOperationFailure(
+        GDriveOperationCode.api,
+        'Google Drive could not update the star (HTTP ${response.statusCode}).',
+        {'status': response.statusCode, 'body': response.body},
+      );
+    }
   }
 
   // --- Upload ---
@@ -1450,7 +1490,28 @@ class GDriveClientAdapter extends CloudStorageClient
     }
   }
 
-  Future<void> _refreshAccessToken() async {
+  Future<void> _refreshAccessToken({
+    int? generation,
+    String? rejectedToken,
+  }) async {
+    final session = generation ?? _authGeneration;
+    _requireAuthGeneration(session);
+    // A delayed 401 can arrive after another request renewed this token.
+    if (rejectedToken != null && rejectedToken != _accessToken) return;
+
+    final refresh = _refreshInFlight ??= Future<void>.microtask(
+      () => _performRefresh(session),
+    );
+    try {
+      await refresh;
+      _requireAuthGeneration(session);
+    } finally {
+      if (identical(_refreshInFlight, refresh)) _refreshInFlight = null;
+    }
+  }
+
+  Future<void> _performRefresh(int generation) async {
+    _requireAuthGeneration(generation);
     if (_refreshToken == null || _clientId == null) {
       throw GDriveOperationFailure(
         GDriveOperationCode.missingRefresh,
@@ -1466,6 +1527,7 @@ class GDriveClientAdapter extends CloudStorageClient
     if (_clientSecret != null) body['client_secret'] = _clientSecret!;
 
     final resp = await http.post(Uri.parse(_tokenUrl), body: body);
+    _requireAuthGeneration(generation);
     if (resp.statusCode != 200) {
       throw Exception(
         'Token refresh failed (${resp.statusCode}): ${resp.body}',
@@ -1473,12 +1535,13 @@ class GDriveClientAdapter extends CloudStorageClient
     }
 
     final data = json.decode(resp.body) as Map<String, dynamic>;
-    _accessToken = data['access_token'] as String;
+    final accessToken = data['access_token'] as String;
     final expiresIn = data['expires_in'] as int? ?? 3600;
+    _accessToken = accessToken;
     _tokenExpiry = DateTime.now().add(Duration(seconds: expiresIn - 60));
   }
 
-  Future<void> _browserOAuthFlow() async {
+  Future<void> _browserOAuthFlow(int generation) async {
     const redirectUri = 'http://localhost:$_redirectPort';
 
     final authUri = Uri.parse(_authUrl).replace(
@@ -1560,6 +1623,7 @@ class GDriveClientAdapter extends CloudStorageClient
     }
 
     // Exchange code for tokens
+    _requireAuthGeneration(generation);
     final tokenBody = <String, String>{
       'code': authCode,
       'client_id': _clientId!,
@@ -1569,6 +1633,7 @@ class GDriveClientAdapter extends CloudStorageClient
     if (_clientSecret != null) tokenBody['client_secret'] = _clientSecret!;
 
     final tokenResp = await http.post(Uri.parse(_tokenUrl), body: tokenBody);
+    _requireAuthGeneration(generation);
     if (tokenResp.statusCode != 200) {
       throw Exception(
         'Token exchange failed (${tokenResp.statusCode}): ${tokenResp.body}',
@@ -1582,7 +1647,7 @@ class GDriveClientAdapter extends CloudStorageClient
     _tokenExpiry = DateTime.now().add(Duration(seconds: expiresIn - 60));
   }
 
-  Future<void> _fetchUserEmail() async {
+  Future<void> _fetchUserEmail(int generation) async {
     try {
       final resp = await http.get(
         Uri.parse('https://www.googleapis.com/oauth2/v2/userinfo'),
@@ -1590,6 +1655,7 @@ class GDriveClientAdapter extends CloudStorageClient
       );
       if (resp.statusCode == 200) {
         final data = json.decode(resp.body) as Map<String, dynamic>;
+        if (generation != _authGeneration) return;
         _email = data['email'] as String?;
       }
     } catch (_) {}
@@ -1649,20 +1715,25 @@ class GDriveClientAdapter extends CloudStorageClient
     String endpoint, {
     Map<String, String>? queryParams,
   }) async {
+    final generation = _authGeneration;
+    final token = _accessToken;
     final uri = Uri.parse('$_apiBase$endpoint')
         .replace(queryParameters: queryParams);
     final resp = await http.get(
       uri,
-      headers: {'Authorization': 'Bearer $_accessToken'},
+      headers: {'Authorization': 'Bearer $token'},
     );
 
+    _requireAuthGeneration(generation);
     if (resp.statusCode == 401) {
       // Try refresh
-      await _refreshAccessToken();
+      await _refreshAccessToken(generation: generation, rejectedToken: token);
+      _requireAuthGeneration(generation);
       final retryResp = await http.get(
         uri,
         headers: {'Authorization': 'Bearer $_accessToken'},
       );
+      _requireAuthGeneration(generation);
       if (retryResp.statusCode != 200) {
         throw Exception(
           'GDrive API error (${retryResp.statusCode}): ${retryResp.body}',

@@ -406,7 +406,7 @@ void main() {
       await local.login(keyId!, appKey!);
       await local.logout();
 
-      await local.login(keyId!, appKey!);
+      await local.login(keyId, appKey);
       expect(local.isAuthenticated, isTrue);
       await local.logout();
     });

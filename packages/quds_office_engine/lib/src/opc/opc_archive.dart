@@ -353,6 +353,40 @@ class OpcPackage {
     _partRels[OpcUris.normalize(partUri)] = rels;
   }
 
+  /// Parts that nothing uses any more, such as a deleted worksheet. They stay
+  /// here, as the deletion may be undone, but are not saved, and neither is
+  /// what only they refer to.
+  final Set<String> detachedParts = {};
+
+  Set<String> _unsavedParts() {
+    if (detachedParts.isEmpty) return const {};
+    Set<String> reach(Iterable<String> from, Set<String> seen) {
+      final open = [...from];
+      while (open.isNotEmpty) {
+        final uri = open.removeLast();
+        if (!seen.add(uri)) continue;
+        final relationships = _partRels[uri];
+        if (relationships != null) open.addAll(_targets(relationships));
+      }
+      return seen;
+    }
+
+    final used = reach(_targets(_packageRelationships), {});
+    return reach(
+      [
+        for (final uri in detachedParts)
+          if (!used.contains(uri)) uri,
+      ],
+      {...used},
+    ).difference(used);
+  }
+
+  static Iterable<String> _targets(RelationshipCollection relationships) => [
+    for (final relationship in relationships.items)
+      if (relationship.targetMode == RelationshipTargetMode.internal)
+        OpcUris.normalize(relationships.resolve(relationship)),
+  ];
+
   /// markDirty API.
   void markDirty(PackagePart part) {
     _parts[part.uri] = part;
@@ -368,11 +402,15 @@ class OpcPackage {
     bool reuseCompressedParts = false,
   }) {
     final ZipWriter writer = ZipWriter(deflateLevel: deflateLevel);
-    writer.addFile('[Content_Types].xml', utf8.encode(contentTypes.toXml()));
+    final unsaved = _unsavedParts();
+    writer.addFile(
+      '[Content_Types].xml',
+      utf8.encode(contentTypes.toXml(without: unsaved)),
+    );
     writer.addFile('_rels/.rels', utf8.encode(_packageRelationships.toXml()));
     for (final MapEntry<String, RelationshipCollection> entry
         in _partRels.entries) {
-      if (entry.value.isEmpty) {
+      if (entry.value.isEmpty || unsaved.contains(entry.key)) {
         continue;
       }
       final String relsUri = OpcUris.relationshipsUriFor(entry.key);
@@ -382,6 +420,7 @@ class OpcPackage {
       );
     }
     for (final PackagePart part in _parts.values) {
+      if (unsaved.contains(part.uri)) continue;
       final name = OpcUris.toZipName(part.uri);
       final source = _source;
       if (reuseCompressedParts &&

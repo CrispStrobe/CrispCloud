@@ -1,0 +1,83 @@
+name: Promote to TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Apple platform to qualify and distribute
+        required: true
+        type: choice
+        options:
+          - ios
+          - macos
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testflight-promotion-${{ inputs.platform }}
+  cancel-in-progress: false
+
+jobs:
+  approve:
+    name: Approve TestFlight promotion
+    if: github.ref == 'refs/heads/main'
+    # Configure required reviewers and restrict deployment to main in Settings.
+    environment: testflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Record the approved source and verify the reviewed distribution policy
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -c 'from pathlib import Path; from tool.apple_export_preflight import validate_policy; validate_policy(Path.cwd(), submission=True)'
+          ruby -Itool -rtestflight_export_guard -rjson -e 'TestFlightExportGuard.selected_group_id(JSON.parse(File.read("docs/apple-export-policy.json")))'
+          printf 'Promote source `%s` to the reviewed internal and external groups.\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  promote-ios:
+    name: Build, qualify and distribute iOS
+    needs: approve
+    if: inputs.platform == 'ios'
+    uses: ./.github/workflows/ios-release.yml
+    with:
+      source_sha: ${{ github.sha }}
+      dry_run: false
+      distribute_testflight: true
+    secrets:
+      ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+      ASC_APP_ID: ${{ secrets.ASC_APP_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_PROFILE_BASE64: ${{ secrets.ASC_PROFILE_BASE64 }}
+      ASC_PROFILE_FILEPROVIDER_BASE64: ${{ secrets.ASC_PROFILE_FILEPROVIDER_BASE64 }}
+      ASC_PROFILE_SHAREEXT_BASE64: ${{ secrets.ASC_PROFILE_SHAREEXT_BASE64 }}
+      ASC_TEAM_ID: ${{ secrets.ASC_TEAM_ID }}
+      DIST_CERT_P12_BASE64: ${{ secrets.DIST_CERT_P12_BASE64 }}
+      DIST_CERT_PASSWORD: ${{ secrets.DIST_CERT_PASSWORD }}
+
+  promote-macos:
+    name: Build, qualify and distribute macOS
+    needs: approve
+    if: inputs.platform == 'macos'
+    uses: ./.github/workflows/macos-release.yml
+    with:
+      source_sha: ${{ github.sha }}
+      dry_run: false
+      distribute_testflight: true
+    secrets:
+      ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+      ASC_APP_ID: ${{ secrets.ASC_APP_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_PROFILE_MACOS_BASE64: ${{ secrets.ASC_PROFILE_MACOS_BASE64 }}
+      ASC_PROFILE_MACOS_FILEPROVIDER_BASE64: ${{ secrets.ASC_PROFILE_MACOS_FILEPROVIDER_BASE64 }}
+      ASC_PROFILE_MACOS_FINDEREXT_BASE64: ${{ secrets.ASC_PROFILE_MACOS_FINDEREXT_BASE64 }}
+      ASC_PROFILE_MACOS_SHAREEXT_BASE64: ${{ secrets.ASC_PROFILE_MACOS_SHAREEXT_BASE64 }}
+      ASC_TEAM_ID: ${{ secrets.ASC_TEAM_ID }}
+      MAC_SIGNING_P12_BASE64: ${{ secrets.MAC_SIGNING_P12_BASE64 }}
+      MAC_SIGNING_P12_PASSWORD: ${{ secrets.MAC_SIGNING_P12_PASSWORD }}

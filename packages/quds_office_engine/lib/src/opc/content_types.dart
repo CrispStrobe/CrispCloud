@@ -90,7 +90,7 @@ class ContentTypes {
   }
 
   /// toXml API.
-  String toXml() {
+  String toXml({Set<String> without = const {}}) {
     final XmlWriter writer = XmlWriter();
     writer.writeStartDocument();
     writer.writeStartElement(
@@ -106,6 +106,7 @@ class ContentTypes {
     }
     final List<String> partKeys = overrides.keys.toList()..sort();
     for (final String part in partKeys) {
+      if (without.contains(part)) continue;
       writer.writeStartElement('Override');
       writer.writeAttribute('PartName', part);
       writer.writeAttribute('ContentType', overrides[part]!);

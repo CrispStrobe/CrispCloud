@@ -82,6 +82,18 @@ void main() {
     expect(adapter.providerName, equals('SFTP'));
   });
 
+  test(
+    'server login directory resolves independently of storage root',
+    () async {
+      final home = await adapter.loginDirectory();
+      expect(home, startsWith('/'));
+      expect(adapter.rootPath, '/');
+      if (Platform.environment['CRISPCLOUD_TRANSFER_FIXTURE'] == 'loopback') {
+        expect(home, Platform.environment['HOME']);
+      }
+    },
+  );
+
   test('listPath returns folder contents', () async {
     final result = await adapter.listPath('/');
     expect(result.containsKey('folders'), isTrue);

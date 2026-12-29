@@ -69,6 +69,7 @@ jobs:
         run: |
           python3 -m unittest discover -s tool -p test_nightly_release.py -v
           python3 -m unittest discover -s tool -p test_release_publication.py -v
+          python3 -m unittest discover -s tool -p test_verify_windows_distribution.py -v
       - name: Select Xcode 26.3 on macOS
         if: runner.os == 'macOS'
         run: sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
@@ -309,6 +310,18 @@ jobs:
         # tool/run_test_groups.sh for why the suite runs in fresh file groups.
         run: bash tool/run_test_groups.sh --groups 4 --limit 20m
 
+      - name: Exercise loopback DAV and S3 recovery
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: |
+          # Use a release with authenticated "serve s3" and "serve webdav".
+          fixture_dir="$(mktemp -d "$RUNNER_TEMP/rclone.XXXXXXXX")"
+          archive=rclone-v1.72.0-linux-amd64.zip
+          curl --fail --silent --show-error --location --retry 3 --max-time 100 \
+            -o "$fixture_dir/$archive" "https://downloads.rclone.org/v1.72.0/$archive"
+          echo "f3757aa829828c0f3359301bea25eef4d4fd62de735c47546ee6866c5b5545e2  $fixture_dir/$archive" | sha256sum --check
+          unzip -qj "$fixture_dir/$archive" "rclone-v1.72.0-linux-amd64/rclone" -d "$fixture_dir"
+          PATH="$fixture_dir:$PATH" python3 tool/run_provider_acceptance.py
+
   # ---------- Scheduled test coverage ----------
   # flutter test --coverage crashes the VM once one process has run a few
   # hundred files (Dart SourceReport bug), so coverage runs only here, in many
@@ -488,6 +501,7 @@ jobs:
       - name: Headless crypto tests (native FFI assertions + cross-path interop)
         run: >-
           flutter test test/native_ffi_crypto_test.dart test/crypto_paths_test.dart
+          test/transfer_sha256_test.dart
           test/gcm_transfer_stream_test.dart test/encrypted_storage_wrapper_test.dart
           test/native_metadata_test.dart
           test/background_transfer_journal_test.dart
@@ -763,6 +777,14 @@ jobs:
           retention-days: 14
 
   # ---------- Windows ----------
+  windows-live:
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/windows-live.yml
+    permissions:
+      contents: read
+    secrets:
+      GH_PAT: ${{ secrets.GH_PAT }}
+
   build-windows:
     if: github.event.pull_request.draft != true
     name: Build Windows
@@ -803,6 +825,9 @@ jobs:
 
       - run: flutter config --enable-windows-desktop
       - run: flutter pub get
+
+      - name: Verify native pane ZIP creation and queue progress
+        run: flutter test --no-pub test/archive_zip_creation_live_test.dart
 
       - name: Terminal regression tests (Windows ConPTY)
         run: >-
@@ -1074,7 +1099,8 @@ jobs:
     name: Build iOS (no-codesign)
     runs-on: macos-15-intel
     timeout-minutes: 60
-    needs: analyze
+    # Reuse the native job’s verified frameworks on cold cache runs.
+    needs: [analyze, ios-terminal-native]
 
     steps:
       - uses: actions/checkout@v5

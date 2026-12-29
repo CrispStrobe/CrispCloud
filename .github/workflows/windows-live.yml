@@ -1,0 +1,149 @@
+name: Windows live tests
+
+on:
+  push:
+    branches: ['integration/windows-live-*']
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      source_sha:
+        required: false
+        type: string
+    secrets:
+      GH_PAT:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_CHANNEL: stable
+  FLUTTER_VERSION: 3.47.8
+
+jobs:
+  live:
+    # Each ZIP gets a fresh disk. A failure must not cancel the other cases.
+    name: Windows ${{ matrix.fixture }}
+    runs-on: windows-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: ['deflated member', 'stored selection', 'parallel uploads', 'local copies']
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
+      - name: Check native Windows file-drop paths
+        if: matrix.fixture == 'parallel uploads'
+        shell: pwsh
+        run: |
+          cmake -S windows -B build/drop-test -A x64 -DCRISP_DROP_TEST_ONLY=ON
+          if ($LASTEXITCODE -ne 0) { throw 'Native drop test configuration failed' }
+          cmake --build build/drop-test --config Release --target crisp_file_drag_data_test
+          if ($LASTEXITCODE -ne 0) { throw 'Native drop test build failed' }
+          & ./build/drop-test/native-tests/Release/crisp_file_drag_data_test.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Native drop test failed' }
+      - uses: ./.github/actions/setup-ebook-rust
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          channel: ${{ env.FLUTTER_CHANNEL }}
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Resolve locked dependencies
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.GH_PAT || github.token }}
+        run: |
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.https://x-access-token:${TOKEN}@github.com/.insteadOf"
+          export GIT_CONFIG_VALUE_0=https://github.com/
+          flutter pub get --enforce-lockfile
+      - name: Check live test result validation
+        run: python -m unittest discover -s tool -p test_verify_live_tests.py -v
+
+      - name: Verify parallel Windows uploads from panes and native drops
+        if: matrix.fixture == 'parallel uploads'
+        uses: ./.github/actions/windows-uploads
+
+      - name: Check Windows paths, native content verification and ZIP dialogs
+        if: matrix.fixture == 'local copies'
+        shell: pwsh
+        run: |
+          flutter test --no-pub --concurrency=1 --reporter expanded `
+            test/native_windows_path_test.dart test/native_file_primitives_test.dart `
+            test/native_copy_primitives_test.dart test/transfer_sha256_test.dart test/stream_rate_limiter_test.dart `
+            test/widget/archive_zip_space_test.dart test/widget/archive_background_creation_dialog_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Windows path, digest or ZIP dialog checks failed' }
+
+      - name: Check concurrent local copies, reservations and cleanup
+        if: matrix.fixture == 'local copies'
+        shell: pwsh
+        run: |
+          flutter test --no-pub --reporter expanded --file-reporter json:local-copy.json test/local_parallel_copy_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Local copy acceptance failed' }
+          python tool/verify_live_tests.py local-copy.json `
+            'local pane copy streams three files before publishing any' `
+            'one local folder selection streams three children before publishing any' `
+            'local folder merges stream three children and preserve existing files' `
+            'local copy skips existing files between three simultaneous streams' `
+            'local keep both streams three numbered copies without overwriting originals' `
+            'local copy creates each missing parent once for three simultaneous streams' `
+            'parallel local copies reserve three private stages before publication' `
+            'cancelling parallel reservations removes all three stages' `
+            'short preallocated stream fails without publishing a zero tail or losing siblings'
+
+      - name: Ensure parallel folder drops respect active child paths
+        if: matrix.fixture == 'parallel uploads'
+        shell: pwsh
+        run: |
+          $case = 'separate folder drops share the parent but protect every descendant'
+          $late = 'a late folder conflict drains earlier copies and skip protects children'
+          $mixed = 'mixed selection overlaps a merge but drains before a file conflict'
+          $skips = 'skip all and excluded entries keep three independent copies running'
+          $parents = 'jobs sharing a missing parent wait while other destinations proceed'
+          flutter test --no-pub --reporter expanded --file-reporter json:folders.json --name "$case|$late|$mixed|$skips|$parents" test/transfer_job_management_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Folder reservation checks failed' }
+          python tool/verify_live_tests.py folders.json "$case" "$late" "$mixed" "$skips" "$parents"
+
+      - name: Check native file publication during pauses, cancellation and competing writes
+        if: matrix.fixture == 'local copies'
+        shell: pwsh
+        run: |
+          $group = 'native transfer storage guarded'
+          flutter test --no-pub --reporter expanded --file-reporter json:publication.json --plain-name "$group" test/file_operation_backend_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Native file publication failed' }
+          python tool/verify_live_tests.py publication.json `
+            "$group publication stops cancellation during the final native probe" `
+            "$group publication stops backend revocation during the final native probe" `
+            "$group publication repeats its proof checkpoint after a late pause" `
+            "$group exclusive installation preserves a concurrent destination" `
+            "$group installation reaches the filesystem before a queued cancellation" `
+            "$group publication rejects replacement before consuming input"
+
+      - name: Create, publish and independently read back a 7 GiB ZIP
+        if: matrix.fixture == 'deflated member' || matrix.fixture == 'stored selection'
+        shell: pwsh
+        env:
+          ZIP_TEST: queued ZIP 7 GiB ${{ matrix.fixture }}
+        run: |
+          # Keep input, spool and staging files together on a writable drive.
+          # Prefer space for non-sparse files even if fsutil is unavailable.
+          $drives = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 -and $_.Root -match '^[A-Za-z]:\\$' } | Sort-Object Free -Descending
+          $drives | Format-Table Name, Free
+          $scratch = $null
+          foreach ($drive in $drives) {
+            try {
+              $scratch = New-Item -ItemType Directory -Path (Join-Path $drive.Root "crisp-zip-$([guid]::NewGuid())") -ErrorAction Stop
+              break
+            } catch {
+              Write-Warning "Cannot create a test directory on drive $($drive.Name)"
+            }
+          }
+          if (!$scratch) { throw 'No writable drive for ZIP64 fixtures' }
+          $env:TEMP = $env:TMP = $scratch.FullName
+          Write-Host "ZIP64 drive $($drive.Name) has $([math]::Round($drive.Free / 1GB, 1)) GiB free"
+          flutter test --no-pub --concurrency=1 --reporter expanded --file-reporter json:zip-events.json --dart-define=CRISP_ZIP_7G=true --plain-name "$env:ZIP_TEST" test/archive_zip_creation_live_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'ZIP64 acceptance failed' }
+          python tool/verify_live_tests.py zip-events.json "$env:ZIP_TEST"

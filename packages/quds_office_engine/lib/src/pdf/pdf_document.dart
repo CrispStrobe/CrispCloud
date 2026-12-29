@@ -366,7 +366,8 @@ class PdfDocument {
     objects.add(
       _PdfObj(
         helveticaId,
-        '<</Type /Font/Subtype /Type1/BaseFont /Helvetica>>',
+        '<</Type /Font/Subtype /Type1/BaseFont /Helvetica'
+        '/Encoding /WinAnsiEncoding>>',
       ),
     );
     for (int i = 0; i < pages.length; i++) {

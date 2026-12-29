@@ -7,6 +7,10 @@ import '../../odf/odf_text.dart';
 import '../../opc/package_part.dart';
 import '../../opc/relationships.dart';
 import '../../opc/zip/zip_writer.dart';
+import '../../sheet/legacy/ods_charts.dart';
+import '../../sheet/serial/native_charts.dart';
+import '../../sheet/serial/sheet_drawing_io.dart';
+import '../../visual/office_media.dart';
 import '../../visual/office_visual.dart';
 import '../../xml/namespaces.dart';
 import '../../xml/xml_node.dart';
@@ -61,7 +65,7 @@ abstract final class OdtDocumentWriter {
     final body = _bodyXml(layout);
     final styles = _stylesXml(document, layout);
     final content = _contentXml(body, layout);
-    final manifest = _manifestXml(layout.media);
+    final manifest = _manifestXml(layout.media, layout.objects.keys);
     zotero?.verifyComplete();
     final meta = _metaXml(
       document,
@@ -80,6 +84,9 @@ abstract final class OdtDocumentWriter {
     zip.addFile('meta.xml', utf8.encode(meta));
     for (final entry in layout.mediaBytes.entries) {
       zip.addFile(entry.key, entry.value);
+    }
+    for (final MapEntry(key: path, value: xml) in layout.objects.entries) {
+      zip.addFile('$path/content.xml', utf8.encode(xml));
     }
     return zip.close();
   }
@@ -2372,11 +2379,53 @@ abstract final class OdtDocumentWriter {
         w.writeEndElement();
       }
       w.writeEndElement();
+    } else if (_chartObject(visual, layout) case final path?) {
+      if (!inline) w.writeStartElement('p', prefix: 'text');
+      w.writeStartElement('frame', prefix: 'draw');
+      w.writeAttribute('text:anchor-type', 'as-char');
+      w.writeAttribute(
+        'draw:name',
+        layout.pictureName(visual.title.isEmpty ? 'Chart' : visual.title),
+      );
+      w.writeAttribute('svg:width', '${visual.width.toStringAsFixed(2)}pt');
+      w.writeAttribute('svg:height', '${visual.height.toStringAsFixed(2)}pt');
+      w.writeEmptyElement(
+        'object',
+        prefix: 'draw',
+        attributes: {
+          'xlink:href': './$path',
+          'xlink:type': 'simple',
+          'xlink:show': 'embed',
+          'xlink:actuate': 'onLoad',
+        },
+      );
+      w.writeEndElement();
+      if (!inline) w.writeEndElement();
     } else if (inline) {
       writeOdfText(w, visual.title);
     } else {
       _writePlainParagraph(w, visual.title);
     }
+  }
+
+  /// The path of the chart of [visual], or null if it is none.
+  static String? _chartObject(OfficeVisual visual, _OdtLayout layout) {
+    if (!visual.isChart || (visual.points.isEmpty && visual.source == null)) {
+      return null;
+    }
+    final source = NativeCharts.portable(visual, rtl: false);
+    final xml = OdsCharts.writeAlone(
+      SheetDrawingIo.withInheritedLooks(source.xml),
+      width: visual.width,
+      height: visual.height,
+      titled: source.native || visual.title.isNotEmpty,
+      ink: visual.chart.ink,
+      framed: visual.chart.ground == null,
+    );
+    if (xml == null) return null;
+    final path = 'Object ${layout.objects.length + 1}';
+    layout.objects[path] = xml;
+    return path;
   }
 
   static void _writePlainParagraph(XmlWriter w, String text) {
@@ -2385,7 +2434,7 @@ abstract final class OdtDocumentWriter {
     w.writeEndElement();
   }
 
-  static String _manifestXml(List<String> media) {
+  static String _manifestXml(List<String> media, Iterable<String> objects) {
     final w = XmlWriter();
     w.writeStartDocument();
     w.writeStartElement(
@@ -2408,6 +2457,10 @@ abstract final class OdtDocumentWriter {
     entry('meta.xml', 'text/xml');
     for (final path in media) {
       entry(path, _mediaType(path));
+    }
+    for (final path in objects) {
+      entry('$path/', OdsCharts.mime);
+      entry('$path/content.xml', 'text/xml');
     }
     w.writeEndElement();
     return w.toXml();
@@ -2451,11 +2504,8 @@ abstract final class OdtDocumentWriter {
     return w.toXml();
   }
 
-  static String _mediaType(String path) => path.endsWith('.png')
-      ? 'image/png'
-      : path.endsWith('.jpg')
-      ? 'image/jpeg'
-      : 'application/octet-stream';
+  static String _mediaType(String path) =>
+      OfficeMedia.named(path)?.mime ?? 'application/octet-stream';
 }
 
 /// Infers vertical ownership only for exactly aligned, consecutive cells.
@@ -3757,6 +3807,9 @@ class _OdtLayout {
     return name;
   }
 
+  /// The charts by their path.
+  final objects = <String, String>{};
+
   String addMedia(Uint8List bytes) {
     final ext = _extension(bytes);
     final path = 'Pictures/image${media.length + 1}.$ext';
@@ -4746,19 +4799,8 @@ class _OdtLayout {
     }
   }
 
-  static String _extension(Uint8List bytes) {
-    if (bytes.length >= 4 &&
-        bytes[0] == 0x89 &&
-        bytes[1] == 0x50 &&
-        bytes[2] == 0x4E &&
-        bytes[3] == 0x47) {
-      return 'png';
-    }
-    if (bytes.length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8) {
-      return 'jpg';
-    }
-    return 'bin';
-  }
+  static String _extension(Uint8List bytes) =>
+      OfficeMedia.of(bytes)?.extension ?? 'bin';
 
   static String _escape(String value) => value
       .replaceAll('&', '&amp;')

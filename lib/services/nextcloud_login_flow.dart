@@ -60,19 +60,33 @@ class NextcloudLoginFlow {
   }) async {
     final http.Client effective = client ?? http.Client();
     final base = server.toString().replaceFirst(RegExp(r'/+$'), '');
+    Future<http.Response> begin() async {
+      const headers = {'User-Agent': userAgent, 'Accept': 'application/json'};
+      final response = await effective.post(
+        Uri.parse('$base/index.php/login/v2'),
+        headers: headers,
+      );
+      // Some proxies expose only the clean route. Retry only the empty
+      // start request. A 404 while polling still means approval is pending.
+      if (response.statusCode != 404) return response;
+      return effective.post(Uri.parse('$base/login/v2'), headers: headers);
+    }
+
     final http.Response response;
     try {
-      response = await effective
-          .post(
-            Uri.parse('$base/index.php/login/v2'),
-            headers: {'User-Agent': userAgent, 'Accept': 'application/json'},
-          )
-          .timeout(const Duration(seconds: 30));
+      response = await begin().timeout(const Duration(seconds: 30));
     } catch (e) {
       if (client == null) effective.close();
       throw NextcloudLoginFlowException('Browser login could not start: $e');
     }
     try {
+      if (response.statusCode == 404) {
+        throw const NextcloudLoginFlowException(
+          'Browser login was not found (HTTP 404). Check the Nextcloud '
+          'installation URL, including any subfolder, or sign in with '
+          'your username and an app password.',
+        );
+      }
       if (response.statusCode != 200) {
         throw NextcloudLoginFlowException(
           'Browser login is not available on this server '

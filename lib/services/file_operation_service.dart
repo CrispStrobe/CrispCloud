@@ -21,6 +21,7 @@ import 'file_selection_pattern.dart';
 import 'storage_transfer_contract.dart';
 import 'stream_rate_limiter.dart';
 import 'storage_scan_source.dart';
+import 'transfer_sha256.dart';
 
 export 'file_operation_options.dart';
 
@@ -130,7 +131,11 @@ abstract class FileOperationBackend implements StorageScanSource {
   /// Listing-backed metadata can share fresh directory snapshots during
   /// preview. Execution always calls [stat] again without that cache.
   bool get statRequiresDirectoryListing => false;
-  bool get supportsSmallCopyWindow => false;
+
+  /// Concurrent copies require independent streams and private staging state.
+  /// A backend may support this in just one direction.
+  bool get supportsConcurrentReads => false;
+  bool get supportsConcurrentWrites => false;
   bool isRootPath(String path) => paths.dirname(path) == path;
   @override
   Future<FileItem?> stat(String path);
@@ -353,6 +358,84 @@ class FileOperationPlan {
   final FileOperationBackend source;
   final FileOperationBackend destination;
   final String targetDirectory;
+  bool _targetDirectoryReviewed = false;
+  String? _missingDestinationRoot;
+
+  /// Two jobs creating different children may need to create the same
+  /// ancestor first. Keep that subtree reserved until publication settles.
+  String get destinationReservationRoot =>
+      _missingDestinationRoot ?? targetDirectory;
+
+  // Preview persists the original name so a late collision can advance the
+  // counter. That hint alone carries no staged data or resume checkpoint.
+  // Reconstructed plans do not have the live directory check from prepare().
+  bool _hasOnlyDuplicateHint(FileOperationEntry entry) {
+    final state = entry.recovery;
+    return _targetDirectoryReviewed &&
+        options.fileConflict == FileConflictPolicy.keepBoth &&
+        !entry.source.isFolder &&
+        entry.existing == null &&
+        state != null &&
+        state.length == 1 &&
+        state['duplicateNameBase'] is String;
+  }
+
+  bool get _canPipelineCopy =>
+      _targetDirectoryReviewed &&
+      options.kind == FileOperationKind.copy &&
+      !options.requestsMetadataPreservation &&
+      destination.supportsConcurrentWrites &&
+      entries.isNotEmpty &&
+      entries.every(
+        (entry) =>
+            entry.source.isSymlink != true &&
+            (entry.recovery == null || _hasOnlyDuplicateHint(entry)),
+      );
+
+  // Keep the broad claim when a late collision could require another name.
+  bool get _hasFreshTargets =>
+      _missingDestinationRoot == null &&
+      _canPipelineCopy &&
+      entries.every(
+        (entry) => entry.existing == null && entry.recovery == null,
+      );
+
+  /// A file conflict can ask for a different name in the shared parent.
+  bool get hasFixedFileTargets =>
+      _hasFreshTargets &&
+      entries.every(
+        (entry) =>
+            !entry.source.isFolder &&
+            destination.samePath(
+              destination.paths.dirname(entry.destination),
+              targetDirectory,
+            ),
+      );
+
+  /// A folder can only merge, skip or cancel. Its descendants, including
+  /// any alternate file names, stay inside the reserved top-level subtree.
+  /// Mixed selections and plans missing a parent retain the broader claim.
+  bool get hasIsolatedFolderTargets =>
+      _hasFreshTargets && _parentsBeforeChildren(foldersOnly: true);
+
+  // Admission keeps a broad claim for mixed selections and existing targets.
+  // Within that claim, a file can start once its reviewed parents are ready.
+  bool _parentsBeforeChildren({bool foldersOnly = false}) {
+    final folders = <String>{};
+    for (final entry in entries) {
+      final parent = destination.paths.dirname(entry.destination);
+      if (destination.samePath(parent, targetDirectory)) {
+        if (foldersOnly && !entry.source.isFolder) return false;
+      } else if (!folders.contains(destination.destinationPathKey(parent))) {
+        return false;
+      }
+      if (entry.source.isFolder) {
+        folders.add(destination.destinationPathKey(entry.destination));
+      }
+    }
+    return true;
+  }
+
   final FileOperationOptions options;
   final List<FileOperationEntry> entries;
   final List<String> errors;
@@ -571,6 +654,10 @@ typedef FileConflictResolver = Future<FileConflictDecision> Function(
   FileOperationEntry entry,
   FileItem existing,
 );
+
+/// Subscribe to scheduler changes while a file is waiting for capacity.
+/// The returned callback stops listening.
+typedef WatchCopySlots = void Function() Function(void Function() wake);
 
 /// Previews all paths, then executes in order. Directory moves are file-by-file:
 /// only empty source directories are removed, so filters/skips never lose data.
@@ -1129,9 +1216,16 @@ class FileOperationService {
         (entry) => entry.outcome == FileOperationOutcome.pending,
       )) {
         var parent = destination.paths.dirname(entry.destination);
+        var trackingMissingParents = false;
         while (checked.add(parent)) {
           await control?.checkpoint();
           final existing = await targetMetadata.stat(parent);
+          if (destination.samePath(parent, target)) {
+            plan._targetDirectoryReviewed = true;
+            trackingMissingParents = true;
+          }
+          if (existing != null) trackingMissingParents = false;
+          if (trackingMissingParents) plan._missingDestinationRoot = parent;
           if (existing != null &&
               (!existing.isFolder || existing.isSymlink == true)) {
             errors.add(
@@ -1294,6 +1388,8 @@ class FileOperationService {
     Future<void> Function(List<(FileOperationEntry, String)> changes)?
     checkpointMoveBatch,
     void Function()? Function()? tryBorrowCopySlot,
+    WatchCopySlots? watchCopySlots,
+    bool Function(String path)? tryReserveAlternate,
     void Function(FileOperationEntry entry, int transferred, int? total)?
     onProgress,
     void Function(FileOperationEntry entry)? onEntryComplete,
@@ -1343,7 +1439,33 @@ class FileOperationService {
     var stopped = false;
     FileConflictResolution? allFiles;
     FileConflictResolution? allFolders;
-    Future<void> executeEntry(FileOperationEntry entry) async {
+    bool parentSkipped(FileOperationEntry entry) => skippedDirectories.any(
+      (path) => source.isWithin(path, entry.source.path!),
+    );
+
+    bool skipsExisting(FileOperationEntry entry) => entry.source.isFolder
+        ? options.directoryConflict == DirectoryConflictPolicy.skip ||
+              allFolders?.decision == FileConflictDecision.skip
+        : options.fileConflict == FileConflictPolicy.skip ||
+              allFiles?.decision == FileConflictDecision.skip;
+
+    // Concurrent siblings may need to create the very same missing parent.
+    // Share only the in-flight check, never a stale directory snapshot.
+    final creatingParents = <String, Future<void>>{};
+    Future<void> ensureParent(String path) {
+      final key = target.destinationPathKey(path);
+      return creatingParents.putIfAbsent(
+        key,
+        () => _ensureDirectory(target, path).whenComplete(() {
+          creatingParents.remove(key);
+        }),
+      );
+    }
+
+    Future<void> executeEntry(
+      FileOperationEntry entry, {
+      void Function()? deferConflict,
+    }) async {
       if (entry.outcome != FileOperationOutcome.pending) return;
       if (stopped || control.isCancelled) {
         entry.outcome = FileOperationOutcome.cancelled;
@@ -1353,9 +1475,7 @@ class FileOperationService {
         onEntryComplete?.call(entry);
         return;
       }
-      if (skippedDirectories.any(
-        (path) => source.isWithin(path, entry.source.path!),
-      )) {
+      if (parentSkipped(entry)) {
         entry.outcome = FileOperationOutcome.skipped;
         entry.message = 'Parent directory was skipped.';
         onEntryComplete?.call(entry);
@@ -1385,6 +1505,22 @@ class FileOperationService {
         }
         var existing = await target.stat(entry.destination);
         _checkSources(source, target);
+        // A skip never writes the existing target. Still check type, links
+        // and protected paths below, and copy normally if it disappeared.
+        final automaticMerge =
+            entry.source.isFolder &&
+            options.directoryConflict == DirectoryConflictPolicy.merge &&
+            entry.existing?.isFolder == true &&
+            existing?.isFolder == true &&
+            existing?.isSymlink != true;
+        if (existing != null &&
+            deferConflict != null &&
+            !automaticMerge &&
+            !skipsExisting(entry)) {
+          // Drain writes before prompting, renaming or replacing a target.
+          deferConflict();
+          return;
+        }
         if (source.identity == target.identity &&
             existing?.path != null &&
             source.samePath(entry.source.path!, existing!.path!)) {
@@ -1491,6 +1627,7 @@ class FileOperationService {
               target,
               template: duplicateNames,
               reserved: reserved,
+              tryReserve: tryReserveAlternate,
             );
             reserved.add(target.destinationPathKey(entry.destination));
             existing = null;
@@ -1505,7 +1642,8 @@ class FileOperationService {
             );
             plan.assertDestinationUnprotected(renamed);
             if (reserved.contains(target.destinationPathKey(renamed)) ||
-                await target.stat(renamed) != null) {
+                await target.stat(renamed) != null ||
+                !(tryReserveAlternate?.call(renamed) ?? true)) {
               throw StateError(
                 'The chosen filename is already occupied: $name',
               );
@@ -1609,7 +1747,7 @@ class FileOperationService {
         }
         await checkpoint?.call(entry, 'creatingParent');
         final destinationParent = target.paths.dirname(entry.destination);
-        await _ensureDirectory(target, destinationParent);
+        await ensureParent(destinationParent);
         if (existing == null && plan.canMoveEntryIntoDirectory(entry)) {
           await checkpoint?.call(entry, 'movingIntoDirectory');
           await control.checkpoint();
@@ -1824,10 +1962,10 @@ class FileOperationService {
                   : source.readFile(entry.source);
             }
 
-            final inputDigest = _DigestCollector();
-            final hashSink = sha256.startChunkedConversion(inputDigest);
+            String? inputDigest;
             if (!nativeCopied) {
               Stream<List<int>> tracked(PreparedFileContents? prepared) async* {
+                final hashSink = TransferSha256();
                 try {
                   final input = control.bind(
                     prepared?.openRead() ?? contents(),
@@ -1847,16 +1985,16 @@ class FileOperationService {
                     }
                     yield chunk;
                   }
+                  inputDigest = hashSink.finish().toString();
                 } finally {
-                  hashSink.close();
+                  hashSink.dispose();
                 }
                 // Verify the combined prefix and resumed suffix before the
                 // destination observes end-of-stream and can publish it. A
                 // server can return the right length from the wrong offset.
                 if (!append &&
                     resumeOffset > 0 &&
-                    inputDigest.value?.toString() !=
-                        entry.recovery?['sourceSha256']) {
+                    inputDigest != entry.recovery?['sourceSha256']) {
                   throw StateError(
                     'Resumed bytes differ from the original source; existing destination retained.',
                   );
@@ -1878,10 +2016,7 @@ class FileOperationService {
                   retainPartialFileOnFailure: retainPartialFileOnFailure,
                   resumeUploadPath: recoveredUploadPath,
                   checkpoint: (state) async {
-                    await recordWriteState(
-                      state,
-                      contentSha256: inputDigest.value?.toString(),
-                    );
+                    await recordWriteState(state, contentSha256: inputDigest);
                     // The durable journal and its control gate may pause for
                     // an arbitrary time. Provider/baseline proof must be the
                     // last awaited step before native publication, not a
@@ -1911,7 +2046,7 @@ class FileOperationService {
                             control,
                             source,
                           );
-                          if (actual != inputDigest.value?.toString()) {
+                          if (actual != inputDigest) {
                             throw StateError(
                               'SHA-256 verification failed before commit; existing destination retained.',
                             );
@@ -1951,7 +2086,6 @@ class FileOperationService {
               }
             } else {
               sent = expectedLength ?? 0;
-              hashSink.close();
               onProgress?.call(entry, sent, expectedLength);
             }
             await control.checkpoint();
@@ -1969,7 +2103,7 @@ class FileOperationService {
             if (options.verifyContents || append || resumeOffset > 0) {
               final before = nativeCopied
                   ? await _digest(source, entry.source, control, target)
-                  : inputDigest.value!.toString();
+                  : inputDigest!;
               final after = await _digest(target, written, control, source);
               if (before != after) {
                 throw StateError(
@@ -2025,53 +2159,106 @@ class FileOperationService {
       onEntryComplete?.call(entry);
     }
 
+    // Same-account cloud copies may use provider-native operations whose
+    // concurrency contract differs from streaming reads and writes. Local
+    // copies have private stages and planning rejects source/target cycles.
+    final orderedCopy =
+        tryBorrowCopySlot != null &&
+        plan._canPipelineCopy &&
+        plan._parentsBeforeChildren();
+    final localCopies =
+        source.identity == target.identity &&
+        target.storageReference?.isLocal == true &&
+        orderedCopy;
     final canOverlap =
         tryBorrowCopySlot != null &&
-        canStatSourceForRead &&
-        source.supportsSmallCopyWindow &&
-        target.supportsSmallCopyWindow &&
-        options.fileConflict == FileConflictPolicy.skip &&
+        (canStatSourceForRead || localCopies) &&
+        source.supportsConcurrentReads &&
+        target.supportsConcurrentWrites &&
         !options.requestsMetadataPreservation &&
-        !options.preallocate &&
-        rateLimiter == null &&
+        // Each native writer reserves its own private stage before consuming
+        // the copy stream. Never infer that contract from preallocation support alone.
+        (!options.preallocate ||
+            (target.storageReference?.isLocal == true &&
+                target.capabilities.preallocate &&
+                target.supportsStagedVerification)) &&
         !verifiedBlocks &&
         reserved.length == plan.entries.length;
-    bool canOverlapEntry(FileOperationEntry entry) =>
+    bool independent(FileOperationEntry entry) =>
         entry.outcome == FileOperationOutcome.pending &&
         !entry.source.isFolder &&
         entry.source.isSymlink != true &&
-        entry.existing == null &&
-        entry.recovery == null &&
-        (entry.source.size ?? (1024 * 1024 + 1)) <= 1024 * 1024;
-    for (var index = 0; index < plan.entries.length; index++) {
+        (entry.existing == null || skipsExisting(entry)) &&
+        (entry.recovery == null || plan._hasOnlyDuplicateHint(entry)) &&
+        entry.source.size != null;
+
+    // One slot belongs to the job. Each additional live file must hold a
+    // scheduler lease. Return a lease as soon as *any* file finishes so a
+    // pending job gets first use of the capacity, even if file #1 is slow.
+    var index = 0;
+    entries:
+    while (index < plan.entries.length) {
       final entry = plan.entries[index];
-      if (canOverlap &&
-          !stopped &&
-          !control.isCancelled &&
-          index + 1 < plan.entries.length &&
-          canOverlapEntry(entry)) {
-        final next = plan.entries[index + 1];
-        if (canOverlapEntry(next) &&
-            target.samePath(
-              target.paths.dirname(entry.destination),
-              target.paths.dirname(next.destination),
-            )) {
-          final release = tryBorrowCopySlot();
-          if (release != null) {
-            try {
-              // Directory rows and conflicts act as barriers. Wait for both
-              // journal checkpoints before starting a new pair.
-              await Future.wait([executeEntry(entry), executeEntry(next)]);
-            } finally {
-              release();
-            }
-            index++;
-            continue;
-          }
+      if (!canOverlap ||
+          stopped ||
+          control.isCancelled ||
+          !independent(entry)) {
+        await executeEntry(entry);
+        index++;
+        if (entry.outcome == FileOperationOutcome.needsDecision) break;
+        continue;
+      }
+
+      final parent = target.paths.dirname(entry.destination);
+      final deferred = <int>[];
+      // Resolve the next folder alongside earlier streams. Wait for its
+      // outcome before admitting children, including when skipping a subtree.
+      var creatingFolder = false;
+      bool ready(FileOperationEntry next) {
+        if (next.outcome == FileOperationOutcome.filtered ||
+            next.outcome == FileOperationOutcome.skipped ||
+            (skippedDirectories.isNotEmpty && parentSkipped(next))) {
+          return true;
+        }
+        if (next.source.isFolder) {
+          return orderedCopy &&
+              (next.existing == null ||
+                  skipsExisting(next) ||
+                  options.directoryConflict == DirectoryConflictPolicy.merge);
+        }
+        return independent(next) &&
+            (orderedCopy ||
+                target.samePath(
+                  parent,
+                  target.paths.dirname(next.destination),
+                ));
+      }
+
+      index = await _runCopyWindow(
+        start: index,
+        eligible: (i) =>
+            i < plan.entries.length &&
+            !stopped &&
+            !control.isCancelled &&
+            deferred.isEmpty &&
+            !creatingFolder &&
+            ready(plan.entries[i]),
+        borrow: tryBorrowCopySlot,
+        watch: watchCopySlots,
+        run: (i) async {
+          final next = plan.entries[i];
+          if (next.source.isFolder) creatingFolder = true;
+          await executeEntry(next, deferConflict: () => deferred.add(i));
+          if (next.source.isFolder) creatingFolder = false;
+        },
+      );
+      deferred.sort();
+      for (final i in deferred) {
+        await executeEntry(plan.entries[i]);
+        if (plan.entries[i].outcome == FileOperationOutcome.needsDecision) {
+          break entries;
         }
       }
-      await executeEntry(entry);
-      if (entry.outcome == FileOperationOutcome.needsDecision) break;
     }
     if (options.requestsMetadataPreservation && !control.isCancelled) {
       // Restrictive modes/ACLs are applied after children. Do not lock a
@@ -2436,15 +2623,13 @@ class FileOperationService {
           .convert(utf8.encode('link:${file.symlinkTarget}'))
           .toString();
     }
-    final hash = await sha256
-        .bind(
-          control.bind(backend.readFile(file)).asyncMap((chunk) async {
-            await control.checkpoint();
-            _checkSources(backend, other);
-            return chunk;
-          }),
-        )
-        .first;
+    final hash = await transferSha256(
+      control.bind(backend.readFile(file)).asyncMap((chunk) async {
+        await control.checkpoint();
+        _checkSources(backend, other);
+        return chunk;
+      }),
+    );
     return hash.toString();
   }
 
@@ -2533,7 +2718,7 @@ class FileOperationService {
       }
     }
 
-    final sourceHash = await sha256.bind(prefix()).first;
+    final sourceHash = await transferSha256(prefix());
     final targetHash = await _digest(target, partial, control, source);
     if (sourceHash.toString() != targetHash) {
       throw StateError(
@@ -2553,6 +2738,7 @@ class FileOperationService {
     Set<String> reserved = const {},
     Future<FileItem?> Function(String path)? stat,
     Map<String, int>? nextSuffix,
+    bool Function(String path)? tryReserve,
   }) async {
     final name = backend.paths.basename(original);
     final key = backend.destinationPathKey(original);
@@ -2562,7 +2748,8 @@ class FileOperationService {
         template.apply(name, index: index),
       );
       if (!reserved.contains(backend.destinationPathKey(candidate)) &&
-          await (stat ?? backend.stat)(candidate) == null) {
+          await (stat ?? backend.stat)(candidate) == null &&
+          (tryReserve?.call(candidate) ?? true)) {
         nextSuffix?[key] = index + 1;
         return candidate;
       }
@@ -2592,6 +2779,78 @@ class FileOperationService {
     if (!backend.isCurrent) throw StateError('The storage account changed.');
     await backend.createDirectory(path);
   }
+}
+
+/// Run consecutive independent copies without waiting for the slowest file
+/// in each batch. Await all started work, including failed journal callbacks,
+/// before the caller can finalize the job or release its path reservations.
+Future<int> _runCopyWindow({
+  required int start,
+  required bool Function(int) eligible,
+  required void Function()? Function() borrow,
+  required WatchCopySlots? watch,
+  required Future<void> Function(int) run,
+}) async {
+  var next = start;
+  var active = 0;
+  final releases = <void Function()>[];
+  Completer<void>? changed;
+  (Object, StackTrace)? failure;
+
+  void wake() {
+    changed?.complete();
+    changed = null;
+  }
+
+  Future<void> startFile(int index) async {
+    active++;
+    try {
+      await run(index);
+    } catch (error, stack) {
+      failure ??= (error, stack);
+    } finally {
+      active--;
+      if (releases.isNotEmpty) releases.removeLast()();
+      wake();
+    }
+  }
+
+  do {
+    var waitingForSlot = false;
+    try {
+      while (failure == null && eligible(next)) {
+        if (active > 0) {
+          final release = borrow();
+          if (release == null) {
+            waitingForSlot = true;
+            break;
+          }
+          releases.add(release);
+        }
+        unawaited(startFile(next++));
+      }
+    } catch (error, stack) {
+      failure ??= (error, stack);
+    }
+    if (active == 0) break;
+    // A different job may finish, or the user may raise the limit while
+    // all our files are still in flight. Only watch when admission failed.
+    // Always retry through borrow(), after queued work has had first use.
+    final signal = changed = Completer<void>();
+    void Function()? stopWatching;
+    try {
+      if (waitingForSlot) stopWatching = watch?.call(wake);
+      await signal.future;
+    } catch (error, stack) {
+      failure ??= (error, stack);
+    } finally {
+      stopWatching?.call();
+    }
+  } while (true);
+  if (failure case (final error, final stack)) {
+    Error.throwWithStackTrace(error, stack);
+  }
+  return next;
 }
 
 class _PlanningLimitReached implements Exception {
@@ -2674,12 +2933,4 @@ class _PlanningMetadata {
     return _items[key] =
         directory[backend.destinationPathKey(backend.paths.basename(path))];
   }
-}
-
-class _DigestCollector implements Sink<Digest> {
-  Digest? value;
-  @override
-  void add(Digest data) => value = data;
-  @override
-  void close() {}
 }

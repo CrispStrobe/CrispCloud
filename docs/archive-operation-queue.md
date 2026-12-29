@@ -18,9 +18,12 @@ and the previous archive acceptance documentation through
 | Operations menu | Use the existing queue priority, ordering, concurrency and scheduled-start controls |
 | History and recovery | Review an interrupted creation recipe or an available session draft using archive-specific recovery |
 
-Archive jobs share the existing transfer scheduler and journal. They reserve
-selected source paths for reading and the destination directory/output for
-writing, so a conflicting copy, move or another archive job waits. An active
+Archive jobs share the transfer scheduler and journal. They reserve selected
+source paths for reading. Fresh local archives reserve the exact output name
+when the backend can publish it exclusively and supports concurrent writes.
+Two jobs can then use the same parent folder. Writing inside a selected source
+folder or to the same output still waits. Recovery and edited archives keep
+the broader destination directory reservation. An active
 paused job retains its worker slot and reservations. Queue pause prevents queued
 jobs from starting; new jobs can still be added. Selected-row pause controls also
 affect eligible active jobs.
@@ -69,6 +72,60 @@ Existing format, metadata, protection and size policies still apply. Eligible
 native ZIP/7z/TGZ and container paths retain their configured 8 GiB bounds;
 protected/buffered profiles retain their existing smaller bounds. Background
 execution does not make unsupported layouts writable or imply unlimited size.
+
+## Large local ZIP files
+
+On native local storage, an unprotected ZIP can contain up to 8 GiB of input.
+The packed ZIP, including headers, must also fit within 8 GiB. Password
+protection uses the buffered writer with a 64 MiB limit per file and 256 MiB
+total. ZIP64 is automatic.
+
+CrispCloud writes a temporary archive, verifies its contents and stages
+the result beside the destination before publishing it. A 7 GiB ZIP needs
+about 7 GiB free on the temporary volume and another 7 GiB at the destination.
+Allow about 14 GiB extra if they share a drive. Both filesystems must support
+files of that size. The final filename appears after verification.
+
+For a single archive, the dialog estimates space using known selection sizes
+and assumes little compression. It explains when a folder size is unknown
+or password protection would impose smaller limits. For a large local ZIP,
+it also checks available space in the background when the platform supports
+it. Both paths can share one pool of space. The readings are a snapshot,
+and starting the job does not reserve space. If the drive fills up or rejects
+the file size, the dialog shows the failing path when available and suggests
+how to retry.
+
+The progress view shows bytes and percentage for the current step. Once
+enough data has moved, it estimates speed and time remaining for that step.
+During long reads, CrispCloud keeps byte counters current and limits
+repeated progress redraws for the same file.
+On Windows and macOS, streaming verification uses the system SHA-256 provider
+when its startup check passes. The Dart implementation remains available.
+
+[Windows live tests](../.github/workflows/windows-live.yml) runs each 7 GiB
+case on a fresh Windows runner. CI calls it on pushes to main, daily and on
+manual CI runs. To run just these cases and the parallel uploads, choose
+**Windows live tests** in Actions and select **Run workflow**. Pushes to
+`integration/windows-live-*` branches also trigger this workflow.
+
+One case compresses a single 7 GiB file. The other stores three files
+without compression, placing a later header beyond 4 GiB. Both start with
+native pane metadata, require the queued job to show packing progress within
+60 seconds, and use Python's ZIP reader to compare every published byte
+against the input. The fixtures use temporary local files. The smaller
+7 MiB cases run in Windows PR builds and before packaging.
+
+The Windows local copy job also checks that the local file backend handles
+pauses, cancellation, loss of access and competing writes during the final
+step of publishing a verified archive.
+
+To run both full-size cases locally with Flutter and Python on PATH, use
+
+```sh
+flutter test --no-pub --concurrency=1 --reporter expanded --dart-define=CRISP_ZIP_7G=true test/archive_zip_creation_live_test.dart
+```
+
+Allow up to 21 GiB for the fixtures on filesystems without sparse allocation.
 
 ## Saved jobs and recovery
 

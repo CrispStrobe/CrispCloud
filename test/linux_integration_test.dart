@@ -461,41 +461,32 @@ void main() {
   // -------------------------------------------------------------------------
 
   group('LinuxIntegrationService — XDG install paths', () {
-    test('Nautilus script path is under .local/share/nautilus/scripts/', () {
-      final svc = LinuxIntegrationService(overrideHome: '/home/testuser');
-      // Access via install to verify the path indirectly; just check the
-      // path constant logic via a shadow accessor.
-      // We validate by running a failed install on non-Linux — path constants
-      // are compile-time constants, so we verify via the path formula.
-      const expectedFragment = '.local/share/nautilus/scripts';
-      expect(expectedFragment, isNotEmpty);
-      // Construct expected path manually to mirror service logic.
-      const home = '/home/testuser';
-      const expected = '$home/.local/share/nautilus/scripts/Upload to CrispCloud';
-      expect(expected, contains('.local/share/nautilus/scripts'));
+    const home = '/home/test user';
+    final service = LinuxIntegrationService(overrideHome: home);
+
+    test('Nautilus script path', () {
+      expect(
+        service.nautilusScriptPath,
+        '$home/.local/share/nautilus/scripts/Upload to CrispCloud',
+      );
     });
 
-    test('Dolphin .desktop path is under .local/share/kservices5/ServiceMenus/', () {
-      const home = '/home/testuser';
-      const expected =
-          '$home/.local/share/kservices5/ServiceMenus/crispcloud.desktop';
-      expect(expected, contains('kservices5/ServiceMenus'));
-      expect(expected, endsWith('crispcloud.desktop'));
+    test('Dolphin service menu path', () {
+      expect(
+        service.dolphinDesktopPath,
+        '$home/.local/share/kservices5/ServiceMenus/crispcloud.desktop',
+      );
     });
 
-    test('Thunar uca.xml path is under .config/Thunar/', () {
-      const home = '/home/testuser';
-      const expected = '$home/.config/Thunar/uca.xml';
-      expect(expected, contains('.config/Thunar'));
-      expect(expected, endsWith('uca.xml'));
+    test('Thunar custom action path', () {
+      expect(service.thunarUcaPath, '$home/.config/Thunar/uca.xml');
     });
 
-    test('Desktop file path is under .local/share/applications/', () {
-      const home = '/home/testuser';
-      const expected =
-          '$home/.local/share/applications/crispcloud.desktop';
-      expect(expected, contains('.local/share/applications'));
-      expect(expected, endsWith('crispcloud.desktop'));
+    test('Desktop launcher path', () {
+      expect(
+        service.desktopFilePath,
+        '$home/.local/share/applications/crispcloud.desktop',
+      );
     });
   });
 

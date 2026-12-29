@@ -68,6 +68,45 @@ void main() {
       );
     });
 
+    test('typed texts of many languages', () {
+      for (final (language, typed, text) in [
+        (
+          'de-DE',
+          "Wie geht's? 'Gut', Hans' Rad",
+          'Wie geht’s? ‚Gut‘, Hans’ Rad',
+        ),
+        ('de-DE', "'Wie geht's dir?' (\"Gut\")", '‚Wie geht’s dir?‘ („Gut“)'),
+        ('de-CH', '"Haus"', '«Haus»'),
+        ('en-US', "'I don't' \"yes\"", '‘I don’t’ “yes”'),
+        ('fr-FR', "L'eau \"pure\".", 'L’eau «\u00A0pure\u00A0».'),
+        ('ru-RU', '"да"', '«да»'),
+        ('pl-PL', '"tak"', '„tak”'),
+        ('el-GR', "\"ἀλλ' ἐγώ\"", '«ἀλλ’ ἐγώ»'),
+        ('fa-IR', '"بله"', '«بله»'),
+        ('ar', '"نعم"', '“نعم”'),
+        // Hebrew signs do not depend on the language of the document.
+        ('he-IL', 'צה"ל, רש"י ג\'ורג\' "כן"', 'צה״ל, רש״י ג׳ורג׳ ”כן”'),
+        ('de-DE', 'Der תנ"ך und "mehr"', 'Der תנ״ך und „mehr“'),
+        // Here the sign begins a quotation.
+        ('he-IL', 'ה"ארץ" ', 'ה”ארץ” '),
+      ]) {
+        final word = WordEditorController();
+        addTearDown(word.dispose);
+        word.document.proofingLanguage = language;
+        for (final char in typed.split('')) {
+          final next = '${word.input.value.text}$char';
+          word.input.updateEditingValue(
+            TextEditingValue(
+              text: next,
+              selection: TextSelection.collapsed(offset: next.length),
+            ),
+          );
+          expect(word.caret.logicalIndex, word.input.value.text.length);
+        }
+        expect(word.document.paragraphs.first.text, text);
+      }
+    });
+
     test('spaced dash becomes an en dash and longer runs an em dash', () {
       expect(
         wordAutocorrectInsertion(

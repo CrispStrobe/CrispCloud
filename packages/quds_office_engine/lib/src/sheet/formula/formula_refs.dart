@@ -108,6 +108,53 @@ abstract final class FormulaRefShift {
     return out.toString();
   }
 
+  /// [formula] with the reference at [caret] fixed in the next way: `A1`,
+  /// `$A$1`, `A$1`, `$A1` and `A1` again. The new caret is behind it. Null if
+  /// there is no reference.
+  static ({String formula, int caret})? cycle(String formula, int caret) {
+    final List<FormulaToken> tokens;
+    try {
+      tokens = FormulaLexer(formula).tokenize();
+    } on Object {
+      return null;
+    }
+    FormulaToken? found;
+    for (final (i, token) in tokens.indexed) {
+      if (token.kind != FormulaTokenKind.cell &&
+              token.kind != FormulaTokenKind.range ||
+          i + 1 < tokens.length &&
+              tokens[i + 1].kind == FormulaTokenKind.lparen) {
+        continue;
+      }
+      // Between two references, the one before the caret counts.
+      if (token.start <= caret && token.end >= caret) {
+        found ??= token;
+      }
+    }
+    if (found == null || found.end > formula.length) return null;
+    final source = formula.substring(found.start, found.end);
+    final bang = source.lastIndexOf('!');
+    final address = source.substring(bang + 1);
+    final first = _ref.firstMatch(address);
+    if (first == null) return null;
+    final (column, row) = switch ((first[1]!.isEmpty, first[3]!.isEmpty)) {
+      (true, true) => (r'$', r'$'),
+      (false, false) => ('', r'$'),
+      (true, false) => (r'$', ''),
+      (false, true) => ('', ''),
+    };
+    final next =
+        source.substring(0, bang + 1) +
+        address.replaceAllMapped(
+          _ref,
+          (match) => '$column${match[2]}$row${match[4]}',
+        );
+    return (
+      formula: formula.replaceRange(found.start, found.end, next),
+      caret: found.start + next.length,
+    );
+  }
+
   static String _moveAxis(String address, int rows, int columns) {
     final column = FormulaLexer.wholeColumnPattern.hasMatch(address);
     final delta = column ? columns : rows;

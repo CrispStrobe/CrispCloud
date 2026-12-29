@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../l10n/commander_strings.dart';
+import '../l10n/panel_header_strings.dart';
 import '../l10n/transfer_error_strings.dart';
 import '../models/file_item.dart';
 import '../models/panel_side.dart';
@@ -237,6 +238,9 @@ class _QuickTransferDialog extends StatefulWidget {
     required this.label,
     required this.count,
     required this.targetSide,
+    required this.sourceSide,
+    required this.sourceLabel,
+    required this.targetLabel,
     this.moveChoices,
   });
 
@@ -244,6 +248,9 @@ class _QuickTransferDialog extends StatefulWidget {
   final String label;
   final int count;
   final PanelSide targetSide;
+  final PanelSide sourceSide;
+  final String sourceLabel;
+  final String targetLabel;
   final MoveFolderChoices? moveChoices;
 
   @override
@@ -271,16 +278,48 @@ class _QuickTransferDialogState extends State<_QuickTransferDialog> {
   }
 
   void _close(_QuickChoice choice) {
-    final target = _controller.text;
-    final choices = widget.moveChoices;
-    final destination =
-        _selectedFolder ??
-        (choices?.resolve(
-          target,
-          preferred: widget.targetSide,
-          relativeBase: choices.currentSide,
-        ));
-    Navigator.pop(context, _QuickTransferResult(choice, target, destination));
+    Navigator.pop(
+      context,
+      _QuickTransferResult(choice, _controller.text, _selectedFolder),
+    );
+  }
+
+  String _endpoint(BuildContext context, PanelSide side, String name) {
+    final left =
+        (side == PanelSide.local) ==
+        (Directionality.of(context) == TextDirection.ltr);
+    final pane = PanelHeaderStrings(context)
+        .text(left ? 'Left pane' : 'Right pane');
+    return name.isEmpty ? pane : '$pane · $name';
+  }
+
+  Widget _route(BuildContext context) {
+    final t = PanelHeaderStrings(context).text;
+    final destination = _selectedFolder;
+    final from = _endpoint(context, widget.sourceSide, widget.sourceLabel);
+    final to = _endpoint(
+      context,
+      destination?.side ?? widget.targetSide,
+      destination?.origin.source.displayName ?? widget.targetLabel,
+    );
+    return Semantics(
+      liveRegion: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            "${t('Source')} · $from",
+            key: const ValueKey('quick-transfer-source'),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          Text(
+            "${t('Destination')} · $to",
+            key: const ValueKey('quick-transfer-destination'),
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -296,25 +335,41 @@ class _QuickTransferDialogState extends State<_QuickTransferDialog> {
           widget.count,
         ]),
       ),
+      scrollable: true,
       content: SizedBox(
         width: 520,
-        child: widget.moveChoices != null
-            ? MoveDestinationField(
-                fieldKey: const ValueKey('quick-transfer-target'),
-                controller: _controller,
-                choices: widget.moveChoices!,
-                autofocus: true,
-                decoration: const InputDecoration(isDense: true),
-                onChanged: (_) => _selectedFolder = null,
-                onSelected: (folder) => _selectedFolder = folder,
-                onSubmit: () => _close(_QuickChoice.start),
-              )
-            : TextField(
-                key: const ValueKey('quick-transfer-target'),
-                controller: _controller,
-                autofocus: true,
-                onSubmitted: (_) => _close(_QuickChoice.start),
-              ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _route(context),
+            const SizedBox(height: 8),
+            widget.moveChoices != null
+                ? MoveDestinationField(
+                    fieldKey: const ValueKey('quick-transfer-target'),
+                    controller: _controller,
+                    choices: widget.moveChoices!,
+                    autofocus: true,
+                    decoration: const InputDecoration(isDense: true),
+                    onChanged: (text) => setState(() {
+                      _selectedFolder = widget.moveChoices!.resolve(
+                        text,
+                        preferred: widget.targetSide,
+                        relativeBase: widget.sourceSide,
+                      );
+                    }),
+                    onSelected: (folder) =>
+                        setState(() => _selectedFolder = folder),
+                    onSubmit: () => _close(_QuickChoice.start),
+                  )
+                : TextField(
+                    key: const ValueKey('quick-transfer-target'),
+                    controller: _controller,
+                    autofocus: true,
+                    onSubmitted: (_) => _close(_QuickChoice.start),
+                  ),
+          ],
+        ),
       ),
       actions: [
         TextButton(
@@ -387,11 +442,18 @@ Future<void> showQuickFileOperation(
       label: label,
       count: files.length,
       targetSide: targetSide,
+      sourceSide: side,
+      sourceLabel: sourcePanel.directorySource?.displayName ?? '',
+      targetLabel: targetOrigin.source.displayName,
       moveChoices: moveChoices,
     ),
   );
   if (result == null || !context.mounted || !sourceIsCurrent()) return;
   final destination = result.destination;
+  // Never recapture the opposite pane after confirmation. The user reviewed
+  // a particular folder and account, which may have disconnected meanwhile.
+  final reviewedOrigin = destination?.origin ?? targetOrigin;
+  final reviewedSide = destination?.side ?? targetSide;
   final destinationPath =
       destination?.path ??
       (result.target.trim().isEmpty || result.target == target
@@ -404,8 +466,8 @@ Future<void> showQuickFileOperation(
       side,
       files,
       kind: kind,
-      destinationOrigin: destination?.origin,
-      initialDestinationSide: destination?.side,
+      destinationOrigin: reviewedOrigin,
+      initialDestinationSide: reviewedSide,
       destinationPath: destinationPath,
     );
     return;
@@ -416,8 +478,8 @@ Future<void> showQuickFileOperation(
     side,
     files,
     kind: kind,
-    destinationOrigin: destination?.origin,
-    destinationSide: destination?.side,
+    destinationOrigin: reviewedOrigin,
+    destinationSide: reviewedSide,
     destinationPath: destinationPath,
   );
 }

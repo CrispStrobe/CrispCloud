@@ -2,8 +2,6 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import '../../builders/drawingml_charts.dart';
-import '../../builders/office_markup.dart';
 import '../../builders/pptx_builder.dart';
 import '../../office/office_document_properties.dart';
 import '../../opc/content_types.dart';
@@ -11,6 +9,7 @@ import '../../opc/opc_archive.dart';
 import '../../opc/package_part.dart';
 import '../../opc/relationships.dart';
 import '../../opc/zip/crc32.dart';
+import '../../sheet/serial/native_charts.dart';
 import '../../sheet/serial/sheet_drawing_io.dart';
 import '../../visual/drawingml_visual_io.dart';
 import '../../visual/office_visual.dart';
@@ -201,7 +200,39 @@ class SlideDeserializer {
         parseSlideMotion(slideXml, pres.slides[i]);
         pres.slides[i].hidden = _slideIsHidden(slideXml);
         final RelationshipCollection rels = package.relationshipsFor(uri);
-        _bindSlideMedia(pres.slides[i], package, rels);
+        _bindSlideMedia(
+          pres.slides[i],
+          package,
+          rels,
+          layout?.colors ?? templates.defaultColors,
+          layout?.fonts ?? templates.defaultFonts,
+        );
+        // Charts lie on the slide itself.
+        final ground = pres.slides[i].background;
+        final plain = backgroundImage == null && backgroundGradient == null;
+        for (final shape in shapes) {
+          final visual = shape.visual;
+          if (visual == null || !visual.isChart) continue;
+          final ink =
+              NativeCharts.inkOf(visual) ??
+              (layout?.colors ?? templates.defaultColors)['tx1'] ??
+              '000000';
+          final light = NativeCharts.isLight(ink);
+          if (plain) {
+            // Letters that nobody could read are of the other kind.
+            visual.chart
+              ..ground = ground
+              ..ink = light != NativeCharts.isLight(ground)
+                  ? ink
+                  : light
+                  ? '000000'
+                  : 'FFFFFF';
+          } else if (light) {
+            visual.chart
+              ..ground = ground
+              ..ink = ink;
+          }
+        }
         _applyMasterTextStyles(
           shapes,
           layout?.master?.textStyles ?? const {},
@@ -739,14 +770,18 @@ class SlideDeserializer {
     PmlSlide slide,
     OpcPackage package,
     RelationshipCollection rels,
+    Map<String, String> colors,
+    Map<String, String> fonts,
   ) {
-    _bindShapeMedia(slide.shapes, package, rels);
+    _bindShapeMedia(slide.shapes, package, rels, colors, fonts);
   }
 
   static void _bindShapeMedia(
     List<PmlShape> shapes,
     OpcPackage package,
     RelationshipCollection rels,
+    Map<String, String> colors,
+    Map<String, String> fonts,
   ) {
     for (final PmlShape shape in shapes) {
       final String? rid = shape.embedRelId;
@@ -773,10 +808,20 @@ class SlideDeserializer {
           picture: picture,
         );
       } else if (rel.type == RelationshipTypes.chart) {
-        shape.visual = parseChartVisual(
-          part.readText(),
+        shape.visual = NativeCharts.read(
+          package,
+          part.uri,
+          name: '',
           width: shape.transform.widthPoints,
           height: shape.transform.heightPoints,
+          themeColors: [
+            for (final name in const [
+              ...['bg1', 'tx1', 'bg2', 'tx2', 'accent1', 'accent2'],
+              ...['accent3', 'accent4', 'accent5', 'accent6'],
+            ])
+              ?colors[name],
+          ],
+          themeTextFamily: fonts['+mn-lt'],
         );
       }
     }
@@ -908,7 +953,7 @@ class _SlideTemplates {
         for (final PmlShape shape in shapes)
           if (shape.placeholder && positioned.contains(shape)) shape,
       ],
-      decorations: _decorations(shapes, package, uri),
+      decorations: _decorations(shapes, package, uri, colors, fonts),
       background: ownsBackground ? background ?? 'FFFFFF' : master?.background,
       backgroundImage: ownsBackground
           ? SlideDeserializer._backgroundImageShape(
@@ -973,7 +1018,7 @@ class _SlideTemplates {
         for (final PmlShape shape in shapes)
           if (shape.placeholder && positioned.contains(shape)) shape,
       ],
-      decorations: _decorations(shapes, package, uri),
+      decorations: _decorations(shapes, package, uri, colors, fonts),
       background: SlideDeserializer._backgroundOf(xml, colors),
       backgroundImage: SlideDeserializer._backgroundImageShape(
         xml,
@@ -995,13 +1040,21 @@ class _SlideTemplates {
     List<PmlShape> shapes,
     OpcPackage package,
     String uri,
+    Map<String, String> colors,
+    Map<String, String> fonts,
   ) {
     final List<PmlShape> decorations = <PmlShape>[
       for (final PmlShape shape in shapes)
         if (!shape.placeholder) shape,
     ];
     final RelationshipCollection rels = package.relationshipsFor(uri);
-    SlideDeserializer._bindShapeMedia(decorations, package, rels);
+    SlideDeserializer._bindShapeMedia(
+      decorations,
+      package,
+      rels,
+      colors,
+      fonts,
+    );
     return decorations;
   }
 
@@ -1249,17 +1302,19 @@ class SlideSerializer {
     return package;
   }
 
-  static PmlSlideSource _sourceState(PmlSlide slide, {String? modeledXml}) =>
-      PmlSlideSource(
-        modeledXml:
-            modeledXml ?? slideToXml(slide, preserveBackgroundInheritance: true),
+  static PmlSlideSource _sourceState(
+    PmlSlide slide, {
+    String? modeledXml,
+  }) => PmlSlideSource(
+    modeledXml:
+        modeledXml ?? slideToXml(slide, preserveBackgroundInheritance: true),
     notes: slide.notes,
     shapeOrder: [for (final shape in slide.shapes) (shape.id, shape.groupId)],
     visuals: {
       for (final shape in slide.shapes)
         if (shape.visual case final visual?)
           shape.id: switch (visual) {
-            _ when visual.isChart => _chartXml(visual),
+            _ when visual.isChart => NativeCharts.signatureOf(visual),
             _ when visual.imageBytes != null =>
               '${visual.imageBytes!.length}:${Crc32.compute(visual.imageBytes!)}',
             _ => '${visual.kind}:${visual.title}',
@@ -1315,11 +1370,15 @@ class SlideSerializer {
         continue;
       }
       if (visual.isChart) {
-        final String uri = '/ppt/charts/${owner}_chart$chartIndex.xml';
-        chartIndex++;
-        final String xml = _chartXml(visual);
+        final chart = NativeCharts.chartXml(visual);
+        final String xml = chart.xml;
+        final String uri = chart.native
+            ? NativeCharts.store(package, visual, xml, folder: '/ppt/charts')
+            : '/ppt/charts/${owner}_chart${chartIndex++}.xml';
         final PackagePart? existing = package.getPart(uri);
-        if (existing == null) {
+        if (chart.native) {
+          // It is there already.
+        } else if (existing == null) {
           package.createPart(
             uri,
             OfficeContentTypes.drawingChart,
@@ -1521,41 +1580,6 @@ class SlideSerializer {
       }
       if (replacements.isNotEmpty) part.writeText(xml.toXmlString());
     }
-  }
-
-  static String _chartXml(OfficeVisual visual) {
-    final String title = visual.title.isEmpty ? 'Chart' : visual.title;
-    final List<ChartPoint> points = visual.points.isEmpty
-        ? OfficeVisual.sampleSeries()
-        : visual.points;
-    final bool rtl = visual.chart.rtl;
-    return switch (visual.kind) {
-      OfficeVisualKind.chartPie => DrawingmlCharts.pie(
-        title: title,
-        series: points,
-        rtl: rtl,
-        display: visual.chart,
-      ),
-      OfficeVisualKind.chartLine => DrawingmlCharts.line(
-        title: title,
-        series: <ChartSeries>[ChartSeries(name: title, points: points)],
-        rtl: rtl,
-        display: visual.chart,
-      ),
-      OfficeVisualKind.chartBar => DrawingmlCharts.bar(
-        title: title,
-        series: points,
-        rtl: rtl,
-        display: visual.chart,
-      ),
-      _ => DrawingmlCharts.bar(
-        title: title,
-        series: points,
-        rtl: rtl,
-        horizontal: false,
-        display: visual.chart,
-      ),
-    };
   }
 
   String _presentationXml(

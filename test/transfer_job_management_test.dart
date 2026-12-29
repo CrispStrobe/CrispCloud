@@ -10,6 +10,7 @@ import 'package:crisp_cloud/providers/transfer_provider.dart';
 import 'package:crisp_cloud/services/audit_service.dart';
 import 'package:crisp_cloud/services/file_operation_service.dart';
 import 'package:crisp_cloud/services/storage_transfer_contract.dart';
+import 'package:crisp_cloud/services/read_only_operation_backend.dart';
 import 'package:crisp_cloud/services/transfer_journal.dart';
 import 'package:crisp_cloud/services/transfer_journal_storage.dart';
 import 'package:crisp_cloud/services/transfer_resource_claims.dart';
@@ -303,6 +304,15 @@ class _AuditGate extends AuditService {
   }
 }
 
+class _ParallelBackend extends _MemoryBackend {
+  _ParallelBackend(super.account, {super.paths});
+
+  @override
+  bool get supportsConcurrentReads => true;
+  @override
+  bool get supportsConcurrentWrites => true;
+}
+
 Future<FileOperationPlan> _plan(
   _MemoryBackend source,
   _MemoryBackend destination, {
@@ -318,6 +328,18 @@ Future<FileOperationPlan> _plan(
       (await source.stat(path))!,
   ],
   options: options,
+);
+
+Future<FileOperationPlan> _temporaryDrop(
+  _ParallelBackend source,
+  _ParallelBackend target,
+  List<String> selected,
+) async => const FileOperationService().prepare(
+  source: ReadOnlyOperationBackend(source, isAvailable: () => true),
+  destination: target,
+  files: [for (final path in selected) (await source.stat(path))!],
+  targetDirectory: '/target',
+  options: const FileOperationOptions(),
 );
 
 Future<TransferNotifier> _notifier(
@@ -357,6 +379,889 @@ Future<void> _until(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test(
+    'Windows sources fill three slots and reuse the first released slot',
+    () async {
+      final transfers = await _notifier(
+        TransferJournal(MemoryTransferJournalStorage()),
+      );
+      await transfers.setConcurrency(3);
+      final windows = p.Context(style: p.Style.windows);
+      final source = _ParallelBackend('windows', paths: windows);
+      final target = _ParallelBackend('remote');
+      final names = ['a', 'b', 'c', 'd'];
+      final gates = {
+        for (final name in names) name: target.blockWrite('/target/$name'),
+      };
+      addTearDown(() {
+        for (final gate in gates.values) {
+          if (!gate.isCompleted) gate.complete();
+        }
+      });
+      for (final name in names) {
+        source.file(windows.join(r'C:\Users\Tester\Downloads', name), name);
+      }
+      final plan = await _plan(source, target);
+      final run = transfers.runFileOperation(
+        plan,
+        control: FileOperationControl(),
+      );
+      await Future.wait([
+        for (final name in names.take(3)) target.writing('/target/$name'),
+      ]).timeout(const Duration(seconds: 8));
+      final id = transfers.operations.single.id;
+      expect(transfers.usedSlots, 3);
+      expect(transfers.slotsFor(id), 3);
+      expect(target.writes, 3);
+      final active = transfers.operations.single.activeFiles;
+      expect(
+        active.keys.map((row) => row.name),
+        unorderedEquals(['a', 'b', 'c']),
+      );
+      gates['b']!.complete();
+      await target.writing('/target/d').timeout(const Duration(seconds: 8));
+      expect(transfers.slotsFor(id), 3);
+      expect(
+        active.keys.map((row) => row.name),
+        unorderedEquals(['a', 'c', 'd']),
+      );
+      for (final gate in gates.values) {
+        if (!gate.isCompleted) gate.complete();
+      }
+      await run;
+      expect(transfers.savedJob(id)!.status, TransferJobStatus.completed);
+      expect(active, isEmpty);
+      expect(transfers.operations.single.currentBytes, 4);
+      expect(transfers.operations.single.totalBytes, 4);
+      expect(transfers.usedSlots, 0);
+      for (final name in names) {
+        expect(target.bytes['/target/$name'], utf8.encode(name));
+      }
+    },
+  );
+
+  test('a running batch gains slots after queue and job resume without finishing its first file', () async {
+    final transfers = await _notifier(
+      TransferJournal(MemoryTransferJournalStorage()),
+    );
+    await transfers.setConcurrency(1);
+    final source = _ParallelBackend('source')
+      ..file('/a', 'first')
+      ..file('/b', 'second')
+      ..file('/c', 'third');
+    final target = _ParallelBackend('target');
+    final gates = [
+      for (final name in ['a', 'b', 'c']) target.blockWrite('/target/$name'),
+    ];
+    addTearDown(() {
+      for (final gate in gates) {
+        if (!gate.isCompleted) gate.complete();
+      }
+    });
+    final run = transfers.runFileOperation(
+      await _plan(source, target),
+      control: FileOperationControl(),
+    );
+    await target.writing('/target/a');
+    final id = transfers.operations.single.id;
+    await transfers.setQueuePaused(true);
+    await transfers.setConcurrency(2);
+    expect(transfers.usedSlots, 1);
+    await transfers.setQueuePaused(false);
+    await target.writing('/target/b').timeout(const Duration(seconds: 5));
+    expect(transfers.slotsFor(id), 2);
+
+    transfers.pauseOperation(id);
+    await transfers.setConcurrency(3);
+    expect(transfers.usedSlots, 2);
+    transfers.resumeOperation(id);
+    await target.writing('/target/c').timeout(const Duration(seconds: 5));
+    expect(transfers.slotsFor(id), 3);
+    expect(target.bytes, isEmpty);
+    for (final gate in gates) {
+      gate.complete();
+    }
+    await run;
+    expect(transfers.usedSlots, 0);
+    expect(target.writes, 3);
+  });
+
+  test(
+    'two active batches share new slots and take turns on the last slot',
+    () async {
+      final transfers = await _notifier(
+        TransferJournal(MemoryTransferJournalStorage()),
+      );
+      await transfers.setConcurrency(2);
+      final source = _ParallelBackend('source');
+      final target = _ParallelBackend('target');
+      final gates = <String, Completer<void>>{};
+      for (final prefix in ['a', 'b']) {
+        for (var index = 1; index <= 4; index++) {
+          final name = '$prefix$index';
+          source.file('/$name', name);
+          gates[name] = target.blockWrite('/target/$name');
+        }
+      }
+      addTearDown(() {
+        for (final gate in gates.values) {
+          if (!gate.isCompleted) gate.complete();
+        }
+      });
+      Future<void> start(String prefix) async => transfers.runFileOperation(
+        await _plan(
+          source,
+          target,
+          selected: [for (var index = 1; index <= 4; index++) '/$prefix$index'],
+        ),
+        control: FileOperationControl(),
+      );
+      await transfers.setQueuePaused(true);
+      final first = start('a');
+      await _until(transfers, () => transfers.queuedCount == 1);
+      final second = start('b');
+      await _until(transfers, () => transfers.queuedCount == 2);
+      final ids = transfers.queuedIds;
+      await transfers.setQueuePaused(false);
+      await Future.wait([
+        target.writing('/target/a1'),
+        target.writing('/target/b1'),
+      ]);
+      await transfers.setConcurrency(4);
+      await _until(transfers, () => transfers.usedSlots == 4);
+      await Future<void>.delayed(Duration.zero);
+      expect(ids.map(transfers.slotsFor), [2, 2]);
+      await Future.wait([
+        target.writing('/target/a2'),
+        target.writing('/target/b2'),
+      ]);
+
+      // Retire one slot and leave two long-running files in place. The
+      // remaining third slot must serve both batches, even if both are ready.
+      await transfers.setConcurrency(3);
+      gates['a2']!.complete();
+      await _until(transfers, () => transfers.usedSlots == 3);
+      gates['b2']!.complete();
+      final winner = await Future.any([
+        for (final name in ['a3', 'b3'])
+          target.writing('/target/$name').then((_) => name),
+      ]).timeout(const Duration(seconds: 5));
+      expect(target.writes, 5);
+      gates[winner]!.complete();
+      await Future.wait([
+        target.writing('/target/a3'),
+        target.writing('/target/b3'),
+      ]).timeout(const Duration(seconds: 5));
+      expect(target.writes, 6);
+      for (final gate in gates.values) {
+        if (!gate.isCompleted) gate.complete();
+      }
+      await Future.wait([first, second]);
+      expect(target.writes, 8);
+      expect(transfers.usedSlots, 0);
+    },
+  );
+
+  test(
+    'a waiting batch uses the slot freed by another job after queued work',
+    () async {
+      final transfers = await _notifier(
+        TransferJournal(MemoryTransferJournalStorage()),
+      );
+      await transfers.setConcurrency(2);
+      final source = _ParallelBackend('source')
+        ..file('/a', 'a')
+        ..file('/b', 'b')
+        ..file('/c', 'c')
+        ..file('/d', 'd');
+      final target = _ParallelBackend('target');
+      final gates = {
+        for (final name in ['a', 'b', 'c', 'd'])
+          name: target.blockWrite('/target/$name'),
+      };
+      addTearDown(() {
+        for (final gate in gates.values) {
+          if (!gate.isCompleted) gate.complete();
+        }
+      });
+      Future<void> start(List<String> names) async =>
+          transfers.runFileOperation(
+            await _plan(source, target, selected: names),
+            control: FileOperationControl(),
+          );
+      final first = start(['/a']);
+      await target.writing('/target/a');
+      final batch = start(['/b', '/c']);
+      await target.writing('/target/b');
+      final queued = start(['/d']);
+      await _until(transfers, () => transfers.queuedCount == 1);
+
+      gates['a']!.complete();
+      await target.writing('/target/d').timeout(const Duration(seconds: 5));
+      expect(target.writeStarts['/target/c']!.isCompleted, isFalse);
+      gates['d']!.complete();
+      await target.writing('/target/c').timeout(const Duration(seconds: 5));
+      expect(gates['b']!.isCompleted, isFalse);
+      expect(transfers.usedSlots, 2);
+      gates['b']!.complete();
+      gates['c']!.complete();
+      await Future.wait([first, batch, queued]);
+      expect(target.writes, 4);
+      expect(transfers.usedSlots, 0);
+    },
+  );
+
+  test(
+    'separate folder drops share the parent but protect every descendant',
+    () async {
+      final transfers = await _notifier(
+        TransferJournal(MemoryTransferJournalStorage()),
+      );
+      await transfers.setConcurrency(3);
+      final source = _ParallelBackend('source')
+        ..file('/alpha/same.bin', 'one')
+        ..file('/beta/same.bin', 'two')
+        ..file('/other.bin', 'other');
+      final target = _ParallelBackend('target');
+      final first = await _temporaryDrop(source, target, ['/alpha']);
+      final second = await _temporaryDrop(source, target, ['/beta']);
+      final gate = target.blockWrite('/target/alpha/same.bin');
+      Future<void> start(FileOperationPlan plan) async {
+        await transfers.runFileOperation(
+          plan,
+          control: FileOperationControl(),
+          resolveConflict: (_, _) async => fail('Unexpected conflict'),
+        );
+      }
+
+      final active = start(first);
+      try {
+        await target
+            .writing('/target/alpha/same.bin')
+            .timeout(const Duration(seconds: 5));
+        final child = await _plan(
+          source,
+          target,
+          selected: ['/other.bin'],
+          target: '/target/alpha',
+        );
+        final waiting = start(child);
+        await _until(transfers, () => transfers.queuedCount == 1);
+        expect(
+          transfers.queueBlockedReason(transfers.queuedIds.single),
+          'Path busy',
+        );
+        await start(second).timeout(const Duration(seconds: 5));
+        expect(target.bytes['/target/beta/same.bin'], utf8.encode('two'));
+        expect(target.bytes, isNot(contains('/target/alpha/other.bin')));
+        gate.complete();
+        await waiting;
+        expect(target.bytes['/target/alpha/other.bin'], utf8.encode('other'));
+      } finally {
+        if (!gate.isCompleted) gate.complete();
+        await active;
+      }
+    },
+  );
+
+  test(
+    'jobs sharing a missing parent wait while other destinations proceed',
+    () async {
+      final transfers = await _notifier(
+        TransferJournal(MemoryTransferJournalStorage()),
+      );
+      await transfers.setConcurrency(3);
+      final source = _ParallelBackend('source')..file('/a', 'content');
+      final target = _ParallelBackend('target');
+      final first = await _plan(source, target, target: '/target/new/left');
+      final sibling = await _plan(source, target, target: '/target/new/right');
+      final other = await _plan(source, target, target: '/target/elsewhere');
+      expect(first.destinationReservationRoot, '/target/new');
+      expect(sibling.destinationReservationRoot, '/target/new');
+      expect(other.destinationReservationRoot, '/target/elsewhere');
+      final gate = target.blockWrite('/target/new/left/a');
+      Future<void> start(FileOperationPlan plan) async {
+        await transfers.runFileOperation(plan, control: FileOperationControl());
+      }
+
+      final active = start(first);
+      try {
+        await target
+            .writing('/target/new/left/a')
+            .timeout(const Duration(seconds: 5));
+        final waiting = start(sibling);
+        await _until(transfers, () => transfers.queuedCount == 1);
+        expect(
+          transfers.queueBlockedReason(transfers.queuedIds.single),
+          'Path busy',
+        );
+        await start(other).timeout(const Duration(seconds: 5));
+        expect(target.bytes['/target/elsewhere/a'], utf8.encode('content'));
+        expect(target.directories, isNot(contains('/target/new/right')));
+        gate.complete();
+        await waiting;
+        expect(target.bytes['/target/new/right/a'], utf8.encode('content'));
+      } finally {
+        if (!gate.isCompleted) gate.complete();
+        await active;
+      }
+    },
+  );
+
+  test(
+    'independent queued uploads share a folder while collisions wait',
+    () async {
+      final transfers = await _notifier(
+        TransferJournal(MemoryTransferJournalStorage()),
+      );
+      await transfers.setConcurrency(3);
+      final source = _ParallelBackend('source')
+        ..file('/a', 'first')
+        ..file('/b', 'second')
+        ..file('/c', 'third');
+      final target = _ParallelBackend('target');
+      final gate = target.blockWrite('/target/a');
+      addTearDown(() {
+        if (!gate.isCompleted) gate.complete();
+      });
+      final first = transfers.runFileOperation(
+        await _plan(source, target, selected: ['/a']),
+        control: FileOperationControl(),
+        resolveConflict: (_, _) async => fail('Unexpected conflict'),
+      );
+      await target.writing('/target/a');
+      final same = transfers.runFileOperation(
+        await _plan(source, target, selected: ['/a']),
+        control: FileOperationControl(),
+      );
+      await _until(transfers, () => transfers.queuedCount == 1);
+      expect(
+        transfers.queueBlockedReason(transfers.queuedIds.single),
+        'Path busy',
+      );
+      await transfers
+          .runFileOperation(
+            await _plan(source, target, selected: ['/b']),
+            control: FileOperationControl(),
+            resolveConflict: (_, _) async => fail('Unexpected conflict'),
+          )
+          .timeout(const Duration(seconds: 8));
+      expect(target.bytes['/target/b'], utf8.encode('second'));
+      expect(target.writes, 2);
+      final late = await _plan(source, target, selected: ['/c']);
+      target.file('/target/c', 'other');
+      await transfers
+          .runFileOperation(
+            late,
+            control: FileOperationControl(),
+            resolveConflict: (_, _) async =>
+                fail('A sibling still owns its path'),
+          )
+          .timeout(const Duration(seconds: 8));
+      expect(target.bytes['/target/c'], utf8.encode('other'));
+      expect(late.entries.single.outcome, FileOperationOutcome.needsDecision);
+      gate.complete();
+      await Future.wait([first, same]);
+      expect(target.bytes['/target/a'], utf8.encode('first'));
+      expect(target.writes, 2);
+      expect(transfers.queueSummary.waiting, 2);
+    },
+  );
+
+  test(
+    'separate temporary drops share a folder and keep both skips active names',
+    () async {
+      final transfers = await _notifier(
+        TransferJournal(MemoryTransferJournalStorage()),
+      );
+      await transfers.setConcurrency(3);
+      final source = _ParallelBackend('source')
+        ..file('/a (1).txt', 'busy')
+        ..file('/a.txt', 'new a')
+        ..file('/b.txt', 'new b')
+        ..file('/a (2).txt', 'queued');
+      final target = _ParallelBackend('target');
+      final busy = target.blockWrite('/target/a (1).txt');
+      final last = target.blockWrite('/target/b (1).txt');
+      addTearDown(() {
+        if (!busy.isCompleted) busy.complete();
+        if (!last.isCompleted) last.complete();
+      });
+      final first = transfers.runFileOperation(
+        await _temporaryDrop(source, target, ['/a (1).txt']),
+        control: FileOperationControl(),
+        resolveDetailedConflict: (_, _) async => fail('Unexpected conflict'),
+      );
+      await target.writing('/target/a (1).txt');
+      final plan = await _temporaryDrop(source, target, ['/a.txt', '/b.txt']);
+      final competing = await _temporaryDrop(source, target, ['/a (2).txt']);
+      target.file('/target/a.txt', 'original a');
+      target.file('/target/b.txt', 'original b');
+      var prompts = 0;
+      final second = transfers.runFileOperation(
+        plan,
+        control: FileOperationControl(),
+        resolveDetailedConflict: (_, _) async {
+          prompts++;
+          return const FileConflictResolution(
+            FileConflictDecision.keepBoth,
+            applyToAll: true,
+          );
+        },
+      );
+      await target
+          .writing('/target/b (1).txt')
+          .timeout(const Duration(seconds: 5));
+      expect(prompts, 1);
+      expect(target.bytes['/target/a (2).txt'], utf8.encode('new a'));
+      expect(transfers.usedSlots, 2);
+      final third = transfers.runFileOperation(
+        competing,
+        control: FileOperationControl(),
+        resolveConflict: (_, _) async => FileConflictDecision.skip,
+      );
+      await _until(transfers, () => transfers.queuedCount == 1);
+      expect(
+        transfers.queueBlockedReason(transfers.queuedIds.single),
+        'Path busy',
+      );
+      last.complete();
+      await Future.wait([second, third]).timeout(const Duration(seconds: 5));
+      expect(competing.entries.single.outcome, FileOperationOutcome.skipped);
+      expect(target.bytes['/target/a.txt'], utf8.encode('original a'));
+      expect(target.bytes['/target/b.txt'], utf8.encode('original b'));
+      expect(target.bytes['/target/b (1).txt'], utf8.encode('new b'));
+      expect(target.bytes['/target/a (2).txt'], utf8.encode('new a'));
+      busy.complete();
+      await first;
+      expect(target.bytes['/target/a (1).txt'], utf8.encode('busy'));
+      expect(transfers.usedSlots, 0);
+    },
+  );
+
+  for (final decision in [
+    FileConflictDecision.renameSource,
+    FileConflictDecision.renameDestination,
+  ]) {
+    test(
+      'a temporary drop cannot take a busy sibling with ${decision.name}',
+      () async {
+        final transfers = await _notifier(
+          TransferJournal(MemoryTransferJournalStorage()),
+        );
+        await transfers.setConcurrency(2);
+        final source = _ParallelBackend('source')
+          ..file('/a', 'first')
+          ..file('/b', 'second');
+        final target = _ParallelBackend('target');
+        final gate = target.blockWrite('/target/a');
+        addTearDown(() {
+          if (!gate.isCompleted) gate.complete();
+        });
+        final first = transfers.runFileOperation(
+          await _temporaryDrop(source, target, ['/a']),
+          control: FileOperationControl(),
+          resolveConflict: (_, _) async => fail('Unexpected conflict'),
+        );
+        await target.writing('/target/a');
+        final plan = await _temporaryDrop(source, target, ['/b']);
+        target.file('/target/b', 'original');
+        await transfers
+            .runFileOperation(
+              plan,
+              control: FileOperationControl(),
+              resolveDetailedConflict: (_, _) async =>
+                  FileConflictResolution(decision, name: 'a'),
+            )
+            .timeout(const Duration(seconds: 5));
+        expect(plan.entries.single.outcome, FileOperationOutcome.failed);
+        expect(plan.entries.single.message, contains('already occupied'));
+        expect(target.bytes['/target/b'], utf8.encode('original'));
+        expect(target.bytes['/target/a'], isNull);
+        expect(target.writes, 1);
+        gate.complete();
+        await first;
+        expect(target.bytes['/target/a'], utf8.encode('first'));
+      },
+    );
+  }
+
+  test(
+    'an open conflict dialog reserves sibling names until the job finishes',
+    () async {
+      final transfers = await _notifier(
+        TransferJournal(MemoryTransferJournalStorage()),
+      );
+      await transfers.setConcurrency(3);
+      final source = _ParallelBackend('source')
+        ..file('/a', 'first')
+        ..file('/b', 'second');
+      final target = _ParallelBackend('target');
+      final plan = await _plan(source, target, selected: ['/a']);
+      target.file('/target/a', 'other');
+      final opened = Completer<void>();
+      final decision = Completer<FileConflictDecision>();
+      addTearDown(() {
+        if (!decision.isCompleted) decision.complete(FileConflictDecision.skip);
+      });
+      final first = transfers.runFileOperation(
+        plan,
+        control: FileOperationControl(),
+        resolveConflict: (_, _) {
+          opened.complete();
+          return decision.future;
+        },
+      );
+      await opened.future.timeout(const Duration(seconds: 8));
+      final sibling = transfers.runFileOperation(
+        await _plan(source, target, selected: ['/b']),
+        control: FileOperationControl(),
+      );
+      await _until(transfers, () => transfers.queuedCount == 1);
+      expect(
+        transfers.queueBlockedReason(transfers.queuedIds.single),
+        'Path busy',
+      );
+      expect(target.writes, 0);
+      decision.complete(FileConflictDecision.skip);
+      await Future.wait([first, sibling]);
+      expect(target.bytes['/target/a'], utf8.encode('other'));
+      expect(target.bytes['/target/b'], utf8.encode('second'));
+    },
+  );
+
+  test(
+    'keep both reserves sibling counters when a previewed name is taken',
+    () async {
+      final source = _ParallelBackend('source')
+        ..file('/alpha/a.txt', 'one')
+        ..file('/beta/a.txt', 'two')
+        ..file('/gamma/a.txt', 'three');
+      final target = _ParallelBackend('target')
+        ..file('/target/a.txt', 'original');
+      final plan = await _plan(
+        source,
+        target,
+        options: const FileOperationOptions(
+          fileConflict: FileConflictPolicy.keepBoth,
+        ),
+      );
+      expect(plan.entries.map((entry) => entry.destination), [
+        '/target/a (1).txt',
+        '/target/a (2).txt',
+        '/target/a (3).txt',
+      ]);
+      target.file('/target/a (2).txt', 'late');
+      final transfers = await _notifier(
+        TransferJournal(MemoryTransferJournalStorage()),
+      );
+      await transfers.setConcurrency(3);
+      await transfers.runFileOperation(plan, control: FileOperationControl());
+      expect(target.bytes, {
+        '/target/a.txt': utf8.encode('original'),
+        '/target/a (1).txt': utf8.encode('one'),
+        '/target/a (2).txt': utf8.encode('late'),
+        '/target/a (3).txt': utf8.encode('three'),
+        '/target/a (4).txt': utf8.encode('two'),
+      });
+      expect(transfers.usedSlots, 0);
+    },
+  );
+
+  for (final rebuilt in [true, false]) {
+    test(
+      rebuilt
+          ? 'keep both serializes rebuilt plans'
+          : 'keep both respects saved checkpoints',
+      () async {
+        final source = _ParallelBackend('source')
+          ..file('/a', 'one')
+          ..file('/b', 'two');
+        final target = _ParallelBackend('target')
+          ..file('/target/a', 'original')
+          ..file('/target/b', 'original');
+        final plan = await _plan(
+          source,
+          target,
+          options: const FileOperationOptions(
+            fileConflict: FileConflictPolicy.keepBoth,
+          ),
+        );
+        if (!rebuilt) {
+          plan.entries.last.recovery!['phase'] = 'prepared';
+        }
+        var requests = 0;
+        await const FileOperationService().execute(
+          rebuilt
+              ? FileOperationPlan(
+                  source: source,
+                  destination: target,
+                  targetDirectory: plan.targetDirectory,
+                  entries: plan.entries,
+                  options: plan.options,
+                  errors: const [],
+                )
+              : plan,
+          control: FileOperationControl(),
+          tryBorrowCopySlot: () {
+            requests++;
+            return null;
+          },
+        );
+        expect(requests, 0);
+        expect(target.bytes['/target/a (1)'], utf8.encode('one'));
+        expect(target.bytes['/target/b (1)'], utf8.encode('two'));
+      },
+    );
+  }
+
+  test(
+    'skip all and excluded entries keep three independent copies running',
+    () async {
+      final source = _ParallelBackend('source')
+        ..file('/first', 'ask')
+        ..file('/a', 'a')
+        ..file('/taken', 'skip')
+        ..file('/old/sub/untouched', 'skip subtree')
+        ..file('/b', 'b')
+        ..file('/empty', '')
+        ..file('/c', 'c');
+      final target = _ParallelBackend('target')
+        ..file('/target/first', 'first')
+        ..file('/target/taken', 'taken')
+        ..file('/target/old/sub/untouched', 'original')
+        ..file('/target/c', 'removed after preview');
+      final plan = await _plan(
+        source,
+        target,
+        selected: ['/first', '/a', '/taken', '/old', '/b', '/empty', '/c'],
+        options: const FileOperationOptions(
+          directoryConflict: DirectoryConflictPolicy.skip,
+          minimumSize: 1,
+        ),
+      );
+      expect(plan.entries.last.existing, isNotNull);
+      target.bytes.remove('/target/c');
+      final transfers = await _notifier(
+        TransferJournal(MemoryTransferJournalStorage()),
+      );
+      await transfers.setConcurrency(3);
+      final paths = ['/target/a', '/target/b', '/target/c'];
+      final gates = paths.map(target.blockWrite).toList();
+      final decisions = <String>[];
+      final run = transfers.runFileOperation(
+        plan,
+        control: FileOperationControl(),
+        resolveDetailedConflict: (entry, existing) async {
+          decisions.add(entry.source.name);
+          return const FileConflictResolution(
+            FileConflictDecision.skip,
+            applyToAll: true,
+          );
+        },
+      );
+      try {
+        await Future.wait(paths.map(target.writing))
+            .timeout(const Duration(seconds: 5));
+        expect(transfers.usedSlots, 3);
+        expect(decisions, ['first']);
+      } finally {
+        for (final gate in gates) {
+          gate.complete();
+        }
+        await run;
+      }
+      expect(transfers.usedSlots, 0);
+      expect(target.writes, 3);
+      expect(target.bytes['/target/c'], utf8.encode('c'));
+      expect(target.bytes['/target/taken'], utf8.encode('taken'));
+      expect(
+        target.bytes['/target/old/sub/untouched'],
+        utf8.encode('original'),
+      );
+      expect(target.bytes, isNot(contains('/target/empty')));
+      expect(transfers.operations.single.totalBytes, 3);
+    },
+  );
+
+  test(
+    'mixed selection overlaps a merge but drains before a file conflict',
+    () async {
+      final source = _ParallelBackend('source')
+        ..file('/loose', 'a')
+        ..file('/album/new', 'b')
+        ..file('/taken', 'c');
+      final target = _ParallelBackend('target')
+        ..file('/target/album/keep', 'original')
+        ..file('/target/taken', 'occupied');
+      final plan = await _plan(
+        source,
+        target,
+        selected: ['/loose', '/album', '/taken'],
+      );
+      expect(plan.hasIsolatedFolderTargets, isFalse);
+      expect(plan.hasFixedFileTargets, isFalse);
+      final transfers = await _notifier(
+        TransferJournal(MemoryTransferJournalStorage()),
+      );
+      await transfers.setConcurrency(2);
+      final first = target.blockWrite('/target/loose');
+      final second = target.blockWrite('/target/album/new');
+      final decisions = <String>[];
+      final run = transfers.runFileOperation(
+        plan,
+        control: FileOperationControl(),
+        resolveConflict: (entry, existing) async {
+          expect(target.bytes['/target/loose'], utf8.encode('a'));
+          expect(target.bytes['/target/album/new'], utf8.encode('b'));
+          decisions.add(entry.source.name);
+          return FileConflictDecision.skip;
+        },
+      );
+      try {
+        await Future.wait([
+          target.writing('/target/loose'),
+          target.writing('/target/album/new'),
+        ]).timeout(const Duration(seconds: 5));
+        expect(transfers.usedSlots, 2);
+        expect(decisions, isEmpty);
+      } finally {
+        first.complete();
+        second.complete();
+        await run;
+      }
+      expect(decisions, ['taken']);
+      expect(target.bytes['/target/album/keep'], utf8.encode('original'));
+      expect(target.bytes['/target/taken'], utf8.encode('occupied'));
+      expect(transfers.usedSlots, 0);
+    },
+  );
+
+  test(
+    'a late folder conflict drains earlier copies and skip protects children',
+    () async {
+      final source = _ParallelBackend('source')
+        ..file('/alpha/a', 'a')
+        ..file('/beta/sub/b', 'b')
+        ..file('/gamma/c', 'c');
+      final target = _ParallelBackend('target');
+      final plan = await _plan(
+        source,
+        target,
+        selected: ['/alpha', '/beta', '/gamma'],
+        options: const FileOperationOptions(
+          directoryConflict: DirectoryConflictPolicy.ask,
+        ),
+      );
+      expect(plan.hasIsolatedFolderTargets, isTrue);
+      target.file('/target/beta/existing', 'original');
+      final gate = target.blockWrite('/target/alpha/a');
+      var leases = 0;
+      final decisions = <String>[];
+      final run = const FileOperationService().execute(
+        plan,
+        control: FileOperationControl(),
+        tryBorrowCopySlot: () {
+          leases++;
+          return () => leases--;
+        },
+        resolveConflict: (entry, existing) async {
+          expect(target.bytes['/target/alpha/a'], utf8.encode('a'));
+          expect(leases, 0);
+          decisions.add(entry.source.name);
+          return FileConflictDecision.skip;
+        },
+      );
+      try {
+        await target
+            .writing('/target/alpha/a')
+            .timeout(const Duration(seconds: 5));
+        expect(decisions, isEmpty);
+      } finally {
+        gate.complete();
+        await run;
+      }
+      expect(decisions, ['beta']);
+      expect(target.directories, isNot(contains('/target/beta/sub')));
+      expect(target.bytes['/target/beta/existing'], utf8.encode('original'));
+      expect(target.bytes['/target/gamma/c'], utf8.encode('c'));
+      expect(target.writes, 2);
+      expect(leases, 0);
+    },
+  );
+
+  test(
+    'late conflicts drain running siblings before asking in plan order',
+    () async {
+      final source = _ParallelBackend('source')
+        ..file('/a', 'a')
+        ..file('/b', 'b')
+        ..file('/c', 'c')
+        ..file('/d', 'd');
+      final target = _ParallelBackend('target');
+      final plan = await _plan(source, target);
+      target.file('/target/b', 'existing b');
+      target.file('/target/c', 'existing c');
+      final gate = target.blockWrite('/target/a');
+      final decisions = <String>[];
+      var leases = 0;
+      final run = const FileOperationService().execute(
+        plan,
+        control: FileOperationControl(),
+        tryBorrowCopySlot: () {
+          if (leases == 2) return null;
+          leases++;
+          return () {
+            leases--;
+          };
+        },
+        resolveConflict: (entry, existing) async {
+          expect(target.bytes['/target/a'], utf8.encode('a'));
+          expect(leases, 0);
+          decisions.add(entry.source.name);
+          return FileConflictDecision.skip;
+        },
+      );
+      await target.writing('/target/a');
+      expect(decisions, isEmpty);
+      gate.complete();
+      await run;
+      expect(decisions, ['b', 'c']);
+      expect(target.bytes['/target/b'], utf8.encode('existing b'));
+      expect(target.bytes['/target/c'], utf8.encode('existing c'));
+      expect(target.bytes['/target/d'], utf8.encode('d'));
+      expect(leases, 0);
+    },
+  );
+
+  test('serial setting and cancellation never start the next file', () async {
+    final transfers = await _notifier(
+      TransferJournal(MemoryTransferJournalStorage()),
+    );
+    await transfers.setConcurrency(1);
+    final source = _ParallelBackend('source')
+      ..file('/a', 'a')
+      ..file('/b', 'b');
+    final target = _ParallelBackend('target');
+    final gate = target.blockWrite('/target/a');
+    final control = FileOperationControl();
+    final run = transfers.runFileOperation(
+      await _plan(source, target),
+      control: control,
+    );
+    await target.writing('/target/a');
+    expect(transfers.usedSlots, 1);
+    control.cancel();
+    gate.complete();
+    await run;
+    expect(target.writes, 1);
+    expect(transfers.usedSlots, 0);
+    expect(
+      transfers.savedJob(transfers.operations.single.id)!.status,
+      TransferJobStatus.cancelled,
+    );
+  });
 
   test(
     'recovery admission and finalization each retain one exclusive owner',

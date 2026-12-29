@@ -510,6 +510,7 @@ class _OperationsPanelState extends ConsumerState<OperationsPanel> {
                         savedEntries: saved?.entries ?? const [],
                         fileQuery: _search,
                         state: states[operation.id]!,
+                        usedSlots: transfers.slotsFor(operation.id),
                         selected: _selectedIds.contains(operation.id),
                         onSelected: (selected) => setState(() {
                           if (selected) {
@@ -559,6 +560,8 @@ class _OperationsPanelState extends ConsumerState<OperationsPanel> {
 
   Widget _buildPanelHeader(BuildContext context, TransferNotifier transfers) {
     final summary = transfers.queueSummary;
+    final limit = transfers.maxConcurrent;
+    final usedSlots = transfers.usedSlots;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Column(
@@ -577,6 +580,18 @@ class _OperationsPanelState extends ConsumerState<OperationsPanel> {
             children: [
               if (summary.running > 0)
                 Text(context.commanderTr('{0} running', [summary.running])),
+              Text(
+                limit == 0
+                    ? context.commanderTr(
+                        'Transfer slots · {0} in use · No new transfers',
+                        [usedSlots],
+                      )
+                    : context.commanderTr(
+                        'Transfer slots · {0} in use · Limit {1}',
+                        [usedSlots, limit],
+                      ),
+                key: const ValueKey('queue-slot-summary'),
+              ),
               if (summary.queued > 0)
                 Text(context.commanderTr('{0} queued', [summary.queued])),
               if (summary.scheduled > 0)
@@ -905,6 +920,7 @@ class _OperationTile extends StatelessWidget {
     required this.savedEntries,
     required this.fileQuery,
     required this.state,
+    required this.usedSlots,
     required this.selected,
     required this.onSelected,
     required this.isExpanded,
@@ -921,6 +937,7 @@ class _OperationTile extends StatelessWidget {
   final List<TransferEntryRecord> savedEntries;
   final String fileQuery;
   final _JobState state;
+  final int usedSlots;
   final bool selected;
   final ValueChanged<bool> onSelected;
   final bool isExpanded;
@@ -969,11 +986,18 @@ class _OperationTile extends StatelessWidget {
     };
     final live = _canPause(state) || state == _JobState.paused;
     final route = '${operation.sourcePath} → ${operation.targetPath}';
-    final currentWork = [
-      if (operation.phaseLabel != null)
-        _phaseText(context, operation.phaseLabel!),
-      if (operation.currentFilePath != null) operation.currentFilePath!,
-    ].join(' · ');
+    final activeFiles = operation.activeFiles;
+    final activeFile = activeFiles.length == 1
+        ? activeFiles.entries.single
+        : null;
+    final phase = activeFile?.value.phase ?? operation.phaseLabel;
+    final path = activeFile?.key.path ?? operation.currentFilePath;
+    final currentWork = activeFiles.length > 1
+        ? activeFiles.keys.map((file) => file.name).join(' · ')
+        : [
+            if (phase != null) _phaseText(context, phase),
+            if (path != null) path,
+          ].join(' · ');
     final localStart = scheduledAt?.toLocal();
     final startLabel = localStart == null
         ? null
@@ -1156,6 +1180,18 @@ class _OperationTile extends StatelessWidget {
                     fontWeight: FontWeight.w600,
                   ),
                 ),
+                if (usedSlots > 1 ||
+                    (state == _JobState.paused && usedSlots > 0))
+                  Text(
+                    context.commanderTr(
+                      state == _JobState.paused
+                          ? 'Transfer slots reserved while paused · {0}'
+                          : 'Using {0} transfer slots',
+                      [usedSlots],
+                    ),
+                    key: ValueKey('queue-job-slots-${operation.id}'),
+                    style: theme.textTheme.bodySmall,
+                  ),
                 if (isQueued)
                   Text(
                     context.commanderTr('Priority {0}', [priority]),

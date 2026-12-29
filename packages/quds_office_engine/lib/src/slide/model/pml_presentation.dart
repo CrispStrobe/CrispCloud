@@ -3,6 +3,7 @@ import '../../opc/opc_archive.dart';
 import '../../visual/office_visual.dart';
 import '../../xml/xml_node.dart';
 import '../anim/pml_motion.dart';
+import 'pml_numbering.dart';
 
 /// Class PmlTransform.
 class PmlTransform {
@@ -93,6 +94,9 @@ enum PmlShapePreset {
   trapezoid,
   homePlate,
 }
+
+/// What a line has at one of its ends.
+enum PmlLineEnd { none, triangle, stealth, arrow, diamond, oval }
 
 /// One colour stop in a DrawingML gradient fill.
 class PmlGradientStop {
@@ -223,6 +227,7 @@ class PmlTextParagraph {
     this.defaultBold = false,
     this.defaultItalic = false,
     this.bullet,
+    this.numbering,
     this.bulletFont,
     this.bulletColor,
     this.replacementRun,
@@ -253,6 +258,9 @@ class PmlTextParagraph {
   bool defaultBold;
   bool defaultItalic;
   String? bullet;
+
+  /// The kind of number before this paragraph, in place of a [bullet].
+  PmlNumbering? numbering;
   String? bulletFont;
   String? bulletColor;
 
@@ -285,6 +293,7 @@ class PmlTextParagraph {
           spaceAfterLineRatio = source.spaceAfterLineRatio;
         case PmlParagraphProperty.bullet:
           bullet = source.bullet;
+          numbering = source.numbering;
         case PmlParagraphProperty.bulletFont:
           bulletFont = source.bulletFont;
         case PmlParagraphProperty.bulletColor:
@@ -319,6 +328,7 @@ class PmlTextParagraph {
     defaultBold: defaultBold,
     defaultItalic: defaultItalic,
     bullet: bullet,
+    numbering: numbering,
     bulletFont: bulletFont,
     bulletColor: bulletColor,
     definedProperties: definedProperties,
@@ -629,6 +639,7 @@ class PmlShape {
     this.pathWidth,
     this.pathHeight,
     this.roundedCallout,
+    Map<String, int>? guides,
     this.visual,
     this.isBackgroundPicture = false,
     this.isBackgroundGradient = false,
@@ -656,8 +667,13 @@ class PmlShape {
     List<int>? mediaBytes,
     this.strokeColor = '',
     this.strokeWidth = 1,
+    List<double>? strokeDashes,
+    this.lineStart = PmlLineEnd.none,
+    this.lineEnd = PmlLineEnd.none,
     this.hyperlinkUrl = '',
-  }) : textInsetOverrides = {...?textInsetOverrides},
+  }) : guides = guides ?? {},
+       strokeDashes = strokeDashes ?? [],
+       textInsetOverrides = {...?textInsetOverrides},
        _textScale = _autofitRatio(textScale, 'textScale'),
        _lineSpacingReduction = _autofitRatio(
          lineSpacingReduction,
@@ -736,6 +752,10 @@ class PmlShape {
   int? pathWidth;
   int? pathHeight;
   PmlRoundedCallout? roundedCallout;
+
+  /// How large the corners and tips of a ready-made shape are, by the names
+  /// that the file format has for them.
+  Map<String, int> guides;
 
   /// visual API.
   OfficeVisual? visual;
@@ -974,6 +994,16 @@ class PmlShape {
   /// Outline width in points when [strokeColor] is set.
   double strokeWidth;
 
+  /// Lengths of dashes and spaces after each other, as multiples of the
+  /// [strokeWidth]. Without any, the line has no gaps.
+  List<double> strokeDashes;
+
+  /// What is at the first point of a line.
+  PmlLineEnd lineStart;
+
+  /// What is at the last point of a line.
+  PmlLineEnd lineEnd;
+
   /// External hyperlink URL for the shape (`a:hlinkClick` target).
   String hyperlinkUrl;
 
@@ -1008,6 +1038,7 @@ class PmlShape {
       pathWidth: pathWidth,
       pathHeight: pathHeight,
       roundedCallout: roundedCallout,
+      guides: {...guides},
       visual: visual?.copy(),
       isBackgroundPicture: isBackgroundPicture,
       isBackgroundGradient: isBackgroundGradient,
@@ -1037,6 +1068,9 @@ class PmlShape {
       mediaBytes: <int>[...mediaBytes],
       strokeColor: strokeColor,
       strokeWidth: strokeWidth,
+      strokeDashes: [...strokeDashes],
+      lineStart: lineStart,
+      lineEnd: lineEnd,
       hyperlinkUrl: hyperlinkUrl,
     );
   }
@@ -1430,6 +1464,25 @@ class PmlPresentation {
 
   /// slideHeight API.
   int slideHeight;
+
+  /// What is behind the shapes of [slide]: the decorations of its layout and
+  /// master.
+  List<PmlShape> shapesBehind(PmlSlide slide) {
+    // Resolved decorations already exclude hidden master shapes. Layout
+    // decorations remain visible even when the slide hides its master.
+    if (slide.backgroundShapesResolved || slide.backgroundShapes.isNotEmpty) {
+      if (slide.inheritsMasterBackground && master.hasAuthoredBackground) {
+        // Direct master edits take effect before a native save, without
+        // deleting imported snapshots or overriding local slide/layout fills.
+        return [
+          for (final shape in slide.backgroundShapes)
+            if (!shape.isBackgroundFill) shape,
+        ];
+      }
+      return slide.backgroundShapes;
+    }
+    return slide.showMasterShapes ? master.shapes : const [];
+  }
 
   /// Cascade: slide shape → layout placeholder → master defaults.
   String resolveText(PmlShape shape, PmlSlide slide) {

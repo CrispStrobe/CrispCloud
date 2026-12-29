@@ -2,8 +2,13 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import '../../odf/odf_shape_writer.dart';
 import '../../odf/odf_text.dart';
 import '../../opc/zip/zip_writer.dart';
+import '../../sheet/legacy/ods_charts.dart';
+import '../../sheet/serial/native_charts.dart';
+import '../../sheet/serial/sheet_drawing_io.dart';
+import '../../visual/office_media.dart';
 import '../../xml/xml_writer.dart';
 import '../anim/pml_motion.dart';
 import '../model/pml_presentation.dart';
@@ -39,8 +44,8 @@ abstract final class OdpPresentationWriter {
     content.writeEndElement();
     content.writeEndElement();
 
-    final styles = _stylesXml(presentation);
-    final manifest = _manifestXml(layout.media);
+    final styles = _stylesXml(presentation, layout);
+    final manifest = _manifestXml(layout.media, layout.objects.keys);
     final meta = _metaXml(presentation);
     final zip = ZipWriter();
     zip.addFile(
@@ -55,6 +60,9 @@ abstract final class OdpPresentationWriter {
     for (final entry in layout.mediaBytes.entries) {
       zip.addFile(entry.key, entry.value);
     }
+    for (final MapEntry(key: path, value: xml) in layout.objects.entries) {
+      zip.addFile('$path/content.xml', utf8.encode(xml));
+    }
     return zip.close();
   }
 
@@ -64,13 +72,13 @@ abstract final class OdpPresentationWriter {
     int index,
     _OdpLayout layout,
   ) {
-    final pageStyle = layout.pageStyle(slide.transition);
+    final pageStyle = layout.pageStyle(slide);
     w.writeStartElement('page', prefix: 'draw');
     w.writeAttribute('draw:name', 'page${index + 1}');
     w.writeAttribute('draw:style-name', pageStyle);
-    w.writeAttribute('draw:master-page-name', 'mp1');
+    w.writeAttribute('draw:master-page-name', layout.masterOf(slide));
     for (final shape in slide.shapes) {
-      _writeShape(w, shape, layout);
+      _writeShape(w, slide, shape, layout, layout.shapes);
     }
     if (slide.notes.isNotEmpty) {
       w.writeStartElement('notes', prefix: 'presentation');
@@ -81,7 +89,7 @@ abstract final class OdpPresentationWriter {
       w.writeAttribute('svg:width', '8in');
       w.writeAttribute('svg:height', '2in');
       w.writeStartElement('text-box', prefix: 'draw');
-      _writeParagraphs(w, slide.notes, layout, null);
+      _writeParagraphs(w, slide.notes, layout);
       w.writeEndElement();
       w.writeEndElement();
       w.writeEndElement();
@@ -89,19 +97,45 @@ abstract final class OdpPresentationWriter {
     w.writeEndElement();
   }
 
-  static void _writeShape(XmlWriter w, PmlShape shape, _OdpLayout layout) {
+  static void _writeShape(
+    XmlWriter w,
+    PmlSlide slide,
+    PmlShape own,
+    _OdpLayout layout,
+    OdfShapeWriter shapes,
+  ) {
+    final text = layout.presentation.resolveText(own, slide);
+    final shape = text == own.text
+        ? own
+        : (own.copy()
+            ..text = text
+            ..richText = []);
     final transform = shape.transform;
     if (shape.visual == null &&
         shape.table == null &&
-        (shape.preset == PmlShapePreset.ellipse ||
-            shape.preset == PmlShapePreset.roundRect)) {
-      _writePresetShape(w, shape, layout);
+        (shape.preset != PmlShapePreset.rect ||
+            shape.path.isNotEmpty ||
+            transform.flipH ||
+            transform.flipV)) {
+      w.writeRaw(
+        shapes.write(
+          shape,
+          left: transform.xPoints * 96 / 72,
+          top: transform.yPoints * 96 / 72,
+          width: transform.widthPoints * 96 / 72,
+          height: transform.heightPoints * 96 / 72,
+          attributes: const {'draw:layer': 'layout'},
+        ),
+      );
       return;
     }
     final image = shape.visual?.imageBytes;
     // Resolve fallback data before selecting the rotation-preserving table
     // path. Images and explicitly modeled tables retain their precedence.
-    final table = image == null || image.isEmpty
+    final chart = image == null || image.isEmpty
+        ? _chartObject(shape, layout)
+        : null;
+    final table = chart == null && (image == null || image.isEmpty)
         ? shape.table ?? _chartFallbackTable(shape)
         : null;
     if (table != null && transform.rot % (360 * 60000) != 0) {
@@ -111,7 +145,7 @@ abstract final class OdpPresentationWriter {
     w.writeStartElement('frame', prefix: 'draw');
     w.writeAttribute('draw:name', shape.name);
     w.writeAttribute('draw:layer', 'layout');
-    w.writeAttribute('draw:style-name', layout.graphicStyle(shape));
+    w.writeAttribute('draw:style-name', shapes.styleOf(shape));
     _writeFrameGeometry(w, transform);
     if (image != null && image.isNotEmpty) {
       final path = layout.addMedia(image);
@@ -120,31 +154,54 @@ abstract final class OdpPresentationWriter {
         prefix: 'draw',
         attributes: {'xlink:href': path, 'xlink:type': 'simple'},
       );
+    } else if (chart != null) {
+      w.writeEmptyElement(
+        'object',
+        prefix: 'draw',
+        attributes: {
+          'xlink:href': './$chart',
+          'xlink:type': 'simple',
+          'xlink:show': 'embed',
+          'xlink:actuate': 'onLoad',
+        },
+      );
     } else if (table != null) {
       _writeTable(w, table, transform, layout);
-    } else if (shape.visual case final visual?
-        when visual.isChart && visual.points.isNotEmpty) {
-      _writeTable(
-        w,
-        PmlTable(
-          rows: [
-            [PmlTableCell(text: 'Label'), PmlTableCell(text: 'Value')],
-            for (final point in visual.points)
-              [
-                PmlTableCell(text: point.label),
-                PmlTableCell(text: '${point.value}'),
-              ],
-          ],
-        ),
-        transform,
-        layout,
-      );
     } else {
       w.writeStartElement('text-box', prefix: 'draw');
-      _writeParagraphs(w, shape.text, layout, shape);
+      if (shape.text.isEmpty) {
+        w.writeEmptyElement('p', prefix: 'text');
+      } else {
+        shapes.writeText(w, shape);
+      }
       w.writeEndElement();
     }
     w.writeEndElement();
+  }
+
+  /// The path of the chart of [shape], or null if it has none or one that is
+  /// turned: programs show objects upright only.
+  static String? _chartObject(PmlShape shape, _OdpLayout layout) {
+    final visual = shape.visual;
+    if (visual == null ||
+        !visual.isChart ||
+        (visual.points.isEmpty && visual.source == null) ||
+        shape.table != null ||
+        shape.transform.rot % (360 * 60000) != 0) {
+      return null;
+    }
+    final source = NativeCharts.portable(visual);
+    final xml = OdsCharts.writeAlone(
+      SheetDrawingIo.withInheritedLooks(source.xml),
+      width: shape.transform.widthPoints,
+      height: shape.transform.heightPoints,
+      titled: source.native || visual.title.isNotEmpty,
+      ink: visual.chart.ink,
+    );
+    if (xml == null) return null;
+    final path = 'Object ${layout.objects.length + 1}';
+    layout.objects[path] = xml;
+    return path;
   }
 
   static PmlTable? _chartFallbackTable(PmlShape shape) {
@@ -281,7 +338,6 @@ abstract final class OdpPresentationWriter {
           w,
           cell.text,
           layout,
-          null,
           textColor: cell.textColor.isEmpty ? '1A1A1A' : cell.textColor,
           rightToLeft: table.rightToLeft,
         );
@@ -301,34 +357,6 @@ abstract final class OdpPresentationWriter {
         ),
       );
     }
-    w.writeEndElement();
-  }
-
-  static void _writePresetShape(
-    XmlWriter w,
-    PmlShape shape,
-    _OdpLayout layout,
-  ) {
-    final transform = shape.transform;
-    final tag = shape.preset == PmlShapePreset.ellipse ? 'ellipse' : 'rect';
-    w.writeStartElement(tag, prefix: 'draw');
-    w.writeAttribute('draw:name', shape.name);
-    w.writeAttribute('draw:layer', 'layout');
-    w.writeAttribute('draw:style-name', layout.graphicStyle(shape));
-    w.writeAttribute('svg:x', '${transform.xPoints.toStringAsFixed(2)}pt');
-    w.writeAttribute('svg:y', '${transform.yPoints.toStringAsFixed(2)}pt');
-    w.writeAttribute(
-      'svg:width',
-      '${transform.widthPoints.toStringAsFixed(2)}pt',
-    );
-    w.writeAttribute(
-      'svg:height',
-      '${transform.heightPoints.toStringAsFixed(2)}pt',
-    );
-    if (shape.preset == PmlShapePreset.roundRect) {
-      w.writeAttribute('draw:corner-radius', '0.1in');
-    }
-    _writeParagraphs(w, shape.text, layout, shape);
     w.writeEndElement();
   }
 
@@ -386,7 +414,6 @@ abstract final class OdpPresentationWriter {
           w,
           cell.text,
           layout,
-          null,
           textColor: cell.textColor.isEmpty ? '1A1A1A' : cell.textColor,
           rightToLeft: table.rightToLeft,
         );
@@ -410,15 +437,14 @@ abstract final class OdpPresentationWriter {
     w.writeStartElement('table-cell', prefix: 'table');
     if (count > 1) w.writeAttribute('table:number-columns-repeated', '$count');
     w.writeAttribute('table:style-name', layout.cellStyle('FFFFFF'));
-    _writeParagraphs(w, '', layout, null, rightToLeft: rightToLeft);
+    _writeParagraphs(w, '', layout, rightToLeft: rightToLeft);
     w.writeEndElement();
   }
 
   static void _writeParagraphs(
     XmlWriter w,
     String text,
-    _OdpLayout layout,
-    PmlShape? shape, {
+    _OdpLayout layout, {
     String? textColor,
     bool? rightToLeft,
   }) {
@@ -430,37 +456,34 @@ abstract final class OdpPresentationWriter {
       w.writeEmptyElement('p', prefix: 'text');
       return;
     }
-    final paragraphStyle = layout.paragraphStyle(
-      shape,
-      rightToLeft: rightToLeft,
-    );
-    final textStyle = layout.textStyle(shape, textColor: textColor);
+    final paragraphStyle = layout.paragraphStyle(rightToLeft: rightToLeft);
+    final textStyle = layout.textStyle(textColor ?? '');
     for (final line in lines) {
       w.writeStartElement('p', prefix: 'text');
       w.writeAttribute('text:style-name', paragraphStyle);
       if (line.isNotEmpty) {
-        final link = shape?.hyperlinkUrl ?? '';
-        if (link.isNotEmpty) {
-          w.writeStartElement('a', prefix: 'text');
-          w.writeAttribute('xlink:href', link);
-        }
         w.writeStartElement('span', prefix: 'text');
         w.writeAttribute('text:style-name', textStyle);
         writeOdfText(w, line);
         w.writeEndElement();
-        if (link.isNotEmpty) w.writeEndElement();
       }
       w.writeEndElement();
     }
   }
 
-  static String _stylesXml(PmlPresentation presentation) {
+  static String _stylesXml(PmlPresentation presentation, _OdpLayout layout) {
     final w = XmlWriter();
     w.writeStartDocument();
     w.writeStartElement('document-styles', prefix: 'office');
     _namespaces(w);
     w.writeAttribute('office:version', '1.3');
     w.writeStartElement('styles', prefix: 'office');
+    for (final definition in {
+      ...layout.shapes.definitions,
+      ...layout.decorations.definitions,
+    }) {
+      w.writeRaw(definition);
+    }
     w.writeStartElement('default-style', prefix: 'style');
     w.writeAttribute('style:family', 'drawing-page');
     w.writeEndElement();
@@ -485,18 +508,25 @@ abstract final class OdpPresentationWriter {
     );
     w.writeEndElement();
     w.writeEndElement();
+    layout.decorations.styles.forEach(w.writeRaw);
+    layout.backgrounds.values.forEach(w.writeRaw);
     w.writeEndElement();
     w.writeStartElement('master-styles', prefix: 'office');
-    w.writeStartElement('master-page', prefix: 'style');
-    w.writeAttribute('style:name', 'mp1');
-    w.writeAttribute('style:page-layout-name', 'pm1');
-    w.writeEndElement();
+    if (layout.masters.isEmpty) layout.masterOf(PmlSlide(id: 0));
+    for (final MapEntry(key: look, value: name) in layout.masters.entries) {
+      w.writeStartElement('master-page', prefix: 'style');
+      w.writeAttribute('style:name', name);
+      w.writeAttribute('style:page-layout-name', 'pm1');
+      w.writeAttribute('draw:style-name', look.$1);
+      w.writeRaw(look.$2);
+      w.writeEndElement();
+    }
     w.writeEndElement();
     w.writeEndElement();
     return w.toXml();
   }
 
-  static String _manifestXml(List<String> media) {
+  static String _manifestXml(List<String> media, Iterable<String> objects) {
     final w = XmlWriter();
     w.writeStartDocument();
     w.writeStartElement(
@@ -519,6 +549,10 @@ abstract final class OdpPresentationWriter {
     entry('meta.xml', 'text/xml');
     for (final path in media) {
       entry(path, _mediaType(path));
+    }
+    for (final path in objects) {
+      entry('$path/', OdsCharts.mime);
+      entry('$path/content.xml', 'text/xml');
     }
     w.writeEndElement();
     return w.toXml();
@@ -588,14 +622,15 @@ abstract final class OdpPresentationWriter {
       'urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0',
     );
     w.writeNamespace('dc', 'http://purl.org/dc/elements/1.1/');
+    w.writeNamespace(
+      'loext',
+      'urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0',
+    );
     w.writeNamespace('meta', 'urn:oasis:names:tc:opendocument:xmlns:meta:1.0');
   }
 
-  static String _mediaType(String path) => path.endsWith('.png')
-      ? 'image/png'
-      : path.endsWith('.jpg')
-      ? 'image/jpeg'
-      : 'application/octet-stream';
+  static String _mediaType(String path) =>
+      OfficeMedia.named(path)?.mime ?? 'application/octet-stream';
 }
 
 class _OdpLayout {
@@ -606,6 +641,55 @@ class _OdpLayout {
   final Map<String, Uint8List> mediaBytes = <String, Uint8List>{};
   final Map<String, String> _pages = <String, String>{};
   final Map<String, String> _graphics = <String, String>{};
+
+  /// Shapes of the slides, and those behind them.
+  late final shapes = OdfShapeWriter(
+    font: '',
+    fontSize: 18,
+    stylePrefix: 's',
+    addMedia: addMedia,
+  );
+  late final decorations = OdfShapeWriter(
+    font: '',
+    fontSize: 18,
+    stylePrefix: 'm',
+    addMedia: addMedia,
+  );
+
+  /// The styles of the backgrounds, by their colors.
+  final backgrounds = <String, String>{};
+
+  /// The charts, by their paths.
+  final objects = <String, String>{};
+
+  /// The names of the master pages, by the style of their background and the
+  /// shapes on them.
+  final masters = <(String, String), String>{};
+
+  /// The master page with what is behind the shapes of [slide].
+  String masterOf(PmlSlide slide) {
+    final color = slide
+        .resolveBackground(presentation.master.background)
+        .toLowerCase();
+    backgrounds.putIfAbsent(
+      color,
+      () =>
+          '<style:style style:name="Mdp$color" style:family="drawing-page">'
+          '<style:drawing-page-properties draw:fill="solid" '
+          'draw:fill-color="#$color"/></style:style>',
+    );
+    final w = XmlWriter();
+    for (final shape in presentation.shapesBehind(slide)) {
+      // The styles of tables are only for slides.
+      if (shape.table != null || (shape.visual?.isChart ?? false)) continue;
+      OdpPresentationWriter._writeShape(w, slide, shape, this, decorations);
+    }
+    return masters.putIfAbsent((
+      'Mdp$color',
+      w.toXml(),
+    ), () => 'mp${masters.length + 1}');
+  }
+
   final Map<String, String> _paragraphs = <String, String>{};
   final Map<String, String> _texts = <String, String>{};
   final Map<String, String> _cells = <String, String>{};
@@ -615,7 +699,12 @@ class _OdpLayout {
   final List<String> _buffers = <String>[];
   int tableCount = 0;
 
-  String addMedia(Uint8List bytes) {
+  final _paths = Map<Uint8List, String>.identity();
+
+  String addMedia(Uint8List bytes) =>
+      _paths.putIfAbsent(bytes, () => _addMedia(bytes));
+
+  String _addMedia(Uint8List bytes) {
     final ext = _extension(bytes);
     final path = 'Pictures/image${media.length + 1}.$ext';
     media.add(path);
@@ -623,11 +712,14 @@ class _OdpLayout {
     return path;
   }
 
-  String pageStyle(PmlSlideTransition transition) {
+  String pageStyle(PmlSlide slide) {
+    final transition = slide.transition;
     // ODF 1.3 section 17.25 places transition properties on the referenced
     // drawing-page style, not on draw:page itself.
     final properties = <String, String>{
       'presentation:background-visible': 'true',
+      'presentation:background-objects-visible': 'true',
+      if (slide.hidden) 'presentation:visibility': 'hidden',
     };
     final advance = transition.advanceAfterMs;
     if (advance != null && advance > 0) {
@@ -747,37 +839,6 @@ class _OdpLayout {
     };
   }
 
-  String graphicStyle(PmlShape shape) {
-    final key =
-        '${shape.fillColor}|${shape.strokeColor}|${shape.strokeWidth}|${shape.preset.name}';
-    return _graphics.putIfAbsent(key, () {
-      final name = 'gr${_graphics.length + 1}';
-      final buffer = StringBuffer(
-        '<style:style style:name="$name" style:family="graphic">'
-        '<style:graphic-properties',
-      );
-      if (shape.fillColor.isNotEmpty) {
-        buffer.write(
-          ' draw:fill="solid" draw:fill-color="#${shape.fillColor.toLowerCase()}"',
-        );
-      } else {
-        buffer.write(' draw:fill="none"');
-      }
-      if (shape.strokeColor.isNotEmpty) {
-        buffer.write(' draw:stroke="solid"');
-        buffer.write(' svg:stroke-color="#${shape.strokeColor.toLowerCase()}"');
-        buffer.write(
-          ' svg:stroke-width="${shape.strokeWidth.toStringAsFixed(2)}pt"',
-        );
-      } else {
-        buffer.write(' draw:stroke="none"');
-      }
-      buffer.write('/></style:style>');
-      _buffers.add(buffer.toString());
-      return name;
-    });
-  }
-
   String cellFrameStyle(
     String fill, {
     String stroke = '',
@@ -811,55 +872,32 @@ class _OdpLayout {
     },
   );
 
-  String paragraphStyle(PmlShape? shape, {bool? rightToLeft}) {
-    final align = switch (shape?.textAlign ?? PmlTextAlign.left) {
-      PmlTextAlign.center => 'center',
-      PmlTextAlign.right => 'end',
-      PmlTextAlign.justify => 'justify',
-      PmlTextAlign.left => 'start',
-    };
-    final rtl = rightToLeft ?? shape?.rightToLeft ?? false;
-    final key = '$align|$rtl|${rightToLeft != null}';
-    return _paragraphs.putIfAbsent(key, () {
-      final name = 'P${_paragraphs.length + 1}';
-      _buffers.add(
-        '<style:style style:name="$name" style:family="paragraph">'
-        '<style:paragraph-properties fo:text-align="$align"'
-        '${rtl
-            ? ' style:writing-mode="rl-tb"'
-            : rightToLeft != null
-            ? ' style:writing-mode="lr-tb"'
-            : ''}'
-        '${rightToLeft != null ? ' style:writing-mode-automatic="false"' : ''}/>'
-        '</style:style>',
-      );
-      return name;
-    });
-  }
+  String paragraphStyle({bool? rightToLeft}) =>
+      _paragraphs.putIfAbsent('$rightToLeft', () {
+        final name = 'P${_paragraphs.length + 1}';
+        final direction = switch (rightToLeft) {
+          null => '',
+          final rtl =>
+            ' style:writing-mode="${rtl ? 'rl-tb' : 'lr-tb'}"'
+                ' style:writing-mode-automatic="false"',
+        };
+        _buffers.add(
+          '<style:style style:name="$name" style:family="paragraph">'
+          '<style:paragraph-properties fo:text-align="start"$direction/>'
+          '</style:style>',
+        );
+        return name;
+      });
 
-  String textStyle(PmlShape? shape, {String? textColor}) {
-    final color = (textColor ?? shape?.textColor ?? '').toLowerCase();
-    final key =
-        '$color|${shape?.fontSizePt ?? 0}|${shape?.rightToLeft ?? false}';
-    return _texts.putIfAbsent(key, () {
+  String textStyle(String textColor) {
+    final color = textColor.toLowerCase();
+    return _texts.putIfAbsent(color, () {
       final name = 'T${_texts.length + 1}';
-      final w = XmlWriter();
-      w.writeStartElement('style', prefix: 'style');
-      w.writeAttribute('style:name', name);
-      w.writeAttribute('style:family', 'text');
-      w.writeStartElement('text-properties', prefix: 'style');
-      if (color.isNotEmpty) w.writeAttribute('fo:color', '#$color');
-      if (shape != null) {
-        if (shape.fontSizePt > 0) {
-          w.writeAttribute(
-            'fo:font-size',
-            '${shape.fontSizePt.toStringAsFixed(1)}pt',
-          );
-        }
-      }
-      w.writeEndElement();
-      w.writeEndElement();
-      _buffers.add(w.toXml());
+      _buffers.add(
+        '<style:style style:name="$name" style:family="text">'
+        '<style:text-properties'
+        '${color.isEmpty ? '' : ' fo:color="#$color"'}/></style:style>',
+      );
       return name;
     });
   }
@@ -927,22 +965,10 @@ class _OdpLayout {
   }
 
   void writeStyles(XmlWriter w) {
-    for (final buffer in _buffers) {
-      w.writeRaw(buffer);
-    }
+    _buffers.forEach(w.writeRaw);
+    shapes.styles.forEach(w.writeRaw);
   }
 
-  static String _extension(Uint8List bytes) {
-    if (bytes.length >= 4 &&
-        bytes[0] == 0x89 &&
-        bytes[1] == 0x50 &&
-        bytes[2] == 0x4E &&
-        bytes[3] == 0x47) {
-      return 'png';
-    }
-    if (bytes.length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8) {
-      return 'jpg';
-    }
-    return 'bin';
-  }
+  static String _extension(Uint8List bytes) =>
+      OfficeMedia.of(bytes)?.extension ?? 'bin';
 }

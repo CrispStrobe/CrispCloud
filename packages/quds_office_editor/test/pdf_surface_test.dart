@@ -628,6 +628,51 @@ void main() {
     expect(session.find([list], 'cat').single.preview, 'a😀b cat');
   });
 
+  test('find ignores case, marks and ligatures in all scripts', () {
+    const box = PdfBox(llx: 0, lly: 0, urx: 300, ury: 400);
+    PdfDisplayList page(List<String> runs) => PdfDisplayList(
+      page: const PdfPageInfo(index: 0, mediaBox: box, cropBox: box),
+      runs: [
+        for (final (i, text) in runs.indexed)
+          PdfTextRun(text: text, x: 10 + i * 50, y: 10, width: 50, height: 12),
+      ],
+    );
+    for (final (runs, query, found) in [
+      (['אמר בְּרֵאשִׁית בָּרָא'], 'בראשית', 1),
+      (['אמר בראשית ברא'], 'בְּרֵאשִׁית', 1),
+      // A point in a run of its own, and letters with their points
+      (['ש', '\u05B8', 'לום'], 'שלום', 1),
+      (['\uFB2Aלום'], 'שלום', 1),
+      (['Ἐ', 'ν', ' ', 'ἀ', 'ρ', 'χ', 'ῇ'], 'εν αρχη', 1),
+      (['λόγος ΛΟΓΟΣ λο\u0301γου'], 'ΛΌΓΟΣ', 2),
+      (['مُحَمَّد'], 'محمد', 1),
+      (['Über ÜBER uber'], 'über', 2),
+      (['ﬁnden, eﬃzient, Aſt'], 'finden', 1),
+      (['ﬁnden, eﬃzient, Aſt'], 'effizient', 1),
+      (['ﬁnden, eﬃzient, Aſt'], 'ast', 1),
+      // Typographic signs are found with those of a keyboard.
+      (['don’t z.\u00A0B. „so“ כל־העם'], "don't", 1),
+      (['don’t z.\u00A0B. „so“ כל־העם'], 'z. B. "so"', 1),
+      (['don’t z.\u00A0B. „so“ כל־העם'], 'כל-העם', 1),
+      // Latin accents count.
+      (['schon scho\u0308n'], 'schon', 1),
+      (['schon schön'], 'schon', 1),
+    ]) {
+      expect(
+        PdfFind.search([page(runs)], query),
+        hasLength(found),
+        reason: '$query in $runs',
+      );
+    }
+    // The marks of a word are part of the hit.
+    expect(
+      PdfFind.search([
+        page(['אָב']),
+      ], 'אב').single.rects.single.width,
+      50,
+    );
+  });
+
   testWidgets('viewer keeps search results stable when navigating hits', (
     tester,
   ) async {

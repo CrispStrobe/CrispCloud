@@ -291,7 +291,7 @@ final class _OfficeFormulaPreflight {
     if (depth > _maxDepth) _tooDeep();
     _charge(1, 1);
     switch (node) {
-      case LiteralNode():
+      case LiteralNode() || ValueNode():
       case ExternalCellNode():
       case WholeAxisRangeNode():
         break;

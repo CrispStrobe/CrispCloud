@@ -145,6 +145,7 @@ void main() {
   );
 
   Future<void> drop(WidgetTester tester, List<DropItem> files) async {
+    service.preparationFinished = false;
     await tester.runAsync(() async {
       tester.widget<DropTarget>(find.byType(DropTarget)).onDragDone!(
         details(files),
@@ -178,12 +179,8 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<void> runCopy(WidgetTester tester) async {
-    final transfers = await tester.runAsync(() async {
-      final value = container.read(transferProvider);
-      await value.ready;
-      return value;
-    });
+  Future<void> startCopy(WidgetTester tester) async {
+    await tester.runAsync(() => container.read(transferProvider).ready);
     await tester.runAsync(
       () => tester.tap(find.widgetWithText(OutlinedButton, 'Preview')),
     );
@@ -194,8 +191,9 @@ void main() {
     for (var attempt = 0; attempt < 250; attempt++) {
       await tester.pump();
       if (start.evaluate().isNotEmpty &&
-          tester.widget<FilledButton>(start).onPressed != null)
+          tester.widget<FilledButton>(start).onPressed != null) {
         break;
+      }
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 20)),
       );
@@ -204,16 +202,21 @@ void main() {
     await tester.runAsync(
       () => tester.tap(find.widgetWithText(FilledButton, 'Start Copy')),
     );
+  }
+
+  Future<void> runCopy(WidgetTester tester) async {
+    await startCopy(tester);
+    final transfers = container.read(transferProvider);
     await pumpUntil(
       tester,
       () =>
-          transfers!.operations.isNotEmpty &&
+          transfers.operations.isNotEmpty &&
           transfers.operations.every((operation) => operation.isComplete) &&
           find.byType(FileOperationDialog).evaluate().isEmpty,
       'The foreground copy or its post-copy directory refresh did not finish.',
     );
     await tester.pumpAndSettle();
-    expect(transfers!.hasActiveOperations, isFalse);
+    expect(transfers.hasActiveOperations, isFalse);
   }
 
   testWidgets(
@@ -258,6 +261,77 @@ void main() {
         [7],
       ]);
       expect(dialog.sourceBackend!.isCurrent, isFalse);
+    },
+  );
+
+  testWidgets(
+    'native drops release the pane but retain distinct sources until completion or cancellation',
+    (tester) async {
+      final access = RecordingDropAccess();
+      service = _ObservedDropService(browser: false, access: access);
+      await mount(tester);
+      final transfers = container.read(transferProvider);
+      await tester.runAsync(() => transfers.setQueuePaused(true));
+
+      Future<FileOperationDialog> enqueue(int number) async {
+        final file = (await tester.runAsync(
+          () =>
+              File(p.join(directory.path, '$number.txt'))
+                  .writeAsString('$number'),
+        ))!;
+        await drop(tester, [
+          DropItemFile(
+            file.path,
+            extraAppleBookmark: Uint8List.fromList([number]),
+          ),
+        ]);
+        final dialog = tester.widget<FileOperationDialog>(
+          find.byType(FileOperationDialog),
+        );
+        await startCopy(tester);
+        await pumpUntil(
+          tester,
+          () =>
+              transfers.queuedCount == number &&
+              find.byType(FileOperationDialog).evaluate().isEmpty &&
+              tester.widget<DropTarget>(find.byType(DropTarget)).enable,
+          'The native drop did not release the pane after admission.',
+        );
+        await tester.pumpAndSettle();
+        expect(dialog.sourceBackend!.isCurrent, isTrue);
+        return dialog;
+      }
+
+      final first = await enqueue(1);
+      final second = await enqueue(2);
+      expect(access.stopped, isEmpty);
+      expect(secondary.writes, isEmpty);
+      transfers.cancelOperation(transfers.queuedIds.last);
+      await pumpUntil(
+        tester,
+        () => !second.sourceBackend!.isCurrent,
+        'Cancelled source was retained.',
+      );
+      expect(first.sourceBackend!.isCurrent, isTrue);
+      expect(access.stopped, [
+        [2],
+      ]);
+      await tester.runAsync(() => transfers.setQueuePaused(false));
+      await pumpUntil(
+        tester,
+        () => !first.sourceBackend!.isCurrent,
+        'Completed source was retained.',
+      );
+      await tester.pumpAndSettle();
+      // Let the bandwidth monitor publish its final idle sample and stop.
+      await tester.pump(const Duration(seconds: 2));
+      expect(secondary.files['/target/1.txt'], '1'.codeUnits);
+      expect(secondary.files['/target/2.txt'], isNull);
+      expect(access.stopped, [
+        [2],
+        [1],
+      ]);
+      expect(tester.takeException(), isNull);
     },
   );
 

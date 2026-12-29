@@ -75,7 +75,62 @@ Google Play may use its separate Play App Signing key for delivered APKs; the
 upload key alone does not guarantee cross-channel update compatibility.
 
 PR CI builds explicitly labelled debug APKs without production signing secrets.
-Nightly release APKs retain the real update key. Windows signing remains pending.
+Nightly release APKs retain the real update key.
+
+## Windows
+
+The release workflow packages `crispcloud-windows-x64.zip` and the per-user
+`crispcloud-windows-x64-setup.exe`. The app and setup ship unsigned when all
+Windows signing inputs are absent. An incomplete configuration fails packaging.
+Before packaging, the Windows runner verifies the pinned rclone archive using
+SHA-256 and runs the [parallel upload checks](provider-acceptance.md#local-checks)
+against a temporary local WebDAV server.
+
+The Windows build applies [the Explorer drop patch](../windows/cmake/desktop_drop.cmake)
+to a generated copy of the pinned `desktop_drop` source. The build checks
+the normalized source hash and leaves the shared package cache untouched.
+When updating the plugin, review its Windows path handling and the native
+`crisp_file_drag_data_test` before updating or retiring this patch.
+
+For a Windows-only rehearsal, select **CrispCloud binaries → Run workflow → windows**.
+This runs the same build and verification jobs with no signing secrets or
+publication step. The `crispcloud-windows-x64` artifact becomes available after
+verification. Use that artifact for installation. The temporary
+`crispcloud-windows-candidate` also contains the older-version test fixture.
+
+To check a ZIP on any platform without executing its contents, run
+`python3 tool/verify_windows_distribution.py --portable-zip crispcloud-windows-x64.zip`.
+It checks archive integrity, Windows paths, x64 executable and DLL headers,
+the Flutter AOT image, and required runtime files. Separately compare the
+archive hash with the release checksum before running a download.
+
+To enable Authenticode, supply an exportable code-signing certificate and its
+private key through the base64-encoded password-protected `WIN_CERT_PFX` secret
+and the `WIN_CERT_PASSWORD` secret. Set the repository variable
+`WIN_CERT_SHA256` to the signing certificate's exact SHA-256 fingerprint as 64
+hex characters. The packaging runner imports the certificate through Windows
+certificate APIs and removes its store entry afterward. The PFX and password
+stay out of artifact files and signing command arguments. The runner
+timestamps and verifies the app executable and setup against the pinned
+certificate before packaging.
+
+A separate Windows runner installs the release, checks startup through the
+visible first-run and main-shell frames, closes the app through its normal
+window message, tests an in-place upgrade and uninstalls it. It compares all
+portable files against both installed copies, then launches and closes the
+unpacked ZIP after uninstall. Set
+`WINDOWS_UPGRADE_FROM_TAG` and `WINDOWS_UPGRADE_FROM_SHA256` to use an earlier
+published setup as the upgrade and performance baseline. The runner checks
+the setup file's exact SHA-256 before executing it. Without those variables
+it uses an older installer version built around the current payload to test
+installer upgrade behavior.
+
+The `crispcloud-windows-verification` workflow artifact includes startup and
+shutdown timings, peak process working set and installer logs. Provisional
+startup and memory budgets generate warnings. With a pinned prior installer,
+the gate also checks median main-shell startup and peak main-shell working set
+against measured prior-release values. Install, startup, shutdown, upgrade
+and uninstall failures block the release.
 
 ## Observed acceptance and limits
 

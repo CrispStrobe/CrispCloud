@@ -1,10 +1,8 @@
-import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:legacy_doc_parser/legacy_doc_parser.dart';
-
 import '../builders/office_markup.dart';
+import '../visual/office_metafile.dart';
 import '../visual/office_visual.dart';
 import 'office_pdf_svg.dart';
 import 'pdf_canvas.dart';
@@ -60,6 +58,24 @@ abstract final class OfficePdfVisuals {
     bool interpolatePictureAlpha = false,
     Uint8List? alternateSvg,
   }) {
+    if (visual.isChart && visual.chart.ink != null) {
+      final plain = drawText;
+      drawText = (text, x, y, size, color) =>
+          plain(text, x, y, size, visual.chart.inkFor(color));
+      PdfChartText? inked(PdfChartText? draw) => draw == null
+          ? null
+          : (text, x, y, size, color, bold, family) => draw(
+              text,
+              x,
+              y,
+              size,
+              visual.chart.inkFor(color),
+              bold,
+              family,
+            );
+      drawChartText = inked(drawChartText);
+      drawWorksheetPiePercentage = inked(drawWorksheetPiePercentage);
+    }
     switch (visual.kind) {
       case OfficeVisualKind.picture:
         _picture(
@@ -75,12 +91,22 @@ abstract final class OfficePdfVisuals {
           resolvePicture,
           interpolatePictureAlpha,
           alternateSvg,
+          drawChartText,
+          measureChartText,
         );
       case OfficeVisualKind.chartColumn:
-        _column(canvas, x, y, width, height, visual, drawText);
       case OfficeVisualKind.chartBar:
+      case OfficeVisualKind.chartLine when visual.importedBarChart != null:
         if (visual.importedBarChart == null) {
-          _bar(canvas, x, y, width, height, visual, drawText);
+          (visual.kind == OfficeVisualKind.chartColumn ? _column : _bar)(
+            canvas,
+            x,
+            y,
+            width,
+            height,
+            visual,
+            drawText,
+          );
         } else {
           final layout = OfficeBarLayout(
             visual,
@@ -92,8 +118,7 @@ abstract final class OfficePdfVisuals {
           );
           canvas.save();
           canvas.clipRect(x, y, width, height);
-          canvas.fillRect(x, y, width, height, 'FFFFFF');
-          _chartBorder(canvas, x, y, width, height, inset: true);
+          _chartFrame(canvas, x, y, width, height, visual, inset: true);
           for (final line in layout.gridlines) {
             final stroke = line.stroke;
             canvas.setLineWidth(
@@ -101,7 +126,7 @@ abstract final class OfficePdfVisuals {
                   ? .75
                   : math.max(1.0, stroke.width.roundToDouble()),
             );
-            canvas.setStrokeColor(stroke?.color ?? 'D9D9D9');
+            canvas.setStrokeColor(stroke?.color ?? visual.chart.gridColor);
             if (stroke != null && stroke.dashed) {
               canvas.setDash([stroke.width * 4, stroke.width * 3]);
             } else {
@@ -130,6 +155,33 @@ abstract final class OfficePdfVisuals {
             canvas.closePath();
           }
           if (fill != null) canvas.fill();
+          for (final area in layout.areas) {
+            canvas.setFillColor(area.color);
+            for (final (index, point) in area.points.indexed) {
+              (index == 0 ? canvas.moveTo : canvas.lineTo)(
+                x + point.x,
+                y + point.y,
+              );
+            }
+            canvas.closePath();
+            canvas.fill();
+          }
+          for (final line in layout.lines) {
+            canvas.setLineWidth(line.width);
+            canvas.setStrokeColor(line.color);
+            for (final (index, point) in line.points.indexed) {
+              (index == 0 ? canvas.moveTo : canvas.lineTo)(
+                x + point.x,
+                y + point.y,
+              );
+            }
+            canvas.stroke();
+          }
+          for (final dot in layout.dots) {
+            canvas.setFillColor(dot.color);
+            _circle(canvas, x + dot.x, y + dot.y, dot.radius);
+            canvas.fill();
+          }
           for (final label in layout.labels) {
             final advance =
                 measureChartText?.call(
@@ -204,10 +256,18 @@ abstract final class OfficePdfVisuals {
     OfficeVisual visual,
     void Function(String, double, double, double, String) drawText,
   ) {
-    canvas.fillRect(x, y, w, h, 'FFFFFF');
-    canvas.strokeRect(x, y, w, h, '8FAADC');
+    if (!visual.isChart || visual.chart.ground == null) {
+      canvas.fillRect(x, y, w, h, 'FFFFFF');
+      canvas.strokeRect(x, y, w, h, '8FAADC');
+    }
     if (visual.title.isNotEmpty) {
-      drawText(visual.title, x + 6, y + 14, 10, '1F4E79');
+      drawText(
+        visual.title,
+        x + 6,
+        y + 14,
+        10,
+        visual.isChart ? visual.chart.ink ?? '1F4E79' : '1F4E79',
+      );
     }
   }
 
@@ -259,6 +319,8 @@ abstract final class OfficePdfVisuals {
     PdfPictureResolver? resolvePicture,
     bool interpolateAlpha,
     Uint8List? alternateSvg,
+    PdfChartText? drawStyledText,
+    ChartTextMeasure? measure,
   ) {
     final adj = visual.picture;
     final bytes = visual.imageBytes;
@@ -275,9 +337,9 @@ abstract final class OfficePdfVisuals {
         !adj.flipV &&
         !adj.shadow &&
         adj.outerShadow == null) {
-      final svg =
-          (alternateSvg == null ? null : OfficePdfSvg.tryParse(alternateSvg)) ??
-          (bytes == null ? null : _wmfVector(bytes));
+      final svg = alternateSvg == null
+          ? null
+          : OfficePdfSvg.tryParse(alternateSvg);
       if (svg != null) {
         svg.paint(canvas, x, y, w, h);
         return;
@@ -297,7 +359,10 @@ abstract final class OfficePdfVisuals {
       );
       if (image != null) images.add(image);
     }
-    if (image == null) {
+    final drawing = image == null && bytes != null
+        ? OfficeMetafile.of(bytes)
+        : null;
+    if (image == null && drawing == null) {
       canvas.fillRect(x, y, w, h, 'F3F6FB');
       canvas.strokeRect(x, y, w, h, '8FAADC');
       drawText(
@@ -309,7 +374,32 @@ abstract final class OfficePdfVisuals {
       );
       return;
     }
-    final name = image.name;
+    void paint(double x, double y, double w, double h) {
+      if (drawing == null) return canvas.drawImage(image!.name, x, y, w, h);
+      _metafile(
+        canvas,
+        drawing,
+        math.Rectangle(x, y, w, h),
+        (png) {
+          const plain = _plainPicture;
+          if (resolvePicture != null) {
+            return resolvePicture(png, plain(), false)?.name;
+          }
+          final part = embedPicture(
+            png,
+            plain(),
+            nextName: nextImageName ?? () => 'Im${images.length + 1}',
+            interpolateAlpha: false,
+          );
+          if (part != null) images.add(part);
+          return part?.name;
+        },
+        drawStyledText ??
+            (text, x, y, size, color, _, _) => drawText(text, x, y, size, color),
+        measure,
+      );
+    }
+
     if (adj.shadow) {
       canvas.save();
       canvas.setFillColor('B0B0B0');
@@ -321,19 +411,18 @@ abstract final class OfficePdfVisuals {
       canvas.save();
       canvas.setAlpha(1 - adj.transparency);
     }
-    final double cropLeft = adj.cropLeft.clamp(0.0, 0.9);
-    final double cropTop = adj.cropTop.clamp(0.0, 0.9);
-    final double cropRight = adj.cropRight.clamp(0.0, 0.9);
-    final double cropBottom = adj.cropBottom.clamp(0.0, 0.9);
+    final double cropLeft = adj.cropLeft.clamp(0.0, 0.99);
+    final double cropTop = adj.cropTop.clamp(0.0, 0.99);
+    final double cropRight = adj.cropRight.clamp(0.0, 0.99);
+    final double cropBottom = adj.cropBottom.clamp(0.0, 0.99);
     if (cropLeft > 0 || cropTop > 0 || cropRight > 0 || cropBottom > 0) {
-      final double keepW = (1 - cropLeft - cropRight).clamp(0.1, 1.0);
-      final double keepH = (1 - cropTop - cropBottom).clamp(0.1, 1.0);
+      final double keepW = (1 - cropLeft - cropRight).clamp(0.01, 1.0);
+      final double keepH = (1 - cropTop - cropBottom).clamp(0.01, 1.0);
       final double fullW = w / keepW;
       final double fullH = h / keepH;
       canvas.save();
       canvas.clipRect(x, y, w, h);
-      canvas.drawImage(
-        name,
+      paint(
         x - cropLeft * fullW,
         y - cropTop * fullH,
         fullW,
@@ -341,7 +430,7 @@ abstract final class OfficePdfVisuals {
       );
       canvas.restore();
     } else {
-      canvas.drawImage(name, x, y, w, h);
+      paint(x, y, w, h);
     }
     if (adj.transparency > 0) {
       // Picture transparency affects its pixels, not the authored border.
@@ -356,28 +445,120 @@ abstract final class OfficePdfVisuals {
     }
   }
 
-  static OfficePdfSvg? _wmfVector(Uint8List bytes) {
-    if (bytes.length < 40 ||
-        bytes.length > 1024 * 1024 ||
-        ByteData.sublistView(bytes).getUint32(0, Endian.little) != 0x9ac6cdd7) {
-      return null;
-    }
-    try {
-      final preview = parseLegacyWordMetafile(
-        bytes,
-        format: LegacyWordImageFormat.wmf,
-        allowWmfGdiFallback: true,
-        maxPreviewCharacters: 256 * 1024,
-      ).previewSvg;
-      return preview == null
-          ? null
-          : OfficePdfSvg.tryParse(
-              utf8.encode(preview),
-              generatedMetafile: true,
+  static PictureAdjust _plainPicture() => PictureAdjust();
+
+  /// Draws a metafile in [box], with [embed] for the names of its pictures.
+  static void _metafile(
+    PdfCanvas canvas,
+    OfficeMetafile drawing,
+    math.Rectangle<double> box,
+    String? Function(Uint8List png) embed,
+    PdfChartText drawText,
+    ChartTextMeasure? measure,
+  ) {
+    final sx = box.width / drawing.width;
+    final sy = box.height / drawing.height;
+    double x(double value) => box.left + (value - drawing.left) * sx;
+    double y(double value) => box.top + (value - drawing.top) * sy;
+    final scale = math.sqrt((sx * sy).abs());
+    void trace(List<MetafileStep> steps) {
+      for (final (:op, :at) in steps) {
+        switch (op) {
+          case 'M':
+            canvas.moveTo(x(at[0]), y(at[1]));
+          case 'L':
+            canvas.lineTo(x(at[0]), y(at[1]));
+          case 'C':
+            canvas.curveTo(
+              x(at[0]),
+              y(at[1]),
+              x(at[2]),
+              y(at[3]),
+              x(at[4]),
+              y(at[5]),
             );
-    } on FormatException {
-      return null;
+          default:
+            canvas.closePath();
+        }
+      }
     }
+
+    canvas
+      ..save()
+      ..clipRect(box.left, box.top, box.width, box.height);
+    for (final mark in drawing.marks) {
+      canvas.endText();
+      if (mark.clips.isNotEmpty) {
+        canvas.save();
+        for (final clip in mark.clips) {
+          trace(clip.steps);
+          canvas.clip(evenOdd: clip.evenOdd);
+        }
+      }
+      switch (mark) {
+        case MetafileShape(:final steps, :final fill, :final stroke):
+          if (fill != null) canvas.setFillColor(fill);
+          if (stroke != null) {
+            final wide = math.max(.25, stroke.width * scale);
+            canvas
+              ..setStrokeColor(stroke.color)
+              ..setLineWidth(wide)
+              ..setLineCap(stroke.round ? 1 : 0)
+              ..setLineJoin(stroke.round ? 1 : 0);
+            if (stroke.dashes.isNotEmpty) {
+              canvas.setDash([for (final dash in stroke.dashes) dash * wide]);
+            }
+          }
+          trace(steps);
+          if (fill != null && stroke != null) {
+            canvas.fillAndStroke(evenOdd: mark.evenOdd);
+          } else if (fill != null) {
+            canvas.fill(evenOdd: mark.evenOdd);
+          } else {
+            canvas.stroke();
+          }
+          if (stroke != null) {
+            if (stroke.dashes.isNotEmpty) canvas.resetDash();
+            canvas
+              ..setLineCap(0)
+              ..setLineJoin(0);
+          }
+        case MetafileImage(:final png, :final place):
+          if (embed(png) case final name?) {
+            canvas.drawImage(
+              name,
+              x(place.left),
+              y(place.top),
+              place.width * sx,
+              place.height * sy,
+            );
+          }
+        case MetafileText():
+          final size = mark.size * sy;
+          final (left, base) = (x(mark.x), y(mark.y));
+          final wide =
+              measure?.call(mark.text, size, mark.bold, mark.family) ??
+              mark.text.length * size / 2;
+          canvas.save();
+          // Letters are squeezed with the picture.
+          if ((sx - sy).abs() > .01 * sy) {
+            canvas.scaleAround(left, base, sx / sy, 1);
+          }
+          if (mark.angle != 0) canvas.rotateAround(left, base, mark.angle);
+          drawText(
+            mark.text,
+            left - mark.anchor * wide,
+            base,
+            size,
+            mark.color,
+            mark.bold,
+            mark.family,
+          );
+          canvas.restore();
+      }
+      if (mark.clips.isNotEmpty) canvas.restore();
+    }
+    canvas.restore();
   }
 
   static void _column(
@@ -451,8 +632,15 @@ abstract final class OfficePdfVisuals {
     PdfChartText? drawWorksheetPiePercentage,
   ) {
     final layout = OfficePieLayout(visual, w, h, measure: measure);
-    canvas.fillRect(x, y, w, h, 'FFFFFF');
-    _chartBorder(canvas, x, y, w, h, inset: visual.chart.spreadsheetPieLayout);
+    _chartFrame(
+      canvas,
+      x,
+      y,
+      w,
+      h,
+      visual,
+      inset: visual.chart.spreadsheetPieLayout,
+    );
     final chartText =
         styled ??
         (
@@ -483,14 +671,21 @@ abstract final class OfficePdfVisuals {
     }
     final cx = x + layout.cx;
     final cy = y + layout.cy;
-    final radius = layout.radius;
     final worksheet = visual.chart.spreadsheetPieLayout;
     // Keep adjoining slice edges on the same subpoint coordinates.
     final pathPrecision = worksheet ? 5 : 3;
     // The title painter can leave a text object open. The slices are paths.
     canvas.endText();
+    // White lines keep several rings apart.
+    final separated = visual.chart.ring && visual.importedRings != null;
+    if (separated) {
+      canvas.save();
+      canvas.setStrokeColor('FFFFFF');
+      canvas.setLineWidth(1.2);
+    }
     for (final slice in layout.slices) {
       if (slice.sweep == 0) continue;
+      final radius = slice.radius;
       canvas.setFillColor(slice.point.color);
       final startX = cx + radius * math.cos(slice.start);
       final startY = cy + radius * math.sin(slice.start);
@@ -524,6 +719,17 @@ abstract final class OfficePdfVisuals {
       }
       if (worksheet) canvas.lineTo(cx, cy, precision: pathPrecision);
       canvas.closePath();
+      if (separated) {
+        canvas.fillAndStroke();
+      } else {
+        canvas.fill();
+      }
+    }
+    if (separated) canvas.restore();
+    if (visual.chart.ring) {
+      final hole = layout.radius * visual.chart.holeSize.clamp(10, 90) / 100;
+      canvas.setFillColor(visual.chart.ground ?? 'FFFFFF');
+      _circle(canvas, cx, cy, hole);
       canvas.fill();
     }
     final drawLabel = worksheet && visual.chart.showPercent
@@ -567,14 +773,33 @@ abstract final class OfficePdfVisuals {
     }
   }
 
-  static void _chartBorder(
+  /// The path of a circle.
+  static void _circle(PdfCanvas canvas, double x, double y, double radius) {
+    const quarter = 0.5522847498;
+    canvas.moveTo(x + radius, y);
+    for (final (c, s) in const [(1, 0), (0, 1), (-1, 0), (0, -1)]) {
+      canvas.curveTo(
+        x + radius * (c - quarter * s),
+        y + radius * (s + quarter * c),
+        x + radius * (-s + quarter * c),
+        y + radius * (c + quarter * s),
+        x - radius * s,
+        y + radius * c,
+      );
+    }
+  }
+
+  static void _chartFrame(
     PdfCanvas canvas,
     double x,
     double y,
     double width,
-    double height, {
+    double height,
+    OfficeVisual visual, {
     required bool inset,
   }) {
+    if (visual.chart.ground != null) return;
+    canvas.fillRect(x, y, width, height, 'FFFFFF');
     if (!inset || width <= 1 || height <= 1) {
       canvas.strokeRect(x, y, width, height, 'D0D0D0');
       return;
@@ -665,13 +890,13 @@ abstract final class OfficePdfVisuals {
     String? axisLocale,
     ({double x, double y})? worksheetPageOrigin,
   ) {
-    canvas.fillRect(x, y, w, h, 'FFFFFF');
-    _chartBorder(
+    _chartFrame(
       canvas,
       x,
       y,
       w,
       h,
+      visual,
       inset: chart.usesWorksheetLayout(visual.chart),
     );
     final chartText =

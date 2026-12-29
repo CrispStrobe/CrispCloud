@@ -18,6 +18,17 @@ class SelectionMatrix {
   /// kind API.
   SheetSelectionKind kind = SheetSelectionKind.cells;
 
+  SmlCellRef? _active;
+
+  /// The selected cell that typing goes into: where the selection began, until
+  /// Enter or Tab went on to another of its cells.
+  SmlCellRef get active {
+    final active = _active;
+    return active != null && contains(active) ? active : anchor;
+  }
+
+  set active(SmlCellRef cell) => _active = cell;
+
   /// range API.
   SmlRange get range {
     if (kind == SheetSelectionKind.rows) {
@@ -61,11 +72,13 @@ class SelectionMatrix {
   /// selectCell API.
   void selectCell(SmlCellRef ref) {
     kind = SheetSelectionKind.cells;
+    _active = null;
     anchor = focus = ref;
   }
 
   /// extendTo API.
   void extendTo(SmlCellRef ref) {
+    _active = null;
     if (kind == SheetSelectionKind.rows) {
       extendRowsTo(ref.row);
       return;
@@ -80,6 +93,7 @@ class SelectionMatrix {
   /// selectRow API.
   void selectRow(int row) {
     kind = SheetSelectionKind.rows;
+    _active = null;
     final int r = row.clamp(0, SmlWorksheet.excelRowCount - 1);
     anchor = SmlCellRef(0, r);
     focus = SmlCellRef(0, r);
@@ -88,6 +102,7 @@ class SelectionMatrix {
   /// selectColumn API.
   void selectColumn(int col) {
     kind = SheetSelectionKind.columns;
+    _active = null;
     final int c = col.clamp(0, SmlWorksheet.excelColumnCount - 1);
     anchor = SmlCellRef(c, 0);
     focus = SmlCellRef(c, 0);

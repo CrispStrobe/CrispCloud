@@ -30,6 +30,7 @@ import 'connection_failure.dart';
 import 'log_service.dart';
 import 'secure_storage_service.dart';
 import 'sftp_config_service.dart';
+import 'remote_start_folder.dart';
 import 'sftp_operation_failure.dart';
 import 'web_ssh_socket.dart';
 
@@ -38,7 +39,10 @@ export 'web_ssh_socket.dart' show WebSSHSocket;
 
 class SFTPClientAdapter extends CloudStorageClient
     with CloudTransferOperations
-    implements StorageNamespaceIdentity, CloudExactSourceReader {
+    implements
+        StorageNamespaceIdentity,
+        CloudExactSourceReader,
+        RemoteHomeDirectory {
   @override
   String get storageNamespace => '${_host ?? ''}:$_port';
 
@@ -257,6 +261,22 @@ class SFTPClientAdapter extends CloudStorageClient
 
   @override
   String? get bucketId => _host;
+
+  @override
+  Future<String> loginDirectory() async {
+    final session = _sftp;
+    if (!isAuthenticated || session == null) {
+      throw const SftpConnectionFailure();
+    }
+    final directory = await session.absolute('.');
+    if (!identical(session, _sftp)) throw const SftpConnectionFailure();
+    return directory;
+  }
+
+  /// Restore through the same verified SSH handshake as an interactive login.
+  Future<void> restoreSession() async {
+    await _ensureConnection();
+  }
 
   // --- Connection Management ---
 

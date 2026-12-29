@@ -34,10 +34,10 @@ jobs. Queue pause is saved separately from concurrency.
 
 **Pause selected** cooperatively pauses those operations at their existing
 transfer checkpoints. A provider-native operation may reach a checkpoint only
-after its current request completes. An active paused job retains its slot and
-path reservations because it may still own a staging file or a mutation in
-progress. Cancel also cooperates with the backend; it is not a rollback of
-completed copies or moves.
+after its current request completes. A paused job can still own staging files
+or have writes in progress. It retains its path reservations, and the panel
+shows how many slots it still holds. A job paused before it starts holds no
+slots. Cancelling leaves completed copies and moves in place.
 
 ### Scheduling and parallelism
 
@@ -53,9 +53,78 @@ automatic destructive recovery. Mobile background execution and browser tab
 suspension retain their platform restrictions. This is a one-time start, not a
 cron rule, operating-system wake alarm or recurring synchronization policy.
 
-The concurrency setting bounds scheduler tasks. Each plan is one visible job.
-Eligible independent copies can borrow available slots within the same budget.
-Conflicts and directory creation remain ordering barriers.
+Open **Operations → Parallel transfers** to set a shared limit for jobs and
+individual files. The default is 3. Choose 1 to run transfers in sequence.
+A selection stays in one job. The panel shows slots in use, including extra
+slots used by that job. Choose **Job actions → Show files** to see which
+files are running or paused and the byte counts each stream reports.
+
+With four files and three free slots, the fourth can start as soon as any
+of the first three finishes. Ready queued jobs get first use of free slots.
+Among running batches with another eligible file ready, the batch using the
+fewest slots goes next. Ties favor the batch that has waited longest since
+receiving an extra slot.
+
+For example, if two batches are uploading one file each, raising the limit
+from two to four lets each start a second file. With three slots, the batches
+take turns using the extra slot. Lowering the limit leaves current transfers
+running until enough slots become free.
+
+On native platforms, consecutive independent files with known sizes going
+to the same parent can overlap across storage accounts when both adapters
+support it. This includes Windows pane uploads and files dropped from
+Explorer, even above 1 MiB. A single file still takes one slot. Provider
+limits or request pacing can reduce parallelism.
+
+When copying between local panes, new files can use several slots even if
+the destination does not exist yet. The files share the work of creating
+missing directories. A job reserves the first missing directory and its
+subtree until it finishes. If `Trips` is missing, a job creating `Trips/May`
+waits for one already creating `Trips/April`. Copies outside `Trips` can
+continue.
+
+Separate uploads of new folders
+can also run together under the same existing parent. For example, drops of
+`Photos` and `Music` can proceed together, even if both contain `cover.jpg`.
+Another job targeting `Photos/cover.jpg` waits for the `Photos` job to finish.
+Mixed file and folder selections, existing targets and recovery plans keep
+the broader reservation on the destination.
+
+Within a single job, new files can transfer together even when the selection
+mixes loose files and folders. A spare slot can create a directory or merge
+one reviewed during preview while earlier files are still transferring.
+When you choose **Skip** or apply a skip decision to all remaining conflicts,
+existing files no longer hold up unrelated copies. The queue checks each
+destination again. If a file disappeared since preview, it can be copied.
+Filtered entries also allow later files to start. Prompts and replacements
+still wait for active transfers to finish.
+Each child waits for its own directory. Skipping a directory skips all its
+children.
+
+With **Keep both** selected before preview, independent numbered copies
+can share the available slots. If another writer takes a previewed name,
+the queue waits for active files to finish before choosing a new number.
+It skips numbers already reserved for other files in the selection.
+
+The **Client streaming rate (KiB/s)** field sets a shared limit for one job.
+For example, with 1,024 KiB/s and three active files, the three copy streams
+share 1 MiB/s. Ready streams take turns. A file waiting on a slow destination
+gives other files a chance to use the available rate. Pausing does not build
+up credit. Separate jobs have independent limits. Verification reads and
+native or server-side copies are exempt. Providers that buffer data can
+upload it in bursts.
+
+With **Reserve destination disk space before copying**, each active file
+reserves its own temporary file on a supported local drive before writing
+any data. With three slots, up to three files can reserve space at once.
+The queue checks the actual bytes received before publishing a file.
+A short read cannot leave a zero-filled tail in a published copy. Cancelling
+discards unfinished preallocated files. Already completed copies remain.
+
+Moves, metadata preservation, verified delta copies and entries with
+recovery state stay sequential.
+Stopping after an error prevents new starts.
+Files already in flight may finish.
 
 ### Selection bar and multi-cloud transfers
 
@@ -78,6 +147,12 @@ Native archive creation and edited-archive publication use this same queue.
 **Run in background** detaches an already-running progress view. A workspace’s
 **Save in background** confirms its current changes and transfers draft ownership
 to the job. Compression runs in a native isolate with bounded streams.
+
+While a job waits, the creation dialog shows the queue blocker. **Resume
+queue** reopens the whole queue. Individually paused jobs stay paused.
+Each phase reports its own byte count, including repeated reads for
+verification. See [large local ZIP files](archive-operation-queue.md#large-local-zip-files)
+for disk requirements.
 
 Per-job Pause/Resume/Stop, bulk controls, priority, reorder and scheduling apply.
 Queue pause holds new work; selected-row pause controls cooperatively pause eligible live jobs.
@@ -115,15 +190,26 @@ Each copy/move job declares reservations before execution:
 | Resource | Copy | Move |
 | --- | --- | --- |
 | Selected source paths | Shared read | Exclusive write |
-| Destination directory and planned output paths | Exclusive write | Exclusive write |
+| Planned outputs | Exclusive write | Exclusive write |
+| Destination directory | Exclusive except for eligible fixed names | Exclusive write |
 | Saved staging and backup locations used by recovery | Covered by destination reservations | Covered by destination reservations |
 
 Claims use the backend/account identity and its normalized collision path
 segments. Parent/child paths overlap; similarly named siblings do not. Read
-claims can coexist. Write/write and read/write overlap waits. Whole destination
-directories are intentionally reserved so keep-both names, staging names and
-backup paths cannot race another queued job in that directory. Disjoint
-directories and independent accounts can still run in parallel.
+claims can coexist. Write/write and read/write overlap waits. Separate jobs
+can share an existing directory when copying new, distinct, fixed-name files
+with **Skip** or **Ask** on a destination supporting concurrent writes.
+Moves, plans creating folders and policies that generate names reserve the
+directory from the outset.
+
+If a target appears after review, a recoverable foreground **Ask** job
+reserves the directory before offering new names. If another job holds a
+conflicting reservation, the affected job waits for a decision in history.
+Native drops use temporary access and must resolve conflicts in the current
+session. For uploads to another storage account, each new name chosen during
+the operation is reserved individually. **Keep both** skips occupied names,
+including those held by unfinished jobs. A manual rename to an occupied name
+fails before either file changes.
 
 Claims are indexed by storage namespace and path segments. Large flat selections
 do not compare every selected file with every file in another job, and changing

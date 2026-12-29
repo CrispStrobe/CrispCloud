@@ -5,6 +5,9 @@ import 'dart:typed_data';
 import '../../builders/image_fit.dart';
 import '../../odf/odf_text.dart';
 import '../../opc/zip/zip_reader.dart';
+import '../../sheet/legacy/ods_charts.dart';
+import '../../sheet/serial/native_charts.dart';
+import '../../visual/office_media.dart';
 import '../../visual/office_visual.dart';
 import '../../xml/xml_node.dart';
 import '../model/word_zotero_note_image.dart';
@@ -143,6 +146,37 @@ final class OdtReaderImages {
     return content(link) && frames > 0;
   }
 
+  static const _maxChartBytes = 24 * 1024 * 1024;
+  var _chartBytes = 0;
+
+  /// The chart in [frame], or null if there is something else in it.
+  OfficeVisual? readChart(XmlElement frame) {
+    final object = frame.firstChild('object', namespaceUri: _draw);
+    final href = object?.getAttribute('href', namespaceUri: _xlink);
+    final path = RegExp(
+      r'^(?:\./)?([^/\\:?#%]+)/?$',
+    ).firstMatch(href ?? '')?[1];
+    if (path == null || path.startsWith('.')) return null;
+    final part = '$path/content.xml';
+    if (!zip.contains(part)) return null;
+    final bytes = zip.read(part, maxBytes: _maxChartBytes - _chartBytes);
+    _chartBytes += bytes.length;
+    final root = XmlDocument.parse(utf8.decode(bytes)).root;
+    final chart = root == null || !OdsCharts.isChart(root)
+        ? null
+        : OdsCharts.readAlone(root);
+    if (chart == null) return null;
+    final visual = NativeCharts.fromXml(
+      chart.xml,
+      name: chart.title,
+      width: _dimension(frame.getAttribute('width', namespaceUri: _svg)),
+      height: _dimension(frame.getAttribute('height', namespaceUri: _svg)),
+    );
+    if (!visual.isChart) return null;
+    if (!chart.framed) visual.chart.ground = 'FFFFFF';
+    return visual;
+  }
+
   OfficeVisual read(
     XmlElement frame, {
     bool floating = false,
@@ -259,15 +293,28 @@ final class OdtReaderImages {
       path,
       maxBytes: WordZoteroNoteImageReader.maxImageBytes,
     );
-    final visual = _rasters.decode(
-      bytes,
-      width: width,
-      height: height,
-      title: title ?? '',
-      description: description ?? '',
-    );
+    final kind = OfficeMedia.of(bytes);
+    final raster =
+        kind == null || kind == OfficeMedia.png || kind == OfficeMedia.jpeg;
+    final visual = raster
+        ? _rasters.decode(
+            bytes,
+            width: width,
+            height: height,
+            title: title ?? '',
+            description: description ?? '',
+          )
+        : OfficeVisual(
+            kind: OfficeVisualKind.picture,
+            title: title ?? '',
+            imageBytes: bytes,
+            width: width,
+            height: height,
+            picture: PictureAdjust(altDescription: description ?? ''),
+          );
     final declaredMime = image.getAttribute('mime-type', namespaceUri: _draw);
     if (declaredMime != null &&
+        raster &&
         declaredMime != (bytes[0] == 137 ? 'image/png' : 'image/jpeg')) {
       throw const FormatException(
         'ODT picture MIME type does not match its bytes.',

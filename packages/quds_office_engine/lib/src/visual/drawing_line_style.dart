@@ -110,6 +110,43 @@ class DrawingLineStyle {
     );
   }
 
+  /// The dashes and spaces of a line with this name in a file.
+  static List<double> dashesOf(String? name) => _presetDashes[name] ?? const [];
+
+  /// The name of these dashes and spaces, or null if they have none.
+  static String? nameOfDashes(List<double> dashes) {
+    for (final MapEntry(:key, :value) in _presetDashes.entries) {
+      if (value.length != dashes.length) continue;
+      if (value.indexed.every((it) => (it.$2 - dashes[it.$1]).abs() < 1e-3)) {
+        return key;
+      }
+    }
+    return null;
+  }
+
+  /// The number that a file has for a length such as `400000` or `400%`.
+  static double? dashLength(String? value) => _percentage(value);
+
+  /// The attributes of a `draw:stroke-dash` with these dashes and spaces, or
+  /// null if there are none. It has at most two kinds of dashes after each
+  /// other, with the same space after each.
+  static String? openDocumentDashes(List<double> dashes) {
+    if (dashes.length < 2 || !dashes.any((length) => length > 0)) return null;
+    final lengths = [for (var i = 0; i + 1 < dashes.length; i += 2) dashes[i]];
+    final same = lengths.takeWhile((length) => length == lengths.first).length;
+    String part(double length) => '${(length * 100).round()}%';
+    return [
+      'draw:style="rect"',
+      'draw:dots1="$same"',
+      'draw:dots1-length="${part(lengths.first)}"',
+      if (same < lengths.length) ...[
+        'draw:dots2="${lengths.length - same}"',
+        'draw:dots2-length="${part(lengths[same])}"',
+      ],
+      'draw:distance="${part(dashes[1])}"',
+    ].join(' ');
+  }
+
   static bool _drawing(XmlElement element) =>
       element.namespaceUri == OfficeNamespaces.a ||
       element.namespaceUri == 'http://purl.oclc.org/ooxml/drawingml/main';

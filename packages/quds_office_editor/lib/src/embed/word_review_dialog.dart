@@ -165,13 +165,13 @@ class _WordReviewDialogState extends State<WordReviewDialog> {
       .toList();
 
   List<WmlRevision> _filteredChanges(List<WmlRevision> pending) {
-    final query = _query.trim().toLowerCase();
+    final query = _query.trim();
     return pending.where((revision) {
       return (_authorFilter == null || revision.author == _authorFilter) &&
           (_kindFilter == null || revision.kind == _kindFilter) &&
           (query.isEmpty ||
-              revision.text.toLowerCase().contains(query) ||
-              revision.author.toLowerCase().contains(query));
+              OfficeFind.contains(revision.text, query) ||
+              OfficeFind.contains(revision.author, query));
     }).toList();
   }
 
@@ -1244,16 +1244,17 @@ class _WordReviewDialogState extends State<WordReviewDialog> {
   }
 
   List<WordComparisonEntry> _filteredEntries(WordComparisonResult result) {
-    final query = _comparisonQuery.trim().toLowerCase();
+    final query = _comparisonQuery.trim();
     return result.entries
         .where(
           (entry) =>
               (!_changesOnly || entry.isChange) &&
               (_comparisonKind == null || entry.kind == _comparisonKind) &&
               (query.isEmpty ||
-                  '${entry.originalText}\n${entry.revisedText}\n${entry.label}'
-                      .toLowerCase()
-                      .contains(query)),
+                  OfficeFind.contains(
+                    '${entry.originalText}\n${entry.revisedText}\n${entry.label}',
+                    query,
+                  )),
         )
         .toList();
   }

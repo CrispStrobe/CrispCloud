@@ -3,6 +3,8 @@ library;
 
 import 'dart:typed_data';
 
+import '../office/office_collation.dart';
+
 /// A value bound from report data or produced by an expression.
 ///
 /// Host data (JSON-like `Map<String, Object?>` / `List<Object?>`) is converted
@@ -373,7 +375,7 @@ int compareReportValues(ReportValue a, ReportValue b) {
       return xa.compareTo(xb);
     }
   }
-  return a.displayText.compareTo(b.displayText);
+  return compareOfficeText(a.displayText, b.displayText, ignoreCase: false);
 }
 
 /// Loose equality used by `==` in expressions (`'5' == 5` is true).

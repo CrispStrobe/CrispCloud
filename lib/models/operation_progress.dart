@@ -32,6 +32,11 @@ class OperationProgress implements TransferOperation {
   String? currentFilePath;
   String? phaseLabel;
 
+  /// Active members in start order. A batch can have several streams, and
+  /// paths alone do not identify a row in a multi-account selection.
+  final activeFiles =
+      <FileProgress, ({String phase, int? bytes, int? total})>{};
+
   // Batch support
   final String? batchId;
   final List<FileProgress>? files;

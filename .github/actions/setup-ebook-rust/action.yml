@@ -16,8 +16,9 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: dtolnay/rust-toolchain@stable
+    - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       with:
+        toolchain: stable
         targets: ${{ inputs.targets }}
     - name: Locate the Android native toolchain
       if: inputs.android == 'true'
@@ -43,7 +44,7 @@ runs:
         echo "ANDROID_HOME=$EBOOK_ANDROID_SDK" >> "$GITHUB_ENV"
         echo "ANDROID_NDK_HOME=$EBOOK_NDK" >> "$GITHUB_ENV"
     - name: Cache pinned native dependencies
-      uses: actions/cache@v5
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
         path: |
           ~/.cargo/registry

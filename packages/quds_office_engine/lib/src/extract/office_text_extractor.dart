@@ -455,6 +455,12 @@ abstract final class OfficeTextExtractor {
       }
     }
     if (kind == OfficeExtractKind.opendocumentSheet) {
+      // Sheets are filled to their end with empty rows, which hold no text.
+      for (final rows in tables) {
+        while (rows.isNotEmpty && rows.last.every((text) => text.isEmpty)) {
+          rows.removeLast();
+        }
+      }
       return OfficeTextExtract(
         kind: kind,
         sheets: <OfficeExtractSheet>[

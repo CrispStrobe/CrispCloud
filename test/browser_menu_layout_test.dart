@@ -45,6 +45,12 @@ void main() {
       isTrue,
     );
     final commands = decoded.nodes.map((node) => node.commandId).toSet();
+    expect(decoded.menus.first.children.take(3).map((node) => node.commandId), [
+      'action:preview',
+      'action:edit',
+      'workflow:editWith',
+    ]);
+    expect(commands, isNot(contains('workflow:externalEdit')));
     expect(commands, contains('workflow:clearSelection'));
     expect(commands, contains('workflow:archiveCreateZip'));
     expect(commands, contains('workflow:archiveCreate7z'));

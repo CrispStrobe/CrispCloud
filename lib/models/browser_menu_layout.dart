@@ -477,7 +477,7 @@ class BrowserMenuLayout {
     return BrowserMenuLayout([
       group('file', [
         ...actions(['preview', 'edit']),
-        ...workflows(['editWith', 'externalEdit']),
+        command('workflow:editWith'),
         separator(),
         ...actions([
           'copyWithOptions',

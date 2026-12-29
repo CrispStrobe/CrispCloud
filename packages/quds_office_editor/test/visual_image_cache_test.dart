@@ -110,6 +110,34 @@ void main() {
     expect(pixels!.getUint32(0), 0x336699ff);
   });
 
+  test('Windows metafiles are drawn without a converter of the app', () async {
+    // A green rectangle in the middle of a frame of 200 by 100.
+    List<int> words(List<int> values) => [
+      for (final value in values) ...[value & 0xFF, value >> 8 & 0xFF],
+    ];
+    final wmf = Uint8List.fromList([
+      ...words([0xCDD7, 0x9AC6, 0, 0, 0, 200, 100, 1440, 0, 0, 0]),
+      ...words([1, 9, 0x300, 45, 0, 1, 8, 0, 0]),
+      ...words([5, 0, 0x020B, 0, 0]),
+      ...words([5, 0, 0x020C, 100, 200]),
+      ...words([7, 0, 0x02FC, 0, 0xFF00, 0, 0]),
+      ...words([4, 0, 0x012D, 0]),
+      ...words([7, 0, 0x041B, 75, 150, 25, 50]),
+      ...words([3, 0, 0]),
+    ]);
+    final cache = VisualImageCache();
+    addTearDown(cache.dispose);
+    final ready = Completer<void>();
+    cache.load(wmf, ready.complete);
+    await ready.future.timeout(const Duration(seconds: 5));
+    final image = cache.get(wmf)!;
+    expect(image.width, 2 * image.height);
+    final pixels = (await image.toByteData())!;
+    int at(int x, int y) => pixels.getUint32(4 * (y * image.width + x));
+    expect(at(image.width ~/ 2, image.height ~/ 2), 0x00FF00FF);
+    expect(at(2, 2), 0);
+  });
+
   test('one pending decode serves a picture and its cache owns the image', () {
     final callbacks = <void Function(ui.Image)>[];
     final cache = VisualImageCache(

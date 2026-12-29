@@ -1,5 +1,6 @@
 """Release publication failures and workflow dependency contracts; no network."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -87,17 +88,21 @@ class ReleasePublicationTests(unittest.TestCase):
 
     @patch.object(release.subprocess, "run")
     @patch.object(release, "release_info")
-    def test_complete_stable_draft_is_published_as_latest(self, info, run):
+    @patch.object(release, "verify_downloads")
+    def test_complete_stable_draft_is_published_as_latest(self, verify, info, run):
         info.return_value = self.complete()
         release.publish(self.repo, self.tag)
+        verify.assert_called_once_with(self.repo, self.tag, info.return_value)
         self.assertIn("--draft=false", run.call_args.args[0])
         self.assertIn("--latest", run.call_args.args[0])
 
     @patch.object(release.subprocess, "run")
     @patch.object(release, "release_info")
-    def test_prerelease_does_not_become_latest(self, info, run):
+    @patch.object(release, "verify_downloads")
+    def test_prerelease_does_not_become_latest(self, verify, info, run):
         info.return_value = self.complete(prerelease=True)
         release.publish(self.repo, self.tag)
+        verify.assert_called_once_with(self.repo, self.tag, info.return_value)
         self.assertNotIn("--latest", run.call_args.args[0])
 
     @patch.object(release.subprocess, "run")
@@ -170,6 +175,50 @@ class ReleasePublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "requested tag"):
             release.release_info(self.repo, self.tag)
 
+    @patch.object(release.subprocess, "run")
+    @patch.object(release, "release_info")
+    def test_downloads_are_verified_and_bound_to_the_uploaded_inventory(self, info, run):
+        data = self.complete()
+        digest = hashlib.sha256(b"ok").hexdigest()
+        for index, item in enumerate(data["assets"]):
+            item.update(id=index+1, size=2, state="uploaded", digest="sha256:" + digest)
+        info.return_value = data
+        def respond(command, **kwargs):
+            if command[1] == "api":
+                kwargs["stdout"].write(b"ok")
+            elif command[2] == "upload":
+                manifest = Path(command[4]).read_bytes()
+                self.assertEqual(manifest.decode().splitlines(),
+                                 [f"{digest}  {name}" for name in sorted(release.REQUIRED_ASSETS)])
+                data["assets"].append(dict(name="SHA256SUMS",
+                                           digest="sha256:" + hashlib.sha256(manifest).hexdigest()))
+        run.side_effect = respond
+        release.publish(self.repo, self.tag)
+        self.assertIn("--draft=false", run.call_args.args[0])
+        data["assets"][0]["digest"] = "sha256:" + "a"*64
+        with self.assertRaisesRegex(RuntimeError, "digest mismatch"):
+            release.publish(self.repo, self.tag)
+        data["assets"][0]["digest"] = None
+        with self.assertRaisesRegex(RuntimeError, "incomplete"):
+            release.publish(self.repo, self.tag)
+
+    def test_one_platform_dispatch_preserves_full_tag_builds(self):
+        jobs = workflow_jobs("app-binaries")
+        platforms = {"windows", "linux", "macos", "web", "ios", "android"}
+        self.assertEqual(set(jobs), platforms)
+        for platform, job in jobs.items():
+            self.assertIn("github.event_name == 'push' || inputs.platform == 'all' || "
+                          f"inputs.platform == '{platform}'", job)
+            self.assertNotIn("gh release", job)
+
+    def test_ios_release_caches_only_pinned_source_downloads(self):
+        for workflow in ("ios-release", "release", "app-binaries"):
+            body = (ROOT / f".github/workflows/{workflow}.yml").read_text()
+            step = body.split("- name: Cache pinned iOS shell sources", 1)[1].split("\n      - ", 1)[0]
+            self.assertIn("path: packages/crisp_ios_shell/.build/downloads", step)
+            self.assertIn("hashFiles('packages/crisp_ios_shell/tool/sources.json')", step)
+            self.assertNotIn("Frameworks", step)
+
     def test_workflow_waits_for_every_platform_and_cli_before_publication(self):
         root = Path(__file__).resolve().parents[1]
         workflow = (root / ".github/workflows/release.yml").read_text().split("\njobs:\n", 1)[1]
@@ -182,9 +231,84 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertIn("release_publication.py prepare", jobs["create-release"])
         self.assertNotIn("gh release delete", jobs["create-release"])
 
+    def test_windows_live_runs_large_archives_and_parallel_uploads_independently(self):
+        caller = workflow_jobs("ci")["windows-live"]
+        self.assertIn("uses: ./.github/workflows/windows-live.yml", caller)
+        live = workflow_jobs("windows-live")["live"]
+        self.assertIn("runs-on: windows-latest", live)
+        self.assertIn("fail-fast: false", live)
+        for case in ("deflated member", "stored selection", "parallel uploads", "local copies"):
+            self.assertIn(f"'{case}'", live)
+        self.assertIn("test/transfer_sha256_test.dart", live)
+        self.assertIn("test/widget/archive_zip_space_test.dart", live)
+        self.assertIn("tool/verify_live_tests.py folders.json", live)
+        self.assertIn("test/local_parallel_copy_test.dart", live)
+        self.assertIn("tool/verify_live_tests.py local-copy.json", live)
+        self.assertIn("crisp_file_drag_data_test.exe", live)
+        self.assertIn("uses: ./.github/actions/windows-uploads", live)
+        action = (ROOT / ".github/actions/windows-uploads/action.yml").read_text()
+        self.assertIn("tool/run_provider_acceptance.py --parallel-uploads --parallel-downloads", action)
+        self.assertIn("--dart-define=CRISP_ZIP_7G=true", live)
+        self.assertIn("--file-reporter json:zip-events.json", live)
+        self.assertIn('tool/verify_live_tests.py zip-events.json "$env:ZIP_TEST"', live)
+
+    def test_windows_nightly_requires_live_checks_and_smoke_before_upload(self):
+        jobs = workflow_jobs("nightly")
+        live = jobs["qualify-windows-live"]
+        package = jobs["build-windows"]
+        self.assertIn("uses: ./.github/workflows/windows-live.yml", live)
+        self.assertIn("source_sha: ${{ needs.check-changes.outputs.sha }}", live)
+        self.assertIn("ref: ${{ inputs.source_sha || github.sha }}", workflow_jobs("windows-live")["live"])
+        self.assertRegex(package, r"(?m)^    needs: .*\bqualify-windows-live\b")
+        steps = job_steps(package)
+        smoke = step_named(package, "Verify the packaged Windows app starts")
+        self.assertIn("windows_startup_smoke.ps1 -Archive crispcloud-nightly-windows-x64.zip", smoke)
+        checksum = step_named(package, "Checksum packaged binaries")
+        upload = next(step for step in steps if "name: nightly-windows-x64" in step)
+        self.assertLess(steps.index(step_named(package, "Package")), steps.index(smoke))
+        self.assertLess(steps.index(smoke), steps.index(checksum))
+        self.assertLess(steps.index(checksum), steps.index(upload))
+
+    def test_testflight_rebuilds_each_approved_source_through_apple_qualification(self):
+        jobs = workflow_jobs("testflight-promotion")
+        self.assertIn("github.ref == 'refs/heads/main'", jobs["approve"])
+        self.assertIn("environment: testflight", jobs["approve"])
+        for platform in ("ios", "macos"):
+            with self.subTest(platform=platform):
+                caller = jobs[f"promote-{platform}"]
+                self.assertIn("needs: approve", caller)
+                self.assertIn(f"inputs.platform == '{platform}'", caller)
+                self.assertIn(f"uses: ./.github/workflows/{platform}-release.yml", caller)
+                self.assertIn("source_sha: ${{ github.sha }}", caller)
+                self.assertIn("dry_run: false", caller)
+                self.assertIn("distribute_testflight: true", caller)
+                build = workflow_jobs(f"{platform}-release")["build-upload"]
+                self.assertIn("inputs.source_sha == github.sha", build)
+                self.assertIn("ref: ${{ inputs.source_sha || github.sha }}", build)
+                steps = job_steps(build)
+                compatibility = step_named(build, "Check crypto release inputs and compatibility")
+                boundary = step_named(build, "Check distribution component boundary")
+                upload = step_named(build, "Upload to App Store Connect")
+                self.assertIn("apple_export_preflight.py", upload)
+                distribute = step_named(build, "Distribute to reviewed internal and external TestFlight groups")
+                self.assertIn("TESTFLIGHT_INCLUDE_INTERNAL: '1'", distribute)
+                self.assertIn("ruby tool/testflight_external.rb", distribute)
+                self.assertLess(steps.index(compatibility), steps.index(upload))
+                self.assertLess(steps.index(boundary), steps.index(upload))
+                self.assertLess(steps.index(upload), steps.index(distribute))
+
     def test_windows_starts_immediately_but_upload_waits_for_checks(self):
         jobs = workflow_jobs("release")
-        package = jobs["windows-package"]
+        caller = jobs["windows-binaries"]
+        standalone = workflow_jobs("app-binaries")["windows"]
+        for job in (caller, standalone):
+            self.assertIn("uses: ./.github/workflows/windows-binaries.yml", job)
+            self.assertNotIn("needs:", job)
+            self.assertNotIn("secrets: inherit", job)
+        self.assertIn("WIN_CERT_PFX", caller)
+        self.assertNotIn("WIN_CERT", standalone)
+        checks = workflow_jobs("windows-binaries")
+        package = checks["windows-package"]
         self.assertNotIn("needs:", package)
         self.assertNotIn("gh release upload", package)
         self.assertIn("contents: read", package)
@@ -193,17 +317,40 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertIn("APP_VERSION=", build)
         self.assertIn("GIT_HASH=", build)
         self.assertIn("crisp_file_drag_data_test.exe", package)
+        archive = step_named(package, "Verify native pane ZIP creation and queue progress")
+        self.assertIn("test/archive_zip_creation_live_test.dart", archive)
+        self.assertLess(package.index(archive), package.index("Package Windows build"))
+        parallel = step_named(package, "Verify parallel Windows uploads from panes and native drops")
+        self.assertIn("uses: ./.github/actions/windows-uploads", parallel)
+        uploads = (ROOT / ".github/actions/windows-uploads/action.yml").read_text()
+        self.assertIn("Get-FileHash", uploads)
+        self.assertIn("tool/run_provider_acceptance.py --parallel-uploads", uploads)
+        self.assertLess(package.index(parallel), package.index("Package Windows build"))
         self.assertIn("check_distribution_components.py", package)
         bundle = step_named(package, "Package Windows build")
         name = re.search(r'set\(BINARY_NAME "([^"]+)"', (ROOT / "windows/CMakeLists.txt").read_text())[1]
         for file in (name + ".exe", "flutter_windows.dll", "data/app.so", "data/icudtl.dat"):
             self.assertIn(file, bundle)
         upload = jobs["build-windows"]
-        self.assertIn("needs: [test, create-release, windows-package]", upload)
+        verify = checks["windows-verify"]
+        self.assertIn("needs: windows-package", verify)
+        self.assertIn("runs-on: windows-latest", verify)
+        self.assertIn("tool/verify_windows_distribution.py --disposable-runner", verify)
+        self.assertIn("needs: [test, create-release, windows-binaries]", upload)
         self.assertIn("actions/download-artifact@", upload)
-        for job in (package, upload):
+        self.assertNotIn("name: crispcloud-windows-x64\n", package)
+        for job in (package, verify):
+            self.assertIn("name: crispcloud-windows-candidate\n", job)
+            self.assertNotIn("gh release upload", job)
+        self.assertLess(verify.index("tool/verify_windows_distribution.py --disposable-runner"),
+                        verify.index("name: crispcloud-windows-x64\n"))
+        for job in (verify, upload):
             self.assertIn("name: crispcloud-windows-x64\n", job)
-        self.assertIn('gh release upload "$RELEASE_TAG" crispcloud-windows-x64.zip', upload)
+        self.assertIn(
+            'gh release upload "$RELEASE_TAG" crispcloud-windows-x64.zip crispcloud-windows-x64-setup.exe',
+            upload,
+        )
+        self.assertIn("crispcloud-windows-x64-setup.exe", release.REQUIRED_ASSETS)
 
     def test_stable_release_uses_versioned_notes_and_binary_revision(self):
         changelog = script(step_named(workflow_jobs("release")["create-release"], "Generate changelog"))

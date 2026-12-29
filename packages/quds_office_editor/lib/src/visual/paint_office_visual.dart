@@ -31,7 +31,7 @@ class VisualImageCache {
 
   static int _decodedSize(ui.Image image) => image.width * image.height * 4;
 
-  /// Optional bounded converter supplied by the embedding app for metafiles.
+  /// Optional converter for metafiles that is asked before our own.
   static FutureOr<Uint8List?> Function(Uint8List bytes)? metafileAsSvg;
 
   final _ready = LinkedHashMap<Uint8List, ui.Image>.identity();
@@ -158,7 +158,8 @@ class VisualImageCache {
       } else {
         final vector = _looksLikeSvg(bytes)
             ? bytes
-            : await metafileAsSvg?.call(bytes);
+            : await metafileAsSvg?.call(bytes) ??
+                  OfficeMetafile.of(bytes)?.toSvg();
         image = await (vector == null
             ? _decodeRaster(bytes)
             : _rasterizeSvg(vector));
@@ -488,6 +489,10 @@ abstract final class PaintOfficeVisual {
     OfficeVisual visual,
     String fontFamily,
   ) {
+    if (visual.importedBarChart != null) {
+      _seriesBars(canvas, rect, visual, fontFamily);
+      return;
+    }
     _frame(canvas, rect, visual, fontFamily);
     final Rect plot = _plot(rect, visual);
     final List<ChartPoint> pts = visual.points;
@@ -515,6 +520,7 @@ abstract final class PaintOfficeVisual {
       if (visual.chart.showDataLabels) {
         _label(
           canvas,
+          ink: visual.chart.ink,
           Rect.fromLTWH(bar.left, bar.top - 14, barW, 14),
           pts[i].value.toStringAsFixed(0),
           fontSize: 8,
@@ -523,6 +529,7 @@ abstract final class PaintOfficeVisual {
       }
       _label(
         canvas,
+        ink: visual.chart.ink,
         Rect.fromLTWH(bar.left, plot.bottom + 2, barW, 14),
         pts[i].label,
         fontSize: 9,
@@ -531,7 +538,8 @@ abstract final class PaintOfficeVisual {
     }
   }
 
-  static void _bar(
+  /// Bars or columns with several series.
+  static void _seriesBars(
     Canvas canvas,
     Rect rect,
     OfficeVisual visual,
@@ -549,18 +557,12 @@ abstract final class PaintOfficeVisual {
       canvas.translate(rect.left, rect.top);
       final frame = Offset.zero & rect.size;
       canvas.clipRect(frame);
-      canvas.drawRect(frame, Paint()..color = const Color(0xFFFFFFFF));
-      canvas.drawRect(
-        frame.deflate(.5),
-        Paint()
-          ..color = const Color(0xFFD9D9D9)
-          ..style = PaintingStyle.stroke,
-      );
+      _chartFrame(canvas, frame, visual, inset: .5);
       final grid = Paint();
       for (final line in layout.gridlines) {
         final stroke = line.stroke;
         grid
-          ..color = _hex(stroke?.color ?? 'D9D9D9')
+          ..color = _hex(stroke?.color ?? visual.chart.gridColor)
           ..strokeWidth = stroke?.width ?? .75;
         final start = Offset(line.x1, line.y1);
         final end = Offset(line.x2, line.y2);
@@ -586,6 +588,31 @@ abstract final class PaintOfficeVisual {
           Paint()..color = _hex(bar.color),
         );
       }
+      for (final area in layout.areas) {
+        canvas.drawPath(
+          Path()..addPolygon([
+            for (final point in area.points) Offset(point.x, point.y),
+          ], true),
+          Paint()..color = _hex(area.color),
+        );
+      }
+      for (final line in layout.lines) {
+        canvas.drawPoints(
+          ui.PointMode.polygon,
+          [for (final point in line.points) Offset(point.x, point.y)],
+          Paint()
+            ..color = _hex(line.color)
+            ..strokeWidth = line.width
+            ..strokeCap = StrokeCap.round,
+        );
+      }
+      for (final dot in layout.dots) {
+        canvas.drawCircle(
+          Offset(dot.x, dot.y),
+          dot.radius,
+          Paint()..color = _hex(dot.color),
+        );
+      }
       for (final label in layout.labels) {
         final family = label.family ?? fontFamily;
         final width =
@@ -593,6 +620,7 @@ abstract final class PaintOfficeVisual {
         final left = math.max(0.0, label.x - label.alignment * width);
         _label(
           canvas,
+          ink: visual.chart.ink,
           Rect.fromLTWH(left, label.y - label.size, width, label.size * 2),
           label.text,
           fontSize: label.size,
@@ -603,6 +631,17 @@ abstract final class PaintOfficeVisual {
         );
       }
       canvas.restore();
+    }
+  }
+
+  static void _bar(
+    Canvas canvas,
+    Rect rect,
+    OfficeVisual visual,
+    String fontFamily,
+  ) {
+    if (visual.importedBarChart != null) {
+      _seriesBars(canvas, rect, visual, fontFamily);
       return;
     }
     _frame(canvas, rect, visual, fontFamily);
@@ -631,6 +670,7 @@ abstract final class PaintOfficeVisual {
       );
       _label(
         canvas,
+        ink: visual.chart.ink,
         Rect.fromLTWH(bar.right + 4, bar.top, 48, barH),
         pts[i].label,
         fontSize: 9,
@@ -653,16 +693,11 @@ abstract final class PaintOfficeVisual {
       measure: (text, size, bold, family) =>
           _measureChartText(text, size, bold, family ?? fontFamily),
     );
-    canvas.drawRect(rect, Paint()..color = const Color(0xFFFFFFFF));
-    canvas.drawRect(
-      rect,
-      Paint()
-        ..color = const Color(0xFFD0D0D0)
-        ..style = PaintingStyle.stroke,
-    );
+    _chartFrame(canvas, rect, visual);
     for (final (index, title) in layout.titleLines.indexed) {
       _label(
         canvas,
+        ink: visual.chart.ink,
         Rect.fromLTWH(
           rect.left + 10,
           rect.top + visual.chartTitleLineTop(index, layout.titleSize),
@@ -677,20 +712,40 @@ abstract final class PaintOfficeVisual {
     }
     final cx = rect.left + layout.cx;
     final cy = rect.top + layout.cy;
-    final pie = Rect.fromCircle(center: Offset(cx, cy), radius: layout.radius);
+    final center = Offset(cx, cy);
     for (final slice in layout.slices) {
       if (slice.sweep == 0) continue;
       canvas.drawArc(
-        pie,
+        Rect.fromCircle(center: center, radius: slice.radius),
         slice.start,
         slice.sweep,
         true,
         Paint()..color = _hex(slice.point.color),
       );
+      // White lines keep several rings apart.
+      if (visual.importedRings == null || !visual.chart.ring) continue;
+      canvas.drawArc(
+        Rect.fromCircle(center: center, radius: slice.radius),
+        slice.start,
+        slice.sweep,
+        true,
+        Paint()
+          ..color = const Color(0xFFFFFFFF)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2,
+      );
+    }
+    if (visual.chart.ring) {
+      canvas.drawCircle(
+        center,
+        layout.radius * visual.chart.holeSize.clamp(10, 90) / 100,
+        Paint()..color = _hex(visual.chart.ground ?? 'FFFFFF'),
+      );
     }
     for (final label in layout.dataLabels) {
       _label(
         canvas,
+        ink: visual.chart.ink,
         Rect.fromCenter(
           center: Offset(rect.left + label.x, rect.top + label.y),
           width: 48,
@@ -720,6 +775,7 @@ abstract final class PaintOfficeVisual {
       );
       _label(
         canvas,
+        ink: visual.chart.ink,
         Rect.fromLTWH(
           left + layout.legendTextX,
           top,
@@ -740,6 +796,10 @@ abstract final class PaintOfficeVisual {
     OfficeVisual visual,
     String fontFamily,
   ) {
+    if (visual.importedBarChart != null) {
+      _seriesBars(canvas, rect, visual, fontFamily);
+      return;
+    }
     final imported = visual.importedLineChart;
     if (imported != null && rect.width >= 90 && rect.height >= 70) {
       _importedLine(canvas, rect, visual, imported, fontFamily);
@@ -782,13 +842,7 @@ abstract final class PaintOfficeVisual {
     OfficeLineChart chart,
     String fontFamily,
   ) {
-    canvas.drawRect(rect, Paint()..color = const Color(0xFFFFFFFF));
-    canvas.drawRect(
-      rect,
-      Paint()
-        ..color = const Color(0xFFD0D0D0)
-        ..style = PaintingStyle.stroke,
-    );
+    _chartFrame(canvas, rect, visual);
     final titleSize = visual.chart.titleSize ?? 11;
     double measure(String text, double size, bool bold, String? family) =>
         _measureChartText(text, size, bold, family ?? fontFamily);
@@ -808,6 +862,7 @@ abstract final class PaintOfficeVisual {
     for (final (index, title) in titleLines.indexed) {
       _label(
         canvas,
+        ink: visual.chart.ink,
         Rect.fromLTWH(
           rect.left + 10,
           rect.top + visual.chartTitleLineTop(index, titleSize),
@@ -873,6 +928,7 @@ abstract final class PaintOfficeVisual {
       if (visual.chart.showAxes) {
         _label(
           canvas,
+          ink: visual.chart.ink,
           Rect.fromLTWH(plot.left - 57, y - 7, 49, 14),
           chart.axisLabel(value),
           fontFamily: axisFamily,
@@ -897,6 +953,7 @@ abstract final class PaintOfficeVisual {
       for (final index in chart.labelIndices) {
         _label(
           canvas,
+          ink: visual.chart.ink,
           Rect.fromLTWH(category(index) - 21, categoryY, 42, 14),
           chart.categories[index],
           fontFamily: axisFamily,
@@ -906,6 +963,7 @@ abstract final class PaintOfficeVisual {
       final overlayBaseline = legendLayout.categoryTitleBaselineFromBottom;
       _label(
         canvas,
+        ink: visual.chart.ink,
         Rect.fromLTWH(
           plot.left,
           overlayBaseline != null
@@ -933,6 +991,7 @@ abstract final class PaintOfficeVisual {
         canvas.rotate(-math.pi / 2);
         _label(
           canvas,
+          ink: visual.chart.ink,
           Rect.fromLTWH(-plot.height / 2, -6, plot.height, 12),
           visual.chart.valueTitle,
           fontFamily: insets == null ? fontFamily : axisFamily,
@@ -1025,6 +1084,7 @@ abstract final class PaintOfficeVisual {
           );
           _label(
             canvas,
+            ink: visual.chart.ink,
             Rect.fromLTWH(
               px + left - (width - advance) / 2,
               ordinate(point.value) + offset,
@@ -1063,6 +1123,7 @@ abstract final class PaintOfficeVisual {
       }
       _label(
         canvas,
+        ink: visual.chart.ink,
         Rect.fromLTWH(
           left + legendLayout.textInset,
           top,
@@ -1237,27 +1298,46 @@ abstract final class PaintOfficeVisual {
     }
   }
 
+  static void _chartFrame(
+    Canvas canvas,
+    Rect rect,
+    OfficeVisual visual, {
+    double inset = 0,
+  }) {
+    if (visual.chart.ground != null) return;
+    canvas.drawRect(rect, Paint()..color = const Color(0xFFFFFFFF));
+    canvas.drawRect(
+      rect.deflate(inset),
+      Paint()
+        ..color = inset == 0 ? const Color(0xFFD0D0D0) : const Color(0xFFD9D9D9)
+        ..style = PaintingStyle.stroke,
+    );
+  }
+
   static void _frame(
     Canvas canvas,
     Rect rect,
     OfficeVisual visual,
     String fontFamily,
   ) {
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(rect, const Radius.circular(4)),
-      Paint()..color = const Color(0xFFFFFFFF),
-    );
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(rect, const Radius.circular(4)),
-      Paint()
-        ..color = const Color(0xFF8FAADC)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.8,
-    );
+    if (!visual.isChart || visual.chart.ground == null) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, const Radius.circular(4)),
+        Paint()..color = const Color(0xFFFFFFFF),
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, const Radius.circular(4)),
+        Paint()
+          ..color = const Color(0xFF8FAADC)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.8,
+      );
+    }
     if (visual.title.isNotEmpty &&
         (!visual.isChart || visual.chart.showTitle)) {
       _label(
         canvas,
+        ink: visual.isChart ? visual.chart.ink : null,
         Rect.fromLTWH(rect.left + 8, rect.top + 4, rect.width - 16, 16),
         visual.title,
         fontSize: 11,
@@ -1358,10 +1438,13 @@ abstract final class PaintOfficeVisual {
     Color color = const Color(0xFF222222),
     TextAlign align = TextAlign.center,
     bool bold = false,
+    String? ink,
   }) {
     if (text.isEmpty || rect.width <= 2) {
       return;
     }
+    // Dark letters are those without a color of their own.
+    if (ink != null && color.computeLuminance() < .15) color = _hex(ink);
     final bool rtl = PaintRunText.looksRtl(text);
     final TextPainter painter = TextPainter(
       text: TextSpan(

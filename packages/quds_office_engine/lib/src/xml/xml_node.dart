@@ -103,8 +103,12 @@ class XmlElement extends XmlNode {
     String namespaceUri = '',
   }) {
     for (final XmlAttribute attr in attributes) {
+      // Parsed declarations of namespaces have no namespace of their own. A
+      // second one with the same prefix would not be XML.
       if (attr.localName == localName &&
-          (namespaceUri.isEmpty || attr.namespaceUri == namespaceUri)) {
+          (prefix == 'xmlns'
+              ? attr.prefix == prefix
+              : namespaceUri.isEmpty || attr.namespaceUri == namespaceUri)) {
         attr.value = value;
         if (prefix.isNotEmpty) {
           attr.prefix = prefix;
@@ -385,6 +389,13 @@ class XmlDocument {
   }
 
   static bool _preservesSpace(List<XmlElement> stack) {
+    // A text of a drawing can be the space between two words.
+    if (stack.last case XmlElement(
+      localName: 't',
+      namespaceUri: OfficeNamespaces.a,
+    )) {
+      return true;
+    }
     for (final XmlElement element in stack.reversed) {
       for (final XmlAttribute attribute in element.attributes) {
         if (attribute.namespaceUri != OfficeNamespaces.xml ||

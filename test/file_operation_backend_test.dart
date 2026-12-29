@@ -70,7 +70,14 @@ void main() {
         isCurrent: () => true,
       );
       final remote = _ExactReadCloudClient()..directories.add('/target');
-      final target = CloudOperationBackend(remote, isCurrent: () => true);
+      expect(
+        CloudOperationBackend(
+          remote,
+          isCurrent: () => true,
+        ).supportsConcurrentWrites,
+        isFalse,
+      );
+      final target = _ConcurrentUploadBackend(remote);
       const service = FileOperationService();
       final plan = await service.prepare(
         source: source,
@@ -2003,6 +2010,13 @@ class _FreshCloudClient extends _CloudClient
     freshReads.add(path);
     return super.listPath(path);
   }
+}
+
+class _ConcurrentUploadBackend extends CloudOperationBackend {
+  _ConcurrentUploadBackend(super.client) : super(isCurrent: () => true);
+
+  @override
+  bool get supportsConcurrentWrites => true;
 }
 
 class _ExactReadCloudClient extends _FreshCloudClient

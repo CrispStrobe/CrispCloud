@@ -1,0 +1,18 @@
+name: Windows parallel uploads and downloads
+description: Test downloads, pane selections and native drops against a pinned loopback WebDAV server.
+runs:
+  using: composite
+  steps:
+    - name: Start disposable WebDAV transfer tests
+      shell: pwsh
+      run: |
+        $archive = Join-Path $env:RUNNER_TEMP 'rclone-v1.72.0-windows-amd64.zip'
+        curl.exe --fail --silent --show-error --location --retry 3 --max-time 100 -o $archive 'https://downloads.rclone.org/v1.72.0/rclone-v1.72.0-windows-amd64.zip'
+        if ($LASTEXITCODE -ne 0) { throw 'Could not download the WebDAV fixture.' }
+        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne 'a07fb7ab808ea34c2393b1fa4cf02ac6e99edb53e6e683a1a90feee622eaaea6') {
+          throw 'Windows WebDAV fixture checksum mismatch.'
+        }
+        Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+        $env:PATH = (Join-Path $env:RUNNER_TEMP 'rclone-v1.72.0-windows-amd64') + ';' + $env:PATH
+        python tool/run_provider_acceptance.py --parallel-uploads --parallel-downloads
+        if ($LASTEXITCODE -ne 0) { throw 'Parallel WebDAV transfer acceptance failed.' }

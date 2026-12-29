@@ -17,6 +17,7 @@ const List<String> _sources = <String>[
   'lib/src/embed/office_editors.dart',
   'lib/src/embed/word_thesaurus_dialog.dart',
   'lib/src/embed/word_proofing_dialog.dart',
+  'lib/src/embed/sheet_filter_menu.dart',
 ];
 
 const String _literal = r"""(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")""";

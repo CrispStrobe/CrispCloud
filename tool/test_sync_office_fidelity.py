@@ -59,6 +59,19 @@ class SyncOfficeFidelityTest(unittest.TestCase):
         self.assertEqual(change['manifest']['source_commit'], self.run_git('rev-parse','HEAD').strip())
         self.assertEqual(sync.plan(self.source, self.host, 'HEAD')['writes'], {})
 
+    def test_apply_preserves_manifest_line_endings(self):
+        path = self.host/'tool/office_fidelity_manifest.json'
+        path.write_bytes((json.dumps(json.loads(path.read_text()), indent=2)+'\n')
+                         .replace('\n', '\r\n').encode())
+        self.write_source(self.name, 'after')
+        self.commit()
+
+        change = sync.plan(self.source, self.host, 'HEAD')
+        sync.apply(self.host, change)
+        data = path.read_bytes()
+        self.assertIn(b'\r\n', data)
+        self.assertNotIn(b'\n', data.replace(b'\r\n', b''))
+
     def test_existing_macro_example_is_backfilled_without_a_source_diff(self):
         example = f'{sync.MACRO_EXAMPLES}/word_example.bas'
         program = 'Sub Main()\nEnd Sub\n'
@@ -107,6 +120,58 @@ class SyncOfficeFidelityTest(unittest.TestCase):
         change = sync.plan(self.source, self.host, 'HEAD')
         self.assertNotIn(self.name, change['writes'])
         self.assertNotIn('local_patch_bases', change['manifest'])
+
+    def set_patch(self, before, host):
+        self.write_source(self.name, before)
+        self.commit()
+        target = self.host/self.name
+        target.write_text(host)
+        path = self.host/'tool/office_fidelity_manifest.json'
+        manifest = json.loads(path.read_text())
+        manifest['source_commit'] = self.run_git('rev-parse', 'HEAD').strip()
+        manifest['files'][self.name] = sync.digest(host.encode())
+        manifest['local_patch_bases'] = {self.name: sync.digest(before.encode())}
+        path.write_text(json.dumps(manifest))
+
+    def test_reconciles_patch_and_repins_against_new_upstream_bytes(self):
+        before = 'base host\nseparator\nbase upstream\n'
+        host = 'changed host\nseparator\nbase upstream\n'
+        upstream = 'base host\nseparator\nchanged upstream\n'
+        merged = 'changed host\nseparator\nchanged upstream\n'
+        self.set_patch(before, host)
+        self.write_source(self.name, upstream)
+        self.commit()
+
+        change = sync.plan(self.source, self.host, 'HEAD', reconcile_local_patches=True)
+        self.assertEqual(change['reconciled_patches'], [self.name])
+        self.assertEqual((self.host/self.name).read_text(), host)
+        self.assertEqual(change['manifest']['local_patch_bases'],
+                         {self.name: sync.digest(upstream.encode())})
+        self.assertEqual(change['manifest']['files'][self.name], sync.digest(merged.encode()))
+
+        sync.apply(self.host, change)
+        self.assertEqual((self.host/self.name).read_text(), merged)
+        self.assertEqual(sync.plan(self.source, self.host, 'HEAD')['writes'], {})
+
+    def test_conflicting_patch_prevents_other_writes(self):
+        self.set_patch('base\n', 'host\n')
+        unrelated = 'packages/quds_office_engine/lib/another.dart'
+        self.write_source(unrelated, 'new')
+        self.write_source(self.name, 'upstream\n')
+        self.commit()
+
+        with self.assertRaisesRegex(sync.SyncError, 'three-way merge conflict'):
+            sync.plan(self.source, self.host, 'HEAD', reconcile_local_patches=True)
+        self.assertEqual((self.host/self.name).read_text(), 'host\n')
+        self.assertFalse((self.host/unrelated).exists())
+
+    def test_deleted_upstream_file_with_patch_requires_manual_reconciliation(self):
+        self.set_patch('base\n', 'host\n')
+        (self.source/self.name).unlink()
+        self.commit()
+        with self.assertRaisesRegex(sync.SyncError, 'Upstream deleted a locally patched file'):
+            sync.plan(self.source, self.host, 'HEAD', reconcile_local_patches=True)
+        self.assertEqual((self.host/self.name).read_text(), 'host\n')
 
     def test_apply_without_source_modes_keeps_existing_permission_behavior(self):
         target = self.host/self.name
