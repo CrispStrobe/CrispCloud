@@ -8,6 +8,21 @@ import verify_windows_distribution as windows
 
 
 class WindowsDistributionTests(unittest.TestCase):
+    def test_runner_does_not_reopen_inherited_diagnostic_handles(self):
+        # The installed-app test launches without a console with stdout/stderr
+        # redirected to a file. The pinned Flutter engine's resync API reopens
+        # CONOUT$ and can fail-fast in that setting; only the real console
+        # creation path may use it. Keep the stderr-only case safe as well.
+        root = Path(__file__).resolve().parents[1]
+        runner = (root / "windows/runner/main.cpp").read_text(encoding="utf-8")
+        entry = runner.split("int APIENTRY wWinMain", 1)[1]
+        code = "\n".join(line.split("//", 1)[0] for line in entry.splitlines())
+        self.assertNotIn("FlutterDesktopResyncOutputStreams(", code)
+        self.assertIn("GetStdHandle(STD_OUTPUT_HANDLE)", code)
+        self.assertIn("GetStdHandle(STD_ERROR_HANDLE)", code)
+        self.assertIn("if (!redirected && !::AttachConsole", code)
+        self.assertIn("CreateAndAttachConsole();", code)
+
     @staticmethod
     def portable(path, *, omit=(), changes=None, uppercase_dlls=False):
         pe = bytearray(256)

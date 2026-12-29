@@ -1,0 +1,19 @@
+name: Windows startup qualification
+
+on:
+  push:
+    branches: ['integration/windows-startup-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-startup-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  qualify:
+    uses: ./.github/workflows/windows-binaries.yml
+    secrets:
+      GH_PAT: ${{ secrets.GH_PAT }}

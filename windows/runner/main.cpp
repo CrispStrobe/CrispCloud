@@ -1,6 +1,5 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
-#include <flutter_windows.h>
 #include <windows.h>
 
 #include <cstdio>
@@ -52,13 +51,18 @@ static bool HandleContextMenuFlags(
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
-  // Keep the stdout handle supplied by launchers that redirect diagnostics.
-  // Otherwise attach to a parent console or create one for the debugger.
+  // Preserve inherited file or pipe handles (including stderr-only capture).
+  // FlutterDesktopResyncOutputStreams reopens CONOUT$, not the existing
+  // handles. Without a console this can fail and pass an invalid descriptor
+  // to the CRT, terminating the release process before Flutter starts.
   const DWORD stdout_type = ::GetFileType(::GetStdHandle(STD_OUTPUT_HANDLE));
-  if (stdout_type == FILE_TYPE_DISK || stdout_type == FILE_TYPE_PIPE) {
-    FlutterDesktopResyncOutputStreams();
-  } else if (!::AttachConsole(ATTACH_PARENT_PROCESS) &&
-             ::IsDebuggerPresent()) {
+  const DWORD stderr_type = ::GetFileType(::GetStdHandle(STD_ERROR_HANDLE));
+  const bool redirected = stdout_type == FILE_TYPE_DISK ||
+                          stdout_type == FILE_TYPE_PIPE ||
+                          stderr_type == FILE_TYPE_DISK ||
+                          stderr_type == FILE_TYPE_PIPE;
+  if (!redirected && !::AttachConsole(ATTACH_PARENT_PROCESS) &&
+      ::IsDebuggerPresent()) {
     CreateAndAttachConsole();
   }
 

@@ -33,6 +33,15 @@ with a real synthetic authentication fixture, and generated Office About pin
 in the guarded sibling refresh. Re-run the affected checks on the corrected
 candidate; do not promote the failed 1.3.14 tag or bypass qualification.
 
+RC1 installed startup gate (2026-12-29): setup and payload matching succeeded,
+but the first process exited with 0xC0000409 under file-redirection (only the
+irondash process-attach marker was emitted). The pinned Flutter engine's
+console resync reopens CONOUT$ and can call _dup2 on a failed stream. Preserve
+inherited stdout/stderr instead; collect module/exception information on failure.
+Qualify using the existing package/installer gate on a Windows-only branch.
+Do not move RC1 or publish unverified binaries; actual Windows execution remains
+the acceptance gate.
+
 | Area | Priority |
 | --- | --- |
 | **Release** | Keep macOS/iOS TestFlight and desktop builds reproducible; verify signed bundles and vendor pins |

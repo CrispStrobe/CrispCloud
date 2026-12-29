@@ -162,6 +162,25 @@ jobs:
           $evidence = Join-Path $env:RUNNER_TEMP 'crispcloud-windows-evidence'
           python tool/verify_windows_distribution.py --disposable-runner --artifacts dist/windows --evidence $evidence --revision $env:GITHUB_SHA @priorOptions
           if ($LASTEXITCODE -ne 0) { throw 'Installed Windows verification failed.' }
+      - name: Record Windows startup crash events
+        if: failure()
+        shell: pwsh
+        run: |
+          $events = Get-WinEvent -FilterHashtable @{
+            LogName = 'Application'; Id = 1000
+            StartTime = (Get-Date).AddMinutes(-20)
+          } -ErrorAction SilentlyContinue
+          foreach ($event in $events) {
+            $xml = [xml]$event.ToXml()
+            $fields = @{}
+            foreach ($field in $xml.Event.EventData.Data) {
+              $fields[$field.Name] = $field.'#text'
+            }
+            if ($fields.AppName -ieq 'crisp_cloud.exe') {
+              Write-Host ("CrispCloud crash: module={0}, exception={1}, offset={2}" -f
+                $fields.ModuleName, $fields.ExceptionCode, $fields.FaultingOffset)
+            }
+          }
       - uses: actions/upload-artifact@v5
         if: always()
         with:
