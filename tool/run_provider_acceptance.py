@@ -15,6 +15,8 @@ from run_transfer_live_smoke import free_port
 from verify_live_tests import verify_live_tests
 
 
+DOWNLOAD_PREFIX = "Nextcloud parallel downloads"
+DOWNLOAD_CASES = [f"{DOWNLOAD_PREFIX} {mode} disk reservation" for mode in ("without", "with")]
 UPLOAD_PREFIX = "Nextcloud parallel uploads from"
 UPLOAD_CASES = [
     f"{UPLOAD_PREFIX} {case}" for case in (
@@ -65,7 +67,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--parallel-uploads", action="store_true",
                         help="Run the pane selection and native file drop concurrency checks only")
+    parser.add_argument("--parallel-downloads", action="store_true",
+                        help="Check concurrent downloads with and without disk reservation")
     args = parser.parse_args()
+    expected = []
+    if args.parallel_uploads:
+        expected.extend(UPLOAD_CASES)
+    if args.parallel_downloads:
+        expected.extend(DOWNLOAD_CASES)
     flutter = shutil.which("flutter")
     if not flutter:
         raise SystemExit("Install Flutter to run the disposable provider fixtures.")
@@ -89,7 +98,7 @@ def main():
             if not key.upper().startswith("RCLONE_")
         }
         accounts = ["NEXTCLOUD"]
-        if not args.parallel_uploads:
+        if not expected:
             accounts.append("NEXTCLOUD_SECOND")
         for index, prefix in enumerate(accounts):
             user = f"fixture-{index}"
@@ -110,9 +119,12 @@ def main():
             env[f"CC_ACCEPTANCE_{prefix}_PASSWORD"] = password
 
         tests = ["test/provider_acceptance_live_test.dart"]
-        if args.parallel_uploads:
-            report = root / "uploads.json"
-            tests.extend(["--plain-name", UPLOAD_PREFIX, "--file-reporter", f"json:{report}"])
+        if expected:
+            report = root / "parallel.json"
+            prefix = "Nextcloud parallel " if args.parallel_uploads and args.parallel_downloads else (
+                UPLOAD_PREFIX if args.parallel_uploads else DOWNLOAD_PREFIX
+            )
+            tests.extend(["--plain-name", prefix, "--file-reporter", f"json:{report}"])
         else:
             tests.append("test/provider_enhancements_live_test.dart")
             # An independent S3 server checks the URLs issued by the adapter.
@@ -143,8 +155,8 @@ def main():
             cwd=Path(__file__).resolve().parents[1],
             env=env,
         )
-        if args.parallel_uploads and result.returncode == 0:
-            verify_live_tests(report, UPLOAD_CASES)
+        if expected and result.returncode == 0:
+            verify_live_tests(report, expected)
         return result.returncode
 
 

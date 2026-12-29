@@ -1,9 +1,9 @@
-name: Windows parallel uploads
-description: Test pane selections and native drops against a pinned loopback WebDAV server.
+name: Windows parallel uploads and downloads
+description: Test downloads, pane selections and native drops against a pinned loopback WebDAV server.
 runs:
   using: composite
   steps:
-    - name: Start disposable WebDAV upload tests
+    - name: Start disposable WebDAV transfer tests
       shell: pwsh
       run: |
         $archive = Join-Path $env:RUNNER_TEMP 'rclone-v1.72.0-windows-amd64.zip'
@@ -14,5 +14,5 @@ runs:
         }
         Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
         $env:PATH = (Join-Path $env:RUNNER_TEMP 'rclone-v1.72.0-windows-amd64') + ';' + $env:PATH
-        python tool/run_provider_acceptance.py --parallel-uploads
-        if ($LASTEXITCODE -ne 0) { throw 'Parallel upload acceptance failed.' }
+        python tool/run_provider_acceptance.py --parallel-uploads --parallel-downloads
+        if ($LASTEXITCODE -ne 0) { throw 'Parallel WebDAV transfer acceptance failed.' }

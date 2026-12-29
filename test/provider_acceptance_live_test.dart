@@ -5,6 +5,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:crisp_cloud/models/file_item.dart';
 import 'package:crisp_cloud/models/transfer_job.dart';
 import 'package:crisp_cloud/providers/transfer_provider.dart';
 import 'package:crisp_cloud/services/cloud_storage_interface.dart';
@@ -486,6 +487,95 @@ class _ObservedStageRequest extends http.BaseRequest implements http.Abortable {
   }
 }
 
+// Hold real response bodies after the first chunk reaches a staged writer.
+// Recovery can read a source for its digest before that writer starts.
+class _DownloadSource extends CloudOperationBackend {
+  _DownloadSource(super.client) : super(isCurrent: () => true);
+
+  late FileOperationPlan plan;
+  final streaming = <String>{};
+  final ready = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Stream<List<int>> readFile(FileItem file) async* {
+    final entry = plan.entries.singleWhere((e) => e.source.path == file.path);
+    await for (final chunk in super.readFile(file)) {
+      yield chunk;
+      if (entry.recovery?['stagedPath'] != null && streaming.add(file.name)) {
+        if (streaming.length == 3) ready.complete();
+        await release.future;
+      }
+    }
+  }
+}
+
+Future<void> _parallelDownload(_ProviderFixture fixture, bool reserve) async {
+  final root = await _fixtureRoot();
+  final sandbox = await _openSandbox(fixture, root);
+  final output = await root.createTemp('downloads-');
+  final contents = <String, Uint8List>{};
+  for (var i = 0; i < 4; i++) {
+    final name = 'download-$i.bin';
+    final bytes = _bytes(1024 * 1024 + i + 17)..[0] = i;
+    await sandbox.client.uploadFile(bytes, name, sandbox.path);
+    contents[name] = bytes;
+  }
+  final source = _DownloadSource(sandbox.client);
+  final plan = await const FileOperationService().prepare(
+    files: await source.list(sandbox.path),
+    source: source,
+    destination: LocalOperationBackend(_Local(), isCurrent: () => true),
+    targetDirectory: output.path,
+    options: FileOperationOptions(verifyContents: true, preallocate: reserve),
+  );
+  expect(plan.errors, isEmpty);
+  expect(plan.entries, hasLength(4));
+  source.plan = plan;
+  final journal = _journal(root);
+  final container = _container(journal);
+  addTearDown(() async {
+    container.dispose();
+    await journal.closeWrites();
+  });
+  final queue = container.read(transferProvider);
+  await queue.setConcurrency(3);
+  final run = queue.runFileOperation(plan, control: FileOperationControl());
+  try {
+    await source.ready.future.timeout(const Duration(seconds: 30));
+    expect(queue.usedSlots, 3);
+    expect(source.streaming, hasLength(3));
+    final stages = await output.list().toList();
+    expect(stages, hasLength(3));
+    expect(stages, everyElement(isA<Directory>()));
+    for (final entry in plan.entries) {
+      expect(await File(entry.destination).exists(), isFalse);
+      if (!source.streaming.contains(entry.source.name)) continue;
+      final stage = File(entry.recovery!['stagedPath'] as String);
+      expect(await stage.exists(), isTrue);
+      if (reserve) expect(await stage.length(), entry.source.size);
+    }
+  } finally {
+    source.release.complete();
+    await run;
+  }
+  final job = queue.operations.single;
+  expect(
+    queue.savedJob(job.id)?.status,
+    TransferJobStatus.completed,
+    reason: job.errorMessage,
+  );
+  expect(queue.usedSlots, 0);
+  expect(source.streaming, unorderedEquals(contents.keys));
+  expect(await output.list().length, contents.length);
+  for (final entry in plan.entries) {
+    expect(
+      await File(entry.destination).readAsBytes(),
+      contents[entry.source.name],
+    );
+  }
+}
+
 Future<void> _nextcloudParallelUpload(
   _ProviderFixture fixture,
   _UploadScenario scenario,
@@ -936,6 +1026,18 @@ void main() {
   });
   if (loopback) {
     final fixture = _nextcloud();
+    for (final reserve in [false, true]) {
+      final mode = reserve ? 'with' : 'without';
+      test('Nextcloud parallel downloads $mode disk reservation', () async {
+        if (!fixture.configured) {
+          fail('Start the authenticated loopback Nextcloud fixture.');
+        }
+        await reportFixture(
+          'Nextcloud parallel downloads',
+          () => _parallelDownload(fixture, reserve),
+        );
+      }, timeout: const Timeout(Duration(minutes: 3)));
+    }
     for (final scenario in _UploadScenario.values) {
       test('Nextcloud parallel uploads from ${scenario.description}', () async {
         if (!fixture.configured) {

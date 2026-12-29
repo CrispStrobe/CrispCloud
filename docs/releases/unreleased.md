@@ -31,7 +31,8 @@ The [Windows live tests](../../.github/workflows/windows-live.yml) workflow
 checks a single compressed 7 GiB file and a three-file 7 GiB selection
 without compression. It reads back both archives and compares every byte
 with the originals. Separate jobs check twelve parallel upload scenarios,
-concurrent local copies and Windows file paths.
+parallel downloads with and without disk reservation, concurrent local
+copies and Windows file paths.
 
 ## Parallel uploads and local copies
 

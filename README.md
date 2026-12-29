@@ -159,8 +159,8 @@ platform. Stable releases and App Store distribution remain separate.
 ## Tests
 
 Run [Windows live tests](.github/workflows/windows-live.yml) from GitHub
-Actions to check two 7 GiB ZIP cases, twelve concurrent upload scenarios and
-parallel local copies. The job summaries list the verified live tests.
+Actions to check two 7 GiB ZIP cases, twelve parallel upload scenarios,
+parallel downloads with and without disk reservation, and local copies. The job summaries list the verified live tests.
 
 ```bash
 flutter test                                  # unit and widget tests
