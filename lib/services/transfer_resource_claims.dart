@@ -94,7 +94,7 @@ List<TransferResourceClaim> transferResourceClaims(
   if (!exclusiveArchive &&
       !plan.hasIsolatedFolderTargets &&
       (!fixedNames || !plan.hasFixedFileTargets)) {
-    add(plan.destination, plan.targetDirectory, write: true);
+    add(plan.destination, plan.destinationReservationRoot, write: true);
   }
   for (final entry in plan.entries) {
     // Completed directories can still require metadata and empty-directory

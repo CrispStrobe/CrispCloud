@@ -358,14 +358,20 @@ class FileOperationPlan {
   final FileOperationBackend source;
   final FileOperationBackend destination;
   final String targetDirectory;
-  bool _targetDirectoryExisted = false;
+  bool _targetDirectoryReviewed = false;
+  String? _missingDestinationRoot;
+
+  /// Two jobs creating different children may need to create the same
+  /// ancestor first. Keep that subtree reserved until publication settles.
+  String get destinationReservationRoot =>
+      _missingDestinationRoot ?? targetDirectory;
 
   // Preview persists the original name so a late collision can advance the
   // counter. That hint alone carries no staged data or resume checkpoint.
   // Reconstructed plans do not have the live directory check from prepare().
   bool _hasOnlyDuplicateHint(FileOperationEntry entry) {
     final state = entry.recovery;
-    return _targetDirectoryExisted &&
+    return _targetDirectoryReviewed &&
         options.fileConflict == FileConflictPolicy.keepBoth &&
         !entry.source.isFolder &&
         entry.existing == null &&
@@ -375,7 +381,7 @@ class FileOperationPlan {
   }
 
   bool get _canPipelineCopy =>
-      _targetDirectoryExisted &&
+      _targetDirectoryReviewed &&
       options.kind == FileOperationKind.copy &&
       !options.requestsMetadataPreservation &&
       destination.supportsConcurrentWrites &&
@@ -388,6 +394,7 @@ class FileOperationPlan {
 
   // Keep the broad claim when a late collision could require another name.
   bool get _hasFreshTargets =>
+      _missingDestinationRoot == null &&
       _canPipelineCopy &&
       entries.every(
         (entry) => entry.existing == null && entry.recovery == null,
@@ -1209,12 +1216,16 @@ class FileOperationService {
         (entry) => entry.outcome == FileOperationOutcome.pending,
       )) {
         var parent = destination.paths.dirname(entry.destination);
+        var trackingMissingParents = false;
         while (checked.add(parent)) {
           await control?.checkpoint();
           final existing = await targetMetadata.stat(parent);
-          if (existing != null && destination.samePath(parent, target)) {
-            plan._targetDirectoryExisted = true;
+          if (destination.samePath(parent, target)) {
+            plan._targetDirectoryReviewed = true;
+            trackingMissingParents = true;
           }
+          if (existing != null) trackingMissingParents = false;
+          if (trackingMissingParents) plan._missingDestinationRoot = parent;
           if (existing != null &&
               (!existing.isFolder || existing.isSymlink == true)) {
             errors.add(

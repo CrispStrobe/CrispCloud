@@ -19,6 +19,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
+class _RecordingDestination extends LocalOperationBackend {
+  _RecordingDestination() : super(LocalFileService(), isCurrent: () => true);
+
+  final created = <String>[];
+
+  @override
+  Future<void> createDirectory(String path) async {
+    created.add(path);
+    await super.createDirectory(path);
+  }
+}
+
 class _GatedLocal extends LocalOperationBackend {
   _GatedLocal() : super(LocalFileService(), isCurrent: () => true);
 
@@ -41,13 +53,15 @@ class _GatedLocal extends LocalOperationBackend {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  for (final mode in ['files', 'folders', 'merge', 'skip', 'keep']) {
+  for (final mode in ['files', 'folders', 'merge', 'skip', 'keep', 'new']) {
+    final newDirectory = mode == 'new';
     final merge = mode == 'merge';
     final folders = mode == 'folders' || merge;
     final keepBoth = mode == 'keep';
     final skipExisting = mode == 'skip';
     test(
       switch (mode) {
+        'new' => 'local copy creates each missing parent once for three simultaneous streams',
         'merge' => 'local folder merges stream three children and preserve existing files',
         'folders' => 'one local folder selection streams three children before publishing any',
         'keep' => 'local keep both streams three numbered copies without overwriting originals',
@@ -61,12 +75,11 @@ void main() {
         final temp = await Directory.systemTemp.createTemp('crisp-local-copy-');
         addTearDown(() => temp.delete(recursive: true));
         final root = await temp.resolveSymbolicLinks();
-        final output = await Directory(p.join(root, 'copies')).create();
+        final output = newDirectory
+            ? Directory(p.join(root, 'new parent', 'copies'))
+            : await Directory(p.join(root, 'copies')).create();
         final source = _GatedLocal();
-        final destination = LocalOperationBackend(
-          LocalFileService(),
-          isCurrent: () => true,
-        );
+        final destination = _RecordingDestination();
         expect(source.identity, destination.identity);
         final files = <FileItem>[];
         final retained = <String, String>{};
@@ -110,6 +123,10 @@ void main() {
           ),
         );
         expect(plan.errors, isEmpty);
+        if (newDirectory) {
+          expect(await output.parent.exists(), isFalse);
+          expect(plan.hasFixedFileTargets, isFalse);
+        }
         if (merge) {
           expect(plan.entries.where((e) => e.existing != null), hasLength(8));
           expect(plan.hasIsolatedFolderTargets, isFalse);
@@ -167,6 +184,9 @@ void main() {
           TransferJobStatus.completed,
         );
         expect(queue.usedSlots, 0);
+        if (newDirectory) {
+          expect(destination.created, [output.parent.path, output.path]);
+        }
         expect(
           await output.list().length,
           keepBoth ? 2 * files.length : files.length,

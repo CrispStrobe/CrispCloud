@@ -83,7 +83,8 @@ jobs:
             'one local folder selection streams three children before publishing any' `
             'local folder merges stream three children and preserve existing files' `
             'local copy skips existing files between three simultaneous streams' `
-            'local keep both streams three numbered copies without overwriting originals'
+            'local keep both streams three numbered copies without overwriting originals' `
+            'local copy creates each missing parent once for three simultaneous streams'
 
       - name: Ensure parallel folder drops respect active child paths
         if: matrix.fixture == 'parallel uploads'
@@ -93,9 +94,10 @@ jobs:
           $late = 'a late folder conflict drains earlier copies and skip protects children'
           $mixed = 'mixed selection overlaps a merge but drains before a file conflict'
           $skips = 'skip all and excluded entries keep three independent copies running'
-          flutter test --no-pub --reporter expanded --file-reporter json:folders.json --name "$case|$late|$mixed|$skips" test/transfer_job_management_test.dart
+          $parents = 'jobs sharing a missing parent wait while other destinations proceed'
+          flutter test --no-pub --reporter expanded --file-reporter json:folders.json --name "$case|$late|$mixed|$skips|$parents" test/transfer_job_management_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'Folder reservation checks failed' }
-          python tool/verify_live_tests.py folders.json "$case" "$late" "$mixed" "$skips"
+          python tool/verify_live_tests.py folders.json "$case" "$late" "$mixed" "$skips" "$parents"
 
       - name: Check native file publication during pauses, cancellation and competing writes
         if: matrix.fixture == 'local copies'

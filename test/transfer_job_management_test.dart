@@ -666,6 +666,50 @@ void main() {
   );
 
   test(
+    'jobs sharing a missing parent wait while other destinations proceed',
+    () async {
+      final transfers = await _notifier(
+        TransferJournal(MemoryTransferJournalStorage()),
+      );
+      await transfers.setConcurrency(3);
+      final source = _ParallelBackend('source')..file('/a', 'content');
+      final target = _ParallelBackend('target');
+      final first = await _plan(source, target, target: '/target/new/left');
+      final sibling = await _plan(source, target, target: '/target/new/right');
+      final other = await _plan(source, target, target: '/target/elsewhere');
+      expect(first.destinationReservationRoot, '/target/new');
+      expect(sibling.destinationReservationRoot, '/target/new');
+      expect(other.destinationReservationRoot, '/target/elsewhere');
+      final gate = target.blockWrite('/target/new/left/a');
+      Future<void> start(FileOperationPlan plan) async {
+        await transfers.runFileOperation(plan, control: FileOperationControl());
+      }
+
+      final active = start(first);
+      try {
+        await target
+            .writing('/target/new/left/a')
+            .timeout(const Duration(seconds: 5));
+        final waiting = start(sibling);
+        await _until(transfers, () => transfers.queuedCount == 1);
+        expect(
+          transfers.queueBlockedReason(transfers.queuedIds.single),
+          'Path busy',
+        );
+        await start(other).timeout(const Duration(seconds: 5));
+        expect(target.bytes['/target/elsewhere/a'], utf8.encode('content'));
+        expect(target.directories, isNot(contains('/target/new/right')));
+        gate.complete();
+        await waiting;
+        expect(target.bytes['/target/new/right/a'], utf8.encode('content'));
+      } finally {
+        if (!gate.isCompleted) gate.complete();
+        await active;
+      }
+    },
+  );
+
+  test(
     'independent queued uploads share a folder while collisions wait',
     () async {
       final transfers = await _notifier(

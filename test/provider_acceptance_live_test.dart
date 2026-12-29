@@ -363,7 +363,8 @@ enum _UploadScenario {
   folderMerge('one drop merging four existing folders'),
   competingBatches('two batches sharing an increase from two to four slots'),
   skipExisting('a selection interleaved with existing files'),
-  keepBoth('a selection keeping both versions after a late conflict');
+  keepBoth('a selection keeping both versions after a late conflict'),
+  missingParent('a selection creating two missing destination levels');
 
   const _UploadScenario(this.description);
   final String description;
@@ -536,6 +537,10 @@ Future<void> _nextcloudParallelUpload(
     sourceFiles.add(file);
   }
   final target = sandbox.backend;
+  final newDirectory = scenario == _UploadScenario.missingParent;
+  final directory = newDirectory
+      ? '${sandbox.path}/new parent/copies'
+      : sandbox.path;
   if (merge) {
     for (var index = 0; index < fileCount; index++) {
       final folder = '${sandbox.path}/folder $index';
@@ -578,7 +583,7 @@ Future<void> _nextcloudParallelUpload(
               isAvailable: () => drop.isCurrent,
             ),
       destination: target,
-      targetDirectory: sandbox.path,
+      targetDirectory: directory,
       options: FileOperationOptions(
         verifyContents: true,
         fileConflict: switch (scenario) {
@@ -599,6 +604,10 @@ Future<void> _nextcloudParallelUpload(
     }
     if (selections.length > 1) {
       expect(plan.options.fileConflict, FileConflictPolicy.ask);
+    }
+    if (newDirectory) {
+      expect(await target.stat('${sandbox.path}/new parent'), isNull);
+      expect(plan.hasFixedFileTargets, isFalse);
     }
     plans.add(plan);
   }
@@ -637,7 +646,7 @@ Future<void> _nextcloudParallelUpload(
   final jobIds = <String>[];
   final probe = _StageUploadProbe(
     endpoint,
-    sandbox.path.substring(1),
+    newDirectory ? 'copies' : sandbox.path.substring(1),
     expectedPeak: expectedPeak,
     folderDrops: folderDrops,
     onBodyHeld: (count) async {
@@ -717,7 +726,14 @@ Future<void> _nextcloudParallelUpload(
       unorderedEquals(retained),
     );
   }
-  final remote = await target.list(sandbox.path);
+  if (newDirectory) {
+    expect((await target.list(sandbox.path)).single.name, 'new parent');
+    expect(
+      (await target.list('${sandbox.path}/new parent')).single.name,
+      'copies',
+    );
+  }
+  final remote = await target.list(directory);
   if (folderDrops) {
     expect(
       remote.map((item) => item.name),
@@ -742,7 +758,7 @@ Future<void> _nextcloudParallelUpload(
   }
   for (final entry in contents.entries) {
     expect(
-      await sandbox.client.downloadFileBytes('${sandbox.path}/${entry.key}'),
+      await sandbox.client.downloadFileBytes('$directory/${entry.key}'),
       entry.value,
       reason: entry.key,
     );

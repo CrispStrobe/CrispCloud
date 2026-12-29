@@ -76,8 +76,14 @@ support it. This includes Windows pane uploads and files dropped from
 Explorer, even above 1 MiB. A single file still takes one slot. Provider
 limits or request pacing can reduce parallelism.
 
-When copying between local panes, new files in an existing destination
-can use several slots in the same job. Separate uploads of new folders
+When copying between local panes, new files can use several slots even if
+the destination does not exist yet. The files share the work of creating
+missing directories. A job reserves the first missing directory and its
+subtree until it finishes. If `Trips` is missing, a job creating `Trips/May`
+waits for one already creating `Trips/April`. Copies outside `Trips` can
+continue.
+
+Separate uploads of new folders
 can also run together under the same existing parent. For example, drops of
 `Photos` and `Music` can proceed together, even if both contain `cover.jpg`.
 Another job targeting `Photos/cover.jpg` waits for the `Photos` job to finish.

@@ -28,6 +28,7 @@ UPLOAD_CASES = [
         "two batches sharing an increase from two to four slots",
         "a selection interleaved with existing files",
         "a selection keeping both versions after a late conflict",
+        "a selection creating two missing destination levels",
     )
 ]
 
