@@ -39,6 +39,12 @@ minimum and reads every architecture of bundled Mach-O files with vtool.
 A new framework requiring a later system will fail verification. Review
 the dependency before changing the supported minimum.
 
+The `super_native_extensions` CocoaPods phase uses the compiler from
+`rustup which --toolchain stable rustc` to match CargoKit's stable Cargo.
+Install the stable Rust toolchain with rustup. The phase checks deployment
+targets in the static archive before linking because the final app can
+advertise macOS 13 even when a linked object requires a newer release.
+
 Local Mac development uses `bash tool/build_macos_local.sh --debug` or
 `bash tool/build_macos_local.sh --release`. These sign and verify the
 sandboxed app with the installed development identity. For a locally signed

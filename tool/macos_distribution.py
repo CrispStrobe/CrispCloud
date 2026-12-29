@@ -100,6 +100,20 @@ def check_build_versions(path, output):
             raise ValueError(f'{path} ({arch}) requires macOS {version[1]}, above {MINIMUM_MACOS}')
 
 
+def check_archive(archive):
+    # The final executable only records the linker's target. Inspect the
+    # inputs before linking so a newer Rust runtime cannot hide behind it.
+    output = subprocess.check_output(['otool', '-arch', 'all', '-l', str(archive)], text=True)
+    versions = re.findall(
+        r'^\s*cmd LC_VERSION_MIN_MACOSX\s+cmdsize \d+\s+version (\S+)|^\s*minos (\S+)',
+        output, re.M)
+    if not versions:
+        raise ValueError(f'{archive}: missing deployment targets in static archive')
+    newest = max((old or new for old, new in versions), key=version_tuple)
+    if version_tuple(newest) > version_tuple(MINIMUM_MACOS):
+        raise ValueError(f'{archive} contains objects requiring macOS {newest}, above {MINIMUM_MACOS}')
+
+
 def check_minimum_macos(app):
     contents = app / 'Contents'
     info = plistlib.loads((contents / 'Info.plist').read_bytes())
@@ -221,12 +235,15 @@ def main():
     reader = commands.add_parser('profile')
     reader.add_argument('--app', type=Path, required=True)
     commands.add_parser('stage')
+    commands.add_parser('check-archive').add_argument('archive', type=Path)
     args = parser.parse_args()
     try:
         if args.command == 'build':
             arguments = args.arguments[1:] if args.arguments[:1] == ['--'] else args.arguments
             return build(args.profile, args.fuse, args.flutter, arguments)
-        if args.command == 'stage':
+        if args.command == 'check-archive':
+            check_archive(args.archive)
+        elif args.command == 'stage':
             output = Path(os.environ['TARGET_BUILD_DIR']) / os.environ['UNLOCALIZED_RESOURCES_FOLDER_PATH']
             print(str(stage(os.environ.get('CRISP_BUILD_PROFILE', 'appstore'), output,
                             os.environ.get('DART_DEFINES', ''))).lower())
