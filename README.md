@@ -5,25 +5,23 @@
 Open-source and privacy-first. Runs on macOS, Windows, Linux, Android, iOS and
 the web/PWA, with local, cloud, network and archive sources in one workspace.
 
-## CrispCloud 1.3.13 · build 62
+## CrispCloud 1.3.14 · build 63
 
-[Release notes](docs/releases/1.3.13.md) · [Published downloads](https://github.com/CrispStrobe/CrispCloud/releases)
+[Release notes](docs/releases/1.3.14.md) · [Published downloads](https://github.com/CrispStrobe/CrispCloud/releases)
 
-For **Windows x64**, download `crispcloud-windows-x64.zip` from the release,
-extract the entire folder and run `crisp_cloud.exe` alongside its DLLs and data.
-The ZIP contains an unsigned application. If Windows reports a missing
-`MSVCP140.dll`, `VCRUNTIME140.dll` or `VCRUNTIME140_1.dll`, install the
+For **Windows x64**, run `crispcloud-windows-x64-setup.exe` to install for your
+account, or extract the entire `crispcloud-windows-x64.zip` and open
+`crisp_cloud.exe` alongside its DLLs and data. Both packages include the x64
+Visual C++ runtime. Windows may warn if the package is unsigned.
+
+If you still use 1.3.13 and see a missing `MSVCP140.dll`, `VCRUNTIME140.dll`
+or `VCRUNTIME140_1.dll` error, install the
 [x64 Visual C++ Redistributable from Microsoft](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170)
-and reopen CrispCloud. Version 1.3.13 requires these libraries on the PC.
+and reopen CrispCloud.
 
-This update keeps queued transfers tied to the selected accounts, recovers
-interrupted work and picks up local edits in watched folders. See the
-[transfer guide](docs/transfer-queue.md) for recovery and scheduling details.
+### What's new
 
-### In development
-
-[Unreleased changes](docs/releases/unreleased.md) include a Windows installer,
-an account-specific **More commands → Start folder** setting, a shorter editor
+This release adds an account-specific **More commands → Start folder** setting, a shorter editor
 menu and a preview before restoring saved tabs. SFTP opens at the server’s
 login directory by default. The quick copy and move dialogs identify both
 panes and keep the destination you reviewed. Press **F2** for full options.

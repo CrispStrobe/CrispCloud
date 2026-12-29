@@ -299,6 +299,12 @@ class ReleasePublicationTests(unittest.TestCase):
 
     def test_windows_starts_immediately_but_upload_waits_for_checks(self):
         jobs = workflow_jobs("release")
+        live = jobs["qualify-windows-live"]
+        self.assertIn("uses: ./.github/workflows/windows-live.yml", live)
+        self.assertIn("source_sha: ${{ github.sha }}", live)
+        self.assertNotIn("needs:", live)
+        self.assertNotIn("WIN_CERT", live)
+        self.assertNotIn("secrets: inherit", live)
         caller = jobs["windows-binaries"]
         standalone = workflow_jobs("app-binaries")["windows"]
         for job in (caller, standalone):
@@ -336,7 +342,7 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertIn("needs: windows-package", verify)
         self.assertIn("runs-on: windows-latest", verify)
         self.assertIn("tool/verify_windows_distribution.py --disposable-runner", verify)
-        self.assertIn("needs: [test, create-release, windows-binaries]", upload)
+        self.assertIn("needs: [test, create-release, windows-binaries, qualify-windows-live]", upload)
         self.assertIn("actions/download-artifact@", upload)
         self.assertNotIn("name: crispcloud-windows-x64\n", package)
         for job in (package, verify):

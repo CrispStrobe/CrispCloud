@@ -20,7 +20,7 @@ Non-negotiables:
 
 ## Now
 
-The [development notes](docs/releases/unreleased.md) describe the current
+The [1.3.14 notes](docs/releases/1.3.14.md) describe the current
 navigation, transfer and recovery changes. Before the next release, validate the
 installer on Windows, compare startup and memory measurements against the prior
 installer when one is available, and run the [provider checks](docs/provider-acceptance.md)

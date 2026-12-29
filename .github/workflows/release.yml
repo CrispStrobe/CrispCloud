@@ -405,9 +405,18 @@ jobs:
       WIN_CERT_PFX: ${{ secrets.WIN_CERT_PFX }}
       WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
 
+  qualify-windows-live:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows-live.yml
+    with:
+      source_sha: ${{ github.sha }}
+    secrets:
+      GH_PAT: ${{ secrets.GH_PAT }}
+
   build-windows:
     name: Upload verified Windows packages
-    needs: [test, create-release, windows-binaries]
+    needs: [test, create-release, windows-binaries, qualify-windows-live]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v5
