@@ -378,6 +378,35 @@ class ReleasePublicationTests(unittest.TestCase):
         )
         self.assertIn("crispcloud-windows-x64-setup.exe", release.REQUIRED_ASSETS)
 
+    @unittest.skipUnless(shutil.which("bash"), "workflow uses Bash")
+    def test_candidate_tags_cannot_publish_as_stable(self):
+        job = workflow_jobs("release")["create-release"]
+        meta = script(step_named(job, "Determine tag and release flags"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pubspec.yaml").write_text("version: 1.3.15+64\n")
+            output = root / "outputs"
+            for event, tag, expected in [
+                ("push", "v1.3.15-rc.1", "true"),
+                ("workflow_dispatch", "v1.3.15-rc.2", "true"),
+                ("push", "v1.3.15", "false"),
+                ("push", "v1.3.14", None),
+                ("push", "v1.3.15-rc.invalid", None),
+            ]:
+                with self.subTest(event=event, tag=tag):
+                    output.write_text("")
+                    env = dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_OUTPUT=str(output),
+                               GITHUB_REF="refs/tags/" + tag, REQUESTED_TAG=tag,
+                               REQUESTED_PRERELEASE="false")
+                    result = subprocess.run(["bash", "-c", meta], cwd=root, env=env, capture_output=True)
+                    if expected is None:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(output.read_text(), "")
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(output.read_text().splitlines(), [
+                            "app_version=1.3.15+64", "tag=" + tag, "is_prerelease=" + expected])
+
     def test_stable_release_uses_versioned_notes_and_binary_revision(self):
         changelog = script(step_named(workflow_jobs("release")["create-release"], "Generate changelog"))
         self.assertIn('"$TAG" == "v$VERSION"', changelog)

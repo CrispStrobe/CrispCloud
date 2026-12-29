@@ -5,9 +5,9 @@
 Open-source and privacy-first. Runs on macOS, Windows, Linux, Android, iOS and
 the web/PWA, with local, cloud, network and archive sources in one workspace.
 
-## CrispCloud 1.3.14 · build 63
+## CrispCloud 1.3.15 RC 1 · build 64
 
-[Release notes](docs/releases/1.3.14.md) · [Published downloads](https://github.com/CrispStrobe/CrispCloud/releases)
+[Release notes](docs/releases/1.3.15.md) · [Published downloads](https://github.com/CrispStrobe/CrispCloud/releases)
 
 For **Windows x64**, run `crispcloud-windows-x64-setup.exe` to install for your
 account, or extract the entire `crispcloud-windows-x64.zip` and open
@@ -19,12 +19,18 @@ or `VCRUNTIME140_1.dll` error, install the
 [x64 Visual C++ Redistributable from Microsoft](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170)
 and reopen CrispCloud.
 
-### What's new
+### What's new in the release candidate
 
-This release adds an account-specific **More commands → Start folder** setting, a shorter editor
-menu and a preview before restoring saved tabs. SFTP opens at the server’s
-login directory by default. The quick copy and move dialogs identify both
-panes and keep the destination you reviewed. Press **F2** for full options.
+On macOS 13 or later, choose the **direct download** for a local host
+terminal, external tools and optional FUSE mounts. **TestFlight** uses
+built-in terminal commands for local files. Both editions support SSH,
+SFTP, remote tmux and read-only VeraCrypt browsing.
+
+In **About**, the CrispOffice link now points to the exact source revision
+bundled with CrispCloud. This candidate also includes the transfer and ZIP
+changes documented in the [1.3.14 notes](docs/releases/1.3.14.md).
+
+### Parallel transfers and large ZIPs
 
 In **Operations**, set **Parallel transfers** to control how many files can run
 at once. The default is three. A multi-file upload stays in one job, which
