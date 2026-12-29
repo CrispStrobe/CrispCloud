@@ -2177,7 +2177,6 @@ class FileOperationService {
         target.supportsConcurrentWrites &&
         !options.requestsMetadataPreservation &&
         !options.preallocate &&
-        rateLimiter == null &&
         !verifiedBlocks &&
         reserved.length == plan.entries.length;
     bool independent(FileOperationEntry entry) =>

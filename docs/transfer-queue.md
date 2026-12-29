@@ -106,8 +106,16 @@ can share the available slots. If another writer takes a previewed name,
 the queue waits for active files to finish before choosing a new number.
 It skips numbers already reserved for other files in the selection.
 
-Moves, metadata preservation, verified delta copies, preallocation,
-per-operation rate limiting and entries with recovery state stay sequential.
+The **Client streaming rate (KiB/s)** field sets a shared limit for one job.
+For example, with 1,024 KiB/s and three active files, the three copy streams
+share 1 MiB/s. Ready streams take turns. A file waiting on a slow destination
+gives other files a chance to use the available rate. Pausing does not build
+up credit. Separate jobs have independent limits. Verification reads and
+native or server-side copies are exempt. Providers that buffer data can
+upload it in bursts.
+
+Moves, metadata preservation, verified delta copies, preallocation and
+entries with recovery state stay sequential.
 Stopping after an error prevents new starts.
 Files already in flight may finish.
 

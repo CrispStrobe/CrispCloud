@@ -33,7 +33,8 @@ Choose **Skip** to leave existing files alone or **Keep both** to copy
 under numbered names. Both options support parallel transfers.
 Local copies can use several slots even when CrispCloud needs to create
 the destination first. Choose **Job actions → Show files** to follow each
-active file.
+active file. Set **Client streaming rate (KiB/s)** to share one limit across
+the files in a job. Leave it blank for unlimited streaming.
 See [queue limits](docs/transfer-queue.md#scheduling-and-parallelism).
 
 **Create archive** now accepts ordinary files selected in a native pane when
@@ -157,7 +158,7 @@ platform. Stable releases and App Store distribution remain separate.
 ## Tests
 
 Run [Windows live tests](.github/workflows/windows-live.yml) from GitHub
-Actions to check two 7 GiB ZIP cases, eleven concurrent upload scenarios and
+Actions to check two 7 GiB ZIP cases, twelve concurrent upload scenarios and
 parallel local copies. The job summaries list the verified live tests.
 
 ```bash

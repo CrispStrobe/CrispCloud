@@ -30,10 +30,15 @@ continue to use the same digest format.
 The [Windows live tests](../../.github/workflows/windows-live.yml) workflow
 checks a single compressed 7 GiB file and a three-file 7 GiB selection
 without compression. It reads back both archives and compares every byte
-with the originals. Separate jobs check eleven parallel upload scenarios,
+with the originals. Separate jobs check twelve parallel upload scenarios,
 concurrent local copies and Windows file paths.
 
 ## Parallel uploads and local copies
+
+Setting a client streaming rate now allows parallel file transfers. Files in
+the same job share the limit, even when you change the number of slots.
+Verification and native or server-side copies are exempt. Buffered uploads
+can briefly exceed the selected rate.
 
 Local copies now run in parallel even when the destination does not exist
 yet. Jobs that need to create the same parent folder wait their turn.

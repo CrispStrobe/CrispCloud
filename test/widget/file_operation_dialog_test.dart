@@ -1453,7 +1453,7 @@ void main() {
       expect(tester.widget<TextField>(rate).controller!.text, '0.5');
       expect(
         find.text(
-          'Limits bytes fed to the copy stream. Verification and native/server-side copies are not limited; buffered uploads may still burst.',
+          'All files in this job share the limit. Verification and native or server-side copies are exempt. Buffered uploads may briefly exceed it.',
         ),
         findsOneWidget,
       );

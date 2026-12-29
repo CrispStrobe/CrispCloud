@@ -364,7 +364,8 @@ enum _UploadScenario {
   competingBatches('two batches sharing an increase from two to four slots'),
   skipExisting('a selection interleaved with existing files'),
   keepBoth('a selection keeping both versions after a late conflict'),
-  missingParent('a selection creating two missing destination levels');
+  missingParent('a selection creating two missing destination levels'),
+  limited('a selection sharing one client speed limit');
 
   const _UploadScenario(this.description);
   final String description;
@@ -509,6 +510,8 @@ Future<void> _nextcloudParallelUpload(
   final local = LocalOperationBackend(_Local(), isCurrent: () => true);
   final sourceFiles = <File>[];
   final contents = <String, Uint8List>{};
+  final limited = scenario == _UploadScenario.limited;
+  const rate = 4 * 1024 * 1024;
   final keepBoth = scenario == _UploadScenario.keepBoth;
   final skipExisting = scenario == _UploadScenario.skipExisting;
   final retained = <String>{};
@@ -586,6 +589,7 @@ Future<void> _nextcloudParallelUpload(
       targetDirectory: directory,
       options: FileOperationOptions(
         verifyContents: true,
+        clientBytesPerSecond: limited ? rate : null,
         fileConflict: switch (scenario) {
           _UploadScenario.skipExisting => FileConflictPolicy.skip,
           _UploadScenario.keepBoth => FileConflictPolicy.keepBoth,
@@ -662,6 +666,7 @@ Future<void> _nextcloudParallelUpload(
       }
     },
   );
+  final elapsed = Stopwatch()..start();
   await http.runWithClient(() async {
     if (plans.length == 1) {
       await _copy(queue, plans.single);
@@ -708,6 +713,14 @@ Future<void> _nextcloudParallelUpload(
       );
     }
   }, () => _StageObservingClient(probe));
+  elapsed.stop();
+  if (limited) {
+    final bytes = contents.values.fold<int>(0, (n, data) => n + data.length);
+    expect(
+      elapsed.elapsedMicroseconds,
+      greaterThanOrEqualTo(bytes * Duration.microsecondsPerSecond ~/ rate),
+    );
+  }
   expect(probe.peak, expectedPeak);
   expect(probe.active, 0);
   expect(

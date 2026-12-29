@@ -68,7 +68,7 @@ jobs:
         run: |
           flutter test --no-pub --concurrency=1 --reporter expanded `
             test/native_windows_path_test.dart test/native_file_primitives_test.dart `
-            test/native_copy_primitives_test.dart test/transfer_sha256_test.dart `
+            test/native_copy_primitives_test.dart test/transfer_sha256_test.dart test/stream_rate_limiter_test.dart `
             test/widget/archive_zip_space_test.dart test/widget/archive_background_creation_dialog_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'Windows path, digest or ZIP dialog checks failed' }
 

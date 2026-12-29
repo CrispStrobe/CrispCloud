@@ -1902,7 +1902,7 @@ class _FileOperationDialogState extends ConsumerState<FileOperationDialog> {
                           ),
                           hintText: context.commanderTr("Unlimited"),
                           helperText: context.commanderTr(
-                            "Limits bytes fed to the copy stream. Verification and native/server-side copies are not limited; buffered uploads may still burst.",
+                            "All files in this job share the limit. Verification and native or server-side copies are exempt. Buffered uploads may briefly exceed it.",
                           ),
                           helperMaxLines: 5,
                           border: const OutlineInputBorder(),

@@ -29,6 +29,7 @@ UPLOAD_CASES = [
         "a selection interleaved with existing files",
         "a selection keeping both versions after a late conflict",
         "a selection creating two missing destination levels",
+        "a selection sharing one client speed limit",
     )
 ]
 
