@@ -49,13 +49,17 @@ Future<void> _pump(WidgetTester tester, {
 }
 
 void main() {
-  testWidgets('large selections offer folder output without an unusable ZIP action', (tester) async {
+  testWidgets('large selections offer separate copies and direct ZIP output', (tester) async {
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: GalleryExportDialog(
       requests: List.generate(250, (_) => _request()), service: _PreparedService(_ready()),
+      chooseZipFolder: () async => null,
     ))));
     await tester.pumpAndSettle();
     expect(find.text('Convert to folder…'), findsOneWidget);
     expect(find.text('Create ZIP'), findsNothing);
+    await tester.tap(find.text('Save ZIP…'));
+    await tester.pumpAndSettle();
+    expect(find.text('Save copy'), findsNothing);
     expect(find.textContaining('250 selected'), findsOneWidget);
     expect(tester.takeException(), isNull);
   }, skip: !GalleryFolderExport.supported);

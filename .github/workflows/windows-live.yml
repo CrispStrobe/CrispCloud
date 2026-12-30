@@ -145,7 +145,17 @@ jobs:
           }
           if (!$scratch) { throw 'No writable drive for ZIP64 fixtures' }
           $env:TEMP = $env:TMP = $scratch.FullName
+          "CRISP_PHOTO_ZIP_SCRATCH=$($scratch.FullName)" >> $env:GITHUB_ENV
           Write-Host "ZIP64 drive $($drive.Name) has $([math]::Round($drive.Free / 1GB, 1)) GiB free"
           flutter test --no-pub --concurrency=1 --reporter expanded --file-reporter json:zip-events.json --dart-define=CRISP_ZIP_7G=true --plain-name "$env:ZIP_TEST" test/archive_zip_creation_live_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'ZIP64 acceptance failed' }
           python tool/verify_live_tests.py zip-events.json "$env:ZIP_TEST"
+
+      - name: Stream a 7 GiB photo ZIP and verify every member
+        if: matrix.fixture == 'stored selection'
+        shell: pwsh
+        run: |
+          if (!(Test-Path $env:CRISP_PHOTO_ZIP_SCRATCH)) { throw 'Photo ZIP scratch directory missing' }
+          flutter test --no-pub --concurrency=1 --reporter expanded --file-reporter json:photo-zip.json --dart-define=CRISP_PHOTO_ZIP_7G=true test/gallery_zip_export_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Photo ZIP acceptance failed' }
+          python tool/verify_live_tests.py photo-zip.json 'desktop photo ZIP 7 GiB'

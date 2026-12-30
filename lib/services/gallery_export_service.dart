@@ -144,7 +144,7 @@ class GalleryExportCancellation {
   void cancel() => _cancelled = true;
 }
 
-enum GalleryExportStage { loading, processing, finishing }
+enum GalleryExportStage { loading, processing, writing, finishing }
 
 class GalleryExportProgress {
   const GalleryExportProgress({
@@ -196,6 +196,7 @@ class GalleryExportReport {
     this.bytes,
     this.cancelled = false,
     this.savedToFolder = false,
+    this.savedArchivePath,
   }) : items = List.unmodifiable(items);
 
   final Uint8List? bytes;
@@ -204,6 +205,7 @@ class GalleryExportReport {
   final List<GalleryExportItemResult> items;
   final bool cancelled;
   final bool savedToFolder;
+  final String? savedArchivePath;
   int get succeeded => items.where((item) => item.succeeded).length;
   int get failed => items.where((item) => !item.succeeded).length;
   bool get hasOutput => !cancelled && succeeded > 0 &&
@@ -218,10 +220,9 @@ typedef GalleryCopyWriter = Future<String> Function(String name, Uint8List bytes
 
 class GalleryExportService {
   GalleryExportService({
-    required GalleryExportImageLoader loadImage,
+    required this._loadImage,
     GalleryExportLimits? limits,
-  }) : _loadImage = loadImage,
-       limits = limits ?? const GalleryExportLimits(),
+  }) : limits = limits ?? const GalleryExportLimits(),
        folderLimits = limits ?? GalleryExportLimits.folder,
        nativeFolderLimits = limits ?? GalleryExportLimits.nativeFolder;
 
@@ -311,6 +312,12 @@ class GalleryExportService {
           outputs.add(_EncodedFile(name, converted.bytes));
           outputBytes += converted.bytes.length;
         } else {
+          onProgress?.call(GalleryExportProgress(
+            completed: items.length, total: requests.length,
+            stage: GalleryExportStage.writing, fileName: name,
+          ));
+          if (token.isCancelled) break;
+          _assertCurrent(request);
           try {
             name = await save(name, converted.bytes);
           } catch (_) {
@@ -343,15 +350,7 @@ class GalleryExportService {
       completed: items.length, total: requests.length,
       stage: GalleryExportStage.finishing,
     ));
-    final manifest = utf8.encode(const JsonEncoder.withIndent('  ').convert({
-      'application': 'CrispCloud',
-      'format': options.format.name,
-      'note': 'Independent copies. First frame/page only. '
-          'EXIF, IPTC and XMP are not copied. JPEG transparency is white.',
-      'files': items.map((item) => item.toJson()).toList(),
-    }));
-    outputs.add(_EncodedFile('crispcloud-export-report.json',
-      Uint8List.fromList(manifest)));
+    outputs.add(_EncodedFile(galleryManifestName, galleryManifest(options, items)));
     final zip = await compute(_encodeZip, _ZipWork(outputs, limits.maxArchiveBytes));
     _assertAllCurrent(requests);
     return GalleryExportReport(
@@ -762,6 +761,17 @@ _ConvertedImage _contactTile(_ImageWork work) {
   return _ConvertedImage(pixels.getBytes(order: image.ChannelOrder.rgba),
     pixels.width, pixels.height, decoded.multipleFrames);
 }
+
+const galleryManifestName = 'crispcloud-export-report.json';
+
+Uint8List galleryManifest(GalleryConversionOptions options,
+    List<GalleryExportItemResult> items) => utf8.encode(const JsonEncoder.withIndent('  ').convert({
+      'application': 'CrispCloud',
+      'format': options.format.name,
+      'note': 'Independent copies. First frame/page only. '
+          'EXIF, IPTC and XMP are not copied. JPEG transparency is white.',
+      'files': items.map((item) => item.toJson()).toList(),
+    }));
 
 class _EncodedFile {
   const _EncodedFile(this.name, this.bytes);

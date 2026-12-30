@@ -27,31 +27,42 @@ class GalleryFolderExport {
     return GalleryFolderExport(directory, files);
   }
 
-  Future<String> save(String name, Uint8List bytes) async {
-    if (name.isEmpty ||
-        name == '.' ||
-        name == '..' ||
-        name.contains('/') ||
-        name.contains('\\') ||
-        name.contains(':')) {
-      throw ArgumentError.value(name);
-    }
-    final base = p.basenameWithoutExtension(name);
-    final extension = p.extension(name);
-    for (var n = 1; n <= 1000; n++) {
-      final candidate = n == 1 ? name : '$base ($n)$extension';
-      final path = p.join(directory, candidate);
-      try {
-        await files.saveFileReportingResult(path, bytes, overwrite: false);
-        return candidate;
-      } on FileSystemException catch (error) {
-        // EEXIST, ERROR_FILE_EXISTS and ERROR_ALREADY_EXISTS.
-        if (error is! PathExistsException &&
-            !const {17, 80, 183}.contains(error.osError?.errorCode)) {
-          rethrow;
-        }
+  Future<String> save(String name, Uint8List bytes) =>
+      allocateGalleryCopy(name, (candidate) async {
+        await files.saveFileReportingResult(
+          p.join(directory, candidate),
+          bytes,
+          overwrite: false,
+        );
+      });
+}
+
+Future<String> allocateGalleryCopy(
+  String name,
+  Future<void> Function(String) create,
+) async {
+  if (name.isEmpty ||
+      name == '.' ||
+      name == '..' ||
+      name.contains('/') ||
+      name.contains('\\') ||
+      name.contains(':')) {
+    throw ArgumentError.value(name);
+  }
+  final base = p.basenameWithoutExtension(name);
+  final extension = p.extension(name);
+  for (var n = 1; n <= 1000; n++) {
+    final candidate = n == 1 ? name : '$base ($n)$extension';
+    try {
+      await create(candidate);
+      return candidate;
+    } on FileSystemException catch (error) {
+      // EEXIST, ERROR_FILE_EXISTS and ERROR_ALREADY_EXISTS.
+      if (error is! PathExistsException &&
+          !const {17, 80, 183}.contains(error.osError?.errorCode)) {
+        rethrow;
       }
     }
-    throw FileSystemException('No unused copy name available', directory);
   }
+  throw FileSystemException('No unused copy name available', name);
 }
