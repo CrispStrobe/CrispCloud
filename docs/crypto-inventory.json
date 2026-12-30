@@ -1607,7 +1607,7 @@
     "Photo export previews reuse the image codecs and presets store edit preferences. Windows qualification exercises the packaged app with synthetic images. No cryptographic feature or dependency changes.",
     "The CLI adds registered Google Drive and OneDrive OAuth clients with the standard S256 PKCE flow over provider TLS and an ephemeral loopback callback. It uses the existing Dart crypto dependency for SHA-256 and OS permissions for its separate CLI token files. Shared desktop provider helpers expose endpoints and path encoding to the GUI without changing its credential store. Editor tabs preserve existing captured storage targets and save behavior.",
     "Editor focus and file-pane switching preserve captured save targets and existing credential ownership. CrispOffice 1cbaff2ab refreshes document controllers, layout, PDF rendering, and Arabic proofreading assets. The existing local Zotero dialog test patch was reconciled. The application dependency lock is unchanged.",
-    "Viewer panes and recent files retain the captured file source across layout changes. Preview loading keeps the existing account availability checks."
+    "Viewer panes and recent files retain the captured file source across layout changes. Preview loading keeps the existing account availability checks. Editable EPUB sessions keep their dedicated save and close workflow."
   ],
   "external_source_manifests": [
     "docs/ebook-source-manifest.json"

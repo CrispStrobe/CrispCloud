@@ -213,17 +213,19 @@ Future<InternalViewerAction> showInternalViewer(
       : null;
   final title = displayName ?? file.name;
 
-  Widget viewer(BuildContext _) => _ViewerSessionHost(
+  Widget viewer({bool panePreview = false}) => _ViewerSessionHost(
     file: file,
     side: side,
     bytesOverride: bytesOverride,
     displayName: displayName,
+    panePreview: panePreview,
     origin: capturedOrigin ?? origin,
     onFileChanged: onFileChanged,
     secondaryPdfViewer: secondaryPdfViewer,
   );
 
   if (workspace.available &&
+      !isEbookFileName(title) &&
       capturedOrigin?.isCurrent == true &&
       ModalRoute.of(context)?.isCurrent != false) {
     final source = capturedOrigin!;
@@ -239,7 +241,7 @@ Future<InternalViewerAction> showInternalViewer(
             .read(panelProvider(side))
             .storageDisplayName(source.storageReference),
         isCurrent: () => source.isCurrent,
-        builder: viewer,
+        builder: (_) => viewer(panePreview: true),
         onRecentResult: onRecentEdit == null
             ? null
             : (result) async {
@@ -254,7 +256,7 @@ Future<InternalViewerAction> showInternalViewer(
     context: context,
     animationStyle: AnimationStyle.noAnimation,
     barrierDismissible: false,
-    builder: (context) => Dialog.fullscreen(child: viewer(context)),
+    builder: (_) => Dialog.fullscreen(child: viewer()),
   );
   return result ?? InternalViewerAction.close;
 }
@@ -270,6 +272,7 @@ class _ViewerSessionHost extends ConsumerStatefulWidget {
     this.origin,
     this.onFileChanged,
     this.secondaryPdfViewer = false,
+    this.panePreview = false,
   });
   final FileItem file;
   final PanelSide side;
@@ -278,6 +281,7 @@ class _ViewerSessionHost extends ConsumerStatefulWidget {
   final PanelFileOrigin? origin;
   final ValueChanged<FileItem>? onFileChanged;
   final bool secondaryPdfViewer;
+  final bool panePreview;
   @override
   ConsumerState<_ViewerSessionHost> createState() => _ViewerSessionHostState();
 }
@@ -295,7 +299,12 @@ class _ViewerSessionHostState extends ConsumerState<_ViewerSessionHost> {
     }
     final panel = ref.read(panelProvider(widget.side));
     final visible = (panel.displayedFiles ?? const <FileItem>[])
-        .where((file) => !file.isFolder && file.name != '..')
+        .where(
+          (file) =>
+              !file.isFolder &&
+              file.name != '..' &&
+              (!widget.panePreview || !isEbookFileName(file.name)),
+        )
         .toList();
     final selected = visible.where(panel.selection.contains).toList();
     final candidates = widget.bytesOverride != null

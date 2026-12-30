@@ -615,7 +615,7 @@ Future<void> _viewFile(
   } finally {
     // Keep the file selected and the panel keyboard-focused after the viewer
     // closes, so F3/F4 can be pressed again immediately.
-    panel.restoreCursorAndFocus(viewedFile);
+    if (context.mounted) panel.restoreCursorAndFocus(viewedFile);
   }
 }
 

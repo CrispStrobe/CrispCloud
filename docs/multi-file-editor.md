@@ -34,7 +34,8 @@ Use **Swap pinned viewers** to exchange positions. **Focus viewer** gives one
 file the full content area, and **Restore split view** brings back both panes.
 **Show folder** brings the folder back for that pane. **Recent files** reopens
 a previously viewed file in the current slot. The history shows each file's
-original storage source and lasts for the current browser session.
+original storage source and lasts for the current browser session. EPUB files
+open in the dedicated editor with its save and close controls.
 
 ## CrispOffice source reviewed
 

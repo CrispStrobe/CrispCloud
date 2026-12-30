@@ -463,6 +463,7 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
               ),
             if (!viewerFocused) const SynchronizedBrowsingStatus(),
             Expanded(
+              key: const ValueKey('viewer-pane-host'),
               child: ViewerPaneHost(
                 files: (context, left, right) => LayoutBuilder(
                   builder: (context, constraints) {
@@ -512,7 +513,11 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
                 ),
             ],
             // Hiding the viewport keeps interactive processes running.
-            Offstage(offstage: viewerFocused, child: const TerminalPanelHost()),
+            Offstage(
+              key: const ValueKey('browser-terminal-host'),
+              offstage: viewerFocused,
+              child: const TerminalPanelHost(),
+            ),
             if (!viewerFocused)
               FKeyBar(
                 onAction: (action) => _handleFKeyAction(context, ref, action),
