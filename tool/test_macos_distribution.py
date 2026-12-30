@@ -193,6 +193,40 @@ class ProfileTests(unittest.TestCase):
             self.assertFalse(settings_path.exists())
             self.assertEqual(parent.read_text(), 'ARCHS = arm64\n')
 
+    def test_release_targets_disable_xcode_debug_entitlement_injection(self):
+        project = (distribution.ROOT / 'macos/Runner.xcodeproj/project.pbxproj').read_text()
+        # The four signed targets have separate Release, Debug and Profile
+        # configurations. Ensure only Release disables injection.
+        import re
+        configs = re.findall(
+            r'/\* (Release|Debug|Profile) \*/ = \{\n\s+isa = XCBuildConfiguration;'
+            r'(.*?)\n\s+name = \1;', project, flags=re.S)
+        found = set()
+        for name, config in configs:
+            setting = re.search(r'CODE_SIGN_ENTITLEMENTS = (.*?);', config)
+            if not setting:
+                continue
+            if name == 'Release':
+                self.assertIn('CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;', config)
+                found.add(setting.group(1).strip('"'))
+            else:
+                self.assertNotIn('CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;', config)
+        self.assertEqual(found, {'$(CRISP_APP_ENTITLEMENTS)',
+            'FinderExtension/FinderExtension.entitlements',
+            'ShareExtension/ShareExtension.entitlements',
+            'CrispCloudFileProvider/CrispCloudFileProvider.entitlements'})
+
+    def test_both_release_profiles_reject_debugging_entitlements_with_bundle_path(self):
+        for profile in ('appstore', 'github'):
+            for key in ('get-task-allow', 'com.apple.security.get-task-allow'):
+                bundle = Path('CrispCloud.app/Contents/PlugIns/FinderExtension.appex')
+                vals = {'com.apple.security.app-sandbox': profile == 'appstore', key: True}
+                with mock.patch.object(subprocess, 'check_output', return_value=plistlib.dumps(vals)):
+                    with self.assertRaisesRegex(ValueError, 'FinderExtension.appex: .*get-task-allow'):
+                        distribution.verify_signed_entitlements(profile, bundle)
+                vals[key] = False
+                distribution.check_entitlements(profile, vals)
+
     def test_entitlement_policy_rejects_swapped_signed_profiles(self):
         for profile, sandbox in [('github', True), ('appstore', False)]:
             with self.subTest(profile=profile), self.assertRaises(ValueError):

@@ -59,6 +59,10 @@ def app_profile(app):
 def check_entitlements(profile, entitlements):
     if profile not in ENTITLEMENTS:
         raise ValueError('Unknown macOS distribution profile')
+    # A shipping direct host must not be debugger-attachable either.
+    for key in ('get-task-allow', 'com.apple.security.get-task-allow'):
+        if entitlements.get(key):
+            raise ValueError(f'Unexpected distribution signing capability: {key}')
     sandbox = entitlements.get('com.apple.security.app-sandbox', False)
     if profile == 'appstore' and sandbox is not True:
         raise ValueError('App Store app must be sandboxed')
@@ -70,8 +74,7 @@ def check_entitlements(profile, entitlements):
                     'com.apple.security.cs.allow-jit',
                     'com.apple.security.cs.allow-dyld-environment-variables',
                     'com.apple.security.cs.disable-executable-page-protection',
-                    'com.apple.security.automation.apple-events',
-                    'get-task-allow', 'com.apple.security.get-task-allow'}):
+                    'com.apple.security.automation.apple-events'}):
                 raise ValueError(f'Unexpected Store signing capability: {key}')
     if profile == 'github' and sandbox is not False:
         raise ValueError('GitHub app must use direct-distribution entitlements')
@@ -160,6 +163,19 @@ def check_minimum_macos(app):
     check_runtime_paths(binaries)
 
 
+def verify_signed_entitlements(profile, bundle):
+    # Report the exact rejected bundle, not just the capability. No private
+    # provisioning values or full entitlement payloads need to be logged.
+    data = subprocess.check_output(
+        ['codesign', '-d', '--entitlements', '-', '--xml', str(bundle)],
+        stderr=subprocess.DEVNULL)
+    try:
+        check_entitlements(profile, plistlib.loads(data))
+    except (ValueError, plistlib.InvalidFileException) as error:
+        raise ValueError(f'{bundle}: {error}') from error
+    print(f'Verified {profile} signing capabilities: {bundle.name}')
+
+
 def verify(profile, app):
     import check_distribution_components as components
     metadata = json.loads((app / 'Contents/Resources' / METADATA).read_text())
@@ -179,13 +195,10 @@ def verify(profile, app):
     if helper.exists() != enabled:
         raise ValueError('FUSE helper disagrees with distribution metadata')
     subprocess.run(['codesign', '--verify', '--deep', '--all-architectures', '--strict', str(app)], check=True)
-    data = subprocess.check_output(['codesign', '-d', '--entitlements', '-', '--xml', str(app)], stderr=subprocess.DEVNULL)
-    check_entitlements(profile, plistlib.loads(data))
+    verify_signed_entitlements(profile, app)
     # Direct hosts must still keep their app extensions sandboxed.
-    for extension in (app / 'Contents/PlugIns').glob('*.appex'):
-        data = subprocess.check_output(['codesign', '-d', '--entitlements', '-', '--xml', str(extension)],
-                                       stderr=subprocess.DEVNULL)
-        check_entitlements('appstore', plistlib.loads(data))
+    for extension in sorted((app / 'Contents/PlugIns').glob('*.appex')):
+        verify_signed_entitlements('appstore', extension)
     if enabled:
         subprocess.run(['codesign', '--verify', '--all-architectures', '--strict', str(helper)], check=True)
         data = subprocess.check_output(['codesign', '-d', '--entitlements', '-', '--xml', str(helper)], stderr=subprocess.DEVNULL)

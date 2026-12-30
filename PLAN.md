@@ -48,6 +48,13 @@ observed zero). Snapshot candidate directories before cleanup can mutate the
 parent enumeration; retain regular-file, native-lease, and receipt checks.
 Exercise mixed active/closed runs and repeat only the affected Windows tests.
 
+macOS distribution gate (2026-12-30): both signed Release profiles compiled but
+verification rejected the injected debugger entitlement. Explicitly disable
+Xcode base-entitlement injection in Release for Runner and all three embedded
+extensions; keep Debug/Profile unchanged. Verify effective settings, actual
+signed app/extension capabilities and launch for both profiles on a focused
+Mac-only workflow, without publishing new artifacts or moving release tags.
+
 | Area | Priority |
 | --- | --- |
 | **Release** | Keep macOS/iOS TestFlight and desktop builds reproducible; verify signed bundles and vendor pins |

@@ -1286,6 +1286,8 @@
     "macos/Runner/Configs/AppInfo.xcconfig",
     "macos/Runner/Direct.entitlements",
     "macos/Runner/DirectFuse.entitlements",
+    ".github/workflows/macos-distribution-qualification.yml",
+    "tool/test_macos_distribution.py",
     "tool/macos_distribution.py",
     "tool/sign_macos_local.sh",
     ".github/workflows/catalog-cli.yml",
