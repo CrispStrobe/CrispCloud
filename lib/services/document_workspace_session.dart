@@ -39,9 +39,18 @@ class DocumentWorkspaceSession {
     return session;
   }
 
+  /// A menu snapshot can outlive a tab selection. Recheck visibility when it
+  /// is invoked, rather than letting an old menu close a background document.
+  DocumentWorkspaceSession withAvailabilityGuard(bool Function() available) =>
+      DocumentWorkspaceSession._(container, route, () async {
+        if (available()) await requestClose();
+      }, previous);
+
   Future<bool> close() async {
     if (_disposed || !route.isCurrent) return false;
     await requestClose();
+    // Editors grant PopScope permission before their post-frame pop.
+    await WidgetsBinding.instance.endOfFrame;
     if (route.isActive) return false;
     await route.completed;
     return true;

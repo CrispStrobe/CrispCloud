@@ -1,3 +1,13 @@
+import 'package:crisp_cloud/widgets/document_print_scope.dart';
+
+import 'dart:ui' show AppExitResponse;
+
+import 'package:crisp_cloud/widgets/editor_workspace.dart';
+import 'package:crisp_cloud/services/cloud_storage_interface.dart';
+import 'package:crisp_cloud/services/code_editor_menu.dart';
+import 'package:crisp_cloud/services/panel_source_service.dart';
+import 'package:crisp_cloud/providers/panel_source_provider.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -163,6 +173,7 @@ Future<T> _pumpUntilComplete<T>(WidgetTester tester, Future<T> future) async {
 Future<_Fixture> _open(
   WidgetTester tester, {
   bool hex = false,
+  bool workspace = false,
   String filename = 'note.txt',
   bool waitForReady = true,
   _Cloud? cloud,
@@ -197,29 +208,37 @@ Future<_Fixture> _open(
         supportedLocales: AppLocalizations.supportedLocales,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         home: Consumer(
-          builder: (context, ref, _) => Scaffold(
-            body: TextButton(
-              onPressed: () async {
-                if (hex) {
-                  await showHexEditorDialog(
-                    context,
-                    ref,
-                    file,
-                    PanelSide.remote,
-                  );
-                } else {
-                  await showFileEditorDialog(
-                    context,
-                    ref,
-                    file,
-                    PanelSide.remote,
-                  );
-                }
-                closed.complete();
-              },
-              child: const Text('Open fixture'),
-            ),
-          ),
+          builder: (context, ref, _) {
+            final browser = Scaffold(
+              body: TextButton(
+                onPressed: () async {
+                  final openedFile = workspace
+                      ? panel.files!.singleWhere(
+                          (item) => item.name == filename,
+                        )
+                      : file;
+                  if (hex) {
+                    await showHexEditorDialog(
+                      context,
+                      ref,
+                      openedFile,
+                      PanelSide.remote,
+                    );
+                  } else {
+                    await showFileEditorDialog(
+                      context,
+                      ref,
+                      openedFile,
+                      PanelSide.remote,
+                    );
+                  }
+                  if (!closed.isCompleted) closed.complete();
+                },
+                child: const Text('Open fixture'),
+              ),
+            );
+            return workspace ? EditorWorkspaceHost(child: browser) : browser;
+          },
         ),
       ),
     ),
@@ -259,6 +278,273 @@ void main() {
     };
   }
 
+  Future<void> openOtherAccount(
+    WidgetTester tester,
+    _Fixture fixture,
+    _Cloud other,
+  ) async {
+    await tester.tap(find.byKey(const ValueKey('editor-file-manager')));
+    await tester.pumpAndSettle();
+    fixture.container
+        .read(multiCloudProvider)
+        .addConnection(
+          id: other.account,
+          label: 'Second account',
+          provider: CloudProvider.nextcloud,
+          client: other,
+        );
+    fixture.container
+        .read(panelSourceProvider(PanelSide.remote).notifier)
+        .setSource(
+          RemotePanelSource(
+            providerName: other.providerName,
+            client: other,
+            path: '/',
+          ),
+        );
+    final panel = fixture.container.read(panelProvider(PanelSide.remote));
+    await _pumpUntilComplete(tester, panel.refresh());
+    await tester.tap(find.text('Open fixture'));
+    await _pumpUntil(
+      tester,
+      () => find.byType(CodeEditor).evaluate().isNotEmpty,
+    );
+  }
+
+  Future<void> selectTab(
+    WidgetTester tester,
+    EditorWorkspace workspace,
+    int index,
+  ) async {
+    await tester.tap(find.byKey(ObjectKey(workspace.tabs[index])));
+    // Background saves may animate indefinitely while their upload is gated.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
+  testWidgets('workspace retains two account buffers during overlapping saves', (
+    tester,
+  ) async {
+    final fixture = await _open(tester, workspace: true);
+    final workspace = fixture.container.read(editorWorkspaceProvider);
+    final first = _textController(tester);
+    first.text = 'account A edit';
+    first.selection = const CodeLineSelection.collapsed(index: 0, offset: 4);
+    await tester.pump();
+    final other = _Cloud()
+      ..account = 'account-b'
+      ..put('/note.txt', utf8.encode('other'));
+    await openOtherAccount(tester, fixture, other);
+    final second = _textController(tester);
+    expect(workspace.tabs, hasLength(2));
+    expect(identical(first, second), isFalse);
+    second.text = 'account B edit';
+    await tester.pump();
+    final staleMenu = fixture.container.read(codeEditorMenuProvider)!;
+
+    fixture.cloud.uploadStarted = Completer<void>();
+    fixture.cloud.uploadGate = Completer<void>();
+    other.uploadStarted = Completer<void>();
+    other.uploadGate = Completer<void>();
+    await selectTab(tester, workspace, 0);
+    expect(_textController(tester), same(first));
+    expect(first.selection.extentOffset, 4);
+    staleMenu.dispatch(CodeEditorMenuAction.save);
+    await tester.pump();
+    expect(other.uploadStarted!.isCompleted, isFalse);
+    fixture.container
+        .read(codeEditorMenuProvider)!
+        .dispatch(CodeEditorMenuAction.save);
+    await _pumpUntil(
+      tester,
+      () => fixture.cloud.uploadStarted!.isCompleted,
+      settle: false,
+    );
+    await selectTab(tester, workspace, 1);
+    fixture.container
+        .read(codeEditorMenuProvider)!
+        .dispatch(CodeEditorMenuAction.save);
+    await _pumpUntil(
+      tester,
+      () => other.uploadStarted!.isCompleted,
+      settle: false,
+    );
+    // Complete B first while A is still pending. Both targets have the same
+    // path and provider name, and both uploads replace their remote object ID.
+    other.uploadGate!.complete();
+    await _pumpUntil(
+      tester,
+      () => utf8.decode(other.files['/note.txt']!) == 'account B edit',
+      settle: false,
+    );
+    expect(utf8.decode(fixture.cloud.files['/note.txt']!), 'one');
+    fixture.cloud.uploadGate!.complete();
+    await _pumpUntil(
+      tester,
+      () => utf8.decode(fixture.cloud.files['/note.txt']!) == 'account A edit',
+    );
+    expect(utf8.decode(other.files['/note.txt']!), 'account B edit');
+    await tester.tap(find.byKey(const ValueKey('editor-file-manager')));
+    await tester.pumpAndSettle();
+    expect(fixture.container.read(codeEditorMenuProvider), isNull);
+    final panel = fixture.container.read(panelProvider(PanelSide.remote));
+    await _pumpUntilComplete(tester, panel.refresh());
+    await tester.tap(find.text('Open fixture'));
+    await tester.pumpAndSettle();
+    expect(workspace.tabs, hasLength(2));
+    expect(_textController(tester), same(second));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('workspace close cancel and undo stay with their own tab', (
+    tester,
+  ) async {
+    final fixture = await _open(tester, workspace: true);
+    final workspace = fixture.container.read(editorWorkspaceProvider);
+    final first = _textController(tester);
+    first.replaceSelection('A');
+    await tester.pump();
+    final other = _Cloud()
+      ..account = 'account-b'
+      ..put('/note.txt', utf8.encode('other'));
+    await openOtherAccount(tester, fixture, other);
+    final second = _textController(tester);
+    second.replaceSelection('B');
+    await selectTab(tester, workspace, 0);
+    fixture.container
+        .read(codeEditorMenuProvider)!
+        .dispatch(CodeEditorMenuAction.undo);
+    await tester.pumpAndSettle();
+    expect(first.text, 'one');
+    expect(second.text, contains('B'));
+    await selectTab(tester, workspace, 1);
+    await tester.tap(find.byKey(const ValueKey('editor-close-tab')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(workspace.tabs, hasLength(2));
+    expect(_textController(tester), same(second));
+    await tester.tap(find.byKey(const ValueKey('editor-close-tab')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Discard'));
+    await _pumpUntil(tester, () => workspace.tabs.length == 1);
+    expect(_textController(tester), same(first));
+    expect(utf8.decode(other.files['/note.txt']!), 'other');
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'disconnected background account keeps edits and cannot redirect saves',
+    (tester) async {
+      final fixture = await _open(tester, workspace: true);
+      final workspace = fixture.container.read(editorWorkspaceProvider);
+      final first = _textController(tester)..text = 'keep A';
+      await tester.pump();
+      final other = _Cloud()
+        ..account = 'account-b'
+        ..put('/note.txt', utf8.encode('other'));
+      await openOtherAccount(tester, fixture, other);
+      final second = _textController(tester)..text = 'keep B';
+      await tester.pump();
+      fixture.cloud.current = false;
+      await selectTab(tester, workspace, 0);
+      fixture.container
+          .read(codeEditorMenuProvider)!
+          .dispatch(CodeEditorMenuAction.save);
+      await _pumpUntil(tester, () => !workspace.tabs.first.status.value.busy);
+      expect(first.text, 'keep A');
+      expect(workspace.tabs.first.status.value.dirty, isTrue);
+      expect(fixture.cloud.writes, isEmpty);
+      expect(other.writes, isEmpty);
+      await selectTab(tester, workspace, 1);
+      expect(_textController(tester), same(second));
+      fixture.container
+          .read(codeEditorMenuProvider)!
+          .dispatch(CodeEditorMenuAction.save);
+      await _pumpUntil(
+        tester,
+        () => utf8.decode(other.files['/note.txt']!) == 'keep B',
+      );
+      expect(first.text, 'keep A');
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('application exit cancellation preserves all dirty tabs', (
+    tester,
+  ) async {
+    final fixture = await _open(tester, workspace: true);
+    final workspace = fixture.container.read(editorWorkspaceProvider);
+    final first = _textController(tester)..text = 'unsaved A';
+    await tester.pump();
+    final other = _Cloud()
+      ..account = 'account-b'
+      ..put('/note.txt', utf8.encode('other'));
+    await openOtherAccount(tester, fixture, other);
+    final second = _textController(tester)..text = 'unsaved B';
+    await tester.pump();
+    final exit = tester.binding.handleRequestAppExit();
+    await _pumpUntil(tester, () => find.text('Discard').evaluate().isNotEmpty);
+    await tester.tap(find.text('Cancel'));
+    expect(await _pumpUntilComplete(tester, exit), AppExitResponse.cancel);
+    expect(workspace.tabs, hasLength(2));
+    expect(first.text, 'unsaved A');
+    expect(second.text, 'unsaved B');
+    expect(fixture.cloud.writes, isEmpty);
+    expect(other.writes, isEmpty);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'a root document keeps its print menu during background tab edits',
+    (tester) async {
+      final fixture = await _open(tester, workspace: true);
+      final editor = _textController(tester);
+      final host = tester.element(find.byType(EditorWorkspaceHost));
+      final navigator = Navigator.of(host);
+      var prints = 0;
+      final overlay = navigator.push<void>(
+        MaterialPageRoute(
+          builder: (_) => DocumentPrintScope(
+            onPrint: () async {
+              prints++;
+            },
+            child: const Scaffold(body: Text('Root document')),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final rootPrint = fixture.container.read(documentPrintProvider);
+      editor.text = 'background edit';
+      await tester.pumpAndSettle();
+      expect(fixture.container.read(documentPrintProvider), same(rootPrint));
+      await _pumpUntilComplete(tester, rootPrint!.run());
+      expect(prints, 1);
+      navigator.pop();
+      await _pumpUntilComplete(tester, overlay);
+      expect(
+        fixture.container.read(documentPrintProvider),
+        isNot(same(rootPrint)),
+      );
+      expect(
+        fixture.container.read(documentPrintProvider)!.isEnabled(),
+        isTrue,
+      );
+      expect(fixture.container.read(codeEditorMenuProvider)!.canSave, isTrue);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'CSV editor imports current unsaved text and cancel preserves edits',
     (tester) async {
@@ -287,7 +573,7 @@ void main() {
   testWidgets(
     'text and hex handoffs retain storage after saves replace IDs and rows refresh',
     (tester) async {
-      final fixture = await _open(tester);
+      final fixture = await _open(tester, workspace: true);
       final panel = fixture.container.read(panelProvider(PanelSide.remote));
       final originalId = fixture.original.uuid;
       _textController(tester).text = 'two';
