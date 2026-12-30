@@ -2150,7 +2150,8 @@ class _CloudClient extends CloudStorageClient {
 
 // Return an incomplete directory snapshot without changing the backing
 // object. This models an observed absence, not an accepted mismatch.
-class _LaggingTransferCloudClient extends _CloudClient {
+class _LaggingTransferCloudClient extends _CloudClient
+    with CloudTransferOperations {
   @override
   StorageTransferCapabilities get transferCapabilities =>
       const StorageTransferCapabilities(retryMissingTransferMetadata: true);
