@@ -91,6 +91,79 @@ void main() {
     },
   );
 
+  test('folder streams 250 images to disk while ZIP remains bounded', () async {
+    final dir = await Directory.systemTemp.createTemp('cc-large-folder');
+    addTearDown(() => dir.delete(recursive: true));
+    final folder = GalleryFolderExport(dir.path, DesktopFileService());
+    final inputs = List.generate(250, (_) => request('photo.heic'));
+    final report = await service.convertToFolder(inputs, save: folder.save);
+    expect(report.succeeded, 250);
+    expect(report.bytes, isNull);
+    expect(await dir.list().length, 250);
+    expect(await File('${dir.path}/photo (250).jpg').exists(), isTrue);
+    await expectLater(
+      service.convert(inputs),
+      throwsA(
+        isA<GalleryExportException>().having(
+          (e) => e.problem,
+          'problem',
+          GalleryExportProblem.tooManyFiles,
+        ),
+      ),
+    );
+    expect(calls, hasLength(250));
+  });
+
+  test(
+    'desktop direct copies bypass preview limits for 48 MP stills',
+    () async {
+      final converter = GalleryExportService(
+        loadImage: (_) async => throw StateError('preview'),
+      );
+      messenger.setMockMethodCallHandler(HeifRaster.channel, (call) async {
+        final args = call.arguments as Map;
+        calls.add(args);
+        return {
+          'bytes': Uint8List.fromList([1]),
+          'width': 8064,
+          'height': 6048,
+          'sourceWidth': 8064,
+          'sourceHeight': 6048,
+          'frameCount': 1,
+        };
+      });
+      final reads = <int>[];
+      GalleryMediaRequest large(String name, int mb) => GalleryMediaRequest(
+        file: FileItem(
+          name: name,
+          path: '/$name',
+          isFolder: false,
+          size: mb * 1024 * 1024,
+        ),
+        namespaceId: 'photos',
+        path: '/$name',
+        readBytes: (limit) async {
+          reads.add(limit);
+          return Uint8List(1);
+        },
+      );
+      final report = await converter.convertToFolder([
+        large('a.heic', 33),
+        large('b.JPEG', 50),
+        large('c.png', 64),
+        large('d.heic', 65),
+      ], save: (name, _) async => name);
+      expect(report.succeeded, 3);
+      expect(report.items.first.width, 8064);
+      expect(report.items.last.problem, GalleryExportProblem.inputTooLarge);
+      expect(reads, List.filled(3, 64 * 1024 * 1024));
+      expect(calls.map((args) => args['inputFormat']), ['heif', 'jpeg', 'png']);
+      expect(calls.first['maxOutputBytes'], 256 * 1024 * 1024);
+      expect(calls.first['maxOutputPixels'], 64000000);
+      expect(calls.first['maxInputPixels'], 64000000);
+    },
+  );
+
   test('PNG zip contains converted pixels', () async {
     final report = await service.convert(
       [request('a.heif')],

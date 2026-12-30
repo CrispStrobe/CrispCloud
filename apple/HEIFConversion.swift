@@ -7,6 +7,26 @@ enum HEIFConversionError: String, Error {
 }
 
 enum HEIFConversion {
+  private static let maxInputBytes = 64 * 1024 * 1024
+  private static let maxPixels = 64_000_000
+  private static let maxOutputBytes = 256 * 1024 * 1024
+  private static let maxDimension = 32_768
+
+  enum InputFormat: String {
+    case heif, jpeg, png
+
+    func matches(_ typeIdentifier: String) -> Bool {
+      switch self {
+      case .heif:
+        return ["public.heic", "public.heif", "public.heics", "public.heifs"].contains(typeIdentifier)
+      case .jpeg:
+        return typeIdentifier == "public.jpeg"
+      case .png:
+        return typeIdentifier == "public.png"
+      }
+    }
+  }
+
   enum Format: String {
     case jpeg, png
 
@@ -35,20 +55,22 @@ enum HEIFConversion {
     let frameCount: Int
   }
 
-  static func convert(_ bytes: Data, options: Options) throws -> Image {
-    guard !bytes.isEmpty,
+  static func convert(
+    _ bytes: Data, inputFormat: InputFormat = .heif, options: Options
+  ) throws -> Image {
+    guard !bytes.isEmpty, bytes.count <= maxInputBytes,
           let source = CGImageSourceCreateWithData(bytes as CFData, [
             kCGImageSourceShouldCache as String: false
           ] as CFDictionary),
           let type = CGImageSourceGetType(source) else {
       throw HEIFConversionError.invalid
     }
-    guard ["public.heic", "public.heif", "public.heics", "public.heifs"].contains(type as String) else {
+    guard inputFormat.matches(type as String) else {
       throw HEIFConversionError.unsupported
     }
 
     let count = CGImageSourceGetCount(source)
-    let primary = CGImageSourceGetPrimaryImageIndex(source)
+    let primary = inputFormat == .heif ? CGImageSourceGetPrimaryImageIndex(source) : 0
     guard primary >= 0, primary < count,
           let properties = CGImageSourceCopyPropertiesAtIndex(source, primary, nil)
             as? [String: Any],
@@ -57,8 +79,9 @@ enum HEIFConversion {
           sourceWidth > 0, sourceHeight > 0 else {
       throw HEIFConversionError.invalid
     }
-    guard sourceWidth <= options.maxDimension, sourceHeight <= options.maxDimension,
-          sourceWidth <= options.maxInputPixels / sourceHeight else {
+    let dimensionLimit = min(options.maxDimension, maxDimension)
+    guard sourceWidth <= dimensionLimit, sourceHeight <= dimensionLimit,
+          sourceWidth <= min(options.maxInputPixels, maxPixels) / sourceHeight else {
       throw HEIFConversionError.inputDimensions
     }
 
@@ -73,7 +96,7 @@ enum HEIFConversion {
     )
     let width = max(1, Int((Double(orientedWidth) * scale).rounded(.down)))
     let height = max(1, Int((Double(orientedHeight) * scale).rounded(.down)))
-    guard width <= options.maxOutputPixels / height else {
+    guard width <= min(options.maxOutputPixels, maxPixels) / height else {
       throw HEIFConversionError.outputTooLarge
     }
 
@@ -104,7 +127,7 @@ enum HEIFConversion {
       throw HEIFConversionError.invalid
     }
 
-    let output = Output(limit: options.maxOutputBytes)
+    let output = Output(limit: min(options.maxOutputBytes, maxOutputBytes))
     var callbacks = CGDataConsumerCallbacks(
       putBytes: { info, buffer, count in
         guard let info else { return 0 }
@@ -169,17 +192,20 @@ enum HEIFChannel {
       guard let args = call.arguments as? [String: Any],
             let bytes = args["bytes"] as? FlutterStandardTypedData,
             bytes.type == .uInt8,
+            let inputName = (args["inputFormat"] ?? "heif") as? String,
+            let inputFormat = HEIFConversion.InputFormat(rawValue: inputName),
             let options = options(from: args) else {
         result(FlutterError(code: HEIFConversionError.invalid.rawValue,
                             message: nil, details: nil))
         return
       }
 
+      let data = bytes.data
       queue.async {
         let response: Any
         do {
           let image = try autoreleasepool {
-            try HEIFConversion.convert(bytes.data, options: options)
+            try HEIFConversion.convert(data, inputFormat: inputFormat, options: options)
           }
           response = [
             "bytes": FlutterStandardTypedData(bytes: image.bytes),

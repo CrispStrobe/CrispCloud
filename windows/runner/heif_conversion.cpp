@@ -23,7 +23,7 @@ using Value = flutter::EncodableValue;
 using MethodResult = flutter::MethodResult<Value>;
 
 constexpr size_t kMaxInputBytes = 64 * 1024 * 1024;
-constexpr int kMaxPixels = 40 * 1000 * 1000;
+constexpr int kMaxPixels = 64 * 1000 * 1000;
 constexpr int kMaxOutputBytes = 256 * 1024 * 1024;
 constexpr UINT kMaxDimension = 32768;
 
@@ -120,6 +120,20 @@ class HeifConversionChannel::Impl {
     const auto* format_value = Field(*map, "format");
     const auto* format =
         format_value ? std::get_if<std::string>(format_value) : nullptr;
+    const auto* input_format_value = Field(*map, "inputFormat");
+    const auto* input_format =
+        input_format_value ? std::get_if<std::string>(input_format_value)
+                           : nullptr;
+    auto input_type = heif::InputFormat::heif;
+    if (input_format && *input_format == "jpeg") {
+      input_type = heif::InputFormat::jpeg;
+    } else if (input_format && *input_format == "png") {
+      input_type = heif::InputFormat::png;
+    } else if (input_format_value &&
+               (!input_format || *input_format != "heif")) {
+      result->Error("invalid");
+      return;
+    }
     const int quality = PositiveInt(*map, "quality");
     const int width = PositiveInt(*map, "maxWidth", kMaxDimension);
     const int height = PositiveInt(*map, "maxHeight", kMaxDimension);
@@ -144,6 +158,7 @@ class HeifConversionChannel::Impl {
         std::min(static_cast<size_t>(max_output_bytes),
                  static_cast<size_t>(kMaxOutputBytes)),
         std::min(static_cast<UINT>(max_dimension), kMaxDimension),
+        input_type,
     };
     // Export, viewer and thumbnail requests can briefly share a window.
     constexpr size_t kMaxWaitingJobs = 3;

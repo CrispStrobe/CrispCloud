@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <new>
 #include <utility>
 
@@ -155,11 +156,60 @@ class WorkerCom {
   }
 };
 
-WICBitmapTransformOptions ReadOrientation(IWICBitmapFrameDecode* frame) {
-  ComPtr<IWICMetadataQueryReader> reader;
-  if (FAILED(frame->GetMetadataQueryReader(&reader))) {
-    return WICBitmapTransformRotate0;
+uint32_t ReadBigEndian32(const uint8_t* bytes) {
+  return (static_cast<uint32_t>(bytes[0]) << 24) |
+         (static_cast<uint32_t>(bytes[1]) << 16) |
+         (static_cast<uint32_t>(bytes[2]) << 8) | bytes[3];
+}
+
+UINT ReadTiffOrientation(const uint8_t* data, size_t size) {
+  if (size < 8) return 0;
+  const bool little_endian = data[0] == 'I' && data[1] == 'I';
+  if (!little_endian && (data[0] != 'M' || data[1] != 'M')) return 0;
+  const auto read16 = [little_endian](const uint8_t* value) {
+    return little_endian ? (value[1] << 8) | value[0]
+                         : (value[0] << 8) | value[1];
+  };
+  const auto read32 = [&](const uint8_t* value) {
+    return little_endian ? (static_cast<uint32_t>(read16(value + 2)) << 16) |
+                               static_cast<uint32_t>(read16(value))
+                         : ReadBigEndian32(value);
+  };
+  const size_t offset = read32(data + 4);
+  if (read16(data + 2) != 42 || offset < 8 || offset > size - 2) return 0;
+  const size_t count = read16(data + offset);
+  if (count > (size - offset - 2) / 12) return 0;
+  for (size_t i = 0; i < count; ++i) {
+    const uint8_t* field = data + offset + 2 + i * 12;
+    if (read16(field) == 274 && read16(field + 2) == 3 &&
+        read32(field + 4) == 1) {
+      const auto orientation = static_cast<UINT>(read16(field + 8));
+      return orientation <= 8 ? orientation : 0;
+    }
   }
+  return 0;
+}
+
+UINT ReadPngOrientation(const std::vector<uint8_t>& input) {
+  // The system PNG decoder may omit eXIf from its metadata query reader.
+  constexpr size_t kPngSignatureSize = 8;
+  for (size_t offset = kPngSignatureSize;
+       offset <= input.size() && input.size() - offset >= 12;) {
+    const auto* chunk = input.data() + offset;
+    const size_t size = ReadBigEndian32(chunk);
+    if (size > input.size() - offset - 12) return 0;
+    if (std::memcmp(chunk + 4, "eXIf", 4) == 0) {
+      return ReadTiffOrientation(chunk + 8, size);
+    }
+    if (std::memcmp(chunk + 4, "IEND", 4) == 0) return 0;
+    offset += size + 12;
+  }
+  return 0;
+}
+
+WICBitmapTransformOptions ReadOrientation(IWICBitmapFrameDecode* frame,
+                                          UINT png_orientation) {
+  ComPtr<IWICMetadataQueryReader> reader;
   // Prefer the container's display orientation, with embedded EXIF as fallback.
   const wchar_t* queries[] = {L"/heif/{ushort=1}", L"/ifd/{ushort=274}",
                               L"/app1/ifd/{ushort=274}"};
@@ -175,6 +225,10 @@ WICBitmapTransformOptions ReadOrientation(IWICBitmapFrameDecode* frame) {
                                              WICBitmapTransformFlipHorizontal),
       WICBitmapTransformRotate270,
   };
+  if (png_orientation != 0) return transforms[png_orientation - 1];
+  if (FAILED(frame->GetMetadataQueryReader(&reader))) {
+    return WICBitmapTransformRotate0;
+  }
   for (const wchar_t* query : queries) {
     PROPVARIANT value = {};
     const HRESULT status = reader->GetMetadataByName(query, &value);
@@ -192,6 +246,36 @@ bool WithinPixelBudget(UINT width, UINT height, UINT max_dimension,
   return width > 0 && height > 0 && width <= max_dimension &&
          height <= max_dimension &&
          static_cast<int64_t>(width) * height <= max_pixels;
+}
+
+HRESULT WriteOpaquePixels(IWICBitmapSource* source,
+                          IWICBitmapFrameEncode* frame, UINT width,
+                          UINT height) {
+  constexpr UINT kRowsPerChunk = 32;
+  const UINT source_stride = width * 4;
+  const UINT output_stride = width * 3;
+  std::vector<BYTE> pixels(source_stride * std::min(height, kRowsPerChunk));
+  for (UINT y = 0; y < height; y += kRowsPerChunk) {
+    const UINT rows = std::min(height - y, kRowsPerChunk);
+    WICRect rect{0, static_cast<INT>(y), static_cast<INT>(width),
+                 static_cast<INT>(rows)};
+    HRESULT status = source->CopyPixels(&rect, source_stride,
+                                        source_stride * rows, pixels.data());
+    if (FAILED(status)) return status;
+    // PBGRA channels are premultiplied. Add the uncovered fraction of white.
+    for (UINT pixel = 0; pixel < width * rows; ++pixel) {
+      const UINT offset = pixel * 4;
+      const UINT white = 255 - pixels[offset + 3];
+      for (UINT channel = 0; channel < 3; ++channel) {
+        pixels[pixel * 3 + channel] =
+            static_cast<BYTE>(std::min(255u, pixels[offset + channel] + white));
+      }
+    }
+    status = frame->WritePixels(rows, output_stride, output_stride * rows,
+                                pixels.data());
+    if (FAILED(status)) return status;
+  }
+  return S_OK;
 }
 
 HRESULT Encode(IWICImagingFactory* factory, IWICBitmapSource* source,
@@ -230,14 +314,22 @@ HRESULT Encode(IWICImagingFactory* factory, IWICBitmapSource* source,
   status = frame->SetPixelFormat(&pixel_format);
   if (FAILED(status)) return status;
 
+  const bool flatten =
+      options.jpeg && options.input_format != InputFormat::jpeg;
+  if (flatten && pixel_format != GUID_WICPixelFormat24bppBGR) {
+    return WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT;
+  }
   ComPtr<IWICFormatConverter> converter;
   status = factory->CreateFormatConverter(&converter);
   if (FAILED(status)) return status;
-  status = converter->Initialize(source, pixel_format, WICBitmapDitherTypeNone,
-                                 nullptr, 0, WICBitmapPaletteTypeCustom);
+  status = converter->Initialize(
+      source, flatten ? GUID_WICPixelFormat32bppPBGRA : pixel_format,
+      WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom);
   if (FAILED(status)) return status;
   // Only pixels enter the encoder. No source metadata or thumbnail is copied.
-  status = frame->WriteSource(converter.Get(), nullptr);
+  status = flatten
+               ? WriteOpaquePixels(converter.Get(), frame.Get(), width, height)
+               : frame->WriteSource(converter.Get(), nullptr);
   if (FAILED(status)) return status;
   status = frame->Commit();
   return FAILED(status) ? status : encoder->Commit();
@@ -271,9 +363,14 @@ ConversionResult Convert(std::vector<uint8_t>& input,
     return Failure("invalid");
   }
   ComPtr<IWICBitmapDecoder> decoder;
-  // Use only the system HEIF decoder, rather than trying unrelated codecs.
-  if (FAILED(CoCreateInstance(CLSID_WICHeifDecoder, nullptr,
-                              CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&decoder)))) {
+  const CLSID* decoder_class = &CLSID_WICHeifDecoder;
+  if (options.input_format == InputFormat::jpeg) {
+    decoder_class = &CLSID_WICJpegDecoder;
+  } else if (options.input_format == InputFormat::png) {
+    decoder_class = &CLSID_WICPngDecoder;
+  }
+  if (FAILED(CoCreateInstance(*decoder_class, nullptr, CLSCTX_INPROC_SERVER,
+                              IID_PPV_ARGS(&decoder)))) {
     return Failure("unsupported");
   }
   HRESULT status =
@@ -303,7 +400,9 @@ ConversionResult Convert(std::vector<uint8_t>& input,
     return Failure("inputDimensions");
   }
 
-  const auto orientation = ReadOrientation(frame.Get());
+  const auto orientation = ReadOrientation(
+      frame.Get(),
+      options.input_format == InputFormat::png ? ReadPngOrientation(input) : 0);
   const bool swaps_axes = (static_cast<unsigned>(orientation) & 1u) != 0;
   output.source_width = swaps_axes ? height : width;
   output.source_height = swaps_axes ? width : height;

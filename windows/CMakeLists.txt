@@ -69,9 +69,13 @@ if(CRISP_HEIF_TEST_ONLY)
   target_include_directories(crisp_heif_codec_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runner")
   target_link_libraries(crisp_heif_codec_test PRIVATE "windowscodecs.lib" "ole32.lib" "uuid.lib")
   add_test(NAME crisp_heif_codec_test COMMAND crisp_heif_codec_test)
+  add_test(NAME crisp_raster_codec_test COMMAND crisp_heif_codec_test --raster)
   set_tests_properties(crisp_heif_codec_test PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/runner/tests"
     SKIP_RETURN_CODE 77
+  )
+  set_tests_properties(crisp_raster_codec_test PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/runner/tests"
   )
   return()
 endif()

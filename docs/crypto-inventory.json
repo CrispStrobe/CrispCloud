@@ -1580,7 +1580,8 @@
     "Build 62 removes the unused AppState encryption wrapper entry point and the provider and nested dependencies. File and panel code moves into Dart parts. The active storage encryption and credential services are unchanged. The portable Zotero reader checks stored attachments with SHA-256 from the existing crypto dependency.",
     "SFTP startup uses the existing verified SSH session and REALPATH for the login directory. Optional start paths use the existing storage identity digest and device preferences. Restore and sync checks retain the original account. Windows packaging optionally uses Authenticode with a pinned certificate. Release verification and source downloads use SHA-256. No new in-app cryptographic algorithm or dependency was added.",
     "Apple profile separation removes host commands, external packers, native PTY, system mounts, the local SSH agent socket and GitHub update checks from Store execution paths. The iOS native shell and its checksum utilities move to a development-only fixture. The app keeps the built-in sandbox shell, SSH, encrypted archives, backups, vaults, cloud encryption and read-only VeraCrypt handling. No cryptographic primitive or provider dependency was added.",
-    "Mounted-volume discovery, folder grant recovery and image batch export use the existing file APIs, Apple Image I/O and Windows Imaging Component. These changes add no cryptographic dependency or feature."
+    "Mounted-volume discovery, folder grant recovery and image batch export use the existing file APIs, Apple Image I/O and Windows Imaging Component. These changes add no cryptographic dependency or feature.",
+    "Large photo folder exports use the existing system imaging codecs for JPEG, PNG and HEIF, with per-file limits. The generated CI image and these changes introduce no cryptographic dependency or feature."
   ],
   "external_source_manifests": [
     "docs/ebook-source-manifest.json"
