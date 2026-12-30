@@ -214,6 +214,14 @@ typedef GalleryExportImageLoader = Future<GalleryImageData> Function(
 
 typedef GalleryCopyWriter = Future<String> Function(String name, Uint8List bytes);
 
+class GalleryExportPreview {
+  const GalleryExportPreview(this.bytes, this.width, this.height);
+
+  final Uint8List bytes;
+  final int width;
+  final int height;
+}
+
 class GalleryExportService {
   GalleryExportService({
     required this._loadImage,
@@ -227,6 +235,29 @@ class GalleryExportService {
 
   final GalleryExportImageLoader _loadImage;
   final GalleryExportLimits limits;
+
+  /// Use the same decoder and edit sequence as export while bounding the
+  /// displayed raster to 512 px. Report dimensions of the actual copy.
+  Future<GalleryExportPreview> preview(
+    GalleryMediaRequest request, {
+    GalleryConversionOptions options = const GalleryConversionOptions(),
+    bool desktopOutput = false,
+  }) async {
+    final format = nativeRasterFormat(request.file.name);
+    final nativeDesktop = desktopOutput && hasDesktopRasterBridge && format != null;
+    final direct = nativeDesktop || (format == 'heif' && hasNativeHeifBridge);
+    final perFile = !desktopOutput ? limits :
+        nativeDesktop ? nativeFolderLimits : folderLimits;
+    _validateConversion(options, perFile);
+    final data = await _read(request, _InputBudget(perFile),
+        nativeOptions: direct ? options : null, preview: direct);
+    final output = direct
+        ? _ConvertedImage(data.bytes, data.width, data.height, data.frameCount > 1)
+        : await compute(_convertImage,
+            _ImageWork(data.bytes, options, perFile, data.frameCount > 1, preview: true));
+    _assertCurrent(request);
+    return GalleryExportPreview(output.bytes, output.width, output.height);
+  }
 
   Future<GalleryExportReport> convert(
     List<GalleryMediaRequest> requests, {
@@ -449,6 +480,7 @@ class GalleryExportService {
     GalleryMediaRequest request, _InputBudget budget, {
     GalleryConversionOptions? nativeOptions,
     bool Function()? beforeNativeConversion,
+    bool preview = false,
   }) async {
     final limits = budget.limits;
     _assertCurrent(request);
@@ -510,11 +542,12 @@ class GalleryExportService {
           brightness: nativeOptions.brightness,
           contrast: nativeOptions.contrast,
           saturation: nativeOptions.saturation,
+          preview: preview,
           maxInputPixels: limits.maxInputPixels, maxOutputPixels: limits.maxOutputPixels,
           maxOutputBytes: limits.maxOutputBytes, maxDimension: limits.maxDimension);
         sourcePixels = raster.sourceWidth * raster.sourceHeight;
-        data = GalleryImageData(bytes: raster.bytes, width: raster.width,
-          height: raster.height, frameCount: raster.frameCount, isConverted: true);
+        data = GalleryImageData(bytes: raster.bytes, width: raster.exportWidth ?? raster.width,
+          height: raster.exportHeight ?? raster.height, frameCount: raster.frameCount, isConverted: true);
       }
     } on _ConversionCancelled {
       rethrow;
@@ -636,7 +669,9 @@ void _checkDimensions(int width, int height, int pixels, int dimension,
 }
 
 class _ImageWork {
-  const _ImageWork(this.bytes, this.options, this.limits, this.multipleFrames);
+  const _ImageWork(this.bytes, this.options, this.limits, this.multipleFrames,
+      {this.preview = false});
+  final bool preview;
   final Uint8List bytes;
   final GalleryConversionOptions options;
   final GalleryExportLimits limits;
@@ -652,7 +687,8 @@ class _ConvertedImage {
 }
 
 class _DecodedImage {
-  const _DecodedImage(this.pixels, this.multipleFrames);
+  const _DecodedImage(this.pixels, this.multipleFrames, this.width, this.height);
+  final int width, height;
   final image.Image pixels;
   final bool multipleFrames;
 }
@@ -743,8 +779,11 @@ _DecodedImage _decodeAndTransform(_ImageWork work) {
   final height = math.max(1, (pixels.height * scale).round());
   _checkDimensions(width, height, work.limits.maxOutputPixels,
     work.limits.maxDimension, GalleryExportProblem.outputTooLarge);
-  if (pixels.width != width || pixels.height != height) {
-    pixels = image.copyResize(pixels, width: width, height: height,
+  final previewScale = work.preview ? math.min(1.0, 512 / math.max(width, height)) : 1.0;
+  final renderWidth = math.max(1, (width * previewScale).round());
+  final renderHeight = math.max(1, (height * previewScale).round());
+  if (pixels.width != renderWidth || pixels.height != renderHeight) {
+    pixels = image.copyResize(pixels, width: renderWidth, height: renderHeight,
       interpolation: image.Interpolation.average);
   }
   // Normalize high-bit-depth/palette images to bounded 8-bit RGBA exports.
@@ -758,7 +797,7 @@ _DecodedImage _decodeAndTransform(_ImageWork work) {
   }
   pixels.exif = image.ExifData();
   pixels.textData = null;
-  return _DecodedImage(pixels, work.multipleFrames || info.numFrames > 1);
+  return _DecodedImage(pixels, work.multipleFrames || info.numFrames > 1, width, height);
 }
 
 /// The native codecs use this same brightness, HSV saturation and contrast
@@ -805,7 +844,7 @@ _ConvertedImage _convertImage(_ImageWork work) {
   if (bytes.isEmpty || bytes.length > work.limits.maxOutputBytes) {
     throw const GalleryExportException(GalleryExportProblem.outputTooLarge);
   }
-  return _ConvertedImage(bytes, pixels.width, pixels.height, decoded.multipleFrames);
+  return _ConvertedImage(bytes, decoded.width, decoded.height, decoded.multipleFrames);
 }
 
 _ConvertedImage _contactTile(_ImageWork work) {

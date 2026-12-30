@@ -478,8 +478,18 @@ ConversionResult Convert(std::vector<uint8_t>& input,
                          options.max_output_pixels)) {
     return Failure("outputTooLarge");
   }
-  output.width = static_cast<UINT>(fitted.width);
-  output.height = static_cast<UINT>(fitted.height);
+  output.export_width = static_cast<UINT>(fitted.width);
+  output.export_height = static_cast<UINT>(fitted.height);
+  const uint64_t longest_side = std::max(fitted.width, fitted.height);
+  if (options.preview && longest_side > 512) {
+    output.width = static_cast<UINT>(std::max<uint64_t>(
+        1, (fitted.width * 512 + longest_side / 2) / longest_side));
+    output.height = static_cast<UINT>(std::max<uint64_t>(
+        1, (fitted.height * 512 + longest_side / 2) / longest_side));
+  } else {
+    output.width = output.export_width;
+    output.height = output.export_height;
+  }
 
   ComPtr<IWICBitmapSource> source = frame.Get();
   ComPtr<IWICBitmapScaler> scaler;

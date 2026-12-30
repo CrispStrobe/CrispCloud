@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:crisp_cloud/models/file_item.dart';
@@ -21,6 +22,20 @@ class _PreparedService extends GalleryExportService {
     GalleryExportCancellation? cancellation,
     void Function(GalleryExportProgress)? onProgress,
   }) async => report;
+}
+
+class _PreviewService extends _PreparedService {
+  _PreviewService() : super(_ready());
+
+  @override
+  Future<GalleryExportPreview> preview(
+    GalleryMediaRequest request, {
+    GalleryConversionOptions options = const GalleryConversionOptions(),
+    bool desktopOutput = false,
+  }) async => GalleryExportPreview(
+    base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='),
+    6000, 8000,
+  );
 }
 
 GalleryMediaRequest _request({bool Function()? current}) => GalleryMediaRequest(
@@ -63,6 +78,23 @@ void main() {
     expect(find.textContaining('250 selected'), findsOneWidget);
     expect(tester.takeException(), isNull);
   }, skip: !GalleryFolderExport.supported);
+
+  testWidgets('preview shows the first image and clears when edits change', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: GalleryExportDialog(
+      requests: [_request()],
+      service: _PreviewService(),
+    ))));
+    final previewButton = find.text('Preview first image');
+    await tester.ensureVisible(previewButton);
+    await tester.tap(previewButton);
+    await tester.pumpAndSettle();
+    expect(find.text('Output: 6000 × 8000 px'), findsOneWidget);
+    final flip = find.widgetWithText(FilterChip, 'Flip horizontally');
+    await tester.ensureVisible(flip);
+    await tester.tap(flip);
+    await tester.pumpAndSettle();
+    expect(find.text('Output: 6000 × 8000 px'), findsNothing);
+  });
 
   testWidgets('reset edits clears the selected flip and resize controls', (tester) async {
     await _pump(tester, report: _ready(),

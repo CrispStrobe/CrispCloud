@@ -5,7 +5,7 @@
 Open-source and privacy-first. Runs on macOS, Windows, Linux, Android, iOS and
 the web/PWA, with local, cloud, network and archive sources in one workspace.
 
-## CrispCloud 1.3.15 RC 1 · build 64
+## CrispCloud 1.3.15 RC 2 · build 65
 
 [Release notes](docs/releases/1.3.15.md) · [Published downloads](https://github.com/CrispStrobe/CrispCloud/releases)
 
@@ -132,6 +132,8 @@ limits are in [provider setup](docs/PROVIDER_SETUP.md).
   with a 64 MiB input and 256 MiB output limit per photo. CrispCloud applies
   camera orientation, rotates clockwise, then flips along the displayed axes.
   **Resize to fit** uses those final dimensions. Enlargement is optional.
+  **Preview first image** shows the effect and the output dimensions. Use
+  **Export presets** for common sizes or to save your own settings.
   **Reset edits** clears resizing, rotation, flips and color adjustments while
   keeping the output format and JPEG quality.
   Other desktop conversions support up to 40 MP. On mobile and web, **Create ZIP** supports up

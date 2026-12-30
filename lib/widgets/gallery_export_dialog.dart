@@ -13,6 +13,8 @@ import '../services/gallery_folder_export.dart';
 import '../services/gallery_heif.dart';
 import '../services/gallery_zip_export.dart';
 
+import 'gallery_export_presets.dart';
+
 Future<void> showGalleryExportDialog(
   BuildContext context,
   WidgetRef ref,
@@ -98,6 +100,11 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
   GalleryExportReport? _report;
   String? _error;
   String? _saveStatus;
+  GalleryExportPreview? _preview;
+  String? _previewError;
+  bool _previewLoading = false;
+  int _previewRevision = 0;
+  int _presetRevision = 0;
 
   bool get _folderAvailable => !widget.contactSheet && GalleryFolderExport.supported;
   bool get _diskZip => !widget.contactSheet && widget.chooseZipFolder != null;
@@ -139,7 +146,7 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
     ].join(' ');
   }
 
-  bool get _busy => _running || _saving;
+  bool get _busy => _running || _saving || _previewLoading;
   bool get _german => Localizations.localeOf(context).languageCode == 'de';
   String _t(String english, String german) => _german ? german : english;
 
@@ -155,10 +162,78 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
     if (_busy) return;
     setState(() {
       change();
+      _previewRevision++;
+      _preview = null;
+      _previewError = null;
       _report = null;
       _error = null;
       _saveStatus = null;
     });
+  }
+
+  void _applyPreset(GalleryConversionOptions options) => _change(() {
+    _presetRevision++;
+    _format = options.format;
+    _quality = options.quality.toDouble();
+    _resize = options.maxWidth != null || options.maxHeight != null;
+    _width.text = options.maxWidth?.toString() ?? '';
+    _height.text = options.maxHeight?.toString() ?? '';
+    _upscale = options.allowUpscale;
+    _quarterTurns = options.quarterTurns;
+    _flipHorizontal = options.flipHorizontal;
+    _flipVertical = options.flipVertical;
+    _brightness = options.brightness;
+    _contrast = options.contrast;
+    _saturation = options.saturation;
+  });
+
+  Future<void> _showPreview() async {
+    if (_busy || widget.requests.isEmpty ||
+        !(_formKey.currentState?.validate() ?? false)) {
+      return;
+    }
+    final revision = _previewRevision;
+    final request = widget.requests.first;
+    setState(() {
+      _previewLoading = true;
+      _preview = null;
+      _previewError = null;
+    });
+    try {
+      final result = await widget.service.preview(
+        request, options: _settings, desktopOutput: _folderAvailable,
+      );
+      if (mounted && revision == _previewRevision && request.isCurrent) {
+        setState(() => _preview = result);
+      }
+    } catch (error) {
+      if (mounted && revision == _previewRevision) {
+        setState(() => _previewError = error is GalleryExportException
+            ? _problem(error.problem)
+            : _t('Could not preview the first image.', 'Vorschau des ersten Bildes fehlgeschlagen.'));
+      }
+    } finally {
+      if (mounted) setState(() => _previewLoading = false);
+    }
+  }
+
+  Widget _previewControls() {
+    final preview = _preview;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      TextButton.icon(
+        onPressed: _busy || widget.requests.isEmpty ? null : _showPreview,
+        icon: const Icon(Icons.preview),
+        label: Text(_t('Preview first image', 'Erstes Bild ansehen')),
+      ),
+      if (_previewLoading) const LinearProgressIndicator(),
+      if (_previewError case final error?) Text(error),
+      if (preview != null && widget.requests.first.isCurrent) ...[
+        Text(widget.requests.first.file.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+        Text(_t('Output: ${preview.width} × ${preview.height} px',
+                'Ausgabe: ${preview.width} × ${preview.height} px')),
+        Image.memory(preview.bytes, height: 160, fit: BoxFit.contain),
+      ],
+    ]);
   }
 
   bool get _hasEdits => _resize || _quarterTurns != 0 || _flipHorizontal ||
@@ -176,6 +251,10 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
         ? widget.service.nativeFolderLimits.maxDimension
         : widget.service.limits.maxDimension;
     final parsed = int.tryParse(value?.trim() ?? '');
+    if ((value ?? '').trim().isEmpty &&
+        (_width.text.trim().isNotEmpty || _height.text.trim().isNotEmpty)) {
+      return null;
+    }
     if (parsed == null || parsed < 1 ||
         parsed > maxDimension) {
       return _t('Enter 1–$maxDimension',
@@ -346,7 +425,16 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
                       Text(_t('Choose a folder for separate files. Existing names get a number.',
                         'Für einzelne Dateien einen Ordner wählen. Bei gleichen Namen wird eine Nummer angehängt.')),
                     const SizedBox(height: 16),
-                    if (widget.contactSheet) _sheetOptions() else _conversionOptions(),
+                    if (widget.contactSheet) _sheetOptions() else ...[
+                      GalleryExportPresetPicker(
+                        enabled: !_busy,
+                        readOptions: () => _formKey.currentState?.validate() == true
+                            ? _settings : null,
+                        onApply: _applyPreset,
+                      ),
+                      _conversionOptions(),
+                      _previewControls(),
+                    ],
                     const SizedBox(height: 12),
                     Text(_limitHint(),
                       style: Theme.of(context).textTheme.bodySmall),
@@ -398,6 +486,7 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
     children: [
       Wrap(spacing: 16, runSpacing: 12, children: [
         SizedBox(width: 180, child: DropdownButtonFormField<GalleryExportFormat>(
+          key: ValueKey(_presetRevision),
           initialValue: _format,
           decoration: InputDecoration(labelText: _t('Format', 'Format')),
           items: const [

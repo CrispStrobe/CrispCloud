@@ -986,6 +986,7 @@ jobs:
           test/widget/browser_menu_integration_test.dart
           test/widget/panel_header_navigation_test.dart test/widget/panel_listing_placeholder_test.dart
           test/macos_volume_access_test.dart test/gallery_heif_export_test.dart test/gallery_zip_export_test.dart
+          test/gallery_export_presets_test.dart test/widget/gallery_export_dialog_test.dart
           test/widget/file_context_image_conversion_test.dart
           test/widget/browser_menu_command_context_test.dart test/widget/storage_tools_settings_test.dart
           test/auto_update_test.dart test/update_dialog_test.dart test/update_dialog_i18n_test.dart

@@ -6,6 +6,12 @@ on:
       signer_sha256:
         type: string
         default: ''
+      photo_acceptance:
+        type: boolean
+        default: false
+      photo_zip64:
+        type: boolean
+        default: false
     secrets:
       GH_PAT:
         required: false
@@ -126,7 +132,7 @@ jobs:
     permissions:
       contents: read
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: ${{ inputs.photo_zip64 && 55 || inputs.photo_acceptance && 25 || 20 }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -162,6 +168,22 @@ jobs:
           $evidence = Join-Path $env:RUNNER_TEMP 'crispcloud-windows-evidence'
           python tool/verify_windows_distribution.py --disposable-runner --artifacts dist/windows --evidence $evidence --revision $env:GITHUB_SHA @priorOptions
           if ($LASTEXITCODE -ne 0) { throw 'Installed Windows verification failed.' }
+      - name: Verify photo exports in the packaged Windows app
+        if: inputs.photo_acceptance || inputs.photo_zip64
+        shell: pwsh
+        env:
+          PHOTO_ZIP64: ${{ inputs.photo_zip64 }}
+        run: |
+          python -m pip install 'pywinauto==0.6.9'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install Windows UI Automation dependencies.' }
+          python -m unittest discover -s tool -p test_windows_photo_acceptance.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged photo verification controls failed.' }
+          $executable = Join-Path $env:RUNNER_TEMP 'portable CrispCloud/crisp_cloud.exe'
+          $evidence = Join-Path $env:RUNNER_TEMP 'crispcloud-windows-evidence'
+          $options = @()
+          if ($env:PHOTO_ZIP64 -eq 'true') { $options += '--large' }
+          python tool/windows_photo_acceptance.py --executable $executable --evidence $evidence @options
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged Windows photo export verification failed.' }
       - name: Record Windows startup crash events
         if: failure()
         shell: pwsh

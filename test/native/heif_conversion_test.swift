@@ -224,6 +224,14 @@ private struct HEIFConversionTest {
     precondition(properties[kCGImagePropertyPixelWidth as String] as? Int == result.width)
     precondition(properties[kCGImagePropertyPixelHeight as String] as? Int == result.height)
     precondition(result.sourceWidth == result.height && result.sourceHeight == result.width)
+    let preview = try HEIFConversion.convert(
+      input, inputFormat: .png,
+      options: options(inputPixels: 64_000_000, outputPixels: 64_000_000,
+                       outputBytes: 256 * 1024 * 1024, dimension: 32_768),
+      edits: .init(quarterTurns: 1), preview: true
+    )
+    precondition(preview.width == 384 && preview.height == 512)
+    precondition(preview.exportWidth == 6000 && preview.exportHeight == 8000)
     print("Large PNG passed: \(result.width) × \(result.height), \(input.count) input bytes, "
       + "\(result.bytes.count) output bytes, \(Date().timeIntervalSince(started)) seconds")
   }

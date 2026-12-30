@@ -62,6 +62,18 @@ void main() {
     expect(original, orderedEquals(snapshot), reason: 'Original bytes are immutable input.');
   });
 
+  test('preview reports export dimensions and only encodes a small raster', () async {
+    final original = _png(width: 800, height: 600);
+    final service = GalleryExportService(loadImage: (_) async =>
+      _data(original, width: 800, height: 600));
+    final preview = await service.preview(_request('photo.png'),
+      options: const GalleryConversionOptions(format: GalleryExportFormat.png,
+        quarterTurns: 1, maxWidth: 450));
+    expect((preview.width, preview.height), (450, 600));
+    final imagePreview = image.decodePng(preview.bytes)!;
+    expect((imagePreview.width, imagePreview.height), (384, 512));
+  });
+
   test('rotation and flip change pixels, while fit preserves aspect ratio', () async {
     final original = _png(width: 2, height: 1);
     final service = GalleryExportService(loadImage: (_) async =>
