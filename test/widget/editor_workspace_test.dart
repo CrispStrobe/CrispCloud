@@ -179,6 +179,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Browser'), findsOneWidget);
       expect(container.read(codeEditorMenuProvider), isNull);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(workspace.active, isNull);
+      expect(find.text('Browser'), findsOneWidget);
       await tester.tap(find.byKey(ObjectKey(workspace.tabs.first)));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('editor-close-tab')));

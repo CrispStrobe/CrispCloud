@@ -178,6 +178,7 @@ Future<_Fixture> _open(
   bool waitForReady = true,
   _Cloud? cloud,
   List<Override> extraOverrides = const <Override>[],
+  ValueNotifier<bool>? showOpener,
 }) async {
   SharedPreferences.setMockInitialValues({});
   final client = cloud ?? (_Cloud()..put('/$filename', utf8.encode('one')));
@@ -200,6 +201,37 @@ Future<_Fixture> _open(
   await panel.refresh();
   final file = panel.files!.singleWhere((file) => file.name == filename);
   final closed = Completer<void>();
+  final opener = Consumer(
+    builder: (context, ref, _) => TextButton(
+      onPressed: () async {
+        final openedFile = workspace
+            ? panel.files!.singleWhere((item) => item.name == filename)
+            : file;
+        if (hex) {
+          await showHexEditorDialog(context, ref, openedFile, PanelSide.remote);
+        } else {
+          await showFileEditorDialog(
+            context,
+            ref,
+            openedFile,
+            PanelSide.remote,
+          );
+        }
+        if (!closed.isCompleted) closed.complete();
+      },
+      child: const Text('Open fixture'),
+    ),
+  );
+  final browser = Scaffold(
+    body: showOpener == null
+        ? opener
+        : ValueListenableBuilder<bool>(
+            valueListenable: showOpener,
+            builder: (_, visible, child) =>
+                visible ? child! : const SizedBox.shrink(),
+            child: opener,
+          ),
+  );
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: container,
@@ -207,39 +239,7 @@ Future<_Fixture> _open(
         locale: const Locale('en'),
         supportedLocales: AppLocalizations.supportedLocales,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
-        home: Consumer(
-          builder: (context, ref, _) {
-            final browser = Scaffold(
-              body: TextButton(
-                onPressed: () async {
-                  final openedFile = workspace
-                      ? panel.files!.singleWhere(
-                          (item) => item.name == filename,
-                        )
-                      : file;
-                  if (hex) {
-                    await showHexEditorDialog(
-                      context,
-                      ref,
-                      openedFile,
-                      PanelSide.remote,
-                    );
-                  } else {
-                    await showFileEditorDialog(
-                      context,
-                      ref,
-                      openedFile,
-                      PanelSide.remote,
-                    );
-                  }
-                  if (!closed.isCompleted) closed.complete();
-                },
-                child: const Text('Open fixture'),
-              ),
-            );
-            return workspace ? EditorWorkspaceHost(child: browser) : browser;
-          },
-        ),
+        home: workspace ? EditorWorkspaceHost(child: browser) : browser,
       ),
     ),
   );
@@ -503,6 +503,62 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('a file opened from a root modal appears above it', (
+    tester,
+  ) async {
+    final cloud = _Cloud()
+      ..put('/note.txt', utf8.encode('First editor'))
+      ..put('/other.txt', utf8.encode('Opened from dialog'));
+    final fixture = await _open(tester, workspace: true, cloud: cloud);
+    final workspace = fixture.container.read(editorWorkspaceProvider);
+    final host = tester.element(find.byType(EditorWorkspaceHost));
+    final navigator = Navigator.of(host);
+    final modal = showDialog<void>(
+      context: host,
+      builder: (context) => Consumer(
+        builder: (context, ref, _) => AlertDialog(
+          actions: [
+            TextButton(
+              onPressed: () async {
+                final panel = ref.read(panelProvider(PanelSide.remote));
+                final other = panel.files!.singleWhere(
+                  (file) => file.name == 'other.txt',
+                );
+                await showFileEditorDialog(
+                  context,
+                  ref,
+                  other,
+                  PanelSide.remote,
+                );
+              },
+              child: const Text('Open from dialog'),
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open from dialog'));
+    await _pumpUntil(
+      tester,
+      () => find.byType(CodeEditor).evaluate().isNotEmpty,
+    );
+    expect(_textController(tester).text, 'Opened from dialog');
+    expect(workspace.tabs, hasLength(1));
+
+    navigator.pop();
+    await _pumpUntil(
+      tester,
+      () => find.text('Open from dialog').evaluate().isNotEmpty,
+    );
+    navigator.pop();
+    await _pumpUntilComplete(tester, modal);
+    expect(_textController(tester).text, 'First editor');
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'a root document keeps its print menu during background tab edits',
     (tester) async {
@@ -546,9 +602,19 @@ void main() {
   );
 
   testWidgets(
-    'CSV editor imports current unsaved text and cancel preserves edits',
+    'CSV editor imports the unsaved buffer after its browser opener unmounts',
     (tester) async {
-      final fixture = await _open(tester, filename: 'table.csv');
+      final showOpener = ValueNotifier(true);
+      addTearDown(showOpener.dispose);
+      final fixture = await _open(
+        tester,
+        filename: 'table.csv',
+        workspace: true,
+        showOpener: showOpener,
+      );
+      showOpener.value = false;
+      await tester.pump();
+      expect(find.text('Open fixture', skipOffstage: false), findsNothing);
       const current = 'id,name\n001,current';
       _textController(tester).text = current;
       await tester.pump();

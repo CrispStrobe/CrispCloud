@@ -18,14 +18,14 @@ Editor placement must not imply which account owns a file.
 The strip spans both Commander panes. File manager hides editors without closing
 them. Each tab shows a source label and a session-stable source number; its
 tooltip shows the captured path. These numbers are display labels, not authority.
-Ctrl+Tab / Ctrl+Shift+Tab cycle editors. Closing uses the active editor's existing
+Ctrl+Tab / Ctrl+Shift+Tab cycle editors when an editor is active. The file
+manager keeps its pane-tab shortcuts. Closing uses the active editor's existing
 confirmation flow. Dirty/busy indicators remain visible on background tabs.
 
 ## CrispOffice source reviewed
 
 CrispOffice HEAD and the existing CrispCloud vendor pin both resolve to
-`300b9577322be8593208eac6dce2bde45f568d20`. No vendor/dependency refresh was needed;
-no integrated binary was produced.
+`300b9577322be8593208eac6dce2bde45f568d20` at the time of this feature review.
 
 In `packages/quds_office_editor/example/lib/`:
 

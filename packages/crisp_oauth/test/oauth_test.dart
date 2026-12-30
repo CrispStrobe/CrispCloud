@@ -40,6 +40,57 @@ http.Response jsonResponse(Object body, [int status = 200]) => http.Response(
 );
 
 void main() {
+  test('a 401 never reuses a concurrently loaded cached token', () async {
+    final session = OAuthSession(
+      provider: DriveProvider.google,
+      clientId: 'fixture-client',
+      store: MemoryStore(credentials(DriveProvider.google)),
+      client: MockClient(
+        (request) async => jsonResponse({
+          'access_token': 'renewed',
+          'expires_in': 3600,
+          'token_type': 'Bearer',
+        }),
+      ),
+    );
+    addTearDown(session.close);
+    final cached = session.accessToken();
+    final retry = session.accessToken(rejectedToken: 'fixture-access');
+    expect(await cached, 'fixture-access');
+    expect(await retry, 'renewed');
+  });
+
+  test('closing during a refresh discards a late exchange response', () async {
+    final store = MemoryStore(credentials(DriveProvider.google, expired: true));
+    final started = Completer<void>();
+    final reply = Completer<http.Response>();
+    final session = OAuthSession(
+      provider: DriveProvider.google,
+      clientId: 'fixture-client',
+      store: store,
+      client: MockClient((request) async {
+        started.complete();
+        return reply.future;
+      }),
+    );
+    final failed = expectLater(
+      session.accessToken(),
+      throwsA(isA<DriveException>()),
+    );
+    await started.future;
+    session.close();
+    reply.complete(
+      jsonResponse({
+        'access_token': 'late',
+        'refresh_token': 'late-refresh',
+        'expires_in': 3600,
+        'token_type': 'Bearer',
+      }),
+    );
+    await failed;
+    expect(store.value?['refresh_token'], 'fixture-refresh');
+  });
+
   test(
     'browser failure or hanging opener releases loopback listener promptly',
     () async {

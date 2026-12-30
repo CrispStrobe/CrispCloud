@@ -74,6 +74,18 @@ time remaining for each step. See
   shortcuts** and the command palette.
 - **9 UI languages** and platform-native menus, dialogs and drag-out.
 
+## Edit several files and use cloud drives from the CLI
+
+Open a text or hex editor, then choose **File manager** to browse and open
+another file. Each editor tab keeps its own buffer, undo history and save
+target, even when two accounts contain files with the same name.
+See [multi-file editing](docs/multi-file-editor.md).
+
+The `crispcloud` CLI can connect to Google Drive and OneDrive through your
+browser using a registered desktop OAuth client. After connecting, use the
+profile name with file commands. CLI tokens are stored separately from app
+credentials. See [CLI setup for Google Drive and OneDrive](docs/cli-oauth.md).
+
 ## Office and OpenDocument support
 
 | Format | Open | Edit / save |

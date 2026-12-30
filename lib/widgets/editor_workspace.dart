@@ -24,7 +24,9 @@ class EditorWorkspace extends ChangeNotifier {
   final Map<StorageReference, int> _sourceNumbers = {};
   List<EditorWorkspaceTab> get tabs => List.unmodifiable(_tabs);
   EditorWorkspaceTab? active;
-  bool attached = false;
+  bool Function()? _hostIsCurrent;
+
+  bool get canOpenInTabs => _hostIsCurrent?.call() == true;
 
   Future<void> open({
     required FileReference reference,
@@ -64,7 +66,7 @@ class EditorWorkspace extends ChangeNotifier {
   }
 
   void _detach() {
-    attached = false;
+    _hostIsCurrent = null;
     active = null;
     final tabs = List.of(_tabs);
     _tabs.clear();
@@ -162,7 +164,8 @@ class _EditorWorkspaceHostState extends ConsumerState<EditorWorkspaceHost> {
   @override
   void initState() {
     super.initState();
-    _workspace = ref.read(editorWorkspaceProvider)..attached = true;
+    _workspace = ref.read(editorWorkspaceProvider)
+      .._hostIsCurrent = () => _hostRoute?.isCurrent ?? true;
     _root = ProviderScope.containerOf(context, listen: false);
     _workspace.addListener(_schedulePublish);
     _lifecycle = AppLifecycleListener(onExitRequested: _requestExit);
@@ -394,8 +397,8 @@ class _EditorWorkspaceHostState extends ConsumerState<EditorWorkspaceHost> {
     final active = workspace.active;
     final german = Localizations.localeOf(context).languageCode == 'de';
     void cycle(int step) {
-      if (tabs.isEmpty) return;
-      final index = active == null ? (step > 0 ? -1 : 0) : tabs.indexOf(active);
+      if (active == null) return;
+      final index = tabs.indexOf(active);
       _select(tabs[(index + step) % tabs.length]);
     }
 
@@ -411,14 +414,16 @@ class _EditorWorkspaceHostState extends ConsumerState<EditorWorkspaceHost> {
       },
       child: CallbackShortcuts(
         bindings: {
-          const SingleActivator(LogicalKeyboardKey.tab, control: true): () =>
-              cycle(1),
-          const SingleActivator(
-            LogicalKeyboardKey.tab,
-            control: true,
-            shift: true,
-          ): () =>
-              cycle(-1),
+          if (active != null) ...{
+            const SingleActivator(LogicalKeyboardKey.tab, control: true): () =>
+                cycle(1),
+            const SingleActivator(
+              LogicalKeyboardKey.tab,
+              control: true,
+              shift: true,
+            ): () =>
+                cycle(-1),
+          },
         },
         child: Column(
           children: [

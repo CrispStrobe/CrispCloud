@@ -241,6 +241,7 @@ Future<void> showTextHexEditorSession(
   final identity = backend.identity;
   final path = target.reference.path;
   final activity = captureDocumentActivity(ref, file, side);
+  final cache = ref.read(fileCacheProvider);
   var currentFile = file.copyWith(path: path);
   var editor = initialEditor;
   if (detectTextContent) {
@@ -287,14 +288,15 @@ Future<void> showTextHexEditorSession(
                     activity: activity,
                     onImportSpreadsheet:
                         supportsSpreadsheetTextImport(openedFile.name)
-                        ? (text) => showCsvSpreadsheetImportForFile(
-                            context,
-                            ref,
-                            openedFile,
-                            side,
-                            origin: origin,
-                            textOverride: text,
-                          )
+                        ? (editorContext, editorRef, text) =>
+                              showCsvSpreadsheetImportForFile(
+                                editorContext,
+                                editorRef,
+                                openedFile,
+                                side,
+                                origin: origin,
+                                textOverride: text,
+                              )
                         : null,
                   ),
           ),
@@ -318,7 +320,7 @@ Future<void> showTextHexEditorSession(
     } finally {
       // Invalidate previews and refresh once the complete chain has closed.
       try {
-        await ref.read(fileCacheProvider).remove(path, origin.storageId);
+        await cache.remove(path, origin.storageId);
       } catch (_) {}
       try {
         await panel.refresh();
@@ -328,7 +330,7 @@ Future<void> showTextHexEditorSession(
 
   if (!context.mounted) return;
   final workspace = ref.read(editorWorkspaceProvider);
-  if (workspace.attached) {
+  if (workspace.canOpenInTabs) {
     await workspace.open(
       reference: target.reference,
       title: file.name,
@@ -336,7 +338,7 @@ Future<void> showTextHexEditorSession(
       run: run,
     );
   } else {
-    // Standalone hosts and existing dialog tests keep the same entry point.
+    // A standalone host or a root modal keeps the editor on its own route.
     await run(context);
   }
 }
@@ -416,7 +418,8 @@ class _FileEditorPage extends ConsumerStatefulWidget {
   final PanelSide side;
   final CapturedFileTarget target;
   final DocumentActivity? activity;
-  final Future<void> Function(String)? onImportSpreadsheet;
+  final Future<void> Function(BuildContext, WidgetRef, String)?
+  onImportSpreadsheet;
 
   const _FileEditorPage({
     required this.file,
@@ -621,7 +624,7 @@ class _FileEditorPageState extends ConsumerState<_FileEditorPage> {
     _publishMenu();
     try {
       await _saveState.idle;
-      if (mounted) await action(_controller.text);
+      if (mounted) await action(context, ref, _controller.text);
     } finally {
       if (mounted) {
         _focusNode.canRequestFocus = true;

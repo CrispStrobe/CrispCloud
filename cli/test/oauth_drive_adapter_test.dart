@@ -152,7 +152,10 @@ void main() {
         'oauth-store-test',
       );
       addTearDown(() => directory.delete(recursive: true));
-      final path = '${directory.path}/oauth/token.json';
+      // macOS may expose TMPDIR through /var, a symlink to /private/var.
+      // The store deliberately rejects symlinked credential ancestors.
+      final root = await directory.resolveSymbolicLinks();
+      final path = '$root/oauth/token.json';
       final first = FileOAuthTokenStore(path),
           second = FileOAuthTokenStore(path);
       await first.locked(
@@ -186,10 +189,11 @@ void main() {
         'oauth-symlink-test',
       );
       addTearDown(() => directory.delete(recursive: true));
-      final target = File('${directory.path}/target');
+      final root = await directory.resolveSymbolicLinks();
+      final target = File('$root/target');
       await target.writeAsString('keep');
-      final token = '${directory.path}/oauth/token.json';
-      await Directory('${directory.path}/oauth').create();
+      final token = '$root/oauth/token.json';
+      await Directory('$root/oauth').create();
       await Link(token).create(target.path);
       final store = FileOAuthTokenStore(token);
       await expectLater(

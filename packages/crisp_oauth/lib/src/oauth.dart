@@ -65,7 +65,7 @@ class OAuthSession {
     Future<void> Function(Uri) openBrowser, {
     Duration timeout = const Duration(minutes: 3),
   }) async {
-    if (_closed) throw const DriveException('OAuth session is closed.');
+    _checkOpen();
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final state = _random();
     final verifier = _random();
@@ -145,7 +145,11 @@ class OAuthSession {
           'No refresh token received. Revoke this app grant and reconnect with offline access.',
         );
       }
-      await store.locked(() => store.write(_record(tokens)));
+      await store.locked(() async {
+        _checkOpen();
+        await store.write(_record(tokens));
+      });
+      _checkOpen();
     } finally {
       if (!code.isCompleted) {
         code.completeError(const DriveException('Authorization cancelled.'));
@@ -204,11 +208,21 @@ class OAuthSession {
   }
 
   Future<String> accessToken({String? rejectedToken}) async {
-    if (_closed) throw const DriveException('OAuth session is closed.');
+    _checkOpen();
     final pending = _refresh;
-    if (pending != null) return pending;
+    if (pending != null) {
+      final token = await pending;
+      _checkOpen();
+      // The pending lookup may have returned a cached token that this
+      // request already received a 401 for.
+      if (token != rejectedToken) return token;
+      if (identical(_refresh, pending)) _refresh = null;
+      return accessToken(rejectedToken: rejectedToken);
+    }
     final future = store.locked(() async {
+      _checkOpen();
       final saved = await store.read();
+      _checkOpen();
       if (saved == null ||
           saved['provider'] != provider.configType ||
           saved['client_id'] != clientId) {
@@ -233,6 +247,7 @@ class OAuthSession {
         'grant_type': 'refresh_token',
         'refresh_token': refresh,
       });
+      _checkOpen();
       final next = _record(tokens, refresh);
       // A rotated refresh token must reach durable storage before it is used.
       await store.write(next);
@@ -240,9 +255,11 @@ class OAuthSession {
     });
     _refresh = future;
     try {
-      return await future;
+      final token = await future;
+      _checkOpen();
+      return token;
     } finally {
-      _refresh = null;
+      if (identical(_refresh, future)) _refresh = null;
     }
   }
 
@@ -256,6 +273,10 @@ class OAuthSession {
     } catch (_) {
       throw const DriveException('Provider request failed or timed out.');
     }
+  }
+
+  void _checkOpen() {
+    if (_closed) throw const DriveException('OAuth session is closed.');
   }
 
   void close() {
