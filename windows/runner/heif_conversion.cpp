@@ -104,6 +104,10 @@ class HeifConversionChannel::Impl {
     fields.emplace(Value("bytes"), Value(std::move(output.bytes)));
     fields.emplace(Value("width"), Value(static_cast<int32_t>(output.width)));
     fields.emplace(Value("height"), Value(static_cast<int32_t>(output.height)));
+    fields.emplace(Value("exportWidth"),
+                   Value(static_cast<int32_t>(output.export_width)));
+    fields.emplace(Value("exportHeight"),
+                   Value(static_cast<int32_t>(output.export_height)));
     fields.emplace(Value("sourceWidth"),
                    Value(static_cast<int32_t>(output.source_width)));
     fields.emplace(Value("sourceHeight"),
@@ -158,6 +162,7 @@ class HeifConversionChannel::Impl {
     const auto brightness = OptionalArg(*map, "brightness", 1.0);
     const auto contrast = OptionalArg(*map, "contrast", 1.0);
     const auto saturation = OptionalArg(*map, "saturation", 1.0);
+    const auto preview = OptionalArg(*map, "preview", false);
     const int max_input_pixels = PositiveInt(*map, "maxInputPixels");
     const int max_output_pixels = PositiveInt(*map, "maxOutputPixels");
     const int max_output_bytes = PositiveInt(*map, "maxOutputBytes");
@@ -167,7 +172,7 @@ class HeifConversionChannel::Impl {
         quality > 100 || !width || !height || !max_input_pixels ||
         !max_output_pixels || !max_output_bytes || !max_dimension || !turns ||
         *turns < 0 || *turns > 3 || !flip_horizontal || !flip_vertical ||
-        !allow_upscale || !IsColorFactor(brightness) ||
+        !allow_upscale || !preview || !IsColorFactor(brightness) ||
         !IsColorFactor(contrast) || !IsColorFactor(saturation)) {
       result->Error("invalid");
       return;
@@ -190,6 +195,7 @@ class HeifConversionChannel::Impl {
         *brightness,
         *contrast,
         *saturation,
+        *preview,
     };
     // Export, viewer and thumbnail requests can briefly share a window.
     constexpr size_t kMaxWaitingJobs = 3;

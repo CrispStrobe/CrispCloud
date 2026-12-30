@@ -65,10 +65,12 @@ enum HEIFConversion {
     let sourceWidth: Int
     let sourceHeight: Int
     let frameCount: Int
+    let exportWidth: Int
+    let exportHeight: Int
   }
 
   static func convert(
-    _ bytes: Data, inputFormat: InputFormat = .heif, options: Options, edits: Edits = Edits()
+    _ bytes: Data, inputFormat: InputFormat = .heif, options: Options, edits: Edits = Edits(), preview: Bool = false
   ) throws -> Image {
     guard (0...3).contains(edits.quarterTurns),
           [edits.brightness, edits.contrast, edits.saturation].allSatisfy({ (0...2).contains($0) }),
@@ -104,12 +106,16 @@ enum HEIFConversion {
     let swapsAxes = (5...8).contains(orientation) != turnsSwapAxes
     let orientedWidth = swapsAxes ? sourceHeight : sourceWidth
     let orientedHeight = swapsAxes ? sourceWidth : sourceHeight
-    let (width, height) = fit(width: orientedWidth, height: orientedHeight,
+    let (exportWidth, exportHeight) = fit(width: orientedWidth, height: orientedHeight,
                               options: options, allowUpscale: edits.allowUpscale)
-    guard width <= dimensionLimit, height <= dimensionLimit,
-          width <= min(options.maxOutputPixels, maxPixels) / height else {
+    guard exportWidth <= dimensionLimit, exportHeight <= dimensionLimit,
+          exportWidth <= min(options.maxOutputPixels, maxPixels) / exportHeight else {
       throw HEIFConversionError.outputTooLarge
     }
+
+    let previewScale = preview ? min(1, 512.0 / Double(max(exportWidth, exportHeight))) : 1
+    let width = max(1, Int((Double(exportWidth) * previewScale).rounded()))
+    let height = max(1, Int((Double(exportHeight) * previewScale).rounded()))
 
     let compositeJPEG = options.format == .jpeg && !edits.adjustsColor
     guard let decoded = CGImageSourceCreateThumbnailAtIndex(source, primary, [
@@ -173,7 +179,8 @@ enum HEIFConversion {
     guard encoded, !output.data.isEmpty else { throw HEIFConversionError.invalid }
 
     return Image(bytes: output.data, width: width, height: height,
-                 sourceWidth: sourceWidth, sourceHeight: sourceHeight, frameCount: count)
+                 sourceWidth: sourceWidth, sourceHeight: sourceHeight, frameCount: count,
+                 exportWidth: exportWidth, exportHeight: exportHeight)
   }
 
   private static func fit(
@@ -265,15 +272,19 @@ enum HEIFChannel {
       }
 
       let data = bytes.data
+      let preview = args["preview"] as? Bool == true
       queue.async {
         let response: Any
         do {
           let image = try autoreleasepool {
-            try HEIFConversion.convert(data, inputFormat: inputFormat, options: options, edits: edits)
+            try HEIFConversion.convert(data, inputFormat: inputFormat, options: options, edits: edits,
+                                       preview: preview)
           }
           response = [
             "bytes": FlutterStandardTypedData(bytes: image.bytes),
             "width": image.width,
+            "exportWidth": image.exportWidth,
+            "exportHeight": image.exportHeight,
             "height": image.height,
             "sourceWidth": image.sourceWidth,
             "sourceHeight": image.sourceHeight,

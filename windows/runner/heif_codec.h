@@ -26,6 +26,7 @@ struct ConversionOptions {
   double brightness = 1;
   double contrast = 1;
   double saturation = 1;
+  bool preview = false;
 };
 
 struct ConversionResult {
@@ -33,6 +34,8 @@ struct ConversionResult {
   std::vector<uint8_t> bytes;
   uint32_t width = 0;
   uint32_t height = 0;
+  uint32_t export_width = 0;
+  uint32_t export_height = 0;
   uint32_t source_width = 0;
   uint32_t source_height = 0;
   uint32_t frame_count = 0;

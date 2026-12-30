@@ -258,6 +258,14 @@ int TestLargePng(const char* filename) {
     std::cerr << "Expected a full-resolution PNG over 32 MiB.\n";
     return 1;
   }
+  options.preview = true;
+  options.quarter_turns = 1;
+  const auto preview = heif::Convert(input, options);
+  if (preview.error || preview.width != 384 || preview.height != 512 ||
+      preview.export_width != kHeight || preview.export_height != kWidth) {
+    std::cerr << "Expected a 384x512 preview of a 6000x8000 export.\n";
+    return 1;
+  }
   std::cout << "Converted " << input.size() << " input bytes to "
             << output.bytes.size() << " PNG bytes at 8000x6000.\n";
   return 0;

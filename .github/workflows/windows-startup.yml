@@ -4,6 +4,15 @@ on:
   push:
     branches: ['integration/windows-startup-*']
   workflow_dispatch:
+    inputs:
+      photo_acceptance:
+        description: Run packaged photo export acceptance
+        type: boolean
+        default: true
+      photo_zip64:
+        description: Also exercise cancellation and a packaged export larger than 4 GiB
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,5 +24,8 @@ concurrency:
 jobs:
   qualify:
     uses: ./.github/workflows/windows-binaries.yml
+    with:
+      photo_acceptance: ${{ github.event_name == 'push' || inputs.photo_acceptance || inputs.photo_zip64 }}
+      photo_zip64: ${{ inputs.photo_zip64 == true }}
     secrets:
       GH_PAT: ${{ secrets.GH_PAT }}

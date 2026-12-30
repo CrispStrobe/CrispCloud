@@ -25,3 +25,5 @@ See the [1.3.15 candidate notes](1.3.15.md).
   photos into a ZIP64 archive. Choose a folder to save `crispcloud-images.zip`.
   Existing names receive a number. The archive appears after writing finishes.
   Cancel to discard it. Mobile, web and contact sheet limits are unchanged.
+- Batch photo export can preview the first selected image and give its
+  output dimensions. Use a built-in JPEG preset or save a named preset.

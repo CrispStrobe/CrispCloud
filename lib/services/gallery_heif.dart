@@ -38,11 +38,14 @@ class HeifRaster {
     this.height,
     this.sourceWidth,
     this.sourceHeight,
-    this.frameCount,
-  );
+    this.frameCount, {
+    this.exportWidth,
+    this.exportHeight,
+  });
 
   final Uint8List bytes;
   final int width, height, sourceWidth, sourceHeight, frameCount;
+  final int? exportWidth, exportHeight;
 
   static const channel = MethodChannel('crispcloud/heif');
 
@@ -64,6 +67,7 @@ class HeifRaster {
     double brightness = 1,
     double contrast = 1,
     double saturation = 1,
+    bool preview = false,
   }) async {
     final result = await channel.invokeMapMethod<String, dynamic>('convert', {
       'bytes': bytes,
@@ -77,6 +81,7 @@ class HeifRaster {
       'brightness': brightness,
       'contrast': contrast,
       'saturation': saturation,
+      if (preview) 'preview': true,
       if (maxWidth != null) 'maxWidth': maxWidth,
       if (maxHeight != null) 'maxHeight': maxHeight,
       'maxInputPixels': maxInputPixels,
@@ -98,10 +103,13 @@ class HeifRaster {
     final sourceWidth = dimension('sourceWidth');
     final sourceHeight = dimension('sourceHeight');
     final frames = result?['frameCount'];
+    final exportWidth = preview ? dimension('exportWidth') : width;
+    final exportHeight = preview ? dimension('exportHeight') : height;
     if (sourceWidth * sourceHeight > maxInputPixels ||
-        width * height > maxOutputPixels ||
-        width > (maxWidth ?? maxDimension) ||
-        height > (maxHeight ?? maxDimension) ||
+        exportWidth * exportHeight > maxOutputPixels ||
+        exportWidth > (maxWidth ?? maxDimension) ||
+        exportHeight > (maxHeight ?? maxDimension) ||
+        (preview && (width > 512 || height > 512)) ||
         data is! Uint8List ||
         data.isEmpty ||
         data.length > maxOutputBytes ||
@@ -109,6 +117,15 @@ class HeifRaster {
         frames < 1) {
       throw const FormatException('Invalid HEIF conversion result');
     }
-    return HeifRaster(data, width, height, sourceWidth, sourceHeight, frames);
+    return HeifRaster(
+      data,
+      width,
+      height,
+      sourceWidth,
+      sourceHeight,
+      frames,
+      exportWidth: exportWidth,
+      exportHeight: exportHeight,
+    );
   }
 }

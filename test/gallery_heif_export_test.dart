@@ -272,6 +272,40 @@ void main() {
     },
   );
 
+  test(
+    'native preview returns full export size separately from its pixels',
+    () async {
+      messenger.setMockMethodCallHandler(HeifRaster.channel, (call) async {
+        final args = call.arguments as Map;
+        expect(args['preview'], true);
+        expect(args['maxOutputPixels'], 64000000);
+        return {
+          'bytes': image.encodePng(image.Image(width: 384, height: 512)),
+          'width': 384,
+          'height': 512,
+          'exportWidth': 6000,
+          'exportHeight': 8000,
+          'sourceWidth': 8000,
+          'sourceHeight': 6000,
+          'frameCount': 1,
+        };
+      });
+      final converter = GalleryExportService(
+        loadImage: (_) async => throw StateError('Unexpected fallback'),
+      );
+      final preview = await converter.preview(
+        request('large.heic'),
+        desktopOutput: true,
+        options: const GalleryConversionOptions(
+          format: GalleryExportFormat.png,
+          quarterTurns: 1,
+        ),
+      );
+      expect((preview.width, preview.height), (6000, 8000));
+      expect(image.decodePng(preview.bytes)!.height, 512);
+    },
+  );
+
   test('PNG zip contains converted pixels', () async {
     final report = await service.convert(
       [request('a.heif')],
