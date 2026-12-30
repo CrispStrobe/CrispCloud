@@ -341,142 +341,173 @@ class _ViewerFrameState extends ConsumerState<_ViewerFrame> {
   Widget build(BuildContext context) {
     final workspace = widget.workspace;
     final viewer = widget.viewer;
-    final position = workspace.positionOf(viewer);
-    final focused = identical(workspace.focused, viewer);
-    final german = Localizations.localeOf(context).languageCode == 'de';
-    String tr(String en, String de) => german ? de : en;
-
     return FocusScope(
       node: viewer._focus,
-      child: Material(
-        color: Theme.of(context).colorScheme.surfaceContainer,
-        child: Column(
-          children: [
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final compact = constraints.maxWidth < 300;
-                final controls = Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    PopupMenuButton<PanelSide>(
-                      tooltip: tr('Pin viewer to a pane', 'Viewer anheften'),
-                      icon: const Icon(Icons.push_pin_outlined),
-                      onSelected: (side) {
-                        if (MediaQuery.sizeOf(context).width <= 800) {
-                          ref.read(activePanelProvider.notifier).state = side;
-                        }
-                        workspace.pin(viewer, side);
-                      },
-                      itemBuilder: (_) => [
-                        CheckedPopupMenuItem(
-                          value: PanelSide.local,
-                          checked: position == PanelSide.local,
-                          child: Text(tr('Pin to left pane', 'Links anheften')),
-                        ),
-                        CheckedPopupMenuItem(
-                          value: PanelSide.remote,
-                          checked: position == PanelSide.remote,
-                          child: Text(
-                            tr('Pin to right pane', 'Rechts anheften'),
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (position != null)
-                      IconButton(
-                        tooltip: focused
-                            ? tr(
-                                'Restore split view',
-                                'Geteilte Ansicht wiederherstellen',
-                              )
-                            : tr('Focus viewer', 'Viewer fokussieren'),
-                        icon: Icon(
-                          focused ? Icons.fullscreen_exit : Icons.fullscreen,
-                        ),
-                        onPressed: () => workspace.toggleFocus(viewer),
-                      ),
-                    if (workspace.hasDocked)
-                      IconButton(
-                        tooltip: tr(
-                          'Swap pinned viewers',
-                          'Angeheftete Viewer tauschen',
-                        ),
-                        icon: const Icon(Icons.swap_horiz),
-                        onPressed: workspace.swap,
-                      ),
-                    _RecentViewers(workspace: workspace, destination: position),
-                    IconButton(
-                      tooltip: tr('Show folder', 'Ordner anzeigen'),
-                      icon: const Icon(Icons.folder_open_outlined),
-                      onPressed: () => workspace.showFolder(viewer),
-                    ),
-                  ],
-                );
-                if (compact) {
-                  return SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: controls,
-                  );
-                }
-                return Row(
-                  children: [
-                    Expanded(
-                      child: Tooltip(
-                        message: viewer.request.sourceLabel,
-                        child: Padding(
-                          padding: const EdgeInsetsDirectional.only(start: 12),
-                          child: Text(
-                            switch (position) {
-                              PanelSide.local => tr(
-                                'Left viewer',
-                                'Linker Viewer',
-                              ),
-                              PanelSide.remote => tr(
-                                'Right viewer',
-                                'Rechter Viewer',
-                              ),
-                              null => tr('Viewer', 'Viewer'),
-                            },
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ),
-                    ),
-                    controls,
-                  ],
-                );
-              },
-            ),
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) => MediaQuery(
-                  data: MediaQuery.of(context)
-                      .copyWith(size: constraints.biggest),
-                  child: UncontrolledProviderScope(
-                    container: _container,
-                    child: Navigator(
-                      key: viewer._navigator,
-                      onGenerateRoute: (_) => MaterialPageRoute<void>(
-                        builder: (_) => const SizedBox.shrink(),
-                      ),
-                    ),
-                  ),
+      child: LayoutBuilder(
+        builder: (context, constraints) => _ViewerPaneScope(
+          workspace: workspace,
+          viewer: viewer,
+          position: workspace.positionOf(viewer),
+          focused: identical(workspace.focused, viewer),
+          hasDocked: workspace.hasDocked,
+          singlePane: MediaQuery.sizeOf(context).width <= 800,
+          child: MediaQuery(
+            data: MediaQuery.of(context).copyWith(size: constraints.biggest),
+            child: UncontrolledProviderScope(
+              container: _container,
+              child: Navigator(
+                key: viewer._navigator,
+                onGenerateRoute: (_) => MaterialPageRoute<void>(
+                  builder: (_) => const SizedBox.shrink(),
                 ),
               ),
             ),
-          ],
+          ),
         ),
       ),
     );
   }
 }
 
-class _RecentViewers extends StatelessWidget {
-  const _RecentViewers({required this.workspace, this.destination});
+class _ViewerPaneScope extends InheritedWidget {
+  const _ViewerPaneScope({
+    required this.workspace,
+    required this.viewer,
+    required this.position,
+    required this.focused,
+    required this.hasDocked,
+    required this.singlePane,
+    required super.child,
+  });
 
   final ViewerPaneWorkspace workspace;
-  final PanelSide? destination;
+  final PaneViewer viewer;
+  final PanelSide? position;
+  final bool focused;
+  final bool hasDocked;
+  final bool singlePane;
+
+  @override
+  bool updateShouldNotify(_ViewerPaneScope oldWidget) =>
+      position != oldWidget.position ||
+      focused != oldWidget.focused ||
+      hasDocked != oldWidget.hasDocked ||
+      singlePane != oldWidget.singlePane;
+}
+
+enum _ViewerPaneCommand { focus, swap, showFolder }
+
+/// Adds pane commands to the viewer's own app bar when it is hosted in a pane.
+class ViewerPaneMenu extends ConsumerWidget {
+  const ViewerPaneMenu._(this._scope);
+
+  final _ViewerPaneScope _scope;
+
+  static Widget? forContext(BuildContext context) {
+    final scope = context
+        .dependOnInheritedWidgetOfExactType<_ViewerPaneScope>();
+    return scope == null ? null : ViewerPaneMenu._(scope);
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final german = Localizations.localeOf(context).languageCode == 'de';
+    String tr(String en, String de) => german ? de : en;
+
+    final workspace = _scope.workspace;
+    final position = _scope.position;
+    final viewer = _scope.viewer;
+    return PopupMenuButton<Object>(
+      key: const ValueKey('viewer-pane-menu'),
+      tooltip: tr('Pin viewer to a pane', 'Viewer anheften'),
+      icon: Icon(position == null ? Icons.push_pin_outlined : Icons.push_pin),
+      position: PopupMenuPosition.under,
+      useRootNavigator: true,
+      onSelected: (choice) {
+        switch (choice) {
+          case PanelSide side:
+            if (_scope.singlePane) {
+              ref.read(activePanelProvider.notifier).state = side;
+            }
+            workspace.pin(viewer, side);
+          case _ViewerPaneCommand.focus:
+            workspace.toggleFocus(viewer);
+          case _ViewerPaneCommand.swap:
+            workspace.swap();
+            final side = workspace.positionOf(viewer);
+            if (_scope.singlePane && side != null) {
+              ref.read(activePanelProvider.notifier).state = side;
+            }
+          case _ViewerPaneCommand.showFolder:
+            workspace.showFolder(viewer);
+          case PaneViewerRequest request:
+            unawaited(workspace.reopen(request, destination: position));
+        }
+      },
+      itemBuilder: (_) => [
+        CheckedPopupMenuItem<PanelSide>(
+          value: PanelSide.local,
+          checked: position == PanelSide.local,
+          child: Text(tr('Pin to left pane', 'Links anheften')),
+        ),
+        CheckedPopupMenuItem<PanelSide>(
+          value: PanelSide.remote,
+          checked: position == PanelSide.remote,
+          child: Text(tr('Pin to right pane', 'Rechts anheften')),
+        ),
+        if (position != null)
+          PopupMenuItem(
+            value: _ViewerPaneCommand.focus,
+            child: Text(
+              _scope.focused
+                  ? tr(
+                      'Restore split view',
+                      'Geteilte Ansicht wiederherstellen',
+                    )
+                  : tr('Focus viewer', 'Viewer fokussieren'),
+            ),
+          ),
+        if (_scope.hasDocked)
+          PopupMenuItem(
+            value: _ViewerPaneCommand.swap,
+            child: Text(
+              tr('Swap pinned viewers', 'Angeheftete Viewer tauschen'),
+            ),
+          ),
+        PopupMenuItem(
+          value: _ViewerPaneCommand.showFolder,
+          child: Text(tr('Show folder', 'Ordner anzeigen')),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          enabled: false,
+          child: Text(tr('Recent files', 'Zuletzt geöffnete Dateien')),
+        ),
+        ..._recentItems(workspace),
+      ],
+    );
+  }
+}
+
+List<PopupMenuItem<PaneViewerRequest>> _recentItems(
+  ViewerPaneWorkspace workspace,
+) => [
+  for (final entry in workspace._recent)
+    PopupMenuItem(
+      value: entry,
+      enabled: entry.isCurrent(),
+      child: ListTile(
+        dense: true,
+        title: Text(entry.title, overflow: TextOverflow.ellipsis),
+        subtitle: Text(entry.sourceLabel, overflow: TextOverflow.ellipsis),
+      ),
+    ),
+];
+
+class _RecentViewers extends StatelessWidget {
+  const _RecentViewers({required this.workspace});
+
+  final ViewerPaneWorkspace workspace;
 
   @override
   Widget build(BuildContext context) {
@@ -484,24 +515,8 @@ class _RecentViewers extends StatelessWidget {
     return PopupMenuButton<PaneViewerRequest>(
       tooltip: german ? 'Zuletzt geöffnete Dateien' : 'Recent files',
       icon: const Icon(Icons.history),
-      onSelected: (request) {
-        unawaited(workspace.reopen(request, destination: destination));
-      },
-      itemBuilder: (_) => [
-        for (final entry in workspace._recent)
-          PopupMenuItem(
-            value: entry,
-            enabled: entry.isCurrent(),
-            child: ListTile(
-              dense: true,
-              title: Text(entry.title, overflow: TextOverflow.ellipsis),
-              subtitle: Text(
-                entry.sourceLabel,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ),
-      ],
+      onSelected: (request) => unawaited(workspace.reopen(request)),
+      itemBuilder: (_) => _recentItems(workspace),
     );
   }
 }

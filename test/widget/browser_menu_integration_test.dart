@@ -181,9 +181,9 @@ void main() {
       expect(find.byTooltip('Pin viewer to a pane'), findsOneWidget);
     }
 
-    Future<void> pin(String label) async {
-      await tap(find.byTooltip('Pin viewer to a pane'));
-      await tap(find.widgetWithText(CheckedPopupMenuItem<PanelSide>, label));
+    Future<void> choose(String label) async {
+      await tap(find.byKey(const ValueKey('viewer-pane-menu')).last);
+      await tap(find.text(label));
     }
 
     try {
@@ -195,27 +195,42 @@ void main() {
             (widget.image as ResizeImage).imageProvider is MemoryImage,
       );
       expect(photo, findsOneWidget);
-      await pin('Pin to left pane');
+      expect(
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.byKey(const ValueKey('viewer-pane-menu')),
+        ),
+        findsOneWidget,
+      );
+      await choose('Pin to left pane');
       await open('pane-document.doc');
       expect(find.byType(HtmlWidget), findsOneWidget);
-      await pin('Pin to right pane');
+      await choose('Pin to right pane');
       expect(photo, findsOneWidget);
       expect(find.byType(HtmlWidget), findsOneWidget);
       expect(
         tester.getCenter(photo).dx,
         lessThan(tester.getCenter(find.byType(HtmlWidget)).dx),
       );
-      await tap(find.byTooltip('Swap pinned viewers').last);
+      await choose('Swap pinned viewers');
       expect(
         tester.getCenter(photo).dx,
         greaterThan(tester.getCenter(find.byType(HtmlWidget)).dx),
       );
-      await tap(find.byTooltip('Focus viewer').last);
+      await choose('Focus viewer');
       expect(photo, findsOneWidget);
       expect(find.byType(HtmlWidget), findsNothing);
-      await tap(find.byTooltip('Restore split view'));
+      await choose('Restore split view');
       expect(find.byType(HtmlWidget), findsOneWidget);
       expect(cloud.downloads, ['/pane-image.jpg', '/pane-document.doc']);
+
+      tester.view.physicalSize = const Size(360, 800);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('viewer-pane-menu')), findsOneWidget);
+      await choose('Swap pinned viewers');
+      expect(find.byKey(const ValueKey('viewer-pane-menu')), findsOneWidget);
+      await choose('Focus viewer');
+      await choose('Restore split view');
       expect(tester.takeException(), isNull);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());

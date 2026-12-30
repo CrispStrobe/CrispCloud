@@ -26,11 +26,12 @@ The close button runs the active editor's confirmation flow.
 
 ## Viewer panes
 
-Select a file and press **F3**. In the viewer, open the pin menu and choose
-**Pin to left pane** or **Pin to right pane**. The other pane remains available
-for browsing. Open a second file there and pin it to see both viewers together.
+Select a file and press **F3**. Open the pin menu beside Close in the viewer’s
+toolbar and choose **Pin to left pane** or **Pin to right pane**. Open a second
+file from the other pane and pin it to see both viewers together on a wide
+window. On narrow screens, use the existing pane selector to switch sides.
 
-Use **Swap pinned viewers** to exchange positions. **Focus viewer** gives one
+From the same pin menu, use **Swap pinned viewers** to exchange positions. **Focus viewer** gives one
 file the full content area, and **Restore split view** brings back both panes.
 **Show folder** brings the folder back for that pane. **Recent files** reopens
 a previously viewed file in the current slot. The history shows each file's

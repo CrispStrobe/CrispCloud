@@ -22,6 +22,7 @@ import '../services/file_bytes_loader.dart';
 import '../services/keepass_service.dart';
 import '../services/save_coordinator.dart';
 import 'document_menus.dart';
+import 'viewer_pane_workspace.dart';
 import 'document_print_scope.dart';
 
 typedef KeePassSessionOpener = Future<KeePassSession> Function(
@@ -1559,9 +1560,53 @@ class _KeePassEditorDialogState extends ConsumerState<KeePassEditorDialog>
 
   @override
   Widget build(BuildContext context) {
+    final paneMenu = ViewerPaneMenu.forContext(context);
     _documentMenu.schedule(() => _documentMenuActions(context));
     final strings = KeePassStrings(context);
     final title = '${widget.file.name}${_dirty ? ' *' : ''}';
+    final toolbarActions = <Widget>[
+      if (widget.positionLabel case final label?)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Center(child: Text(label)),
+        ),
+      if (widget.onPrevious != null || widget.onNext != null) ...[
+        IconButton(
+          tooltip: strings.text('previous'),
+          icon: const Icon(Icons.chevron_left),
+          onPressed: !_busy && !_dirty && widget.onPrevious != null
+              ? () => _navigate(widget.onPrevious!)
+              : null,
+        ),
+        IconButton(
+          tooltip: strings.text('next'),
+          icon: const Icon(Icons.chevron_right),
+          onPressed: !_busy && !_dirty && widget.onNext != null
+              ? () => _navigate(widget.onNext!)
+              : null,
+        ),
+      ],
+      if (!_editable)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Center(child: Text(strings.text('readOnly'))),
+        ),
+      const DocumentPrintButton(),
+      if (!_locked)
+        IconButton(
+          key: const ValueKey('keepass-lock'),
+          tooltip: strings.text('lock'),
+          icon: const Icon(Icons.lock_outline),
+          onPressed: _lock,
+        ),
+      if (_editable)
+        IconButton(
+          key: const ValueKey('keepass-save'),
+          tooltip: context.commanderTr('Save'),
+          icon: const Icon(Icons.save_outlined),
+          onPressed: !_locked && !_busy && _dirty ? _saveDatabase : null,
+        ),
+    ];
     return DocumentPrintScope(
       enabled: _session != null && !_locked && !_busy,
       onPrint: _printDocument,
@@ -1615,54 +1660,24 @@ class _KeePassEditorDialogState extends ConsumerState<KeePassEditorDialog>
                         overflow: TextOverflow.ellipsis,
                       ),
                       actions: [
-                        if (widget.positionLabel case final label?)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            child: Center(child: Text(label)),
-                          ),
-                        if (widget.onPrevious != null ||
-                            widget.onNext != null) ...[
-                          IconButton(
-                            tooltip: strings.text('previous'),
-                            icon: const Icon(Icons.chevron_left),
-                            onPressed:
-                                !_busy && !_dirty && widget.onPrevious != null
-                                ? () => _navigate(widget.onPrevious!)
-                                : null,
-                          ),
-                          IconButton(
-                            tooltip: strings.text('next'),
-                            icon: const Icon(Icons.chevron_right),
-                            onPressed:
-                                !_busy && !_dirty && widget.onNext != null
-                                ? () => _navigate(widget.onNext!)
-                                : null,
-                          ),
-                        ],
-                        if (!_editable)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            child: Center(
-                              child: Text(strings.text('readOnly')),
+                        if (paneMenu == null)
+                          ...toolbarActions
+                        else ...[
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: (MediaQuery.sizeOf(context).width - 160)
+                                  .clamp(0.0, double.infinity),
+                            ),
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: toolbarActions,
+                              ),
                             ),
                           ),
-                        const DocumentPrintButton(),
-                        if (!_locked)
-                          IconButton(
-                            key: const ValueKey('keepass-lock'),
-                            tooltip: strings.text('lock'),
-                            icon: const Icon(Icons.lock_outline),
-                            onPressed: _lock,
-                          ),
-                        if (_editable)
-                          IconButton(
-                            key: const ValueKey('keepass-save'),
-                            tooltip: context.commanderTr('Save'),
-                            icon: const Icon(Icons.save_outlined),
-                            onPressed: !_locked && !_busy && _dirty
-                                ? _saveDatabase
-                                : null,
-                          ),
+                          paneMenu,
+                        ],
                       ],
                     ),
                     body: Column(

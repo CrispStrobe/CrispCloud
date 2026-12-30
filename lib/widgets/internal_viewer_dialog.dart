@@ -3277,6 +3277,11 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
   Widget build(BuildContext context) {
     _documentMenu.schedule(() => _documentMenuActions(context));
     final theme = Theme.of(context);
+    final paneMenu = ViewerPaneMenu.forContext(context);
+    final width = MediaQuery.sizeOf(context).width;
+    final actionWidth = paneMenu == null
+        ? math.max(64.0, width - (_canPrintDocument ? 268 : 220))
+        : math.min(math.max(64.0, width - 220), math.max(0.0, width - 144));
     final printContent = CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
         const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): () =>
@@ -3314,20 +3319,17 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
             title: Text(_title, overflow: TextOverflow.ellipsis),
             titleTextStyle: theme.textTheme.titleMedium,
             actions: [
-              if (_canPrintDocument) ...const [DocumentPrintButton()],
+              if (paneMenu == null && _canPrintDocument)
+                const DocumentPrintButton(),
               ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: math.max(
-                    64,
-                    MediaQuery.sizeOf(context).width -
-                        (_canPrintDocument ? 268 : 220),
-                  ),
-                ),
+                constraints: BoxConstraints(maxWidth: actionWidth),
                 child: SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (paneMenu != null && _canPrintDocument)
+                        const DocumentPrintButton(),
                       if (_autoMode == ViewerMode.pdf ||
                           _viewName.toLowerCase().endsWith('.pdf'))
                         _pdfBackendMenu(),
@@ -3517,6 +3519,7 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
                   ),
                 ),
               ),
+              if (paneMenu != null) paneMenu,
               IconButton(
                 tooltip: InternalViewerStrings(context).text('close'),
                 icon: const Icon(Icons.close),
