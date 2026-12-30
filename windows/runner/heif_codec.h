@@ -19,6 +19,13 @@ struct ConversionOptions {
   size_t max_output_bytes;
   uint32_t max_dimension;
   InputFormat input_format = InputFormat::heif;
+  uint32_t quarter_turns = 0;
+  bool flip_horizontal = false;
+  bool flip_vertical = false;
+  bool allow_upscale = false;
+  double brightness = 1;
+  double contrast = 1;
+  double saturation = 1;
 };
 
 struct ConversionResult {

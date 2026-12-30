@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -35,14 +36,15 @@ bool IsPng(const std::vector<uint8_t>& bytes) {
          std::equal(kSignature.begin(), kSignature.end(), bytes.begin());
 }
 
-bool ReadPixel(std::vector<uint8_t>& bytes, std::array<BYTE, 4>& pixel) {
+bool ReadPixel(std::vector<uint8_t>& bytes, std::array<BYTE, 4>& pixel,
+               INT x = 0, INT y = 0) {
   using Microsoft::WRL::ComPtr;
   ComPtr<IWICImagingFactory> factory;
   ComPtr<IWICStream> stream;
   ComPtr<IWICBitmapDecoder> decoder;
   ComPtr<IWICBitmapFrameDecode> frame;
   ComPtr<IWICFormatConverter> convert;
-  const WICRect top_left{0, 0, 1, 1};
+  const WICRect sample{x, y, 1, 1};
   return SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
                                     CLSCTX_INPROC_SERVER,
                                     IID_PPV_ARGS(&factory))) &&
@@ -57,7 +59,89 @@ bool ReadPixel(std::vector<uint8_t>& bytes, std::array<BYTE, 4>& pixel) {
          SUCCEEDED(convert->Initialize(
              frame.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone,
              nullptr, 0, WICBitmapPaletteTypeCustom)) &&
-         SUCCEEDED(convert->CopyPixels(&top_left, 4, 4, pixel.data()));
+         SUCCEEDED(convert->CopyPixels(&sample, 4, 4, pixel.data()));
+}
+
+bool TestEdits(std::vector<uint8_t>& input, heif::ConversionOptions options) {
+  options.jpeg = false;
+  options.max_width = 0;
+  options.max_height = 0;
+  options.quarter_turns = 2;
+  options.flip_horizontal = true;
+  options.flip_vertical = true;
+  options.allow_upscale = true;
+  options.brightness = 0.8;
+  options.contrast = 1.2;
+  options.saturation = 0.5;
+  auto edited = heif::Convert(input, options);
+  std::array<BYTE, 4> amber{};
+  std::array<BYTE, 4> transparent{};
+  if (edited.error || edited.width != 12 || edited.height != 16 ||
+      edited.source_width != 12 || edited.source_height != 16 ||
+      !ReadPixel(edited.bytes, amber, 11, 15) || std::abs(amber[0] - 89) > 2 ||
+      std::abs(amber[1] - 118) > 2 || std::abs(amber[2] - 166) > 2 ||
+      amber[3] != 255 || !ReadPixel(edited.bytes, transparent, 11, 0) ||
+      transparent[3] != 0) {
+    std::cerr << "EXIF composition, rotation, flips, or color edits failed.\n";
+    return false;
+  }
+  options.flip_vertical = false;
+  auto mirrored = heif::Convert(input, options);
+  if (mirrored.error || !ReadPixel(mirrored.bytes, transparent, 11, 15) ||
+      transparent[3] != 0 || !ReadPixel(mirrored.bytes, amber, 11, 0) ||
+      std::abs(amber[2] - 166) > 2 || amber[3] != 255) {
+    std::cerr << "Horizontal flip did not use the final coordinates.\n";
+    return false;
+  }
+
+  options.max_height = 24;
+  options.allow_upscale = false;
+  const auto original = heif::Convert(input, options);
+  options.allow_upscale = true;
+  const auto enlarged = heif::Convert(input, options);
+  options.max_height = 0;
+  options.max_width = 24;
+  const auto wider = heif::Convert(input, options);
+  if (original.error || original.width != 12 || original.height != 16 ||
+      enlarged.error || enlarged.width != 18 || enlarged.height != 24 ||
+      wider.error || wider.width != 24 || wider.height != 32) {
+    std::cerr << "Single-axis resize or the enlargement opt-in failed.\n";
+    return false;
+  }
+  options.max_output_pixels = 767;
+  if (!IsError(heif::Convert(input, options), "outputTooLarge")) {
+    std::cerr << "Enlargement exceeded the output pixel budget.\n";
+    return false;
+  }
+  options.max_output_pixels = 1000;
+  options.max_dimension = 31;
+  if (!IsError(heif::Convert(input, options), "outputTooLarge")) {
+    std::cerr << "Enlargement exceeded the dimension budget.\n";
+    return false;
+  }
+  return true;
+}
+
+bool TestMirroredExif(heif::ConversionOptions options) {
+  options.jpeg = false;
+  options.max_width = 0;
+  options.max_height = 0;
+  auto transpose = ReadFixture("orientation-5.png");
+  auto transverse = ReadFixture("orientation-7.png");
+  auto exif5 = heif::Convert(transpose, options);
+  auto exif7 = heif::Convert(transverse, options);
+  std::array<BYTE, 4> amber5{};
+  std::array<BYTE, 4> amber7{};
+  const std::array<BYTE, 4> expected{40, 100, 200, 255};
+  if (exif5.error || exif7.error || exif5.width != 12 || exif5.height != 16 ||
+      exif7.width != 12 || exif7.height != 16 ||
+      !ReadPixel(exif5.bytes, amber5, 0, 15) ||
+      !ReadPixel(exif7.bytes, amber7, 11, 0) || amber5 != expected ||
+      amber7 != expected) {
+    std::cerr << "EXIF orientations 5 and 7 did not mirror before rotating.\n";
+    return false;
+  }
+  return true;
 }
 
 int TestRaster() {
@@ -91,12 +175,14 @@ int TestRaster() {
   const bool valid = ReadPixel(png.bytes, transparent) && transparent[3] == 0 &&
                      ReadPixel(jpeg.bytes, white) && white[0] >= 245 &&
                      white[1] >= 245 && white[2] >= 245 && white[3] == 255;
+  const bool edits_valid =
+      valid && TestEdits(input, options) && TestMirroredExif(options);
   CoUninitialize();
   if (!valid) {
     std::cerr << "PNG opacity or JPEG white compositing failed.\n";
     return 1;
   }
-  return 0;
+  return edits_valid ? 0 : 1;
 }
 
 int TestHeif() {
@@ -149,10 +235,12 @@ int TestLargePng(const char* filename) {
     std::cerr << "Expected the generated PNG fixture between 32 and 64 MiB.\n";
     return 1;
   }
-  const heif::ConversionOptions options{
-      false,      90,       32768,
-      32768,      64000000, 64000000,
-      256 * kMiB, 32768,    heif::InputFormat::png};
+  heif::ConversionOptions options{false,      90,       0,
+                                  0,          64000000, 64000000,
+                                  256 * kMiB, 32768,    heif::InputFormat::png};
+  options.quarter_turns = 2;
+  options.flip_horizontal = true;
+  options.brightness = 0.9;
   const auto output = heif::Convert(input, options);
   if (output.error) {
     std::cerr << "Large PNG conversion failed: " << output.error << '\n';

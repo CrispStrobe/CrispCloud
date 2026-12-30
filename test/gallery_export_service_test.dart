@@ -91,6 +91,35 @@ void main() {
     expect((enlarged.items.single.width, enlarged.items.single.height), (8, 4));
   });
 
+  test('color adjustments match native reference pixels and preserve alpha', () async {
+    final original = image.Image(width: 4, height: 3, numChannels: 4)
+      ..clear(image.ColorRgba8(200, 100, 40, 128));
+    final service = GalleryExportService(
+      loadImage: (_) async => _data(image.encodePng(original)));
+    final report = await service.convert([_request('sample.png')],
+      options: const GalleryConversionOptions(format: GalleryExportFormat.png,
+        brightness: .8, contrast: 1.2, saturation: .5));
+    final pixel = image.decodePng(Uint8List.fromList(
+      _imageEntries(report).single.content as List<int>))!.getPixel(0, 0);
+    expect(pixel.r, closeTo(166, 2));
+    expect(pixel.g, closeTo(118, 2));
+    expect(pixel.b, closeTo(89, 2));
+    expect(pixel.a, 128);
+  });
+
+  test('bright highlights are bounded before contrast on every channel', () async {
+    final pixels = image.Image(width: 4, height: 3, numChannels: 4)
+      ..clear(image.ColorRgba8(240, 240, 20, 192));
+    final service = GalleryExportService(
+      loadImage: (_) async => _data(image.encodePng(pixels)));
+    final report = await service.convert([_request('highlights.png')],
+      options: const GalleryConversionOptions(format: GalleryExportFormat.png,
+        brightness: 2, contrast: .5));
+    final pixel = image.decodePng(Uint8List.fromList(
+      _imageEntries(report).single.content as List<int>))!.getPixel(3, 2);
+    expect([pixel.r, pixel.g, pixel.b, pixel.a], [191, 191, 83, 192]);
+  });
+
   test('JPEG flattens transparent pixels against white', () async {
     final bytes = _png(width: 8, height: 8, transparent: true);
     final service = GalleryExportService(loadImage: (_) async =>

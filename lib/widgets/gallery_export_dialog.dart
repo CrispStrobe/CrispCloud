@@ -111,8 +111,6 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
     brightness: _brightness, contrast: _contrast, saturation: _saturation,
   );
 
-  bool get _native => hasDesktopRasterBridge && _settings.canUseNativeRaster;
-
   String _limitHint() {
     final retained = widget.service.limits;
     final count = retained.maxFiles;
@@ -130,9 +128,9 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
     return [
       _t('$total selected. Up to $mb MiB per source.',
           '$total ausgewählt. Bis zu $mb MiB pro Quelldatei.'),
-      if (_native)
-        _t('HEIC, JPEG and PNG up to $nativeMP MP. Other formats up to $mp MP.',
-            'HEIC, JPEG und PNG bis $nativeMP MP. Andere Formate bis $mp MP.')
+      if (hasDesktopRasterBridge)
+        _t('HEIC, HEIF, JPEG and PNG up to $nativeMP MP including edits. Other formats up to $mp MP.',
+            'HEIC, HEIF, JPEG und PNG mit Bearbeitung bis $nativeMP MP. Andere Formate bis $mp MP.')
       else
         _t('Up to $mp MP with these settings.', 'Mit diesen Einstellungen bis $mp MP.'),
       if (_diskZip)
@@ -163,8 +161,18 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
     });
   }
 
+  bool get _hasEdits => _resize || _quarterTurns != 0 || _flipHorizontal ||
+      _flipVertical || _brightness != 1 || _contrast != 1 || _saturation != 1;
+
+  void _resetEdits() => _change(() {
+    _resize = _upscale = _flipHorizontal = _flipVertical = false;
+    _quarterTurns = 0;
+    _brightness = _contrast = _saturation = 1;
+    _width.text = _height.text = '2048';
+  });
+
   String? _dimensionError(String? value) {
-    final maxDimension = _folderAvailable && _native
+    final maxDimension = _folderAvailable && hasDesktopRasterBridge
         ? widget.service.nativeFolderLimits.maxDimension
         : widget.service.limits.maxDimension;
     final parsed = int.tryParse(value?.trim() ?? '');
@@ -401,6 +409,7 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
           },
         )),
         SizedBox(width: 210, child: DropdownButtonFormField<int>(
+          key: ValueKey(_quarterTurns),
           initialValue: _quarterTurns,
           decoration: InputDecoration(labelText: _t('Rotate clockwise', 'Im Uhrzeigersinn drehen')),
           items: [0, 1, 2, 3].map((value) => DropdownMenuItem(value: value,
@@ -415,7 +424,8 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
           (value) => _quality = value, suffix: '${_quality.round()}'),
       SwitchListTile.adaptive(contentPadding: EdgeInsets.zero,
         title: Text(_t('Resize to fit', 'In Begrenzung einpassen')),
-        subtitle: Text(_t('Keep proportions', 'Seitenverhältnis beibehalten')),
+        subtitle: Text(_t('Keep proportions after rotation',
+          'Seitenverhältnis nach dem Drehen beibehalten')),
         value: _resize,
         onChanged: _busy ? null : (value) => _change(() => _resize = value)),
       if (_resize) ...[
@@ -445,6 +455,11 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
           selected: _flipVertical,
           onSelected: _busy ? null : (value) => _change(() => _flipVertical = value)),
       ]),
+      if (_hasEdits) TextButton.icon(
+        onPressed: _busy ? null : _resetEdits,
+        icon: const Icon(Icons.restart_alt),
+        label: Text(_t('Reset edits', 'Bearbeitungen zurücksetzen')),
+      ),
       const SizedBox(height: 6),
       ExpansionTile(tilePadding: EdgeInsets.zero,
         title: Text(_t('Color adjustments', 'Farbanpassungen')),

@@ -164,6 +164,114 @@ void main() {
     },
   );
 
+  for (final platform in [TargetPlatform.macOS, TargetPlatform.windows]) {
+    test('48 MP edits stay on the native converter on $platform', () async {
+      debugDefaultTargetPlatformOverride = platform;
+      final converter = GalleryExportService(
+        loadImage: (_) async => throw StateError('Unexpected preview decode'),
+      );
+      messenger.setMockMethodCallHandler(HeifRaster.channel, (call) async {
+        calls.add(call.arguments as Map);
+        return {
+          'bytes': Uint8List.fromList([1]),
+          'width': 6000,
+          'height': 8000,
+          'sourceWidth': 8000,
+          'sourceHeight': 6000,
+          'frameCount': 1,
+        };
+      });
+      const edits = GalleryConversionOptions(
+        format: GalleryExportFormat.png,
+        quarterTurns: 1,
+        flipHorizontal: true,
+        flipVertical: true,
+        brightness: .8,
+        contrast: 1.2,
+        saturation: .5,
+        maxHeight: 8000,
+        maxWidth: 6000,
+        allowUpscale: true,
+      );
+      final progress = <GalleryExportStage>[];
+      final report = await converter.convertToFolder(
+        [request('photo.HEIC'), request('photo.jpg'), request('photo.png')],
+        options: edits,
+        save: (name, _) async => name,
+        onProgress: (event) => progress.add(event.stage),
+      );
+      expect(report.succeeded, 3);
+      expect(progress, [
+        for (var i = 0; i < 3; i++) ...[
+          GalleryExportStage.loading,
+          GalleryExportStage.processing,
+          GalleryExportStage.writing,
+        ],
+      ]);
+      expect(
+        report.items.every((item) => item.width == 6000 && item.height == 8000),
+        isTrue,
+      );
+      expect(calls.map((args) => args['inputFormat']), ['heif', 'jpeg', 'png']);
+      for (final args in calls) {
+        expect(args['quarterTurns'], 1);
+        expect(args['flipHorizontal'], isTrue);
+        expect(args['flipVertical'], isTrue);
+        expect(args['allowUpscale'], isTrue);
+        expect(args['brightness'], .8);
+        expect(args['contrast'], 1.2);
+        expect(args['saturation'], .5);
+        expect(args['maxWidth'], 6000);
+        expect(args['maxHeight'], 8000);
+        expect(args['maxOutputPixels'], 64000000);
+      }
+    });
+  }
+
+  test('cancel after loading avoids dispatching an expensive edit', () async {
+    final token = GalleryExportCancellation();
+    final report = await service.convertToFolder(
+      [request('photo.heic')],
+      options: const GalleryConversionOptions(quarterTurns: 1),
+      cancellation: token,
+      save: (_, _) async => throw StateError('unexpected save'),
+      onProgress: (event) {
+        if (event.stage == GalleryExportStage.processing) token.cancel();
+      },
+    );
+    expect(report.cancelled, isTrue);
+    expect(report.items, isEmpty);
+    expect(calls, isEmpty);
+  });
+
+  test(
+    'native edits reject invalid controls before reading or writing',
+    () async {
+      for (final options in const [
+        GalleryConversionOptions(quarterTurns: 4),
+        GalleryConversionOptions(brightness: double.nan),
+        GalleryConversionOptions(saturation: -.1),
+        GalleryConversionOptions(contrast: 2.1),
+      ]) {
+        await expectLater(
+          service.convertToFolder(
+            [request('photo.png')],
+            options: options,
+            save: (name, _) async => name,
+          ),
+          throwsA(
+            isA<GalleryExportException>().having(
+              (e) => e.problem,
+              'problem',
+              GalleryExportProblem.invalidOptions,
+            ),
+          ),
+        );
+      }
+      expect(calls, isEmpty);
+    },
+  );
+
   test('PNG zip contains converted pixels', () async {
     final report = await service.convert(
       [request('a.heif')],

@@ -72,7 +72,80 @@ private struct HEIFConversionTest {
       try HEIFConversion.convert(bytes, options: options(outputBytes: 32))
     }
     try verifyJPEGAndPNG()
+    try verifyEdits()
     print("ImageIO native conversion smoke test passed")
+  }
+
+  private static func verifyEdits() throws {
+    let bitmap = CGContext(data: nil, width: 80, height: 48, bitsPerComponent: 8,
+                           bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                           bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    let red: [UInt8] = [255, 0, 0, 255]
+    let green: [UInt8] = [0, 255, 0, 255]
+    let blue: [UInt8] = [0, 0, 255, 255]
+    let sample: [UInt8] = [200, 100, 40, 255]
+    for (x, y, color) in [(0, 24, red), (40, 24, green), (0, 0, blue), (40, 0, sample)] {
+      bitmap.setFillColor(red: Double(color[0]) / 255, green: Double(color[1]) / 255,
+                          blue: Double(color[2]) / 255, alpha: 1)
+      bitmap.fill(CGRect(x: x, y: y, width: 40, height: 24))
+    }
+    let image = bitmap.makeImage()!
+    let pngInput = encode(image, as: "public.png")
+
+    func check(_ converted: HEIFConversion.Image, corners: [[UInt8]], tolerance: Int = 0) {
+      let actual = [
+        pixel(in: converted.bytes, x: converted.width / 4, y: converted.height / 4),
+        pixel(in: converted.bytes, x: 3 * converted.width / 4, y: converted.height / 4),
+        pixel(in: converted.bytes, x: converted.width / 4, y: 3 * converted.height / 4),
+        pixel(in: converted.bytes, x: 3 * converted.width / 4, y: 3 * converted.height / 4)
+      ]
+      for (actual, expected) in zip(actual, corners) {
+        precondition(zip(actual, expected).allSatisfy { abs(Int($0) - Int($1)) <= tolerance },
+                     "Unexpected pixel \(actual), expected \(expected)")
+      }
+    }
+
+    let rotated = try HEIFConversion.convert(pngInput, inputFormat: .png, options: options(),
+                                             edits: .init(quarterTurns: 1))
+    precondition(rotated.width == 48 && rotated.height == 80)
+    check(rotated, corners: [blue, red, sample, green])
+    let rotatedFlipped = try HEIFConversion.convert(
+      pngInput, inputFormat: .png, options: options(width: 24),
+      edits: .init(quarterTurns: 1, flipHorizontal: true)
+    )
+    precondition(rotatedFlipped.width == 24 && rotatedFlipped.height == 40)
+    check(rotatedFlipped, corners: [red, blue, green, sample])
+    let vertical = try HEIFConversion.convert(pngInput, inputFormat: .png, options: options(),
+                                              edits: .init(flipVertical: true))
+    check(vertical, corners: [blue, sample, red, green])
+
+    let jpegInput = encode(image, as: "public.jpeg", orientation: 6)
+    let metadataAndEdit = try HEIFConversion.convert(jpegInput, inputFormat: .jpeg, options: options(),
+                                                     edits: .init(quarterTurns: 1))
+    precondition(metadataAndEdit.width == 80 && metadataAndEdit.height == 48)
+    check(metadataAndEdit, corners: [sample, blue, green, red], tolerance: 4)
+
+    let enlarged = try HEIFConversion.convert(pngInput, inputFormat: .png,
+                                              options: options(height: 96),
+                                              edits: .init(allowUpscale: true))
+    precondition(enlarged.width == 160 && enlarged.height == 96)
+    let noTarget = try HEIFConversion.convert(pngInput, inputFormat: .png, options: options(),
+                                              edits: .init(allowUpscale: true))
+    precondition(noTarget.width == 80 && noTarget.height == 48)
+    expectError(.outputTooLarge) {
+      try HEIFConversion.convert(pngInput, inputFormat: .png, options: options(width: 201),
+                                 edits: .init(allowUpscale: true))
+    }
+    expectError(.outputTooLarge) {
+      try HEIFConversion.convert(pngInput, inputFormat: .png,
+                                 options: options(width: 160, outputPixels: 14_000),
+                                 edits: .init(allowUpscale: true))
+    }
+
+    let colored = try HEIFConversion.convert(pngInput, inputFormat: .png, options: options(),
+                                             edits: .init(brightness: 0.8, contrast: 1.2, saturation: 0.5))
+    let adjusted = pixel(in: colored.bytes, x: 60, y: 36)
+    precondition(zip(adjusted, [166, 118, 89, 255]).allSatisfy { abs(Int($0) - $1) <= 2 })
   }
 
   private static func verifyJPEGAndPNG() throws {
@@ -92,6 +165,13 @@ private struct HEIFConversionTest {
     precondition(pixel(in: png.bytes, x: 5)[3] == 0)
     precondition(pixel(in: png.bytes, x: 75)[3] == 255)
     precondition(pixel(in: jpeg.bytes, x: 5).allSatisfy { $0 >= 250 })
+    let edits = HEIFConversion.Edits(brightness: 0.8, contrast: 1.2, saturation: 0.5)
+    let editedPNG = try HEIFConversion.convert(pngInput, inputFormat: .png,
+                                               options: options(), edits: edits)
+    let editedJPEG = try HEIFConversion.convert(pngInput, inputFormat: .png,
+                                                options: options(.jpeg), edits: edits)
+    precondition(pixel(in: editedPNG.bytes, x: 5)[3] == 0)
+    precondition(pixel(in: editedJPEG.bytes, x: 5).allSatisfy { $0 >= 250 })
 
     let jpegInput = encode(fixture, as: "public.jpeg", orientation: 6)
     let rotated = try HEIFConversion.convert(jpegInput, inputFormat: .jpeg, options: options())
@@ -114,10 +194,10 @@ private struct HEIFConversionTest {
     return bytes as Data
   }
 
-  private static func pixel(in bytes: Data, x: Int) -> [UInt8] {
+  private static func pixel(in bytes: Data, x: Int, y: Int = 0) -> [UInt8] {
     let source = CGImageSourceCreateWithData(bytes as CFData, nil)!
     let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
-    let sample = image.cropping(to: CGRect(x: x, y: 0, width: 1, height: 1))!
+    let sample = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1))!
     let bitmap = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
                            bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -133,15 +213,17 @@ private struct HEIFConversionTest {
     let result = try HEIFConversion.convert(
       input, inputFormat: .png,
       options: options(inputPixels: 64_000_000, outputPixels: 64_000_000,
-                       outputBytes: 256 * 1024 * 1024, dimension: 32_768)
+                       outputBytes: 256 * 1024 * 1024, dimension: 32_768),
+      edits: .init(quarterTurns: 1, flipHorizontal: true, brightness: 0.8,
+                   contrast: 1.2, saturation: 0.5)
     )
-    precondition(result.width == 8000 && result.height == 6000)
+    precondition(result.width == 6000 && result.height == 8000)
     precondition(result.bytes.count > 32 * 1024 * 1024)
     let encoded = CGImageSourceCreateWithData(result.bytes as CFData, nil)!
     let properties = CGImageSourceCopyPropertiesAtIndex(encoded, 0, nil)! as NSDictionary
     precondition(properties[kCGImagePropertyPixelWidth as String] as? Int == result.width)
     precondition(properties[kCGImagePropertyPixelHeight as String] as? Int == result.height)
-    precondition(result.sourceWidth == result.width && result.sourceHeight == result.height)
+    precondition(result.sourceWidth == result.height && result.sourceHeight == result.width)
     print("Large PNG passed: \(result.width) × \(result.height), \(input.count) input bytes, "
       + "\(result.bytes.count) output bytes, \(Date().timeIntervalSince(started)) seconds")
   }

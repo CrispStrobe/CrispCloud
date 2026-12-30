@@ -14,10 +14,13 @@ See the [1.3.15 candidate notes](1.3.15.md).
   may need the HEIF and HEVC extensions. The export saves one still image per
   file and strips EXIF, IPTC and XMP. Completed folder copies survive cancellation.
 - **Convert to folder…** now accepts selections larger than 100 images.
-  On macOS and Windows, converting or downsizing HEIC, HEIF, JPEG and PNG
-  photos supports 64 MP, 64 MiB input and 256 MiB output per file. Rotation,
-  flips, color adjustments, enlargement and other folder conversions use the
-  40 MP path with 64 MiB input and 160 MiB output.
+  On macOS and Windows, HEIC, HEIF, JPEG and PNG exports support 64 MP,
+  64 MiB input and 256 MiB output per file. These limits also cover
+  rotation, flips, enlargement, brightness, contrast and saturation. Other
+  folder conversions support 40 MP, 64 MiB input and 160 MiB output.
+- **Reset edits** restores the original size, orientation and colors without
+  changing your chosen format or JPEG quality. Cancelling during a read skips
+  the pending native conversion.
 - Desktop **Save ZIP…** uses the same limits as folder export and streams
   photos into a ZIP64 archive. Choose a folder to save `crispcloud-images.zip`.
   Existing names receive a number. The archive appears after writing finishes.

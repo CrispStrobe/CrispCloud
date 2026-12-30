@@ -241,19 +241,69 @@ WICBitmapTransformOptions ReadOrientation(IWICBitmapFrameDecode* frame,
   return WICBitmapTransformRotate0;
 }
 
-bool WithinPixelBudget(UINT width, UINT height, UINT max_dimension,
+bool WithinPixelBudget(uint64_t width, uint64_t height, UINT max_dimension,
                        int64_t max_pixels) {
   return width > 0 && height > 0 && width <= max_dimension &&
-         height <= max_dimension &&
-         static_cast<int64_t>(width) * height <= max_pixels;
+         height <= max_dimension && max_pixels > 0 &&
+         width <= static_cast<uint64_t>(max_pixels) / height;
 }
 
-HRESULT WriteOpaquePixels(IWICBitmapSource* source,
-                          IWICBitmapFrameEncode* frame, UINT width,
-                          UINT height) {
+bool SwapsAxes(WICBitmapTransformOptions transform) {
+  return (static_cast<UINT>(transform) & 1u) != 0;
+}
+
+WICBitmapTransformOptions ComposeTransform(
+    WICBitmapTransformOptions orientation, const ConversionOptions& options) {
+  constexpr UINT kRotationMask = 3;
+  const UINT source = static_cast<UINT>(orientation);
+  const UINT turns = (source + options.quarter_turns) & kRotationMask;
+  UINT flags = source & ~kRotationMask;
+  // WIC mirrors before rotating. Final-axis mirrors swap source axes if the
+  // combined rotation is odd.
+  const bool swaps_axes = (turns & 1u) != 0;
+  if (options.flip_horizontal) {
+    flags ^= swaps_axes ? WICBitmapTransformFlipVertical
+                        : WICBitmapTransformFlipHorizontal;
+  }
+  if (options.flip_vertical) {
+    flags ^= swaps_axes ? WICBitmapTransformFlipHorizontal
+                        : WICBitmapTransformFlipVertical;
+  }
+  return static_cast<WICBitmapTransformOptions>(turns | flags);
+}
+
+struct Dimensions {
+  uint64_t width;
+  uint64_t height;
+};
+
+Dimensions FitDimensions(Dimensions source, const ConversionOptions& options) {
+  const uint64_t max_width = options.max_width;
+  const uint64_t max_height = options.max_height;
+  Dimensions fitted = source;
+  if (max_width != 0 && (max_height == 0 || max_width * source.height <=
+                                                max_height * source.width)) {
+    fitted = {max_width,
+              std::max<uint64_t>(1, max_width * source.height / source.width)};
+  } else if (max_height != 0) {
+    fitted = {std::max<uint64_t>(1, max_height * source.width / source.height),
+              max_height};
+  }
+  if (!options.allow_upscale &&
+      (fitted.width > source.width || fitted.height > source.height)) {
+    return source;
+  }
+  return fitted;
+}
+
+HRESULT WriteEditedPixels(IWICBitmapSource* source,
+                          IWICBitmapFrameEncode* frame, UINT width, UINT height,
+                          const ConversionOptions& options,
+                          bool adjust_colors) {
   constexpr UINT kRowsPerChunk = 32;
   const UINT source_stride = width * 4;
-  const UINT output_stride = width * 3;
+  const UINT output_channels = options.jpeg ? 3 : 4;
+  const UINT output_stride = width * output_channels;
   std::vector<BYTE> pixels(source_stride * std::min(height, kRowsPerChunk));
   for (UINT y = 0; y < height; y += kRowsPerChunk) {
     const UINT rows = std::min(height - y, kRowsPerChunk);
@@ -262,13 +312,24 @@ HRESULT WriteOpaquePixels(IWICBitmapSource* source,
     HRESULT status = source->CopyPixels(&rect, source_stride,
                                         source_stride * rows, pixels.data());
     if (FAILED(status)) return status;
-    // PBGRA channels are premultiplied. Add the uncovered fraction of white.
+
     for (UINT pixel = 0; pixel < width * rows; ++pixel) {
-      const UINT offset = pixel * 4;
-      const UINT white = 255 - pixels[offset + 3];
+      auto* bgra = pixels.data() + pixel * 4;
+      auto* output = pixels.data() + pixel * output_channels;
+      const UINT alpha = bgra[3];
+      const double peak = std::max({bgra[0], bgra[1], bgra[2]});
       for (UINT channel = 0; channel < 3; ++channel) {
-        pixels[pixel * 3 + channel] =
-            static_cast<BYTE>(std::min(255u, pixels[offset + channel] + white));
+        UINT color = bgra[channel];
+        if (adjust_colors) {
+          const double adjusted = std::clamp(
+              options.brightness * (peak + (color - peak) * options.saturation),
+              0.0, 255.0);
+          color = static_cast<UINT>(std::clamp(
+              127.5 + (adjusted - 127.5) * options.contrast, 0.0, 255.0));
+        }
+        if (options.jpeg)
+          color = (color * alpha + 255 * (255 - alpha) + 127) / 255;
+        output[channel] = static_cast<BYTE>(color);
       }
     }
     status = frame->WritePixels(rows, output_stride, output_stride * rows,
@@ -314,22 +375,24 @@ HRESULT Encode(IWICImagingFactory* factory, IWICBitmapSource* source,
   status = frame->SetPixelFormat(&pixel_format);
   if (FAILED(status)) return status;
 
-  const bool flatten =
-      options.jpeg && options.input_format != InputFormat::jpeg;
-  if (flatten && pixel_format != GUID_WICPixelFormat24bppBGR) {
+  const bool adjust = options.brightness != 1 || options.contrast != 1 ||
+                      options.saturation != 1;
+  const bool use_chunks =
+      adjust || (options.jpeg && options.input_format != InputFormat::jpeg);
+  if (use_chunks && pixel_format != requested_pixel_format) {
     return WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT;
   }
   ComPtr<IWICFormatConverter> converter;
   status = factory->CreateFormatConverter(&converter);
   if (FAILED(status)) return status;
   status = converter->Initialize(
-      source, flatten ? GUID_WICPixelFormat32bppPBGRA : pixel_format,
+      source, use_chunks ? GUID_WICPixelFormat32bppBGRA : pixel_format,
       WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom);
   if (FAILED(status)) return status;
   // Only pixels enter the encoder. No source metadata or thumbnail is copied.
-  status = flatten
-               ? WriteOpaquePixels(converter.Get(), frame.Get(), width, height)
-               : frame->WriteSource(converter.Get(), nullptr);
+  status = use_chunks ? WriteEditedPixels(converter.Get(), frame.Get(), width,
+                                          height, options, adjust)
+                      : frame->WriteSource(converter.Get(), nullptr);
   if (FAILED(status)) return status;
   status = frame->Commit();
   return FAILED(status) ? status : encoder->Commit();
@@ -403,28 +466,20 @@ ConversionResult Convert(std::vector<uint8_t>& input,
   const auto orientation = ReadOrientation(
       frame.Get(),
       options.input_format == InputFormat::png ? ReadPngOrientation(input) : 0);
-  const bool swaps_axes = (static_cast<unsigned>(orientation) & 1u) != 0;
-  output.source_width = swaps_axes ? height : width;
-  output.source_height = swaps_axes ? width : height;
+  output.source_width = SwapsAxes(orientation) ? height : width;
+  output.source_height = SwapsAxes(orientation) ? width : height;
 
-  const uint64_t original_width = output.source_width;
-  const uint64_t original_height = output.source_height;
-  const uint64_t max_width = std::min(output.source_width, options.max_width);
-  const uint64_t max_height =
-      std::min(output.source_height, options.max_height);
-  if (max_width * original_height <= max_height * original_width) {
-    output.width = static_cast<UINT>(max_width);
-    output.height = static_cast<UINT>(
-        std::max<uint64_t>(1, max_width * original_height / original_width));
-  } else {
-    output.width = static_cast<UINT>(
-        std::max<uint64_t>(1, max_height * original_width / original_height));
-    output.height = static_cast<UINT>(max_height);
-  }
-  if (!WithinPixelBudget(output.width, output.height, options.max_dimension,
+  const auto transform = ComposeTransform(orientation, options);
+  const bool swaps_axes = SwapsAxes(transform);
+  const Dimensions transformed = {swaps_axes ? height : width,
+                                  swaps_axes ? width : height};
+  const Dimensions fitted = FitDimensions(transformed, options);
+  if (!WithinPixelBudget(fitted.width, fitted.height, options.max_dimension,
                          options.max_output_pixels)) {
     return Failure("outputTooLarge");
   }
+  output.width = static_cast<UINT>(fitted.width);
+  output.height = static_cast<UINT>(fitted.height);
 
   ComPtr<IWICBitmapSource> source = frame.Get();
   ComPtr<IWICBitmapScaler> scaler;
@@ -432,8 +487,11 @@ ConversionResult Convert(std::vector<uint8_t>& input,
   const UINT scaled_height = swaps_axes ? output.width : output.height;
   if (width != scaled_width || height != scaled_height) {
     if (FAILED(factory->CreateBitmapScaler(&scaler))) return output;
+    const auto interpolation = scaled_width > width || scaled_height > height
+                                   ? WICBitmapInterpolationModeCubic
+                                   : WICBitmapInterpolationModeFant;
     status = scaler->Initialize(source.Get(), scaled_width, scaled_height,
-                                WICBitmapInterpolationModeFant);
+                                interpolation);
     if (FAILED(status))
       return Failure(IsCodecUnavailable(status) ? "unsupported" : "invalid");
     source = scaler.Get();
@@ -441,7 +499,7 @@ ConversionResult Convert(std::vector<uint8_t>& input,
 
   ComPtr<IWICBitmapFlipRotator> rotator;
   ComPtr<IWICBitmap> bitmap;
-  if (orientation != WICBitmapTransformRotate0) {
+  if (transform != WICBitmapTransformRotate0) {
     // Buffer the already bounded image to keep a 90° rotation from repeatedly
     // decoding the same scanlines.
     status = factory->CreateBitmapFromSource(source.Get(), WICBitmapCacheOnLoad,
@@ -449,7 +507,7 @@ ConversionResult Convert(std::vector<uint8_t>& input,
     if (FAILED(status))
       return Failure(IsCodecUnavailable(status) ? "unsupported" : "invalid");
     if (FAILED(factory->CreateBitmapFlipRotator(&rotator)) ||
-        FAILED(rotator->Initialize(bitmap.Get(), orientation))) {
+        FAILED(rotator->Initialize(bitmap.Get(), transform))) {
       return output;
     }
     source = rotator.Get();
