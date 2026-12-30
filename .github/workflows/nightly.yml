@@ -122,6 +122,7 @@ jobs:
       # its types becomes an error (the nightly failed this way from 11-13).
       - name: Resolve vendored package development dependencies
         run: |
+          (cd packages/crisp_oauth && dart pub get)
           (cd packages/quds_office_engine && dart pub get)
           (cd packages/quds_reports && dart pub get)
           (cd packages/quds_office_editor && flutter pub get)

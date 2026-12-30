@@ -181,6 +181,7 @@ jobs:
 
       - name: Resolve vendored package development dependencies
         run: |
+          (cd packages/crisp_oauth && dart pub get)
           (cd packages/quds_office_engine && dart pub get)
           # Source-only fork metadata declares the matching sibling packages.
           (cd packages/quds_reports && dart pub get)
