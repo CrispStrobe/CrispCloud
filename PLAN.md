@@ -74,6 +74,21 @@ from #1 remains explicit; no bundled app identity is assumed. See
 [CLI OAuth setup and boundaries](docs/cli-oauth.md). Disposable-account checks,
 Windows credential ACLs and signed CLI qualification remain release gates.
 
+Multi-file editing / #307 (2026-12-30): independent text/hex tabs above the
+file manager, with a File manager control that preserves all open buffers.
+Deduplicate by captured storage namespace + path, never pane side, basename,
+or replaceable remote object IDs. Keep controllers, undo, selection, scroll,
+save coordination and close prompts per session. Scope menu/print/close commands
+to the active editor; background saves retain their captured account. Follow
+CrispOffice's document ownership model at
+`300b9577322be8593208eac6dce2bde45f568d20` without importing its application shell.
+See [design and acceptance](docs/multi-file-editor.md). Add overlapping
+same-path/two-account saves, disconnect, duplicate-open, menu, undo and close
+cancellation regressions to the existing text/hex suite. No new CI workflow or
+platform matrix. Local review passed 39 distinct Dart/widget tests with fake
+accounts and native build hooks omitted; the normal native run requires Cargo.
+Native desktop and disposable-account acceptance remain release gates. Detached windows and other editor families are separate follow-ups.
+
 | Area | Priority |
 | --- | --- |
 | **Release** | Keep macOS/iOS TestFlight and desktop builds reproducible; verify signed bundles and vendor pins |

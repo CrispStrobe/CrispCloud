@@ -52,6 +52,7 @@ on:
       - 'lib/l10n/lrc_strings.dart'
       - 'lib/l10n/internal_viewer_strings.dart'
       - 'test/*editor*'
+      - 'test/captured_file_target_test.dart'
       - 'test/hex_*'
       - 'test/binary_structure_*'
       - 'test/lrc_*'
@@ -160,6 +161,8 @@ jobs:
           test/hex_file_session_test.dart
           test/hex_editor_page_test.dart
           test/widget/editor_handoff_test.dart
+          test/widget/editor_workspace_test.dart
+          test/captured_file_target_test.dart
       - name: Browser hex editor save, conflict and close tests
         run: >-
           flutter test --platform=chrome --reporter expanded --concurrency=1
@@ -170,6 +173,8 @@ jobs:
           test/editor_document_test.dart
           test/code_editor_widget_test.dart
           test/widget/editor_handoff_test.dart
+          test/widget/editor_workspace_test.dart
+          test/captured_file_target_test.dart
 
   desktop-contracts:
     if: github.event.pull_request.draft != true
@@ -226,3 +231,5 @@ jobs:
           test/code_editor_widget_test.dart
           test/hex_editor_page_test.dart
           test/widget/editor_handoff_test.dart
+          test/widget/editor_workspace_test.dart
+          test/captured_file_target_test.dart

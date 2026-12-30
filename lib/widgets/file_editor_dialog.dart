@@ -1,3 +1,4 @@
+import 'editor_workspace.dart';
 import '../services/pdf_open_preferences.dart';
 import '../services/document_printing.dart';
 import 'document_print_scope.dart';
@@ -68,7 +69,7 @@ import 'ebook_editor_dialog.dart';
 import '../services/ebook_file_store.dart' show isEbookFileName;
 import 'keepass_editor_dialog.dart';
 
-/// Opens a full-screen editor dialog for the given file.
+/// Opens the matching editor; hosted text/hex sessions use workspace tabs.
 Future<void> showFileEditorDialog(
   BuildContext context,
   WidgetRef ref,
@@ -239,7 +240,7 @@ Future<void> showTextHexEditorSession(
   );
   final identity = backend.identity;
   final path = target.reference.path;
-  final navigator = Navigator.of(context);
+  final activity = captureDocumentActivity(ref, file, side);
   var currentFile = file.copyWith(path: path);
   var editor = initialEditor;
   if (detectTextContent) {
@@ -261,60 +262,82 @@ Future<void> showTextHexEditorSession(
     }
   }
 
-  try {
-    while (context.mounted) {
-      checkStorage();
-      final openedFile = currentFile;
-      final openedEditor = editor;
-      final next = await navigator.push<EditorKind>(
-        PageRouteBuilder<EditorKind>(
-          fullscreenDialog: true,
-          transitionDuration: Duration.zero,
-          reverseTransitionDuration: Duration.zero,
-          pageBuilder: (_, _, _) => openedEditor == EditorKind.hex
-              ? HexFileEditorPage(
-                  file: openedFile,
-                  backend: backend,
-                  activity: captureDocumentActivity(ref, file, side),
-                )
-              : _FileEditorPage(
-                  file: openedFile,
-                  side: side,
-                  target: target,
-                  onImportSpreadsheet:
-                      supportsSpreadsheetTextImport(openedFile.name)
-                      ? (text) => showCsvSpreadsheetImportForFile(
-                          context,
-                          ref,
-                          openedFile,
-                          side,
-                          origin: origin,
-                          textOverride: text,
-                        )
-                      : null,
-                ),
-        ),
-      );
-      if (next == null || next == EditorKind.system || !context.mounted) break;
-      checkStorage();
-      final fresh = await backend.stat(path);
-      checkStorage();
-      if (fresh == null || fresh.isFolder || fresh.isSymlink == true) {
-        throw const FileTargetConflict(
-          'The original file is no longer available. Reopen it before editing.',
+  Future<void> run(BuildContext sessionContext) async {
+    final navigator = Navigator.of(sessionContext);
+    try {
+      while (sessionContext.mounted) {
+        checkStorage();
+        final openedFile = currentFile;
+        final openedEditor = editor;
+        final next = await navigator.push<EditorKind>(
+          PageRouteBuilder<EditorKind>(
+            fullscreenDialog: true,
+            transitionDuration: Duration.zero,
+            reverseTransitionDuration: Duration.zero,
+            pageBuilder: (_, _, _) => openedEditor == EditorKind.hex
+                ? HexFileEditorPage(
+                    file: openedFile,
+                    backend: backend,
+                    activity: activity,
+                  )
+                : _FileEditorPage(
+                    file: openedFile,
+                    side: side,
+                    target: target,
+                    activity: activity,
+                    onImportSpreadsheet:
+                        supportsSpreadsheetTextImport(openedFile.name)
+                        ? (text) => showCsvSpreadsheetImportForFile(
+                            context,
+                            ref,
+                            openedFile,
+                            side,
+                            origin: origin,
+                            textOverride: text,
+                          )
+                        : null,
+                  ),
+          ),
         );
+        if (next == null ||
+            next == EditorKind.system ||
+            !sessionContext.mounted) {
+          break;
+        }
+        checkStorage();
+        final fresh = await backend.stat(path);
+        checkStorage();
+        if (fresh == null || fresh.isFolder || fresh.isSymlink == true) {
+          throw const FileTargetConflict(
+            'The original file is no longer available. Reopen it before editing.',
+          );
+        }
+        currentFile = fresh.copyWith(path: path);
+        editor = next;
       }
-      currentFile = fresh.copyWith(path: path);
-      editor = next;
+    } finally {
+      // Invalidate previews and refresh once the complete chain has closed.
+      try {
+        await ref.read(fileCacheProvider).remove(path, origin.storageId);
+      } catch (_) {}
+      try {
+        await panel.refresh();
+      } catch (_) {}
     }
-  } finally {
-    // Invalidate previews and refresh once the complete chain has closed.
-    try {
-      await ref.read(fileCacheProvider).remove(path, origin.storageId);
-    } catch (_) {}
-    try {
-      await panel.refresh();
-    } catch (_) {}
+  }
+
+  if (!context.mounted) return;
+  final workspace = ref.read(editorWorkspaceProvider);
+  if (workspace.attached) {
+    await workspace.open(
+      reference: target.reference,
+      title: file.name,
+      sourceLabel: origin.source.displayName,
+      run: run,
+    );
+  } else {
+    // Standalone hosts and existing dialog tests keep the same entry point.
+    await run(context);
   }
 }
 
@@ -392,12 +415,14 @@ class _FileEditorPage extends ConsumerStatefulWidget {
   final FileItem file;
   final PanelSide side;
   final CapturedFileTarget target;
+  final DocumentActivity? activity;
   final Future<void> Function(String)? onImportSpreadsheet;
 
   const _FileEditorPage({
     required this.file,
     required this.side,
     required this.target,
+    this.activity,
     this.onImportSpreadsheet,
   });
 
@@ -740,7 +765,7 @@ class _FileEditorPageState extends ConsumerState<_FileEditorPage> {
   }
 
   Future<void> _loadFile({EditorEncoding? encodingOverride}) async {
-    _activity ??= captureDocumentActivity(ref, widget.file, widget.side);
+    _activity ??= widget.activity;
     if (_closing) return;
     _log.debug(
       'loadFile: ${widget.file.name} side=${widget.side.name} web=$kIsWeb',
@@ -1189,6 +1214,12 @@ class _FileEditorPageState extends ConsumerState<_FileEditorPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final document = _document;
+    EditorTabScope.report(
+      context,
+      dirty: _isModified,
+      busy: _loading || _isSaving,
+      closing: _closing,
+    );
 
     final printContent = PopScope(
       canPop: _canPop,

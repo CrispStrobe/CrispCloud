@@ -1,3 +1,4 @@
+import 'editor_workspace.dart';
 import '../services/document_workspace_session.dart';
 import '../services/document_activity.dart';
 
@@ -391,6 +392,12 @@ class _HexFileEditorPageState extends State<HexFileEditorPage> {
 
   @override
   Widget build(BuildContext context) {
+    EditorTabScope.report(
+      context,
+      dirty: _controller?.isDirty ?? false,
+      busy: _loading || _saving,
+      closing: _closing,
+    );
     _documentMenu.schedule(() => _documentMenuActions(context));
     final controller = _controller;
     return DocumentPrintScope(
