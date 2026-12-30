@@ -425,7 +425,7 @@ class ViewerPaneMenu extends ConsumerWidget {
       useRootNavigator: true,
       onSelected: (choice) {
         switch (choice) {
-          case PanelSide side:
+          case final PanelSide side:
             if (_scope.singlePane) {
               ref.read(activePanelProvider.notifier).state = side;
             }
@@ -440,7 +440,7 @@ class ViewerPaneMenu extends ConsumerWidget {
             }
           case _ViewerPaneCommand.showFolder:
             workspace.showFolder(viewer);
-          case PaneViewerRequest request:
+          case final PaneViewerRequest request:
             unawaited(workspace.reopen(request, destination: position));
         }
       },

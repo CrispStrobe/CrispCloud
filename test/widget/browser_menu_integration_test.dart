@@ -183,7 +183,14 @@ void main() {
 
     Future<void> choose(String label) async {
       await tap(find.byKey(const ValueKey('viewer-pane-menu')).last);
-      await tap(find.text(label));
+      await tap(
+        find.ancestor(
+          of: find.text(label),
+          matching: find.byWidgetPredicate(
+            (widget) => widget is PopupMenuItem<Object>,
+          ),
+        ),
+      );
     }
 
     try {

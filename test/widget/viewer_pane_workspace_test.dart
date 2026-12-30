@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:crisp_cloud/models/panel_side.dart';
 import 'package:crisp_cloud/widgets/viewer_pane_workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -71,7 +70,14 @@ void main() {
     Future<void> choose(String label, {bool left = false}) async {
       final menus = find.byKey(const ValueKey('viewer-pane-menu'));
       await tap(left ? menus.first : menus.last);
-      await tap(find.text(label));
+      await tap(
+        find.ancestor(
+          of: find.text(label),
+          matching: find.byWidgetPredicate(
+            (widget) => widget is PopupMenuItem<Object>,
+          ),
+        ),
+      );
     }
 
     unawaited(workspace.open(photo));
@@ -186,7 +192,14 @@ void main() {
     );
     await tester.tap(menu);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Pin to right pane'));
+    await tester.tap(
+      find.ancestor(
+        of: find.text('Pin to right pane'),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is PopupMenuItem<Object>,
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('viewer-pane-menu')), findsOneWidget);
     expect(find.byIcon(Icons.push_pin), findsOneWidget);
