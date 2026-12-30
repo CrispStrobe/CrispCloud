@@ -17,5 +17,8 @@ See the [1.3.15 candidate notes](1.3.15.md).
   On macOS and Windows, converting or downsizing HEIC, HEIF, JPEG and PNG
   photos supports 64 MP, 64 MiB input and 256 MiB output per file. Rotation,
   flips, color adjustments, enlargement and other folder conversions use the
-  40 MP path with 64 MiB input and 160 MiB output. ZIP and contact sheet
-  limits are unchanged.
+  40 MP path with 64 MiB input and 160 MiB output.
+- Desktop **Save ZIP…** uses the same limits as folder export and streams
+  photos into a ZIP64 archive. Choose a folder to save `crispcloud-images.zip`.
+  Existing names receive a number. The archive appears after writing finishes.
+  Cancel to discard it. Mobile, web and contact sheet limits are unchanged.

@@ -268,6 +268,8 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertIn("uses: ./.github/actions/windows-uploads", live)
         action = (ROOT / ".github/actions/windows-uploads/action.yml").read_text()
         self.assertIn("tool/run_provider_acceptance.py --parallel-uploads --parallel-downloads", action)
+        self.assertIn("--dart-define=CRISP_PHOTO_ZIP_7G=true", live)
+        self.assertIn("tool/verify_live_tests.py photo-zip.json 'desktop photo ZIP 7 GiB'", live)
         self.assertIn("--dart-define=CRISP_ZIP_7G=true", live)
         self.assertIn("--file-reporter json:zip-events.json", live)
         self.assertIn('tool/verify_live_tests.py zip-events.json "$env:ZIP_TEST"', live)

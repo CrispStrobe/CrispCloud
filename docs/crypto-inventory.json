@@ -1555,7 +1555,8 @@
     "lib/services/gallery_folder_export.dart",
     "lib/services/gallery_heif.dart",
     "lib/services/macos_volume_access.dart",
-    "lib/providers/local_drives_provider.dart"
+    "lib/providers/local_drives_provider.dart",
+    "lib/services/gallery_zip_export.dart"
   ],
   "technical_review_notes": [
     "CrisperBooks is consumed from a single immutable Git revision with its complete tracked tree and the exact package roots independently verified after Pub resolution. It includes the compressed browser Kindle converter, memory-only WASI source and local platform speech controls. Browser source/tests and native parity controls remain separate from binary distribution approval. The WASI shim has crypto.getRandomValues and a Math.random fallback, which is not treated as a secure RNG. Archive integration and syntax/UI changes add no cipher or credential store.",
@@ -1581,7 +1582,8 @@
     "SFTP startup uses the existing verified SSH session and REALPATH for the login directory. Optional start paths use the existing storage identity digest and device preferences. Restore and sync checks retain the original account. Windows packaging optionally uses Authenticode with a pinned certificate. Release verification and source downloads use SHA-256. No new in-app cryptographic algorithm or dependency was added.",
     "Apple profile separation removes host commands, external packers, native PTY, system mounts, the local SSH agent socket and GitHub update checks from Store execution paths. The iOS native shell and its checksum utilities move to a development-only fixture. The app keeps the built-in sandbox shell, SSH, encrypted archives, backups, vaults, cloud encryption and read-only VeraCrypt handling. No cryptographic primitive or provider dependency was added.",
     "Mounted-volume discovery, folder grant recovery and image batch export use the existing file APIs, Apple Image I/O and Windows Imaging Component. These changes add no cryptographic dependency or feature.",
-    "Large photo folder exports use the existing system imaging codecs for JPEG, PNG and HEIF, with per-file limits. The generated CI image and these changes introduce no cryptographic dependency or feature."
+    "Large photo folder exports use the existing system imaging codecs for JPEG, PNG and HEIF, with per-file limits. The generated CI image and these changes introduce no cryptographic dependency or feature.",
+    "Desktop photo exports stream unencrypted ZIP entries through the existing archive package and publish with the existing exclusive rename primitive. No cryptographic feature or dependency changes."
   ],
   "external_source_manifests": [
     "docs/ebook-source-manifest.json"

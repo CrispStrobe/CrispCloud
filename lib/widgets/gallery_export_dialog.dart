@@ -11,6 +11,7 @@ import '../services/gallery_export_service.dart';
 import '../services/gallery_media_service.dart';
 import '../services/gallery_folder_export.dart';
 import '../services/gallery_heif.dart';
+import '../services/gallery_zip_export.dart';
 
 Future<void> showGalleryExportDialog(
   BuildContext context,
@@ -46,12 +47,13 @@ Future<void> showGalleryExportDialog(
       requests: requests,
       service: service,
       contactSheet: contactSheet,
+      chooseZipFolder: GalleryFolderExport.supported ? GalleryFolderExport.choose : null,
     ),
   );
 }
 
-/// The prepared export stays in the dialog until the user saves a copy.
-/// A cancelled picker leaves it available for another save attempt.
+/// Desktop photo batches stream to the selected folder. Buffered exports
+/// remain available for another save attempt after a cancelled picker.
 class GalleryExportDialog extends StatefulWidget {
   const GalleryExportDialog({
     super.key,
@@ -59,12 +61,14 @@ class GalleryExportDialog extends StatefulWidget {
     required this.service,
     this.contactSheet = false,
     this.exporter = exportGalleryFile,
+    this.chooseZipFolder,
   });
 
   final List<GalleryMediaRequest> requests;
   final GalleryExportService service;
   final bool contactSheet;
   final GalleryDeviceExporter exporter;
+  final Future<GalleryFolderExport?> Function()? chooseZipFolder;
 
   @override
   State<GalleryExportDialog> createState() => _GalleryExportDialogState();
@@ -96,8 +100,7 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
   String? _saveStatus;
 
   bool get _folderAvailable => !widget.contactSheet && GalleryFolderExport.supported;
-  bool get _folderOnly => _folderAvailable &&
-      widget.requests.length > widget.service.limits.maxFiles;
+  bool get _diskZip => !widget.contactSheet && widget.chooseZipFolder != null;
 
   GalleryConversionOptions get _settings => GalleryConversionOptions(
     format: _format, quality: _quality.round(),
@@ -123,21 +126,18 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
     final mb = folder.maxInputBytes ~/ (1024 * 1024);
     final mp = folder.maxOutputPixels ~/ 1000000;
     final nativeMP = widget.service.nativeFolderLimits.maxOutputPixels ~/ 1000000;
-    final zipMP = retained.maxOutputPixels ~/ 1000000;
+
     return [
-      _t('$total selected. Folder export accepts up to $mb MiB per source.',
-          '$total ausgewählt. Ordnerexport bis $mb MiB pro Quelldatei.'),
+      _t('$total selected. Up to $mb MiB per source.',
+          '$total ausgewählt. Bis zu $mb MiB pro Quelldatei.'),
       if (_native)
         _t('HEIC, JPEG and PNG up to $nativeMP MP. Other formats up to $mp MP.',
             'HEIC, JPEG und PNG bis $nativeMP MP. Andere Formate bis $mp MP.')
       else
         _t('Up to $mp MP with these settings.', 'Mit diesen Einstellungen bis $mp MP.'),
-      if (_folderOnly)
-        _t('Use folder export for more than $count images.',
-            'Für mehr als $count Bilder den Ordnerexport verwenden.')
-      else
-        _t('ZIP supports $count images, $size MiB per source and $zipMP MP per output.',
-            'ZIP unterstützt $count Bilder, $size MiB pro Quelle und $zipMP MP pro Ausgabe.'),
+      if (_diskZip)
+        _t('Save ZIP writes one archive to your chosen folder.',
+            'ZIP speichern erstellt ein Archiv im ausgewählten Ordner.'),
     ].join(' ');
   }
 
@@ -191,8 +191,12 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
       if (mounted) setState(() => _progress = value);
     }
     try {
-      final destination = folder ? await GalleryFolderExport.choose() : null;
-      if (!mounted || token.isCancelled || (folder && destination == null)) return;
+      final destination = folder ? await GalleryFolderExport.choose()
+          : _diskZip ? await widget.chooseZipFolder!() : null;
+      if (!mounted || token.isCancelled ||
+          ((folder || _diskZip) && destination == null)) {
+        return;
+      }
       final GalleryExportReport report;
       if (widget.contactSheet) {
         report = await widget.service.contactSheet(
@@ -204,13 +208,20 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
         );
       } else {
         final options = _settings;
-        report = destination == null
-          ? await widget.service.convert(widget.requests, options: options,
-              cancellation: token, onProgress: progress)
-          : await widget.service.convertToFolder(widget.requests, options: options,
+        if (destination == null) {
+          report = await widget.service.convert(widget.requests, options: options,
+              cancellation: token, onProgress: progress);
+        } else if (folder) {
+          report = await widget.service.convertToFolder(widget.requests, options: options,
               save: destination.save, cancellation: token, onProgress: progress);
-        if (mounted && destination != null && report.succeeded > 0) {
-          _saveStatus = _t('Saved to ${destination.directory}', 'Gespeichert in ${destination.directory}');
+        } else {
+          report = await destination.saveZip(widget.service, widget.requests,
+              options: options, cancellation: token, onProgress: progress);
+        }
+        final saved = report.savedToFolder && report.succeeded > 0
+            ? destination?.directory : report.savedArchivePath;
+        if (mounted && saved != null) {
+          _saveStatus = _t('Saved to $saved', 'Gespeichert in $saved');
         }
       }
       if (mounted) setState(() => _report = report);
@@ -218,6 +229,7 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
       if (mounted) {
         setState(() => _error = error is GalleryExportException
           ? _problem(error.problem)
+          : _diskZip && !folder ? _problem(GalleryExportProblem.writeFailed)
           : _t('Could not prepare this export. Try fewer or smaller images.',
             'Export konnte nicht erstellt werden. Weniger oder kleinere Bilder versuchen.'));
       }
@@ -251,9 +263,10 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
           'Speichern abgebrochen. Der vorbereitete Export ist weiterhin verfügbar.'),
       });
     } catch (_) {
-      if (mounted) setState(() => _error =
-        _t('The copy could not be saved. Try again.',
+      if (mounted) {
+        setState(() => _error = _t('The copy could not be saved. Try again.',
           'Die Kopie konnte nicht gespeichert werden. Bitte erneut versuchen.'));
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -293,40 +306,43 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
               ]),
             ),
             Flexible(child: SingleChildScrollView(
+              key: ValueKey((_running, _report, _error)),
               padding: const EdgeInsets.symmetric(horizontal: 24),
               child: Form(key: _formKey, child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(_t('${widget.requests.length} images selected',
-                    '${widget.requests.length} Bilder ausgewählt'),
-                    style: Theme.of(context).textTheme.titleSmall),
-                  const SizedBox(height: 6),
-                  Text(widget.contactSheet
-                    ? _t('Create a PNG overview with filenames. Animated and '
-                        'multipage files use their first frame or page.',
-                      'PNG-Übersicht mit Dateinamen erstellen. Bei Animationen '
-                        'und mehrseitigen Dateien wird das erste Bild verwendet.')
-                    : _t('Create copies without EXIF, IPTC or XMP. Only the primary image or first frame is saved. JPEG uses white behind transparency.',
-                      'Kopien ohne EXIF, IPTC oder XMP erstellen. Nur das Hauptbild oder erste Einzelbild wird gespeichert. Bei JPEG wird Transparenz weiß.')),
-                  if (_folderAvailable)
-                    Text(_t('Choose a folder for separate files. Existing names get a number.',
-                      'Für einzelne Dateien einen Ordner wählen. Bei gleichen Namen wird eine Nummer angehängt.')),
-                  const SizedBox(height: 16),
-                  if (widget.contactSheet) _sheetOptions() else _conversionOptions(),
-                  const SizedBox(height: 12),
-                  Text(_limitHint(),
-                    style: Theme.of(context).textTheme.bodySmall),
-                  if (_running) _progressView(),
-                  if (_error != null) Padding(
-                    padding: const EdgeInsets.only(top: 16),
-                    child: Text(_error!,
-                      style: TextStyle(color: Theme.of(context).colorScheme.error)),
-                  ),
-                  if (_report != null) _reportView(_report!),
-                  if (_saveStatus != null) Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: Text(_saveStatus!),
-                  ),
+                  if (_running) _progressView() else ...[
+                    if (_error != null) Padding(
+                      padding: const EdgeInsets.only(top: 16),
+                      child: Text(_error!,
+                        style: TextStyle(color: Theme.of(context).colorScheme.error)),
+                    ),
+                    if (_report != null) _reportView(_report!),
+                    if (_saveStatus != null) Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: Text(_saveStatus!),
+                    ),
+                    if (_report != null || _error != null) const Divider(height: 28),
+                    Text(_t('${widget.requests.length} images selected',
+                      '${widget.requests.length} Bilder ausgewählt'),
+                      style: Theme.of(context).textTheme.titleSmall),
+                    const SizedBox(height: 6),
+                    Text(widget.contactSheet
+                      ? _t('Create a PNG overview with filenames. Animated and '
+                          'multipage files use their first frame or page.',
+                        'PNG-Übersicht mit Dateinamen erstellen. Bei Animationen '
+                          'und mehrseitigen Dateien wird das erste Bild verwendet.')
+                      : _t('Create copies without EXIF, IPTC or XMP. Only the primary image or first frame is saved. JPEG uses white behind transparency.',
+                        'Kopien ohne EXIF, IPTC oder XMP erstellen. Nur das Hauptbild oder erste Einzelbild wird gespeichert. Bei JPEG wird Transparenz weiß.')),
+                    if (_folderAvailable)
+                      Text(_t('Choose a folder for separate files. Existing names get a number.',
+                        'Für einzelne Dateien einen Ordner wählen. Bei gleichen Namen wird eine Nummer angehängt.')),
+                    const SizedBox(height: 16),
+                    if (widget.contactSheet) _sheetOptions() else _conversionOptions(),
+                    const SizedBox(height: 12),
+                    Text(_limitHint(),
+                      style: Theme.of(context).textTheme.bodySmall),
+                  ],
                   const SizedBox(height: 20),
                 ],
               )),
@@ -349,7 +365,7 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
                       icon: const Icon(Icons.folder_open),
                       label: Text(_t('Convert to folder…', 'In Ordner konvertieren…')),
                     ),
-                  if (!_folderOnly) FilledButton.icon(
+                  FilledButton.icon(
                     onPressed: _busy ? null :
                       (_report?.hasOutput == true ? _save : _prepare),
                     icon: Icon(_report?.hasOutput == true ? Icons.save_alt :
@@ -357,6 +373,7 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
                     label: Text(_saving ? _t('Saving…', 'Wird gespeichert…') :
                       _report?.hasOutput == true ? _t('Save copy', 'Kopie speichern') :
                       widget.contactSheet ? _t('Create PNG', 'PNG erstellen') :
+                      _diskZip ? _t('Save ZIP…', 'ZIP speichern…') :
                       _t('Create ZIP', 'ZIP erstellen')),
                   ),
                 ],
@@ -483,6 +500,7 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
     final stage = switch (progress?.stage) {
       GalleryExportStage.loading => _t('Reading', 'Wird gelesen'),
       GalleryExportStage.processing => _t('Processing', 'Wird verarbeitet'),
+      GalleryExportStage.writing => _t('Writing', 'Wird geschrieben'),
       GalleryExportStage.finishing => _t('Creating output', 'Export wird erstellt'),
       null => _t('Preparing', 'Wird vorbereitet'),
     };
@@ -494,13 +512,16 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
         Text(_cancellation?.isCancelled == true
           ? _t('Cancelling after the current operation…',
             'Nach dem aktuellen Vorgang wird abgebrochen…')
-          : '$stage ${progress?.completed ?? 0}/${widget.requests.length}'
+          : '$stage ${(progress?.completed ?? 0) + (progress?.fileName == null ? 0 : 1)}/${widget.requests.length}'
             '${progress?.fileName == null ? '' : ' · ${progress!.fileName}'}'),
       ]));
   }
 
   Widget _reportView(GalleryExportReport report) {
-    final summary = report.savedToFolder
+    final summary = report.savedArchivePath != null
+      ? _t('${report.succeeded} archived · ${report.failed} skipped',
+          '${report.succeeded} archiviert · ${report.failed} übersprungen')
+      : report.savedToFolder
       ? _t('${report.cancelled ? "Stopped · " : ""}${report.succeeded} saved · ${report.failed} skipped',
           '${report.cancelled ? "Gestoppt · " : ""}${report.succeeded} gespeichert · ${report.failed} übersprungen')
       : report.cancelled
