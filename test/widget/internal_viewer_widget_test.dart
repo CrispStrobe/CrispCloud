@@ -5,6 +5,8 @@
 // needed, covering auto-detection, mode switching, search, archives and the
 // single-file gzip expansion path.
 
+import '../support/viewer_mode_controls.dart';
+
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -12,6 +14,7 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:image/image.dart' as img;
 import 'package:flutter_highlight/flutter_highlight.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
@@ -20,6 +23,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:crisp_cloud/models/file_item.dart';
 import 'package:crisp_cloud/models/panel_side.dart';
+import 'package:crisp_cloud/services/gallery_heif.dart';
+import 'package:crisp_cloud/services/internal_viewer_service.dart';
 import 'package:crisp_cloud/services/file_bytes_loader.dart';
 import 'package:crisp_cloud/services/viewer_search_service.dart';
 import 'package:crisp_cloud/services/editor_highlighting.dart';
@@ -52,12 +57,70 @@ Future<void> _pumpViewer(
   await tester.pumpAndSettle();
 }
 
-Future<void> _tapChip(WidgetTester tester, String label) async {
-  await tester.tap(find.widgetWithText(ChoiceChip, label));
-  await tester.pumpAndSettle();
-}
-
 void main() {
+  test('ISO BMFF image brands outrank the video signature', () {
+    const service = InternalViewerService();
+    Uint8List header(String major, String compatible) => Uint8List.fromList([
+      0,
+      0,
+      0,
+      20,
+      ...ascii.encode('ftyp${major}0000$compatible'),
+    ]);
+    expect(
+      service.detectMode('unknown', header: header('heic', 'mif1')),
+      ViewerMode.image,
+    );
+    expect(
+      service.detectMode('unknown', header: header('iso6', 'heix')),
+      ViewerMode.image,
+    );
+    expect(
+      service.detectMode('still.avif', header: header('avif', 'mif1')),
+      ViewerMode.image,
+    );
+    expect(
+      service.detectMode('clip.mp4', header: header('isom', 'mp42')),
+      ViewerMode.media,
+    );
+  });
+
+  testWidgets(
+    'HEIC uses the native image decoder and keeps the original bytes',
+    (tester) async {
+      final source = File('windows/runner/tests/gradient.heic')
+          .readAsBytesSync();
+      final rendered = img.encodeJpg(img.Image(width: 2, height: 2));
+      var conversions = 0;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(HeifRaster.channel, (call) async {
+        expect(call.method, 'convert');
+        expect(call.arguments['bytes'], orderedEquals(source));
+        expect(call.arguments['maxWidth'], 4096);
+        conversions++;
+        return {
+          'bytes': rendered,
+          'width': 2,
+          'height': 2,
+          'sourceWidth': 2,
+          'sourceHeight': 2,
+          'frameCount': 1,
+        };
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(HeifRaster.channel, null),
+      );
+      await _pumpViewer(tester, source, name: 'gradient.heic');
+      expect(conversions, 1);
+      expect(find.byType(Image), findsOneWidget);
+      expect(find.byType(MediaPlayer), findsNothing);
+      await selectViewerMode(tester, 'Hex');
+      final hex = tester.widget<HexViewer>(find.byType(HexViewer));
+      expect(hex.source.readSync(0, source.length), orderedEquals(source));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
+
   group('text mode', () {
     testWidgets(
       'literal whitespace and 0x text, case toggle and edited-query reset agree',
@@ -202,14 +265,14 @@ void main() {
       tester,
     ) async {
       await _pumpViewer(tester, bytes);
-      await _tapChip(tester, 'ASCII');
+      await selectViewerMode(tester, 'ASCII');
 
       expect(find.text('A·B'), findsOneWidget);
     });
 
     testWidgets('Binary mode keeps only printable ASCII', (tester) async {
       await _pumpViewer(tester, bytes);
-      await _tapChip(tester, 'Binary');
+      await selectViewerMode(tester, 'Binary');
 
       expect(find.text('A.B'), findsOneWidget);
     });
@@ -219,7 +282,7 @@ void main() {
         tester,
         Uint8List.fromList(List<int>.generate(32, (i) => i)),
       );
-      await _tapChip(tester, 'Hex');
+      await selectViewerMode(tester, 'Hex');
 
       expect(find.byType(HexViewer), findsOneWidget);
       expect(
@@ -235,7 +298,7 @@ void main() {
         name: 'blob.bin',
       );
       // .bin auto-detects Binary; switch to hex on demand.
-      await _tapChip(tester, 'Hex');
+      await selectViewerMode(tester, 'Hex');
       expect(find.byType(HexViewer), findsOneWidget);
     });
 
@@ -243,7 +306,7 @@ void main() {
       'hex goto uses decimal numbers and explicit hexadecimal offsets',
       (tester) async {
         await _pumpViewer(tester, Uint8List(8192), name: 'sample.bin');
-        await _tapChip(tester, 'Hex');
+        await selectViewerMode(tester, 'Hex');
         Future<double> go(String offset) async {
           await tester.tap(find.byTooltip('Go to line / offset (Ctrl+G)'));
           await tester.pumpAndSettle();
@@ -378,10 +441,7 @@ void main() {
       );
 
       // Text tab shows the plain-text rendering.
-      await tester.ensureVisible(find.text('Text').last);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Text').last);
-      await tester.pumpAndSettle();
+      await selectViewerMode(tester, 'Extracted text');
       final selectable = tester
           .widgetList<SelectableText>(find.byType(SelectableText))
           .map((widget) => widget.data)
@@ -390,7 +450,8 @@ void main() {
       expect(selectable, contains('Hello office'));
 
       // XML tab is available for inspection.
-      expect(find.text('XML'), findsWidgets);
+      await openViewerModes(tester);
+      expect(viewerModeOption('XML'), findsOneWidget);
     });
 
     testWidgets('HTML renders and can switch to source', (tester) async {
@@ -410,10 +471,7 @@ void main() {
         findsWidgets,
       );
 
-      await tester.ensureVisible(find.text('Source'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Source'));
-      await tester.pumpAndSettle();
+      await selectViewerMode(tester, 'Source');
 
       expect(find.byType(HtmlWidget), findsNothing);
       expect(find.textContaining('<h1>', findRichText: true), findsWidgets);
@@ -432,10 +490,7 @@ void main() {
       expect(find.byType(XmlTreeView), findsOneWidget);
       expect(find.textContaining('Value', findRichText: true), findsWidgets);
 
-      await tester.ensureVisible(find.text('Source'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Source'));
-      await tester.pumpAndSettle();
+      await selectViewerMode(tester, 'Source');
 
       expect(find.byType(XmlTreeView), findsNothing);
       expect(find.textContaining('<root>', findRichText: true), findsWidgets);
@@ -480,9 +535,7 @@ void main() {
       );
 
       // Visual PPT is primary; the prior native text reader remains explicit.
-      await tester.ensureVisible(find.text('Text fallback'));
-      await tester.tap(find.text('Text fallback'));
-      await tester.pumpAndSettle();
+      await selectViewerMode(tester, 'Text fallback');
 
       final text = tester
           .widgetList<SelectableText>(find.byType(SelectableText))
@@ -810,18 +863,25 @@ void main() {
     testWidgets('offers the core viewer modes', (tester) async {
       await _pumpViewer(tester, Uint8List.fromList(utf8.encode('x')));
 
+      expect(
+        find.descendant(of: find.byType(AppBar), matching: viewerModeMenu),
+        findsOneWidget,
+      );
+      expect(find.byType(ChoiceChip), findsNothing);
+      await openViewerModes(tester);
       for (final label in ['Auto', 'Text', 'ASCII', 'Binary', 'Hex']) {
-        expect(find.widgetWithText(ChoiceChip, label), findsOneWidget);
+        expect(viewerModeOption(label), findsOneWidget);
       }
-      expect(find.widgetWithText(ChoiceChip, 'Image'), findsNothing);
+      expect(viewerModeOption('Image'), findsNothing);
     });
 
     testWidgets('unknown binaries do not offer an image decoder', (
       tester,
     ) async {
       await _pumpViewer(tester, Uint8List.fromList([0, 1, 2, 0, 255]));
-      expect(find.widgetWithText(ChoiceChip, 'Image'), findsNothing);
-      expect(find.widgetWithText(ChoiceChip, 'Hex'), findsOneWidget);
+      await openViewerModes(tester);
+      expect(viewerModeOption('Image'), findsNothing);
+      expect(viewerModeOption('Hex'), findsOneWidget);
     });
 
     testWidgets('a failed raster decoder removes the Image choice', (
@@ -833,8 +893,9 @@ void main() {
         name: 'broken.png',
       );
       expect(find.text('Unable to decode this image.'), findsOneWidget);
-      expect(find.widgetWithText(ChoiceChip, 'Image'), findsNothing);
-      expect(find.widgetWithText(ChoiceChip, 'Hex'), findsOneWidget);
+      await openViewerModes(tester);
+      expect(viewerModeOption('Image'), findsNothing);
+      expect(viewerModeOption('Hex'), findsOneWidget);
     });
 
     testWidgets('recognized SVG bytes keep their image view', (tester) async {
@@ -847,7 +908,8 @@ void main() {
         ),
         name: 'drawing.svg',
       );
-      expect(find.widgetWithText(ChoiceChip, 'Image'), findsOneWidget);
+      await openViewerModes(tester);
+      expect(viewerModeOption('Image'), findsOneWidget);
     });
 
     testWidgets('F3 shares F4 token colours and its black dark canvas', (

@@ -13,6 +13,8 @@ import '../l10n/commander_strings.dart';
 
 import 'dart:io' show Platform;
 
+import 'viewer_pane_workspace.dart';
+
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -489,6 +491,7 @@ class _PanelHeaderState extends ConsumerState<PanelHeader> {
                     active: panel.isFlatView,
                     onPressed: panel.toggleFlatView,
                   ),
+                ViewerRecentMenu(side: side),
                 _moreButton(context, panel, isLocal),
                 const SizedBox(width: 2),
               ],

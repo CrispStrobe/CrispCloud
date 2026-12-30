@@ -1,3 +1,5 @@
+import '../support/viewer_mode_controls.dart';
+
 import 'dart:io';
 
 import 'package:crisp_cloud/l10n/app_localizations.dart';
@@ -106,12 +108,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pumpAndSettle();
       expect(find.text('1/1'), findsOneWidget);
-      expect(
-        tester
-            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Office'))
-            .selected,
-        isTrue,
-      );
+      expect(viewerModeItem(tester, 'Office').checked, isTrue);
       final lines = tester.widget<MonoLineListView>(
         find.byType(MonoLineListView),
       );
@@ -124,11 +121,11 @@ void main() {
         find.textContaining('Searched extracted document text'),
         findsOneWidget,
       );
-      await tester.tap(find.widgetWithText(ChoiceChip, 'Hex'));
+      await selectViewerMode(tester, 'Hex');
       await tester.pumpAndSettle();
       final hex = tester.widget<HexViewer>(find.byType(HexViewer));
       expect(hex.source.readSync(0, bytes.length), orderedEquals(bytes));
-      await tester.tap(find.widgetWithText(ChoiceChip, 'Office'));
+      await selectViewerMode(tester, 'Office');
       await tester.pumpAndSettle();
       expect(find.text('1/1'), findsOneWidget);
       expect(

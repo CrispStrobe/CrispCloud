@@ -1,3 +1,5 @@
+import '../support/viewer_mode_controls.dart';
+
 import 'dart:typed_data';
 
 import 'package:crisp_cloud/l10n/app_localizations.dart';
@@ -41,7 +43,7 @@ Future<void> _open(WidgetTester tester, Uint8List bytes) async {
     ),
   );
   await tester.pumpAndSettle();
-  await tester.tap(find.widgetWithText(ChoiceChip, 'Hex'));
+  await selectViewerMode(tester, 'Hex');
   await tester.pumpAndSettle();
 }
 
@@ -296,7 +298,7 @@ void main() {
       expect(find.byType(DiskPartitionDialog), findsNothing);
       expect(find.text('partition-001/files/café-雪.txt'), findsOneWidget);
       expect(find.textContaining('   ·   DISK-IMAGE'), findsOneWidget);
-      await tester.tap(find.widgetWithText(ChoiceChip, 'Hex'));
+      await selectViewerMode(tester, 'Hex');
       await tester.pumpAndSettle();
       expect(
         tester.widget<HexViewer>(find.byType(HexViewer)).source,
@@ -306,7 +308,7 @@ void main() {
       expect(find.text('Logical sector size: 4096 B'), findsOneWidget);
       await tester.tap(find.widgetWithText(TextButton, 'Close'));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(ChoiceChip, 'Archive'));
+      await selectViewerMode(tester, 'Archive');
       await _revealArchiveMember(tester, 'partition-001/files/café-雪.txt');
       expect(find.text('partition-001/files/café-雪.txt'), findsOneWidget);
       expect(sha256.convert(bytes), digest);
@@ -321,9 +323,7 @@ void main() {
       final action = find.byKey(const ValueKey('viewer-partition-structure'));
       await tester.ensureVisible(action);
       await tester.tap(action);
-      tester
-          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Text'))
-          .onSelected!(true);
+      viewerModeItem(tester, 'Text').value!();
       for (var i = 0; i < 8; i++) {
         await tester.pump(const Duration(milliseconds: 20));
       }

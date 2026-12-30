@@ -1,3 +1,5 @@
+import '../support/viewer_mode_controls.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -217,9 +219,6 @@ Future<void> _waitFor(
         '${tester.widgetList<Text>(find.byType(Text)).map((text) => text.data ?? text.textSpan?.toPlainText()).join(" | ")}',
   );
 }
-
-ChoiceChip _chip(WidgetTester tester, String label) =>
-    tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, label));
 
 Future<void> _revealNativeImageMember(
   WidgetTester tester,
@@ -457,12 +456,12 @@ void main() {
         expect(native.local.acquisitions, 1);
         expect(native.local.releases, 0);
 
-        _chip(tester, 'Hex').onSelected!(true);
+        viewerModeItem(tester, 'Hex').value!();
         await tester.pumpAndSettle();
         expect(find.byType(HexViewer), findsOneWidget);
         expect(native.local.releases, 0);
 
-        _chip(tester, 'Archive').onSelected!(true);
+        viewerModeItem(tester, 'Archive').value!();
         await _waitFor(
           tester,
           () => find.text('HELLO.TXT').evaluate().isNotEmpty,
@@ -544,10 +543,10 @@ void main() {
           expect(native.local.fullReads, 0);
           expect(native.local.acquisitions, 1);
           expect(native.local.releases, 0);
-          _chip(tester, 'Hex').onSelected!(true);
+          viewerModeItem(tester, 'Hex').value!();
           await tester.pumpAndSettle();
           expect(find.byType(HexViewer), findsOneWidget);
-          _chip(tester, 'Archive').onSelected!(true);
+          viewerModeItem(tester, 'Archive').value!();
           await _revealNativeImageMember(
             tester,
             path,
@@ -646,10 +645,10 @@ void main() {
           expect(native.local.fullReads, 0);
           expect(native.local.acquisitions, 1);
           expect(native.local.releases, 0);
-          _chip(tester, 'Hex').onSelected!(true);
+          viewerModeItem(tester, 'Hex').value!();
           await tester.pumpAndSettle();
           expect(find.byType(HexViewer), findsOneWidget);
-          _chip(tester, 'Archive').onSelected!(true);
+          viewerModeItem(tester, 'Archive').value!();
           await _revealNativeImageMember(
             tester,
             path,
@@ -723,10 +722,10 @@ void main() {
           expect(native.local.fullReads, 0);
           expect(native.local.acquisitions, 1);
           expect(native.local.releases, 0);
-          _chip(tester, 'Hex').onSelected!(true);
+          viewerModeItem(tester, 'Hex').value!();
           await tester.pumpAndSettle();
           expect(find.byType(HexViewer), findsOneWidget);
-          _chip(tester, 'Archive').onSelected!(true);
+          viewerModeItem(tester, 'Archive').value!();
           await _waitFor(
             tester,
             () => find.text('café-雪.txt').evaluate().isNotEmpty,
@@ -772,7 +771,7 @@ void main() {
         'bundle.exe',
       );
       expect(find.text('readme.txt'), findsNothing);
-      _chip(tester, 'Archive').onSelected!(true);
+      viewerModeItem(tester, 'Archive').value!();
       await tester.pumpAndSettle();
       expect(find.text('readme.txt'), findsOneWidget);
       expect(
@@ -892,7 +891,7 @@ void main() {
         await tester.tap(find.text('hello.txt'));
         await tester.pumpAndSettle();
         expect(find.text('Password required'), findsOneWidget);
-        _chip(tester, 'Hex').onSelected!(true);
+        viewerModeItem(tester, 'Hex').value!();
         await tester.pumpAndSettle();
         await tester.enterText(find.byType(TextField), 'secret');
         await tester.tap(find.text('OK'));
@@ -1080,13 +1079,13 @@ void main() {
     // Start the actual member callback, then revoke its mode before the
     // borrowed source's queued asynchronous read is allowed to continue.
     tile.onTap!();
-    _chip(tester, 'Hex').onSelected!(true);
+    viewerModeItem(tester, 'Hex').value!();
     await tester.pumpAndSettle();
     expect(find.byType(HexViewer), findsOneWidget);
     expect(find.byType(InternalViewerDialog), findsOneWidget);
     expect(find.byType(SnackBar), findsNothing);
 
-    _chip(tester, 'Archive').onSelected!(true);
+    viewerModeItem(tester, 'Archive').value!();
     await tester.pumpAndSettle();
     await tester.tap(find.text('HELLO.TXT'));
     await tester.pumpAndSettle();
@@ -1148,7 +1147,7 @@ void main() {
       expect(find.text('Password required'), findsOneWidget);
       // Mode callbacks can also come from navigation/shortcuts while a prompt
       // is pending; completing that old prompt must not replace the new mode.
-      _chip(tester, 'Hex').onSelected!(true);
+      viewerModeItem(tester, 'Hex').value!();
       await tester.pump();
       await tester.enterText(find.byType(TextField), 'secret');
       await tester.tap(find.text('OK'));
@@ -1176,7 +1175,7 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
     expect(find.text('Too many incorrect password attempts.'), findsOneWidget);
     expect(find.text('hello.txt'), findsNothing);
-    _chip(tester, 'Hex').onSelected!(true);
+    viewerModeItem(tester, 'Hex').value!();
     await tester.pumpAndSettle();
     expect(find.byType(HexViewer), findsOneWidget);
     expect(tester.takeException(), isNull);

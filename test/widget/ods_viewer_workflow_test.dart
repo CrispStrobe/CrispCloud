@@ -1,3 +1,5 @@
+import '../support/viewer_mode_controls.dart';
+
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -97,7 +99,7 @@ void main() {
             expect(find.byTooltip('Edit (F4)'), findsNothing);
 
             // ODS uses its native typed Table fallback.
-            await tester.tap(find.text('Table'));
+            await selectViewerMode(tester, 'Table');
             await officePumpUntil(
               tester,
               () => find.byType(CsvTableView).evaluate().isNotEmpty,
@@ -111,7 +113,7 @@ void main() {
             expect(find.text(title), findsOneWidget);
             expect(find.text('Tail'), findsOneWidget);
 
-            await tester.tap(find.text('Grid'));
+            await selectViewerMode(tester, 'Grid');
             await officePumpUntil(
               tester,
               () => find.byType(QudsSheetEditor).evaluate().isNotEmpty,

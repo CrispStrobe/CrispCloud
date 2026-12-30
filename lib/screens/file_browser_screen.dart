@@ -173,6 +173,7 @@ class FileBrowserScreen extends ConsumerStatefulWidget {
 class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
   static const _log = Log('FileBrowser');
   bool _textInputFocused = false;
+  bool _viewerInputFocused = false;
   late final AppLifecycleListener _linkSafetyLifecycle;
   late final MacBrowserToolbar _nativeToolbar;
   bool _nativeToolbarReady = false;
@@ -204,8 +205,12 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
 
   void _updateMenuFocus() {
     final focused = browserTextInputHasFocus();
-    if (focused == _textInputFocused) return;
+    final viewerFocused = ref.read(viewerPaneWorkspaceProvider).viewerOwnsFocus;
+    if (focused == _textInputFocused && viewerFocused == _viewerInputFocused) {
+      return;
+    }
     _textInputFocused = focused;
+    _viewerInputFocused = viewerFocused;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) setState(() {});
     });
@@ -322,6 +327,7 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
     final showPreview = ref.watch(showPreviewProvider);
     ref.watch(synchronizedBrowsingProvider);
     final menuRevision = <Object?>[
+      _browserOwnsInput(context, ref),
       activeSide.name,
       localMenuRevision,
       remoteMenuRevision,

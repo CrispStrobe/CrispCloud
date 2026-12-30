@@ -1,3 +1,5 @@
+import '../support/viewer_mode_controls.dart';
+
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -91,10 +93,10 @@ void main() {
       () => find.byType(QudsSheetEditor).evaluate().isNotEmpty,
     );
     expect(find.byType(QudsSheetEditor), findsOneWidget);
-    expect(find.text('Grid'), findsOneWidget);
-    expect(find.text('Table'), findsOneWidget);
+    expect(viewerModeItem(tester, 'Grid').checked, isTrue);
+    expect(viewerModeItem(tester, 'Table').checked, isFalse);
 
-    await tester.tap(find.text('Table'));
+    await selectViewerMode(tester, 'Table');
     await _waitFor(
       tester,
       () =>
@@ -103,7 +105,7 @@ void main() {
     );
     expect(find.byType(QudsSheetEditor), findsNothing);
 
-    await tester.tap(find.text('Grid'));
+    await selectViewerMode(tester, 'Grid');
     await tester.pumpAndSettle();
     expect(find.byType(QudsSheetEditor), findsOneWidget);
   });

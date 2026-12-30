@@ -1,3 +1,5 @@
+import '../support/viewer_mode_controls.dart';
+
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -69,16 +71,13 @@ void main() {
     const text = '<root><value>42</value></root>';
     await _open(tester, 'data.xml', text);
     expect(find.byType(XmlTreeView), findsOneWidget);
-    await tester.ensureVisible(find.text('XSD / XSLT'));
-    await tester.tap(find.text('XSD / XSLT'));
-    await tester.pumpAndSettle();
+    await selectViewerMode(tester, 'XSD / XSLT');
     final preview = tester.widget<DocumentPreview>(
       find.byType(DocumentPreview),
     );
     expect(preview.kind, DocumentPreviewKind.xml);
     expect(utf8.decode(preview.bytes), text);
-    await tester.tap(find.text('Tree'));
-    await tester.pumpAndSettle();
+    await selectViewerMode(tester, 'Tree');
     expect(find.byType(XmlTreeView), findsOneWidget);
     expect(find.byType(DocumentPreview), findsNothing);
   });

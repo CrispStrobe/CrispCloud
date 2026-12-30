@@ -678,6 +678,43 @@ void main() {
     expect(tester.takeException(), isNull);
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
+  testWidgets('native Commands update when a viewer opens and closes', (
+    tester,
+  ) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.menu, (_) async => null);
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.menu, null),
+    );
+    final cloud = (container.read(authProvider) as _Auth).client;
+    cloud.put('/preview.txt', [65, 66, 67, 10]);
+    await container.read(panelProvider(PanelSide.remote)).refresh();
+    await mount(tester);
+
+    bool commandsEnabled() {
+      final menus = tester
+          .widget<PlatformMenuBar>(find.byType(PlatformMenuBar))
+          .menus;
+      final commands = menus.whereType<PlatformMenu>().singleWhere(
+        (menu) => menu.label == 'Commands',
+      );
+      return menuEntries(
+        commands.menus,
+      ).any((item) => item.label == 'Filter files' && item.onSelected != null);
+    }
+
+    expect(commandsEnabled(), isTrue);
+    await tester.tap(find.text('preview.txt'));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.byKey(const ValueKey('file-action-view')));
+    await tester.pumpAndSettle();
+    expect(commandsEnabled(), isFalse);
+    await tester.tap(find.byTooltip('Close (Esc)'));
+    await tester.pumpAndSettle();
+    expect(commandsEnabled(), isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
   testWidgets(
     'native code-editor and terminal menus keep ownership over a configured browser layout',
     (tester) async {

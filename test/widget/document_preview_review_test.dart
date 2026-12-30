@@ -1,3 +1,5 @@
+import '../support/viewer_mode_controls.dart';
+
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -109,8 +111,9 @@ void main() {
       'toolkit.xlam',
       Uint8List.fromList(ZipEncoder().encode(archive)),
     );
-    expect(find.text('Table'), findsOneWidget);
-    expect(find.text('Pages'), findsNothing);
+    await openViewerModes(tester);
+    expect(viewerModeOption('Table'), findsOneWidget);
+    expect(viewerModeOption('Pages'), findsNothing);
     expect(find.textContaining('Saved value'), findsOneWidget);
     expect(find.textContaining('The add-in is inactive.'), findsOneWidget);
   });
@@ -200,7 +203,7 @@ void main() {
       expect(view.document.sourceBytes, orderedEquals(source));
       await tester.tap(find.byKey(const ValueKey('mbox-source')));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(ChoiceChip, 'Hex'));
+      await selectViewerMode(tester, 'Hex');
       await tester.pumpAndSettle();
       final hex = tester.widget<HexViewer>(find.byType(HexViewer));
       expect(hex.source.readSync(0, source.length), orderedEquals(source));
@@ -219,9 +222,7 @@ void main() {
       await _open(tester, 'presentation.ppt.gz', compressed);
       // The widget test host has no native document browser.
       if (find.byType(DocumentPreview).evaluate().isEmpty) {
-        await tester.ensureVisible(find.text('Preview'));
-        await tester.tap(find.text('Preview'));
-        await tester.pumpAndSettle();
+        await selectViewerMode(tester, 'Preview');
       }
       var preview = tester.widget<DocumentPreview>(
         find.byType(DocumentPreview),
@@ -229,9 +230,7 @@ void main() {
       expect(preview.filename, 'presentation.ppt');
       expect(preview.kind, DocumentPreviewKind.ppt);
       expect(preview.bytes, orderedEquals(expanded));
-      await tester.ensureVisible(find.text('Text fallback'));
-      await tester.tap(find.text('Text fallback'));
-      await tester.pumpAndSettle();
+      await selectViewerMode(tester, 'Text fallback');
       expect(find.byType(DocumentPreview), findsNothing);
       String? copied;
       _recordClipboard((text) => copied = text);
@@ -240,9 +239,7 @@ void main() {
       expect(copied, contains('Independent shape café'));
       expect(copied, contains('Second current slide'));
       expect(copied, isNot(contains('SPEAKER')));
-      await tester.ensureVisible(find.text('Preview'));
-      await tester.tap(find.text('Preview'));
-      await tester.pumpAndSettle();
+      await selectViewerMode(tester, 'Preview');
       preview = tester.widget<DocumentPreview>(find.byType(DocumentPreview));
       expect(preview.bytes, orderedEquals(expanded));
       copied = null;
@@ -292,27 +289,19 @@ void main() {
       }
       final source = data.buffer.asUint8List();
       await _open(tester, 'schema.xsd', source);
-      await tester.ensureVisible(find.text('XSD / XSLT'));
-      await tester.tap(find.text('XSD / XSLT'));
-      await tester.pumpAndSettle();
+      await selectViewerMode(tester, 'XSD / XSLT');
       final preview = tester.widget<DocumentPreview>(
         find.byType(DocumentPreview),
       );
       expect(preview.filename, 'schema.xsd');
       expect(preview.bytes, orderedEquals(source));
-      await tester.tap(
-        find.descendant(
-          of: find.byType(SegmentedButton<String>),
-          matching: find.text('Source'),
-        ),
-      );
-      await tester.pumpAndSettle();
+      await selectViewerMode(tester, 'Source');
       expect(find.byType(DocumentPreview), findsNothing);
       String? copied;
       _recordClipboard((text) => copied = text);
       await _copyAll(tester);
       expect(copied, xml);
-      await tester.tap(find.widgetWithText(ChoiceChip, 'Hex'));
+      await selectViewerMode(tester, 'Hex');
       await tester.pumpAndSettle();
       final hex = tester.widget<HexViewer>(find.byType(HexViewer));
       expect(hex.source.readSync(0, source.length), orderedEquals(source));
