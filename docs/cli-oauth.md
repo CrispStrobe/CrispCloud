@@ -75,7 +75,8 @@ flow. Regular file commands never start an interactive login: they refresh saved
 tokens or ask you to reconnect.
 
 Tokens are stored in randomly named files in `oauth/` beside the selected CLI
-config. The YAML contains only `type`, `client_id`, `token_file`, and (Google)
+config. The token path must be absolute and point to a JSON file in a directory
+named `oauth`. The YAML contains only `type`, `client_id`, `token_file`, and (Google)
 the environment-variable name. Tokens are bound to provider and client ID.
 Directories/files are restricted to 0700/0600 on POSIX; Windows uses an explicit
 current-user ACL. Writes use a private staging directory and atomic rename;
@@ -94,7 +95,8 @@ bodies are not included in CLI error messages or `providers --json` output.
 ## Operations and boundaries
 
 - Listing/stat use pagination. Only an actual not-found response becomes absent;
-  permission, quota, throttling and authentication failures remain errors.
+  incomplete Google searches and duplicate listing paths stop the operation.
+  Permission, quota, throttling and authentication failures remain errors.
 - Google paths resolve by parent ID; duplicate names fail as ambiguous instead
   of selecting an arbitrary item. The GUI's full-width slash/backslash mapping
   is retained. Google native documents require an explicit export in the GUI.
@@ -105,7 +107,10 @@ bodies are not included in CLI error messages or `providers --json` output.
   inspect the destination before retrying. Sessions are not resumed across CLI
   invocations and unused sessions expire at the provider.
 - File downloads stream to a temporary file beside the destination, then rename
-  after success. The byte-array API is limited to 64 MiB. Preauthenticated
+  after success. Both download modes check the received length against HTTP
+  and provider metadata when available. Without either length, a clean early
+  EOF cannot be detected. The byte-array API defaults to 64 MiB. Consumers
+  such as the CLI PDF reader can supply a tighter limit before buffering. Preauthenticated
   Microsoft transfer URLs receive no OAuth bearer header. API pagination and
   transfer URL hosts are checked, and redirects never forward bearer tokens.
 - Directory creation includes parents. Move/rename rejects an already observed

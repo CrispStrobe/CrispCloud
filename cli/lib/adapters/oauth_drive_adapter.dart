@@ -1,12 +1,15 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crisp_oauth/crisp_oauth.dart';
 
 import '../config/cli_config.dart';
 import '../config/oauth_token_store.dart';
+import 'bounded_download.dart';
 import 'cli_storage_client.dart';
 
-class OAuthDriveCliAdapter implements CliStorageClient, CliStreamingUpload {
+class OAuthDriveCliAdapter
+    implements CliStorageClient, CliStreamingUpload, CliBoundedDownload {
   final DriveClient client;
   OAuthDriveCliAdapter(this.client);
 
@@ -83,6 +86,18 @@ class OAuthDriveCliAdapter implements CliStorageClient, CliStreamingUpload {
   @override
   Future<List<int>> downloadBytes(String remotePath) =>
       client.downloadBytes(remotePath);
+  @override
+  Future<Uint8List> downloadBytesBounded(
+    String remotePath, {
+    required int maxBytes,
+  }) async {
+    try {
+      return await client.downloadBytes(remotePath, limit: maxBytes);
+    } on DriveDownloadLimit {
+      throw CliDownloadLimitException(maxBytes);
+    }
+  }
+
   @override
   Future<void> createDirectory(String remotePath) =>
       client.createDirectory(remotePath);

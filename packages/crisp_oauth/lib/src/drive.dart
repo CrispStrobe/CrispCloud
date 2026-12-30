@@ -1,11 +1,17 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
 import 'oauth.dart';
 import 'provider.dart';
+
+class DriveDownloadLimit extends DriveException {
+  const DriveDownloadLimit()
+    : super('Download exceeds the configured byte limit.');
+}
 
 class DriveItem {
   final String id, name, path;
@@ -124,6 +130,11 @@ class DriveClient {
     final name = _google
         ? GDriveNameCodec.fromDrive(raw['name'] as String)
         : raw['name'] as String;
+    if (_google && GDriveNameCodec.toDrive(name) != raw['name']) {
+      throw const DriveException(
+        'Google Drive filename cannot be mapped to a unique path.',
+      );
+    }
     // Never let remote names escape their listed directory.
     if (name.isEmpty ||
         name == '.' ||
@@ -159,11 +170,16 @@ class DriveClient {
         '/files',
         query: {
           'q': query,
-          'fields': 'nextPageToken,files($_fields)',
+          'fields': 'nextPageToken,incompleteSearch,files($_fields)',
           'pageSize': '1000',
           if (page != null) 'pageToken': page,
         },
       );
+      if (result['incompleteSearch'] == true) {
+        throw const DriveException(
+          'Google Drive returned incomplete search results.',
+        );
+      }
       items.addAll((result['files'] as List).cast<Map<String, dynamic>>());
       page = result['nextPageToken'] as String?;
       if (page != null && !seen.add(page)) {
@@ -231,9 +247,18 @@ class DriveClient {
     final path = drivePath(remotePath);
     final folder = await _require(path, folder: true);
     if (_google) {
-      return (await _googleFiles(
+      final children = (await _googleFiles(
         "'${escapeDriveQuery(folder.id)}' in parents and trashed=false",
       )).map((raw) => _item(raw, path)).toList();
+      final names = <String>{};
+      for (final child in children) {
+        if (!names.add(child.name)) {
+          throw const DriveException(
+            'Ambiguous Google Drive listing: duplicate names.',
+          );
+        }
+      }
+      return children;
     }
     Uri? next = _uri('/me/drive/items/${_segment(folder.id)}/children');
     final seen = <String>{};
@@ -374,7 +399,7 @@ class DriveClient {
     }
   }
 
-  Future<http.StreamedResponse> _download(String path) async {
+  Future<http.StreamedResponse> _download(String path, {int? limit}) async {
     final item = await _require(path);
     if (item.isDirectory) {
       throw const DriveException('Cannot download a directory.');
@@ -384,6 +409,9 @@ class DriveClient {
       throw UnsupportedError(
         'Google native documents require an explicit export; use the GUI.',
       );
+    }
+    if (limit != null && (item.size ?? 0) > limit) {
+      throw const DriveDownloadLimit();
     }
     Uri uri;
     String? token;
@@ -402,6 +430,7 @@ class DriveClient {
     for (var hops = 0; hops < 5; hops++) {
       _trustedTransfer(uri);
       final request = http.Request('GET', uri)..followRedirects = false;
+      request.headers['Accept-Encoding'] = 'identity';
       if (token != null) request.headers['Authorization'] = 'Bearer $token';
       http.StreamedResponse response;
       try {
@@ -429,32 +458,48 @@ class DriveClient {
         await response.stream.timeout(auth.requestTimeout).drain<void>();
         throw DriveException('Download failed.', response.statusCode);
       }
-      return response;
+      final length = response.contentLength;
+      if (limit != null && length != null && length > limit) {
+        await response.stream.listen(null).cancel();
+        throw const DriveDownloadLimit();
+      }
+      if (item.size != null && length != null && item.size != length) {
+        await response.stream.listen(null).cancel();
+        throw const DriveException('Download size changed since lookup.');
+      }
+      return http.StreamedResponse(
+        response.stream,
+        200,
+        contentLength: length ?? item.size,
+      );
     }
     throw const DriveException('Too many download redirects.');
   }
 
-  Future<List<int>> downloadBytes(
+  Future<Uint8List> downloadBytes(
     String path, {
     int limit = 64 * 1024 * 1024,
   }) async {
-    final response = await _download(drivePath(path));
-    final bytes = <int>[];
+    if (limit < 1) throw ArgumentError.value(limit, 'limit');
+    final response = await _download(drivePath(path), limit: limit);
+    final bytes = BytesBuilder(copy: false);
     try {
       await for (final chunk in response.stream.timeout(auth.requestTimeout)) {
         if (bytes.length + chunk.length > limit) {
-          throw const DriveException(
-            'Download exceeds in-memory limit. Download to a file instead.',
-          );
+          throw const DriveDownloadLimit();
         }
-        bytes.addAll(chunk);
+        bytes.add(chunk);
       }
     } on DriveException {
       rethrow;
     } catch (_) {
       throw const DriveException('Download interrupted.');
     }
-    return bytes;
+    if (response.contentLength != null &&
+        bytes.length != response.contentLength) {
+      throw const DriveException('Incomplete download.');
+    }
+    return bytes.takeBytes();
   }
 
   Future<void> downloadFile(
@@ -462,20 +507,30 @@ class DriveClient {
     File destination, {
     void Function(int, int)? onProgress,
   }) async {
-    final response = await _download(drivePath(path));
     // Stage alongside the destination so a failed transfer leaves it untouched.
     final stageDir = await destination.parent.createTemp('.crisp-download-');
     final stage = File('${stageDir.path}/content');
-    final sink = stage.openWrite();
-    var received = 0;
+
     try {
-      await for (final chunk in response.stream.timeout(auth.requestTimeout)) {
-        sink.add(chunk);
-        await sink.flush();
-        received += chunk.length;
-        onProgress?.call(received, response.contentLength ?? 0);
+      final response = await _download(drivePath(path));
+      var received = 0;
+      final sink = stage.openWrite();
+      try {
+        await for (final chunk in response.stream.timeout(
+          auth.requestTimeout,
+        )) {
+          if (response.contentLength != null &&
+              received + chunk.length > response.contentLength!) {
+            throw const DriveException('Download exceeds expected size.');
+          }
+          sink.add(chunk);
+          await sink.flush();
+          received += chunk.length;
+          onProgress?.call(received, response.contentLength ?? 0);
+        }
+      } finally {
+        await sink.close();
       }
-      await sink.close();
       if (response.contentLength != null &&
           received != response.contentLength) {
         throw const DriveException('Incomplete download.');
@@ -483,12 +538,13 @@ class DriveClient {
       await stage.rename(destination.path);
     } on DriveException {
       rethrow;
+    } on UnsupportedError {
+      rethrow;
     } catch (_) {
       throw const DriveException(
         'Download interrupted or destination could not be written.',
       );
     } finally {
-      await sink.close();
       await stageDir.delete(recursive: true);
     }
   }
@@ -578,7 +634,11 @@ class DriveClient {
       } else {
         await _request(
           'PUT',
-          _uri('${graphDrivePath(target)}/content'),
+          _uri(
+            existing == null
+                ? '/me/drive/items/${_segment(parent.id)}:/${_segment(name)}:/content'
+                : '/me/drive/items/${_segment(existing.id)}/content',
+          ),
           bytes: [],
           headers: {'Content-Type': 'application/octet-stream'},
         );
@@ -613,7 +673,9 @@ class DriveClient {
     } else {
       final result = await _json(
         'POST',
-        '${graphDrivePath(target)}/createUploadSession',
+        existing == null
+            ? '/me/drive/items/${_segment(parent.id)}:/${_segment(name)}:/createUploadSession'
+            : '/me/drive/items/${_segment(existing.id)}/createUploadSession',
         body: {
           'item': {
             '@microsoft.graph.conflictBehavior': existing == null

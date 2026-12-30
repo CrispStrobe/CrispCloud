@@ -8,6 +8,102 @@ import 'drive_test.dart' show fixture, googleItem, graphItem;
 import 'oauth_test.dart' show MemoryStore, credentials, jsonResponse;
 
 void main() {
+  test('incomplete Google lookup cannot trigger file creation', () async {
+    final methods = <String>[];
+    final client = fixture(DriveProvider.google, (request) async {
+      methods.add(request.method);
+      return jsonResponse({'files': [], 'incompleteSearch': true});
+    });
+    await expectLater(
+      client.upload([], 'new', '/'),
+      throwsA(isA<DriveException>()),
+    );
+    expect(methods, ['GET']);
+  });
+
+  test('Google listings reject ambiguous names across pages', () async {
+    final client = fixture(DriveProvider.google, (request) async {
+      final first = !request.url.queryParameters.containsKey('pageToken');
+      return jsonResponse({
+        'files': [googleItem(first ? 'a' : 'b', 'same')],
+        if (first) 'nextPageToken': 'b',
+      });
+    });
+    await expectLater(client.list('/'), throwsA(isA<DriveException>()));
+  });
+
+  test(
+    'OneDrive updates the resolved item even if the path is reused',
+    () async {
+      String? sessionPath;
+      final client = fixture(DriveProvider.microsoft, (request) async {
+        if (request.method == 'POST') {
+          sessionPath = request.url.path;
+          return jsonResponse({
+            'uploadUrl': 'https://fixture.1drv.com/session',
+          });
+        }
+        if (request.method == 'PUT') return jsonResponse({'id': 'original'});
+        return jsonResponse(
+          request.url.path.endsWith('/root')
+              ? graphItem('root', 'root', folder: true)
+              : graphItem('original', 'file'),
+        );
+      });
+      await client.upload([1], 'file', '/');
+      expect(sessionPath, '/v1.0/me/drive/items/original/createUploadSession');
+    },
+  );
+
+  for (final provider in DriveProvider.values) {
+    test(
+      '${provider.name} detects silent truncation without Content-Length',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('truncated');
+        addTearDown(() => dir.delete(recursive: true));
+        final file = File('${dir.path}/file');
+        await file.writeAsString('original');
+        final client = DriveClient(
+          OAuthSession(
+            provider: provider,
+            clientId: 'fixture-client',
+            store: MemoryStore(credentials(provider)),
+            client: MockClient.streaming((request, _) async {
+              if (request.url.queryParameters['alt'] == 'media' ||
+                  request.url.host == 'fixture.1drv.com') {
+                return http.StreamedResponse(Stream.value([1, 2]), 200);
+              }
+              final data = provider == DriveProvider.google
+                  ? {
+                      'files': [googleItem('id', 'file')],
+                    }
+                  : request.url.query.isEmpty
+                  ? graphItem('id', 'file')
+                  : {
+                      '@microsoft.graph.downloadUrl':
+                          'https://fixture.1drv.com/file',
+                    };
+              return http.StreamedResponse(
+                Stream.value(jsonResponse(data).bodyBytes),
+                200,
+              );
+            }),
+          ),
+        );
+        addTearDown(client.close);
+        await expectLater(
+          client.downloadFile('/file', file),
+          throwsA(isA<DriveException>()),
+        );
+        await expectLater(
+          client.downloadBytes('/file'),
+          throwsA(isA<DriveException>()),
+        );
+        expect(await file.readAsString(), 'original');
+        expect(await dir.list().length, 1);
+      },
+    );
+  }
   for (final provider in DriveProvider.values) {
     test(
       '${provider.name}: empty upload and existing-file overwrite',
@@ -183,7 +279,7 @@ void main() {
     final client = fixture(DriveProvider.google, (request) async {
       if (request.url.host == 'fixture.googleusercontent.com') {
         expect(request.headers['authorization'], isNull);
-        return http.Response.bytes([1, 2], 200);
+        return http.Response.bytes([1, 2, 3], 200);
       }
       if (request.url.queryParameters['alt'] == 'media') {
         return http.Response(
@@ -198,7 +294,7 @@ void main() {
         'files': [googleItem('id', 'file')],
       });
     });
-    expect(await client.downloadBytes('/file'), [1, 2]);
+    expect(await client.downloadBytes('/file'), [1, 2, 3]);
   });
   test('malformed signed download URL stays redacted', () async {
     final client = fixture(

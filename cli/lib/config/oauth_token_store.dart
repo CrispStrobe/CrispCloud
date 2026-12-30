@@ -11,7 +11,17 @@ import 'package:path/path.dart' as p;
 class FileOAuthTokenStore implements OAuthTokenStore {
   final File file;
   static final _pending = <String, Future<void>>{};
-  FileOAuthTokenStore(String path) : file = File(p.absolute(path));
+  FileOAuthTokenStore(String path)
+    : file = File(p.normalize(p.absolute(path))) {
+    // Don't tighten permissions on a home or config directory by mistake.
+    if (!p.isAbsolute(path) ||
+        p.basename(file.parent.path) != 'oauth' ||
+        !RegExp(r'^[A-Za-z0-9_-]+[.]json$').hasMatch(p.basename(file.path))) {
+      throw const DriveException(
+        'Expected an absolute OAuth token path under oauth/. Reconnect this provider.',
+      );
+    }
+  }
 
   static Future<void> _restrict(String path, {required bool directory}) async {
     ProcessResult result;
