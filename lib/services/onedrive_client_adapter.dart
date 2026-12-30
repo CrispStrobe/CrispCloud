@@ -1,3 +1,4 @@
+import 'package:crisp_oauth/crisp_oauth.dart';
 import 'oauth_callback_page.dart';
 // lib/services/onedrive_client_adapter.dart
 //
@@ -46,9 +47,9 @@ class OneDriveClientAdapter extends CloudStorageClient {
 
   static const _graphBase = 'https://graph.microsoft.com/v1.0';
   static const _authUrl =
-      'https://login.microsoftonline.com/common/oauth2/v2.0/authorize';
+      DriveProvider.microsoftAuthorizationUrl;
   static const _tokenUrl =
-      'https://login.microsoftonline.com/common/oauth2/v2.0/token';
+      DriveProvider.microsoftTokenUrl;
   static const _scopes = 'Files.ReadWrite.All User.Read offline_access';
   static const _redirectPort = 43824;
 
@@ -231,12 +232,7 @@ class OneDriveClientAdapter extends CloudStorageClient {
 
   /// Build a Graph API path for a drive item addressed by path.
   /// "/Documents/report.pdf" → "/me/drive/root:/Documents/report.pdf:"
-  String _drivePath(String path) {
-    if (path == '/' || path.isEmpty) return '/me/drive/root';
-    final clean = path.startsWith('/') ? path : '/$path';
-    final encoded = clean.split('/').map(Uri.encodeComponent).join('/');
-    return '/me/drive/root:$encoded:';
-  }
+  String _drivePath(String path) => graphDrivePath(path);
 
   /// Build a Graph API path for listing children of a folder.
   String _childrenPath(String path) {
