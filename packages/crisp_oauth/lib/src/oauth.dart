@@ -129,7 +129,10 @@ class OAuthSession {
         },
       );
       // Await both futures so callback errors always have an error listener.
-      final results = await Future.wait<Object?>([openBrowser(uri), result]);
+      final results = await Future.wait<Object?>([
+        Future<void>.sync(() => openBrowser(uri)),
+        result,
+      ], eagerError: true);
       final tokens = await _exchange({
         'grant_type': 'authorization_code',
         'code': results[1] as String,
@@ -144,6 +147,9 @@ class OAuthSession {
       }
       await store.locked(() => store.write(_record(tokens)));
     } finally {
+      if (!code.isCompleted) {
+        code.completeError(const DriveException('Authorization cancelled.'));
+      }
       await subscription.cancel();
       await server.close(force: true);
     }

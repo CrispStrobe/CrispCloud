@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:crisp_oauth/crisp_oauth.dart';
@@ -39,6 +40,40 @@ http.Response jsonResponse(Object body, [int status = 200]) => http.Response(
 );
 
 void main() {
+  test(
+    'browser failure or hanging opener releases loopback listener promptly',
+    () async {
+      for (final hangs in [false, true]) {
+        final store = MemoryStore();
+        final session = OAuthSession(
+          provider: DriveProvider.google,
+          clientId: 'fixture-client',
+          store: store,
+          client: MockClient((_) async => fail('No token exchange expected')),
+        );
+        addTearDown(session.close);
+        late Uri redirect;
+        final opener = Completer<void>();
+        final login = session.login((uri) {
+          redirect = Uri.parse(uri.queryParameters['redirect_uri']!);
+          if (hangs) return opener.future;
+          throw StateError('Browser unavailable');
+        }, timeout: const Duration(milliseconds: 50));
+        await expectLater(
+          login.timeout(const Duration(seconds: 2)),
+          throwsA(hangs ? isA<DriveException>() : isA<StateError>()),
+        );
+        expect(store.value, isNull);
+        final server = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          redirect.port,
+        );
+        await server.close(force: true);
+        opener.complete();
+      }
+    },
+  );
+
   for (final provider in DriveProvider.values) {
     test('${provider.name}: loopback login uses PKCE and state', () async {
       final store = MemoryStore();
