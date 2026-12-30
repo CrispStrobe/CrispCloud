@@ -833,6 +833,14 @@ jobs:
       - name: Test Windows HEIC conversion with installed codecs
         run: ctest --test-dir build/native-heif -C Release --output-on-failure --no-tests=error
 
+      - name: Convert a full-resolution 48 MP PNG with Windows Imaging Component
+        shell: pwsh
+        run: |
+          $fixture = Join-Path $env:RUNNER_TEMP 'crispcloud-48mp.png'
+          python test/native/large_photo_fixture.py $fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./build/native-heif/Release/crisp_heif_codec_test.exe --large $fixture
+
       - name: Verify native pane ZIP creation and queue progress
         run: flutter test --no-pub test/archive_zip_creation_live_test.dart
 
@@ -985,6 +993,11 @@ jobs:
           test/terminal_process_test.dart
       - name: Verify native HEIC conversion and image limits
         run: bash test/macos_heif_conversion_test.sh
+      - name: Convert a full-resolution 48 MP PNG with Image I/O
+        if: matrix.profile == 'appstore'
+        run: |
+          python3 test/native/large_photo_fixture.py "$RUNNER_TEMP/crispcloud-48mp.png"
+          bash test/macos_heif_conversion_test.sh "$RUNNER_TEMP/crispcloud-48mp.png"
       - name: Check macOS startup smoke test behavior
         run: bash test/macos_startup_smoke_test.sh
       - name: Check native FUSE helper signing

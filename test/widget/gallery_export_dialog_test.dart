@@ -4,6 +4,7 @@ import 'package:crisp_cloud/models/file_item.dart';
 import 'package:crisp_cloud/services/gallery_device_export.dart';
 import 'package:crisp_cloud/services/gallery_export_service.dart';
 import 'package:crisp_cloud/services/gallery_media_service.dart';
+import 'package:crisp_cloud/services/gallery_folder_export.dart';
 import 'package:crisp_cloud/widgets/gallery_export_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -48,6 +49,17 @@ Future<void> _pump(WidgetTester tester, {
 }
 
 void main() {
+  testWidgets('large selections offer folder output without an unusable ZIP action', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: GalleryExportDialog(
+      requests: List.generate(250, (_) => _request()), service: _PreparedService(_ready()),
+    ))));
+    await tester.pumpAndSettle();
+    expect(find.text('Convert to folder…'), findsOneWidget);
+    expect(find.text('Create ZIP'), findsNothing);
+    expect(find.textContaining('250 selected'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  }, skip: !GalleryFolderExport.supported);
+
   testWidgets('cancelled save keeps the prepared export and does not claim success', (tester) async {
     var saves = 0;
     await _pump(tester, report: _ready(),

@@ -55,6 +55,21 @@ class GalleryExportLimits {
     this.maxArchiveBytes = 66 * 1024 * 1024,
   });
 
+  // Desktop folder exports release each encoded copy before reading the next.
+  // maxFiles applies only to retained results (ZIP and contact sheets).
+  static const folder = GalleryExportLimits(
+    maxInputBytes: 64 * 1024 * 1024,
+    maxOutputPixels: kGalleryMaxPixels,
+    maxOutputBytes: 160 * 1024 * 1024,
+  );
+  static const nativeFolder = GalleryExportLimits(
+    maxInputBytes: 64 * 1024 * 1024,
+    maxInputPixels: 64000000,
+    maxOutputPixels: 64000000,
+    maxOutputBytes: 256 * 1024 * 1024,
+    maxDimension: 32768,
+  );
+
   final int maxFiles;
   final int maxInputBytes;
   final int maxTotalInputBytes;
@@ -93,6 +108,10 @@ class GalleryConversionOptions {
   final double brightness;
   final double contrast;
   final double saturation;
+
+  bool get canUseNativeRaster => !allowUpscale && quarterTurns == 0 &&
+      !flipHorizontal && !flipVertical && brightness == 1 && contrast == 1 &&
+      saturation == 1;
 
   String get extension => format == GalleryExportFormat.jpeg ? 'jpg' : 'png';
 }
@@ -200,8 +219,14 @@ typedef GalleryCopyWriter = Future<String> Function(String name, Uint8List bytes
 class GalleryExportService {
   GalleryExportService({
     required GalleryExportImageLoader loadImage,
-    this.limits = const GalleryExportLimits(),
-  }) : _loadImage = loadImage;
+    GalleryExportLimits? limits,
+  }) : _loadImage = loadImage,
+       limits = limits ?? const GalleryExportLimits(),
+       folderLimits = limits ?? GalleryExportLimits.folder,
+       nativeFolderLimits = limits ?? GalleryExportLimits.nativeFolder;
+
+  final GalleryExportLimits folderLimits;
+  final GalleryExportLimits nativeFolderLimits;
 
   final GalleryExportImageLoader _loadImage;
   final GalleryExportLimits limits;
@@ -232,8 +257,12 @@ class GalleryExportService {
     void Function(GalleryExportProgress)? onProgress,
     GalleryCopyWriter? save,
   ) async {
-    _validateRequests(requests);
-    _validateConversion(options, limits);
+    final folder = save != null;
+    _validateRequests(requests, retained: !folder);
+    final nativeFolder = folder && hasDesktopRasterBridge &&
+        options.canUseNativeRaster;
+    _validateConversion(options, !folder ? limits :
+        nativeFolder ? nativeFolderLimits : folderLimits);
     final token = cancellation ?? GalleryExportCancellation();
     final budget = _InputBudget(limits);
     final items = <GalleryExportItemResult>[];
@@ -249,11 +278,12 @@ class GalleryExportService {
           stage: GalleryExportStage.loading, fileName: request.file.name,
         ));
         if (token.isCancelled) break;
-        final direct = isHeifName(request.file.name) && hasNativeHeifBridge &&
-            !options.allowUpscale && options.quarterTurns == 0 &&
-            !options.flipHorizontal && !options.flipVertical &&
-            options.brightness == 1 && options.contrast == 1 && options.saturation == 1;
-        final data = await _read(request, save == null ? budget : _InputBudget(limits),
+        final inputFormat = nativeRasterFormat(request.file.name);
+        final direct = inputFormat != null && (nativeFolder ||
+            (inputFormat == 'heif' && hasNativeHeifBridge && options.canUseNativeRaster));
+        final perFile = !folder ? limits :
+            direct && nativeFolder ? nativeFolderLimits : folderLimits;
+        final data = await _read(request, folder ? _InputBudget(perFile) : budget,
           nativeOptions: direct ? options : null);
         if (token.isCancelled) break;
         onProgress?.call(GalleryExportProgress(
@@ -267,7 +297,7 @@ class GalleryExportService {
             ? _ConvertedImage(data.bytes, data.width, data.height, data.frameCount > 1)
             : await compute(
           _convertImage,
-          _ImageWork(data.bytes, options, limits, data.frameCount > 1),
+          _ImageWork(data.bytes, options, perFile, data.frameCount > 1),
         );
         if (token.isCancelled) break;
         _assertCurrent(request);
@@ -400,11 +430,11 @@ class GalleryExportService {
       cancelled: token.isCancelled);
   }
 
-  void _validateRequests(List<GalleryMediaRequest> requests) {
+  void _validateRequests(List<GalleryMediaRequest> requests, {bool retained = true}) {
     if (requests.isEmpty) {
       throw const GalleryExportException(GalleryExportProblem.noImages);
     }
-    if (requests.length > limits.maxFiles) {
+    if (retained && requests.length > limits.maxFiles) {
       throw const GalleryExportException(GalleryExportProblem.tooManyFiles);
     }
   }
@@ -413,6 +443,7 @@ class GalleryExportService {
     GalleryMediaRequest request, _InputBudget budget, {
     GalleryConversionOptions? nativeOptions,
   }) async {
+    final limits = budget.limits;
     _assertCurrent(request);
     if (request.file.isFolder) {
       throw const GalleryExportException(GalleryExportProblem.unsupportedImage);
@@ -458,6 +489,7 @@ class GalleryExportService {
         final bytes = await boundedRequest.readBytes(readLimit);
         _assertCurrent(request);
         final raster = await HeifRaster.convert(bytes,
+          inputFormat: nativeRasterFormat(request.file.name)!,
           format: nativeOptions.format.name, quality: nativeOptions.quality,
           maxWidth: nativeOptions.maxWidth, maxHeight: nativeOptions.maxHeight,
           maxInputPixels: limits.maxInputPixels, maxOutputPixels: limits.maxOutputPixels,
@@ -473,14 +505,15 @@ class GalleryExportService {
       if (error is GalleryExportException) rethrow;
       if (nativeOptions != null && error is PlatformException) {
         throw GalleryExportException(switch (error.code) {
-          'unsupported' => GalleryExportProblem.heifUnavailable,
+          'unsupported' => isHeifName(request.file.name)
+              ? GalleryExportProblem.heifUnavailable : GalleryExportProblem.unsupportedImage,
           'inputDimensions' => GalleryExportProblem.inputDimensionsTooLarge,
           'outputTooLarge' => GalleryExportProblem.outputTooLarge,
           _ => GalleryExportProblem.invalidImage,
         });
       }
-      if (error is MissingPluginException && nativeOptions != null ||
-          error is GalleryMediaException && isHeifName(request.file.name)) {
+      if (isHeifName(request.file.name) &&
+          (error is MissingPluginException || error is GalleryMediaException)) {
         throw const GalleryExportException(GalleryExportProblem.heifUnavailable);
       }
       throw const GalleryExportException(GalleryExportProblem.readFailed);
@@ -821,6 +854,7 @@ String _fitCaption(String text, int width) {
 
 class _ExportNames {
   final _used = <String>{};
+  final _next = <String, int>{};
 
   String allocate(String source, String extension) {
     var base = source.replaceAll('\\', '/').split('/').last;
@@ -835,10 +869,12 @@ class _ExportNames {
       base = 'image_$base';
     }
     var candidate = '$base.$extension';
-    var suffix = 2;
+    final key = candidate.toLowerCase();
+    var suffix = _next[key] ?? 2;
     while (!_used.add(candidate.toLowerCase())) {
       candidate = '$base (${suffix++}).$extension';
     }
+    if (suffix > 2) _next[key] = suffix;
     return candidate;
   }
 }

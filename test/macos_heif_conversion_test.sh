@@ -7,4 +7,4 @@ trap 'find "$fixture" -depth -delete' EXIT
 
 swiftc "$root/apple/HEIFConversion.swift" \
   "$root/test/native/heif_conversion_test.swift" -o "$fixture/heif_conversion_test"
-"$fixture/heif_conversion_test"
+"$fixture/heif_conversion_test" "$@"

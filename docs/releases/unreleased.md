@@ -12,5 +12,10 @@ See the [1.3.15 candidate notes](1.3.15.md).
   ZIP export remains available. Resizing is now optional and off by default.
 - HEIC and HEIF conversion uses the Apple or Windows system codecs. Windows
   may need the HEIF and HEVC extensions. The export saves one still image per
-  file and strips EXIF, IPTC and XMP. Limits are 100 files, 40 MP per input,
-  16 MP per output and 32 MiB per file. Completed folder copies survive cancellation.
+  file and strips EXIF, IPTC and XMP. Completed folder copies survive cancellation.
+- **Convert to folder…** now accepts selections larger than 100 images.
+  On macOS and Windows, converting or downsizing HEIC, HEIF, JPEG and PNG
+  photos supports 64 MP, 64 MiB input and 256 MiB output per file. Rotation,
+  flips, color adjustments, enlargement and other folder conversions use the
+  40 MP path with 64 MiB input and 160 MiB output. ZIP and contact sheet
+  limits are unchanged.

@@ -10,6 +10,7 @@ import '../services/gallery_device_export.dart';
 import '../services/gallery_export_service.dart';
 import '../services/gallery_media_service.dart';
 import '../services/gallery_folder_export.dart';
+import '../services/gallery_heif.dart';
 
 Future<void> showGalleryExportDialog(
   BuildContext context,
@@ -94,6 +95,52 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
   String? _error;
   String? _saveStatus;
 
+  bool get _folderAvailable => !widget.contactSheet && GalleryFolderExport.supported;
+  bool get _folderOnly => _folderAvailable &&
+      widget.requests.length > widget.service.limits.maxFiles;
+
+  GalleryConversionOptions get _settings => GalleryConversionOptions(
+    format: _format, quality: _quality.round(),
+    maxWidth: _resize ? int.tryParse(_width.text.trim()) : null,
+    maxHeight: _resize ? int.tryParse(_height.text.trim()) : null,
+    allowUpscale: _resize && _upscale, quarterTurns: _quarterTurns,
+    flipHorizontal: _flipHorizontal, flipVertical: _flipVertical,
+    brightness: _brightness, contrast: _contrast, saturation: _saturation,
+  );
+
+  bool get _native => hasDesktopRasterBridge && _settings.canUseNativeRaster;
+
+  String _limitHint() {
+    final retained = widget.service.limits;
+    final count = retained.maxFiles;
+    final size = retained.maxInputBytes ~/ (1024 * 1024);
+    if (!_folderAvailable) {
+      return _t('Up to $count images, $size MiB per source.',
+          'Bis zu $count Bilder, $size MiB pro Quelldatei.');
+    }
+    final total = widget.requests.length;
+    final folder = widget.service.folderLimits;
+    final mb = folder.maxInputBytes ~/ (1024 * 1024);
+    final mp = folder.maxOutputPixels ~/ 1000000;
+    final nativeMP = widget.service.nativeFolderLimits.maxOutputPixels ~/ 1000000;
+    final zipMP = retained.maxOutputPixels ~/ 1000000;
+    return [
+      _t('$total selected. Folder export accepts up to $mb MiB per source.',
+          '$total ausgewählt. Ordnerexport bis $mb MiB pro Quelldatei.'),
+      if (_native)
+        _t('HEIC, JPEG and PNG up to $nativeMP MP. Other formats up to $mp MP.',
+            'HEIC, JPEG und PNG bis $nativeMP MP. Andere Formate bis $mp MP.')
+      else
+        _t('Up to $mp MP with these settings.', 'Mit diesen Einstellungen bis $mp MP.'),
+      if (_folderOnly)
+        _t('Use folder export for more than $count images.',
+            'Für mehr als $count Bilder den Ordnerexport verwenden.')
+      else
+        _t('ZIP supports $count images, $size MiB per source and $zipMP MP per output.',
+            'ZIP unterstützt $count Bilder, $size MiB pro Quelle und $zipMP MP pro Ausgabe.'),
+    ].join(' ');
+  }
+
   bool get _busy => _running || _saving;
   bool get _german => Localizations.localeOf(context).languageCode == 'de';
   String _t(String english, String german) => _german ? german : english;
@@ -117,11 +164,14 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
   }
 
   String? _dimensionError(String? value) {
+    final maxDimension = _folderAvailable && _native
+        ? widget.service.nativeFolderLimits.maxDimension
+        : widget.service.limits.maxDimension;
     final parsed = int.tryParse(value?.trim() ?? '');
     if (parsed == null || parsed < 1 ||
-        parsed > widget.service.limits.maxDimension) {
-      return _t('Enter 1–${widget.service.limits.maxDimension}',
-        '1–${widget.service.limits.maxDimension} eingeben');
+        parsed > maxDimension) {
+      return _t('Enter 1–$maxDimension',
+        '1–$maxDimension eingeben');
     }
     return null;
   }
@@ -153,14 +203,7 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
           cancellation: token, onProgress: progress,
         );
       } else {
-        final options = GalleryConversionOptions(
-          format: _format, quality: _quality.round(),
-          maxWidth: _resize ? int.parse(_width.text.trim()) : null,
-          maxHeight: _resize ? int.parse(_height.text.trim()) : null,
-          allowUpscale: _upscale, quarterTurns: _quarterTurns,
-          flipHorizontal: _flipHorizontal, flipVertical: _flipVertical,
-          brightness: _brightness, contrast: _contrast, saturation: _saturation,
-        );
+        final options = _settings;
         report = destination == null
           ? await widget.service.convert(widget.requests, options: options,
               cancellation: token, onProgress: progress)
@@ -265,18 +308,13 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
                         'und mehrseitigen Dateien wird das erste Bild verwendet.')
                     : _t('Create copies without EXIF, IPTC or XMP. Only the primary image or first frame is saved. JPEG uses white behind transparency.',
                       'Kopien ohne EXIF, IPTC oder XMP erstellen. Nur das Hauptbild oder erste Einzelbild wird gespeichert. Bei JPEG wird Transparenz weiß.')),
-                  if (!widget.contactSheet && GalleryFolderExport.supported)
+                  if (_folderAvailable)
                     Text(_t('Choose a folder for separate files. Existing names get a number.',
                       'Für einzelne Dateien einen Ordner wählen. Bei gleichen Namen wird eine Nummer angehängt.')),
                   const SizedBox(height: 16),
                   if (widget.contactSheet) _sheetOptions() else _conversionOptions(),
                   const SizedBox(height: 12),
-                  Text(_t('Up to ${widget.service.limits.maxFiles} images; '
-                      '${widget.service.limits.maxInputBytes ~/ (1024 * 1024)} MB per source. '
-                      'Processing stops at the export size and pixel limits.',
-                    'Bis zu ${widget.service.limits.maxFiles} Bilder; '
-                      '${widget.service.limits.maxInputBytes ~/ (1024 * 1024)} MB pro Quelldatei. '
-                      'Größen- und Pixelgrenzen begrenzen den Export.'),
+                  Text(_limitHint(),
                     style: Theme.of(context).textTheme.bodySmall),
                   if (_running) _progressView(),
                   if (_error != null) Padding(
@@ -305,13 +343,13 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
                   if (_report?.hasOutput == true)
                     OutlinedButton(onPressed: _busy ? null : _prepare,
                       child: Text(_t('Create again', 'Erneut erstellen'))),
-                  if (!widget.contactSheet && GalleryFolderExport.supported)
+                  if (_folderAvailable)
                     OutlinedButton.icon(
                       onPressed: _busy ? null : () => _prepare(folder: true),
                       icon: const Icon(Icons.folder_open),
                       label: Text(_t('Convert to folder…', 'In Ordner konvertieren…')),
                     ),
-                  FilledButton.icon(
+                  if (!_folderOnly) FilledButton.icon(
                     onPressed: _busy ? null :
                       (_report?.hasOutput == true ? _save : _prepare),
                     icon: Icon(_report?.hasOutput == true ? Icons.save_alt :
@@ -360,9 +398,7 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
           (value) => _quality = value, suffix: '${_quality.round()}'),
       SwitchListTile.adaptive(contentPadding: EdgeInsets.zero,
         title: Text(_t('Resize to fit', 'In Begrenzung einpassen')),
-        subtitle: Text(_t(
-          'Keep proportions. Resize images above ${widget.service.limits.maxOutputPixels ~/ 1000000} MP.',
-          'Seitenverhältnis beibehalten. Bilder über ${widget.service.limits.maxOutputPixels ~/ 1000000} MP verkleinern.')),
+        subtitle: Text(_t('Keep proportions', 'Seitenverhältnis beibehalten')),
         value: _resize,
         onChanged: _busy ? null : (value) => _change(() => _resize = value)),
       if (_resize) ...[
@@ -487,7 +523,25 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
         if (report.items.isNotEmpty) ExpansionTile(
           tilePadding: EdgeInsets.zero, initiallyExpanded: report.failed > 0,
           title: Text(_t('Per-file results', 'Ergebnisse pro Datei')),
-          children: report.items.map((item) => ListTile(
+          children: report.items.length <= 10
+              ? report.items.map(_resultRow).toList()
+              : [SizedBox(
+                  height: 300,
+                  child: ListView.builder(
+                    primary: false,
+                    itemCount: report.items.length,
+                    itemBuilder: (_, index) => _resultRow(report.items[index]),
+                  ),
+                )],
+        ),
+      ]));
+  }
+
+  String _size(int bytes) => bytes < 1024 * 1024
+    ? '${(bytes / 1024).toStringAsFixed(1)} KB'
+    : '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+
+  Widget _resultRow(GalleryExportItemResult item) => ListTile(
             dense: true, contentPadding: EdgeInsets.zero,
             leading: Icon(item.succeeded ? Icons.check_circle_outline : Icons.error_outline,
               color: item.succeeded ? Theme.of(context).colorScheme.primary :
@@ -497,14 +551,7 @@ class _GalleryExportDialogState extends State<GalleryExportDialog> {
               '${item.outputName ?? ''}${item.outputName == null ? '' : ' · '}'
               '${item.width} × ${item.height}'
               '${item.firstFrameOnly ? _t(' · first frame/page', ' · erstes Bild/erste Seite') : ''}'),
-          )).toList(),
-        ),
-      ]));
-  }
-
-  String _size(int bytes) => bytes < 1024 * 1024
-    ? '${(bytes / 1024).toStringAsFixed(1)} KB'
-    : '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  );
 
   String _problem(GalleryExportProblem problem) => switch (problem) {
     GalleryExportProblem.noImages => _t('Select at least one image.', 'Mindestens ein Bild auswählen.'),

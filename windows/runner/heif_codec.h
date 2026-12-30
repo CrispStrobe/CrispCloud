@@ -7,6 +7,8 @@
 
 namespace heif {
 
+enum class InputFormat { heif, jpeg, png };
+
 struct ConversionOptions {
   bool jpeg;
   int quality;
@@ -16,6 +18,7 @@ struct ConversionOptions {
   int64_t max_output_pixels;
   size_t max_output_bytes;
   uint32_t max_dimension;
+  InputFormat input_format = InputFormat::heif;
 };
 
 struct ConversionResult {

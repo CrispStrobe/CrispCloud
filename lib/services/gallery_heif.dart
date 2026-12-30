@@ -16,6 +16,20 @@ bool get hasNativeHeifBridge =>
       TargetPlatform.windows,
     }.contains(defaultTargetPlatform);
 
+bool get hasDesktopRasterBridge =>
+    !kIsWeb &&
+    (defaultTargetPlatform == TargetPlatform.macOS ||
+        defaultTargetPlatform == TargetPlatform.windows);
+
+String? nativeRasterFormat(String name) {
+  if (isHeifName(name)) return 'heif';
+  return switch (name.split('.').last.toLowerCase()) {
+    'jpg' || 'jpeg' || 'jpe' => 'jpeg',
+    'png' => 'png',
+    _ => null,
+  };
+}
+
 /// Byte-only channel. File access stays with the captured gallery source.
 class HeifRaster {
   const HeifRaster(
@@ -34,6 +48,7 @@ class HeifRaster {
 
   static Future<HeifRaster> convert(
     Uint8List bytes, {
+    String inputFormat = 'heif',
     required String format,
     required int quality,
     required int maxInputPixels,
@@ -45,6 +60,7 @@ class HeifRaster {
   }) async {
     final result = await channel.invokeMapMethod<String, dynamic>('convert', {
       'bytes': bytes,
+      'inputFormat': inputFormat,
       'format': format,
       'quality': quality,
       if (maxWidth != null) 'maxWidth': maxWidth,
