@@ -55,6 +55,16 @@ extensions; keep Debug/Profile unchanged. Verify effective settings, actual
 signed app/extension capabilities and launch for both profiles on a focused
 Mac-only workflow, without publishing new artifacts or moving release tags.
 
+RC2 WebDAV acceptance (2026-12-30): one of fourteen upload/download cases
+failed verifying a committed Nextcloud destination beneath two newly created
+directory levels; an independent same-revision live run passed. Treat transient
+absence from a fresh directory listing as a hypothesis, not a proven diagnosis.
+For DAV only, re-observe known stages and acknowledged relocations within a
+bounded read-only interval; never retry mismatches, errors, or mutations.
+Keep destination collision and account checks on every observation. Exercise
+synthetic missing, collision, permanent absence and mismatched metadata and
+repeat the existing Windows live acceptance in a single focused job.
+
 | Area | Priority |
 | --- | --- |
 | **Release** | Keep macOS/iOS TestFlight and desktop builds reproducible; verify signed bundles and vendor pins |

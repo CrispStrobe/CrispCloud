@@ -56,6 +56,7 @@ class NextcloudClientAdapter extends CloudStorageClient
       const StorageTransferCapabilities(
         boundedUpload: true,
         boundedDownload: true,
+        retryMissingTransferMetadata: true,
       );
   static const _log = Log('NextcloudClient');
 

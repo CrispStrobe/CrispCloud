@@ -1,10 +1,16 @@
 name: Windows parallel uploads and downloads
 description: Test downloads, pane selections and native drops against a pinned loopback WebDAV server.
+inputs:
+  stress_rounds:
+    description: Additional isolated upload acceptance rounds for a focused repair branch
+    default: '0'
 runs:
   using: composite
   steps:
     - name: Start disposable WebDAV transfer tests
       shell: pwsh
+      env:
+        STRESS_ROUNDS: ${{ inputs.stress_rounds }}
       run: |
         $archive = Join-Path $env:RUNNER_TEMP 'rclone-v1.72.0-windows-amd64.zip'
         curl.exe --fail --silent --show-error --location --retry 3 --max-time 100 -o $archive 'https://downloads.rclone.org/v1.72.0/rclone-v1.72.0-windows-amd64.zip'
@@ -18,3 +24,10 @@ runs:
         if ($LASTEXITCODE -ne 0) { throw 'WebDAV fixture regression tests failed.' }
         python tool/run_provider_acceptance.py --parallel-uploads --parallel-downloads
         if ($LASTEXITCODE -ne 0) { throw 'Parallel WebDAV transfer acceptance failed.' }
+        $stressRounds = [int]$env:STRESS_ROUNDS
+        if ($stressRounds -lt 0 -or $stressRounds -gt 4) { throw 'Invalid transfer stress count.' }
+        for ($round = 1; $round -le $stressRounds; $round++) {
+          Write-Host "Independent upload stress round $round of $stressRounds"
+          python tool/run_provider_acceptance.py --parallel-uploads
+          if ($LASTEXITCODE -ne 0) { throw "Parallel WebDAV stress round $round failed." }
+        }

@@ -37,6 +37,7 @@ class StorageTransferCapabilities {
     this.deleteEmptyDirectory = false,
     this.boundedUpload = false,
     this.boundedDownload = false,
+    this.retryMissingTransferMetadata = false,
     this.preallocate = false,
     this.copyOnWrite = false,
   });
@@ -72,6 +73,11 @@ class StorageTransferCapabilities {
   final bool deleteEmptyDirectory;
   final bool boundedUpload;
   final bool boundedDownload;
+
+  /// A recently acknowledged transfer may temporarily be absent from a fresh
+  /// directory enumeration. Retry only missing known entries, never a mismatch
+  /// or transport error, and never retry a mutation.
+  final bool retryMissingTransferMetadata;
 
   /// A physical disk-space reservation, not merely a sparse length change.
   final bool preallocate;

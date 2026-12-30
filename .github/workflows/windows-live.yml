@@ -65,9 +65,25 @@ jobs:
       - name: Check live test result validation
         run: python -m unittest discover -s tool -p test_verify_live_tests.py -v
 
+      - name: Verify bounded transfer metadata re-observation
+        if: matrix.fixture == 'parallel uploads'
+        shell: pwsh
+        run: |
+          $group = 'cloud staged transfers known transfer metadata'
+          flutter test --no-pub --reporter expanded --file-reporter json:metadata-observation.json --plain-name "$group" test/file_operation_backend_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Transfer metadata regression failed.' }
+          python tool/verify_live_tests.py metadata-observation.json `
+            "${group}: missing stage and commit entries recover" `
+            "${group}: absence does not authorize a late collision" `
+            "${group}: account change stops re-observation" `
+            "${group}: persistent absence fails after bounded reads" `
+            "${group}: mismatched destination is not retried"
+
       - name: Verify parallel Windows uploads from panes and native drops
         if: matrix.fixture == 'parallel uploads'
         uses: ./.github/actions/windows-uploads
+        with:
+          stress_rounds: ${{ github.event_name == 'push' && startsWith(github.ref_name, 'integration/windows-live-parallel-') && '4' || '0' }}
 
       - name: Check Windows paths, native content verification and ZIP dialogs
         if: matrix.fixture == 'local copies'

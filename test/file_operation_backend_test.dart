@@ -1159,6 +1159,159 @@ void main() {
       },
     );
 
+    test(
+      'known transfer metadata: missing stage and commit entries recover',
+      () async {
+        final observed = _LaggingTransferCloudClient()..hidePublishedReads = 1;
+        observed.afterUpload = () => observed.hide(observed.uploads.single, 1);
+        final destination = CloudOperationBackend(
+          observed,
+          isCurrent: () => true,
+        );
+        await destination.writePreparedFile(
+          '/target/result.txt',
+          Stream.value(utf8.encode('copy')),
+          4,
+          replace: false,
+          checkpoint: (state) async {
+            if (state['phase'] == 'committing') {
+              observed.hide(state['stagedPath'] as String, 1);
+            }
+          },
+        );
+        expect(observed.text('/target/result.txt'), 'copy');
+        expect(observed.hiddenReads, 3);
+        expect(observed.renames, hasLength(1));
+        expect(observed.uploads, hasLength(1));
+      },
+    );
+
+    test(
+      'known transfer metadata: absence does not authorize a late collision',
+      () async {
+        final observed = _LaggingTransferCloudClient();
+        final destination = CloudOperationBackend(
+          observed,
+          isCurrent: () => true,
+        );
+        await expectLater(
+          destination.writePreparedFile(
+            '/target/result.txt',
+            Stream.value(utf8.encode('copy')),
+            4,
+            replace: false,
+            checkpoint: (state) async {
+              if (state['phase'] == 'committing') {
+                observed.hide(state['stagedPath'] as String, 1);
+                observed.afterHiddenRead = () {
+                  observed.put('/target/result.txt', 'other');
+                };
+              }
+            },
+          ),
+          throwsA(
+            isA<StateError>().having(
+              (error) => error.message,
+              'message',
+              contains('Destination changed while committing'),
+            ),
+          ),
+        );
+        expect(observed.text('/target/result.txt'), 'other');
+        expect(observed.renames, isEmpty);
+      },
+    );
+
+    test(
+      'known transfer metadata: account change stops re-observation',
+      () async {
+        final observed = _LaggingTransferCloudClient()..hidePublishedReads = 99;
+        final destination = CloudOperationBackend(
+          observed,
+          isCurrent: () => true,
+        );
+        observed.afterHiddenRead = () => observed.authenticated = false;
+        await expectLater(
+          destination.writePreparedFile(
+            '/target/result.txt',
+            Stream.value(utf8.encode('copy')),
+            4,
+            replace: false,
+          ),
+          throwsA(
+            isA<StateError>().having(
+              (error) => error.message,
+              'message',
+              contains('cloud account changed'),
+            ),
+          ),
+        );
+        expect(observed.hiddenReads, 1);
+        expect(observed.renames, hasLength(1));
+        expect(observed.deleted, isEmpty);
+      },
+    );
+
+    test(
+      'known transfer metadata: persistent absence fails after bounded reads',
+      () async {
+        final observed = _LaggingTransferCloudClient()..hidePublishedReads = 99;
+        final destination = CloudOperationBackend(
+          observed,
+          isCurrent: () => true,
+        );
+        await expectLater(
+          destination.writePreparedFile(
+            '/target/result.txt',
+            Stream.value(utf8.encode('copy')),
+            4,
+            replace: false,
+          ),
+          throwsA(
+            isA<StateError>().having(
+              (error) => error.message,
+              'message',
+              contains('missing from directory listing'),
+            ),
+          ),
+        );
+        expect(observed.hiddenReads, 4);
+        expect(observed.text('/target/result.txt'), 'copy');
+        expect(observed.renames, hasLength(1));
+        expect(observed.deleted, isEmpty);
+      },
+    );
+
+    test(
+      'known transfer metadata: mismatched destination is not retried',
+      () async {
+        final observed = _LaggingTransferCloudClient()..replacePublished = true;
+        final destination = CloudOperationBackend(
+          observed,
+          isCurrent: () => true,
+        );
+        await expectLater(
+          destination.writePreparedFile(
+            '/target/result.txt',
+            Stream.value(utf8.encode('copy')),
+            4,
+            replace: false,
+          ),
+          throwsA(
+            isA<StateError>().having(
+              (error) => error.message,
+              'message',
+              contains('size mismatch'),
+            ),
+          ),
+        );
+        expect(observed.publishedReads, 1);
+        expect(observed.text('/target/result.txt'), 'different');
+        expect(observed.renames, hasLength(1));
+        expect(observed.deleted, isEmpty);
+      },
+    );
+
     test('publication preserves a file that appears while the upload finishes', () async {
       await expectLater(
         backend.writePreparedFile(
@@ -1992,6 +2145,60 @@ class _CloudClient extends CloudStorageClient {
     }
     files.remove(path);
     directories.remove(path);
+  }
+}
+
+// Return an incomplete directory snapshot without changing the backing
+// object. This models an observed absence, not an accepted mismatch.
+class _LaggingTransferCloudClient extends _CloudClient {
+  @override
+  StorageTransferCapabilities get transferCapabilities =>
+      const StorageTransferCapabilities(retryMissingTransferMetadata: true);
+
+  String? hiddenPath;
+  int remainingHiddenReads = 0;
+  int hidePublishedReads = 0;
+  int hiddenReads = 0;
+  int publishedReads = 0;
+  bool replacePublished = false;
+  String? publishedPath;
+  void Function()? afterHiddenRead;
+
+  void hide(String path, int reads) {
+    hiddenPath = path;
+    remainingHiddenReads = reads;
+  }
+
+  @override
+  Future<Map<String, dynamic>> listPath(String path) async {
+    final result = await super.listPath(path);
+    if (publishedPath != null && p.posix.dirname(publishedPath!) == path) {
+      publishedReads++;
+    }
+    final hidden = hiddenPath;
+    if (hidden != null &&
+        p.posix.dirname(hidden) == path &&
+        remainingHiddenReads > 0) {
+      (result['files'] as List).removeWhere(
+        (file) => file['name'] == p.posix.basename(hidden),
+      );
+      remainingHiddenReads--;
+      hiddenReads++;
+      final callback = afterHiddenRead;
+      afterHiddenRead = null;
+      callback?.call();
+    }
+    return result;
+  }
+
+  @override
+  Future<void> renamePath(String path, String newName) async {
+    await super.renamePath(path, newName);
+    final target = p.posix.join(p.posix.dirname(path), newName);
+    if (!path.contains('/.crisp-transfer-')) return;
+    publishedPath = target;
+    if (hidePublishedReads > 0) hide(target, hidePublishedReads);
+    if (replacePublished) put(target, 'different');
   }
 }
 

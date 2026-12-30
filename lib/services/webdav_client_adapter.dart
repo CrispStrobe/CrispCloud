@@ -32,6 +32,7 @@ class WebDavClientAdapter extends CloudStorageClient
         atomicMove: true,
         noReplaceMove: true,
         boundedDownload: !kIsWeb,
+        retryMissingTransferMetadata: true,
         boundedUpload: !kIsWeb,
       );
 

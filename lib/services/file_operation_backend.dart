@@ -17,6 +17,7 @@ import 'file_operation_content_strategy.dart';
 import 'file_operation_service.dart';
 import 'internxt_client_adapter.dart';
 import 'local_file_service.dart';
+import 'log_service.dart';
 import 'panel_source_service.dart';
 import 'native_file_primitives.dart';
 import 'native_metadata.dart';
@@ -1268,6 +1269,8 @@ class CloudOperationBackend extends FileOperationBackend {
     return (source, await source.capture(files));
   }
 
+  static const _log = Log('CloudOperationBackend');
+
   CloudOperationBackend(this.client, {required bool Function() isCurrent})
     // Keep the public named callback while storing it privately.
     // ignore: prefer_initializing_formals
@@ -1713,8 +1716,11 @@ class CloudOperationBackend extends FileOperationBackend {
       }
       // The upload just created this exact private path. Publication still
       // checks both names together in the destination directory.
-      final staged = await statForRead(
-        FileItem(name: stagedName, path: stagedPath, isFolder: false),
+      final staged = await _observeKnownTransferFile(
+        () => statForRead(
+          FileItem(name: stagedName, path: stagedPath, isFolder: false),
+        ),
+        purpose: 'stage',
       );
       if (staged == null ||
           staged.isFolder ||
@@ -1948,6 +1954,40 @@ class CloudOperationBackend extends FileOperationBackend {
     await deleteFile(file);
   }
 
+  // WebDAV directory enumeration may omit a known file while other uploads
+  // rename entries in the same folder. Retry read-only absence after a
+  // successful mutation or a previously captured stage. Never retry a
+  // non-null mismatch, an API error or the write itself.
+  Future<FileItem?> _observeKnownTransferFile(
+    Future<FileItem?> Function() observe, {
+    required String purpose,
+    bool internxt = false,
+  }) async {
+    _check();
+    var file = await observe();
+    final delays = internxt
+        ? const [250, 750, 1500]
+        : capabilities.retryMissingTransferMetadata
+        ? const [50, 150, 300]
+        : const <int>[];
+    var repeatedReads = 0;
+    for (final milliseconds in delays) {
+      if (file != null) break;
+      await Future<void>.delayed(Duration(milliseconds: milliseconds));
+      _check();
+      repeatedReads++;
+      file = await observe();
+    }
+    if (repeatedReads != 0 && file != null) {
+      // Record only the phase and number of reads, never paths or credentials.
+      _log.info('Transfer metadata observed after read-only retry', {
+        'phase': purpose,
+        'repeatedReads': repeatedReads,
+      });
+    }
+    return file;
+  }
+
   /// Object storage renames are two mutations. Confirm and durably record the
   /// new object's version before conditionally deleting the captured source.
   /// Every target is vacant: a concurrent writer must never be overwritten.
@@ -1971,14 +2011,18 @@ class CloudOperationBackend extends FileOperationBackend {
     final destinationPath = paths.normalize(destination);
     final FileItem? current;
     if (paths.dirname(sourcePath) == paths.dirname(destinationPath)) {
-      final siblings = await _statParent(sourcePath);
-      if (siblings != null &&
-          _entryInDirectory(destinationPath, siblings) != null) {
-        throw StateError('Destination changed while committing: $destination');
-      }
-      current = siblings == null
-          ? null
-          : _entryInDirectory(sourcePath, siblings);
+      current = await _observeKnownTransferFile(() async {
+        final siblings = await _statParent(sourcePath);
+        if (siblings == null) return null;
+        // Recheck vacancy on every observation. An observed occupant or
+        // changed source is never treated as transient absence.
+        if (_entryInDirectory(destinationPath, siblings) != null) {
+          throw StateError(
+            'Destination changed while committing: $destination',
+          );
+        }
+        return _entryInDirectory(sourcePath, siblings);
+      }, purpose: '$purpose source');
     } else {
       if (await stat(destination) != null) {
         throw StateError('Destination changed while committing: $destination');
@@ -2085,27 +2129,26 @@ class CloudOperationBackend extends FileOperationBackend {
       }
     }
     _check();
-    var moved = await stat(destination);
-    if (internxtId != null && moved == null) {
-      // Internxt directory listings can lag a successful rename. Confirm the
-      // staged UUID through read-only polling before calling it a failed copy.
-      for (final delay in const [
-        Duration(milliseconds: 250),
-        Duration(milliseconds: 750),
-        Duration(milliseconds: 1500),
-      ]) {
-        await Future<void>.delayed(delay);
-        moved = await stat(destination);
-        if (moved != null) break;
-      }
-    }
-    if (moved == null ||
-        moved.isFolder ||
-        moved.isSymlink == true ||
-        (confirmedVersion != null && _fileVersion(moved) != confirmedVersion) ||
-        (confirmedId != null && moved.uuid != confirmedId) ||
-        (source.size != null && moved.size != source.size)) {
-      throw StateError('The $purpose destination could not be verified.');
+    final moved = await _observeKnownTransferFile(
+      () => stat(destination),
+      purpose: purpose,
+      internxt: internxtId != null,
+    );
+    final mismatch = moved == null
+        ? 'missing from directory listing'
+        : moved.isFolder || moved.isSymlink == true
+        ? 'unexpected entry type'
+        : confirmedVersion != null && _fileVersion(moved) != confirmedVersion
+        ? 'version mismatch'
+        : confirmedId != null && moved.uuid != confirmedId
+        ? 'identity mismatch'
+        : source.size != null && moved.size != source.size
+        ? 'size mismatch'
+        : null;
+    if (moved == null || mismatch != null) {
+      throw StateError(
+        'The $purpose destination could not be verified. ($mismatch)',
+      );
     }
     confirmedCopy?.call(moved);
     return moved;
