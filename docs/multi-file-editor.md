@@ -15,12 +15,14 @@ Editor placement must not imply which account owns a file.
 | Floating window with tabs | Side-by-side files and multiple monitors; separate-tool identity | Native lifecycle, account capabilities across engines, menus and unsaved-work handling need qualification | Follow-up |
 | Editors inside Commander panes | Side-by-side in one window | Must honor pane ownership or it misrepresents storage | Do not use here |
 
-The strip spans both Commander panes. File manager hides editors without closing
-them. Each tab shows a source label and a session-stable source number; its
-tooltip shows the captured path. These numbers are display labels, not authority.
-Ctrl+Tab / Ctrl+Shift+Tab cycle editors when an editor is active. The file
-manager keeps its pane-tab shortcuts. Closing uses the active editor's existing
-confirmation flow. Dirty/busy indicators remain visible on background tabs.
+Choose **Focus this editor** in the tab strip to hide the other editor tabs.
+**Show all editor tabs** brings the strip back. Ctrl+Tab and Ctrl+Shift+Tab
+cycle open editors. The focused title shows the file name and its source.
+
+**File manager** returns to the last file pane layout with the editors still
+open. On a wide window, use **File manager layout** to return directly to
+**One pane** or **Two panes**. Select an editor tab to resume its buffer.
+The close button runs the active editor's confirmation flow.
 
 ## CrispOffice source reviewed
 

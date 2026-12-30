@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:crisp_cloud/providers/core_providers.dart';
 import 'package:crisp_cloud/models/storage_reference.dart';
 import 'package:crisp_cloud/services/code_editor_menu.dart';
 import 'package:crisp_cloud/widgets/editor_workspace.dart';
@@ -98,6 +99,10 @@ void main() {
   testWidgets(
     'same paths retain independent buffers, menus and guarded close',
     (tester) async {
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
       final container = ProviderContainer();
       addTearDown(container.dispose);
       await tester.pumpWidget(
@@ -175,7 +180,48 @@ void main() {
       await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
       await tester.pumpAndSettle();
       expect(workspace.active, same(workspace.tabs.first));
-      await tester.tap(find.byKey(const ValueKey('editor-file-manager')));
+      final focus = find.byKey(const ValueKey('editor-focus-tab'));
+      final layout = find.byKey(const ValueKey('editor-file-layout'));
+      final files = find.byKey(const ValueKey('editor-file-manager'));
+      await tester.tap(focus);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Show all editor tabs'), findsOneWidget);
+      expect(find.byType(ChoiceChip), findsNothing);
+      expect(find.byType(TextField), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'draft A',
+      );
+      expect(workspace.tabs, hasLength(2));
+      await tester.tap(focus);
+      await tester.pumpAndSettle();
+      expect(find.byType(ChoiceChip), findsNWidgets(2));
+
+      await tester.tap(layout);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('One pane'));
+      await tester.pumpAndSettle();
+      expect(container.read(showDualPanelProvider), isFalse);
+      expect(find.text('Browser'), findsOneWidget);
+      await tester.tap(find.byKey(ObjectKey(workspace.tabs.last)));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'draft B',
+      );
+      await tester.tap(focus);
+      await tester.pumpAndSettle();
+      await tester.tap(layout);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Two panes'));
+      await tester.pumpAndSettle();
+      expect(container.read(showDualPanelProvider), isTrue);
+      expect(workspace.tabs, hasLength(2));
+      expect(find.byType(ChoiceChip), findsNWidgets(2));
+
+      await tester.tap(find.byKey(ObjectKey(workspace.tabs.first)));
+      await tester.pumpAndSettle();
+      await tester.tap(files);
       await tester.pumpAndSettle();
       expect(find.text('Browser'), findsOneWidget);
       expect(container.read(codeEditorMenuProvider), isNull);

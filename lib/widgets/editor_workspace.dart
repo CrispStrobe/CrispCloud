@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/storage_reference.dart';
+import '../providers/core_providers.dart' show showDualPanelProvider;
 import '../services/code_editor_menu.dart';
 import '../services/document_workspace_session.dart';
 import 'document_menus.dart';
@@ -152,6 +153,7 @@ class _EditorWorkspaceHostState extends ConsumerState<EditorWorkspaceHost> {
   bool _publishScheduled = false;
   late final AppLifecycleListener _lifecycle;
   bool _exiting = false;
+  bool _focusEditor = false;
   final _browserFocus = FocusScopeNode(debugLabel: 'File manager');
   EditorWorkspaceTab? _lastActive;
   FocusNode? _browserLastFocus;
@@ -207,6 +209,7 @@ class _EditorWorkspaceHostState extends ConsumerState<EditorWorkspaceHost> {
   }
 
   void _schedulePublish() {
+    if (_workspace.active == null) _focusEditor = false;
     if (_lastActive == null && _workspace.active != null) {
       final focused = FocusManager.instance.primaryFocus;
       if (focused != null && focused.ancestors.contains(_browserFocus)) {
@@ -319,6 +322,24 @@ class _EditorWorkspaceHostState extends ConsumerState<EditorWorkspaceHost> {
     _workspace.select(tab);
   }
 
+  void _showFiles({bool? dualPane}) {
+    if (_workspace.active?.status.value.closing == true) return;
+    if (dualPane != null) {
+      ref.read(showDualPanelProvider.notifier).state = dualPane;
+    }
+    _select(null);
+  }
+
+  void _toggleEditorFocus() {
+    setState(() => _focusEditor = !_focusEditor);
+    if (_focusEditor) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _focusEditor) return;
+      final label = _workspace.active?.labelKey.currentContext;
+      if (label != null) unawaited(Scrollable.ensureVisible(label));
+    });
+  }
+
   Future<void> _closeActive() async {
     // maybePop runs the editor's PopScope, including save/discard/cancel and
     // in-flight write protection. Never remove a tab directly from the strip.
@@ -428,69 +449,7 @@ class _EditorWorkspaceHostState extends ConsumerState<EditorWorkspaceHost> {
         child: Column(
           children: [
             if (tabs.isNotEmpty)
-              Material(
-                color: Theme.of(context).colorScheme.surfaceContainer,
-                child: SafeArea(
-                  bottom: false,
-                  child: Row(
-                    children: [
-                      TextButton.icon(
-                        key: const ValueKey('editor-file-manager'),
-                        onPressed: () => _select(null),
-                        icon: const Icon(Icons.folder_open),
-                        label: Text(german ? 'Dateimanager' : 'File manager'),
-                      ),
-                      Expanded(
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Row(
-                            children: [
-                              for (final tab in tabs)
-                                ValueListenableBuilder(
-                                  valueListenable: tab.status,
-                                  builder: (context, status, _) => Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 3,
-                                    ),
-                                    child: Tooltip(
-                                      message:
-                                          '${tab.title}\n${tab.sourceLabel}\n${tab.identity.path}',
-                                      child: ChoiceChip(
-                                        key: ObjectKey(tab),
-                                        selected: identical(active, tab),
-                                        onSelected: (_) => _select(tab),
-                                        label: ConstrainedBox(
-                                          key: tab.labelKey,
-                                          constraints: const BoxConstraints(
-                                            maxWidth: 260,
-                                          ),
-                                          child: Text(
-                                            '${status.busy ? '… ' : ''}${status.dirty ? '* ' : ''}${tab.sourceLabel} · ${tab.title}',
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        key: const ValueKey('editor-close-tab'),
-                        tooltip: german
-                            ? 'Aktiven Editor schließen'
-                            : 'Close active editor',
-                        onPressed: active == null
-                            ? null
-                            : () => unawaited(_closeActive()),
-                        icon: const Icon(Icons.close),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+              _buildTabBar(context, tabs, active, german: german),
             Expanded(
               child: Stack(
                 children: [
@@ -529,6 +488,139 @@ class _EditorWorkspaceHostState extends ConsumerState<EditorWorkspaceHost> {
       ),
     );
   }
+
+  Widget _buildTabBar(
+    BuildContext context,
+    List<EditorWorkspaceTab> tabs,
+    EditorWorkspaceTab? active, {
+    required bool german,
+  }) {
+    String label(String english, String deutsch) => german ? deutsch : english;
+    final dualPane = ref.watch(showDualPanelProvider);
+    final wide = MediaQuery.sizeOf(context).width > 800;
+    final focused = _focusEditor && active != null;
+    final colors = Theme.of(context).colorScheme;
+    final filesLabel = label('File manager', 'Dateimanager');
+    return Material(
+      color: colors.surfaceContainer,
+      child: SafeArea(
+        bottom: false,
+        child: Row(
+          children: [
+            Tooltip(
+              message: active == null
+                  ? filesLabel
+                  : label('Back to files', 'Zurück zu Dateien'),
+              child: wide
+                  ? TextButton.icon(
+                      key: const ValueKey('editor-file-manager'),
+                      onPressed: active == null ? null : () => _showFiles(),
+                      icon: Icon(
+                        active == null ? Icons.folder_open : Icons.arrow_back,
+                      ),
+                      label: Text(filesLabel),
+                    )
+                  : IconButton(
+                      key: const ValueKey('editor-file-manager'),
+                      onPressed: active == null ? null : () => _showFiles(),
+                      icon: Icon(
+                        active == null ? Icons.folder_open : Icons.arrow_back,
+                      ),
+                    ),
+            ),
+            if (wide)
+              PopupMenuButton<bool>(
+                key: const ValueKey('editor-file-layout'),
+                icon: Icon(dualPane ? Icons.view_column : Icons.crop_square),
+                tooltip: label('File manager layout', 'Dateimanager-Layout'),
+                onSelected: (dual) => _showFiles(dualPane: dual),
+                itemBuilder: (_) => [
+                  CheckedPopupMenuItem(
+                    value: false,
+                    checked: !dualPane,
+                    child: Text(label('One pane', 'Ein Dateifenster')),
+                  ),
+                  CheckedPopupMenuItem(
+                    value: true,
+                    checked: dualPane,
+                    child: Text(label('Two panes', 'Zwei Dateifenster')),
+                  ),
+                ],
+              ),
+            Expanded(
+              child: focused
+                  ? _focusedTitle(active)
+                  : SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          for (final tab in tabs) _tabChip(tab, active),
+                        ],
+                      ),
+                    ),
+            ),
+            if (active != null)
+              IconButton(
+                key: const ValueKey('editor-focus-tab'),
+                tooltip: focused
+                    ? label('Show all editor tabs', 'Alle Editor-Tabs anzeigen')
+                    : label('Focus this editor', 'Diesen Editor fokussieren'),
+                icon: Icon(focused ? Icons.fullscreen_exit : Icons.fullscreen),
+                isSelected: focused,
+                onPressed: _toggleEditorFocus,
+              ),
+            IconButton(
+              key: const ValueKey('editor-close-tab'),
+              tooltip: label('Close active editor', 'Aktiven Editor schließen'),
+              onPressed: active == null
+                  ? null
+                  : () => unawaited(_closeActive()),
+              icon: const Icon(Icons.close),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _focusedTitle(EditorWorkspaceTab tab) => ValueListenableBuilder(
+    valueListenable: tab.status,
+    builder: (context, status, _) => Tooltip(
+      message: '${tab.sourceLabel}\n${tab.identity.path}',
+      child: Text(
+        '${status.busy ? '… ' : ''}${status.dirty ? '* ' : ''}${tab.title} · ${tab.sourceLabel}',
+        key: tab.labelKey,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+    ),
+  );
+
+  Widget _tabChip(
+    EditorWorkspaceTab tab,
+    EditorWorkspaceTab? active,
+  ) => ValueListenableBuilder(
+    valueListenable: tab.status,
+    builder: (context, status, _) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 3),
+      child: Tooltip(
+        message: '${tab.title}\n${tab.sourceLabel}\n${tab.identity.path}',
+        child: ChoiceChip(
+          key: ObjectKey(tab),
+          selected: identical(active, tab),
+          onSelected: (_) => _select(tab),
+          label: ConstrainedBox(
+            key: tab.labelKey,
+            constraints: const BoxConstraints(maxWidth: 260),
+            child: Text(
+              '${status.busy ? '… ' : ''}${status.dirty ? '* ' : ''}${tab.sourceLabel} · ${tab.title}',
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 
   Widget _visible(bool visible, Widget child, {Key? key}) => Offstage(
     key: key,
