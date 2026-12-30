@@ -5,7 +5,7 @@
 Open-source and privacy-first. Runs on macOS, Windows, Linux, Android, iOS and
 the web/PWA, with local, cloud, network and archive sources in one workspace.
 
-## CrispCloud 1.3.15 RC 2 · build 65
+## CrispCloud 1.3.15 · build 66
 
 [Release notes](docs/releases/1.3.15.md) · [Published downloads](https://github.com/CrispStrobe/CrispCloud/releases)
 
@@ -19,16 +19,20 @@ or `VCRUNTIME140_1.dll` error, install the
 [x64 Visual C++ Redistributable from Microsoft](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170)
 and reopen CrispCloud.
 
-### What's new in the release candidate
+### What's new in 1.3.15
 
 On macOS 13 or later, choose the **direct download** for a local host
 terminal, external tools and optional FUSE mounts. **TestFlight** uses
 built-in terminal commands for local files. Both editions support SSH,
 SFTP, remote tmux and read-only VeraCrypt browsing.
 
-In **About**, the CrispOffice link now points to the exact source revision
-bundled with CrispCloud. This candidate also includes the transfer and ZIP
-changes documented in the [1.3.14 notes](docs/releases/1.3.14.md).
+Press **F3** to view a file, then use the pin button beside **Close**. Pin a
+second file from the opposite folder to compare both. The pin menu can swap
+the viewers, focus one, restore the split, or reopen a recent file.
+
+In **About**, the CrispOffice link points to the exact source revision bundled
+with CrispCloud. This release also includes the transfer and ZIP changes
+documented in the [1.3.14 notes](docs/releases/1.3.14.md).
 
 ### Parallel transfers and large ZIPs
 
