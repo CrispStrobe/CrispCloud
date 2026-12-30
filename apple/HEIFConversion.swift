@@ -46,6 +46,18 @@ enum HEIFConversion {
     let maxDimension: Int
   }
 
+  struct Edits {
+    var quarterTurns = 0
+    var flipHorizontal = false
+    var flipVertical = false
+    var allowUpscale = false
+    var brightness = 1.0
+    var contrast = 1.0
+    var saturation = 1.0
+
+    var adjustsColor: Bool { brightness != 1 || contrast != 1 || saturation != 1 }
+  }
+
   struct Image {
     let bytes: Data
     let width: Int
@@ -56,9 +68,11 @@ enum HEIFConversion {
   }
 
   static func convert(
-    _ bytes: Data, inputFormat: InputFormat = .heif, options: Options
+    _ bytes: Data, inputFormat: InputFormat = .heif, options: Options, edits: Edits = Edits()
   ) throws -> Image {
-    guard !bytes.isEmpty, bytes.count <= maxInputBytes,
+    guard (0...3).contains(edits.quarterTurns),
+          [edits.brightness, edits.contrast, edits.saturation].allSatisfy({ (0...2).contains($0) }),
+          !bytes.isEmpty, bytes.count <= maxInputBytes,
           let source = CGImageSourceCreateWithData(bytes as CFData, [
             kCGImageSourceShouldCache as String: false
           ] as CFDictionary),
@@ -86,43 +100,51 @@ enum HEIFConversion {
     }
 
     let orientation = properties[kCGImagePropertyOrientation as String] as? Int ?? 1
-    let swapsAxes = (5...8).contains(orientation)
+    let turnsSwapAxes = !edits.quarterTurns.isMultiple(of: 2)
+    let swapsAxes = (5...8).contains(orientation) != turnsSwapAxes
     let orientedWidth = swapsAxes ? sourceHeight : sourceWidth
     let orientedHeight = swapsAxes ? sourceWidth : sourceHeight
-    let scale = min(
-      1.0,
-      Double(options.maxWidth ?? orientedWidth) / Double(orientedWidth),
-      Double(options.maxHeight ?? orientedHeight) / Double(orientedHeight)
-    )
-    let width = max(1, Int((Double(orientedWidth) * scale).rounded(.down)))
-    let height = max(1, Int((Double(orientedHeight) * scale).rounded(.down)))
-    guard width <= min(options.maxOutputPixels, maxPixels) / height else {
+    let (width, height) = fit(width: orientedWidth, height: orientedHeight,
+                              options: options, allowUpscale: edits.allowUpscale)
+    guard width <= dimensionLimit, height <= dimensionLimit,
+          width <= min(options.maxOutputPixels, maxPixels) / height else {
       throw HEIFConversionError.outputTooLarge
     }
 
+    let compositeJPEG = options.format == .jpeg && !edits.adjustsColor
     guard let decoded = CGImageSourceCreateThumbnailAtIndex(source, primary, [
       kCGImageSourceCreateThumbnailFromImageAlways as String: true,
       kCGImageSourceCreateThumbnailWithTransform as String: true,
-      kCGImageSourceThumbnailMaxPixelSize as String: max(width, height)
+      kCGImageSourceThumbnailMaxPixelSize as String: min(max(width, height), max(sourceWidth, sourceHeight))
     ] as CFDictionary),
       let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
       let bitmap = CGContext(
         data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
         space: colorSpace,
-        bitmapInfo: options.format == .jpeg
+        bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | (compositeJPEG
           ? CGImageAlphaInfo.noneSkipLast.rawValue
-          : CGImageAlphaInfo.premultipliedLast.rawValue
+          : CGImageAlphaInfo.premultipliedLast.rawValue)
       ) else {
       throw HEIFConversionError.invalid
     }
 
     let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-    if options.format == .jpeg {
+    if compositeJPEG {
       bitmap.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
       bitmap.fill(bounds)
     }
+    let drawWidth = CGFloat(turnsSwapAxes ? height : width)
+    let drawHeight = CGFloat(turnsSwapAxes ? width : height)
+    bitmap.translateBy(x: CGFloat(width) / 2, y: CGFloat(height) / 2)
+    // The flips are in the output axes, after the clockwise rotation.
+    bitmap.scaleBy(x: edits.flipHorizontal ? -1 : 1, y: edits.flipVertical ? -1 : 1)
+    bitmap.rotate(by: -CGFloat(edits.quarterTurns) * .pi / 2)
     bitmap.interpolationQuality = .high
-    bitmap.draw(decoded, in: bounds)
+    bitmap.draw(decoded, in: CGRect(x: -drawWidth / 2, y: -drawHeight / 2,
+                                   width: drawWidth, height: drawHeight))
+    if edits.adjustsColor {
+      adjustColor(in: bitmap, edits: edits, flatten: options.format == .jpeg)
+    }
     guard let rendered = bitmap.makeImage() else {
       throw HEIFConversionError.invalid
     }
@@ -152,6 +174,47 @@ enum HEIFConversion {
 
     return Image(bytes: output.data, width: width, height: height,
                  sourceWidth: sourceWidth, sourceHeight: sourceHeight, frameCount: count)
+  }
+
+  private static func fit(
+    width: Int, height: Int, options: Options, allowUpscale: Bool
+  ) -> (Int, Int) {
+    guard options.maxWidth != nil || options.maxHeight != nil else {
+      return (width, height)
+    }
+    let unbounded = Int(Int32.max)
+    let widthLimit = min(options.maxWidth ?? unbounded, allowUpscale ? unbounded : width)
+    let heightLimit = min(options.maxHeight ?? unbounded, allowUpscale ? unbounded : height)
+    if widthLimit * height <= heightLimit * width {
+      return (widthLimit, max(1, height * widthLimit / width))
+    }
+    return (max(1, width * heightLimit / height), heightLimit)
+  }
+
+  private static func adjustColor(in bitmap: CGContext, edits: Edits, flatten: Bool) {
+    guard let bytes = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return }
+    for row in 0..<bitmap.height {
+      var pixel = bytes + row * bitmap.bytesPerRow
+      for _ in 0..<bitmap.width {
+        let alpha = Double(pixel[3]) / 255
+        if alpha > 0 {
+          let peak = Double(max(pixel[0], pixel[1], pixel[2])) / alpha
+          for channel in 0..<3 {
+            let value = Double(pixel[channel]) / alpha
+            let adjusted = min(255, max(0, edits.brightness * (peak + (value - peak) * edits.saturation)))
+            let final = UInt8(min(255, max(0, 127.5 + (adjusted - 127.5) * edits.contrast)))
+            let composite = flatten ? 255 * (1 - alpha) : 0
+            pixel[channel] = UInt8((Double(final) * alpha + composite).rounded())
+          }
+        } else if flatten {
+          pixel[0] = 255
+          pixel[1] = 255
+          pixel[2] = 255
+        }
+        if flatten { pixel[3] = 255 }
+        pixel += 4
+      }
+    }
   }
 
   private final class Output {
@@ -194,7 +257,8 @@ enum HEIFChannel {
             bytes.type == .uInt8,
             let inputName = (args["inputFormat"] ?? "heif") as? String,
             let inputFormat = HEIFConversion.InputFormat(rawValue: inputName),
-            let options = options(from: args) else {
+            let options = options(from: args),
+            let edits = edits(from: args) else {
         result(FlutterError(code: HEIFConversionError.invalid.rawValue,
                             message: nil, details: nil))
         return
@@ -205,7 +269,7 @@ enum HEIFChannel {
         let response: Any
         do {
           let image = try autoreleasepool {
-            try HEIFConversion.convert(data, inputFormat: inputFormat, options: options)
+            try HEIFConversion.convert(data, inputFormat: inputFormat, options: options, edits: edits)
           }
           response = [
             "bytes": FlutterStandardTypedData(bytes: image.bytes),
@@ -222,6 +286,38 @@ enum HEIFChannel {
         DispatchQueue.main.async { result(response) }
       }
     }
+  }
+
+  private static func edits(from args: [String: Any]) -> HEIFConversion.Edits? {
+    func flag(_ key: String) -> Bool? {
+      guard let argument = args[key] else { return false }
+      guard let number = argument as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+        return nil
+      }
+      return number.boolValue
+    }
+
+    func color(_ key: String) -> Double? {
+      guard let argument = args[key] else { return 1 }
+      guard let number = argument as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+            (0...2).contains(number.doubleValue) else {
+        return nil
+      }
+      return number.doubleValue
+    }
+
+    let turns = args["quarterTurns"] ?? 0
+    guard let number = turns as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+          let quarterTurns = turns as? Int, (0...3).contains(quarterTurns),
+          let flipHorizontal = flag("flipHorizontal"), let flipVertical = flag("flipVertical"),
+          let allowUpscale = flag("allowUpscale"),
+          let brightness = color("brightness"), let contrast = color("contrast"),
+          let saturation = color("saturation") else {
+      return nil
+    }
+    return HEIFConversion.Edits(quarterTurns: quarterTurns, flipHorizontal: flipHorizontal,
+                                flipVertical: flipVertical, allowUpscale: allowUpscale,
+                                brightness: brightness, contrast: contrast, saturation: saturation)
   }
 
   private static func options(from args: [String: Any]) -> HEIFConversion.Options? {

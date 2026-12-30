@@ -109,10 +109,6 @@ class GalleryConversionOptions {
   final double contrast;
   final double saturation;
 
-  bool get canUseNativeRaster => !allowUpscale && quarterTurns == 0 &&
-      !flipHorizontal && !flipVertical && brightness == 1 && contrast == 1 &&
-      saturation == 1;
-
   String get extension => format == GalleryExportFormat.jpeg ? 'jpg' : 'png';
 }
 
@@ -260,8 +256,7 @@ class GalleryExportService {
   ) async {
     final folder = save != null;
     _validateRequests(requests, retained: !folder);
-    final nativeFolder = folder && hasDesktopRasterBridge &&
-        options.canUseNativeRaster;
+    final nativeFolder = folder && hasDesktopRasterBridge;
     _validateConversion(options, !folder ? limits :
         nativeFolder ? nativeFolderLimits : folderLimits);
     final token = cancellation ?? GalleryExportCancellation();
@@ -281,19 +276,29 @@ class GalleryExportService {
         if (token.isCancelled) break;
         final inputFormat = nativeRasterFormat(request.file.name);
         final direct = inputFormat != null && (nativeFolder ||
-            (inputFormat == 'heif' && hasNativeHeifBridge && options.canUseNativeRaster));
+            (inputFormat == 'heif' && hasNativeHeifBridge));
         final perFile = !folder ? limits :
             direct && nativeFolder ? nativeFolderLimits : folderLimits;
-        final data = await _read(request, folder ? _InputBudget(perFile) : budget,
-          nativeOptions: direct ? options : null);
-        if (token.isCancelled) break;
-        onProgress?.call(GalleryExportProgress(
+        void processing() => onProgress?.call(GalleryExportProgress(
           completed: items.length, total: requests.length,
           stage: GalleryExportStage.processing, fileName: request.file.name,
         ));
-        // Yield before CPU work even on web, where compute uses this isolate.
-        await Future<void>.delayed(Duration.zero);
+        final data = await _read(
+          request, folder ? _InputBudget(perFile) : budget,
+          nativeOptions: direct ? options : null,
+          beforeNativeConversion: () {
+            if (token.isCancelled) return false;
+            processing();
+            return !token.isCancelled;
+          },
+        );
         if (token.isCancelled) break;
+        if (!direct) {
+          processing();
+          // Yield before CPU work on web, where compute uses this isolate.
+          await Future<void>.delayed(Duration.zero);
+          if (token.isCancelled) break;
+        }
         final converted = direct
             ? _ConvertedImage(data.bytes, data.width, data.height, data.frameCount > 1)
             : await compute(
@@ -329,6 +334,8 @@ class GalleryExportService {
           width: converted.width, height: converted.height,
           firstFrameOnly: converted.firstFrameOnly,
         ));
+      } on _ConversionCancelled {
+        break;
       } catch (error) {
         items.add(_failure(request, error));
       }
@@ -441,6 +448,7 @@ class GalleryExportService {
   Future<GalleryImageData> _read(
     GalleryMediaRequest request, _InputBudget budget, {
     GalleryConversionOptions? nativeOptions,
+    bool Function()? beforeNativeConversion,
   }) async {
     final limits = budget.limits;
     _assertCurrent(request);
@@ -487,16 +495,29 @@ class GalleryExportService {
       } else {
         final bytes = await boundedRequest.readBytes(readLimit);
         _assertCurrent(request);
+        if (beforeNativeConversion?.call() == false) {
+          throw const _ConversionCancelled();
+        }
+        _assertCurrent(request);
         final raster = await HeifRaster.convert(bytes,
           inputFormat: nativeRasterFormat(request.file.name)!,
           format: nativeOptions.format.name, quality: nativeOptions.quality,
           maxWidth: nativeOptions.maxWidth, maxHeight: nativeOptions.maxHeight,
+          allowUpscale: nativeOptions.allowUpscale,
+          quarterTurns: nativeOptions.quarterTurns,
+          flipHorizontal: nativeOptions.flipHorizontal,
+          flipVertical: nativeOptions.flipVertical,
+          brightness: nativeOptions.brightness,
+          contrast: nativeOptions.contrast,
+          saturation: nativeOptions.saturation,
           maxInputPixels: limits.maxInputPixels, maxOutputPixels: limits.maxOutputPixels,
           maxOutputBytes: limits.maxOutputBytes, maxDimension: limits.maxDimension);
         sourcePixels = raster.sourceWidth * raster.sourceHeight;
         data = GalleryImageData(bytes: raster.bytes, width: raster.width,
           height: raster.height, frameCount: raster.frameCount, isConverted: true);
       }
+    } on _ConversionCancelled {
+      rethrow;
     } catch (error) {
       // Failed decoding still consumed the returned source bytes.
       budget.addBytes(sourceBytes);
@@ -528,10 +549,17 @@ class GalleryExportService {
     if (nativeOptions == null && data.bytes.length > limits.maxInputBytes) {
       throw const GalleryExportException(GalleryExportProblem.inputTooLarge);
     }
-    _checkDimensions(data.width, data.height, limits.maxInputPixels,
-      limits.maxDimension, GalleryExportProblem.inputDimensionsTooLarge);
+    // Native conversion has already checked source and output independently.
+    if (nativeOptions == null) {
+      _checkDimensions(data.width, data.height, limits.maxInputPixels,
+        limits.maxDimension, GalleryExportProblem.inputDimensionsTooLarge);
+    }
     return data;
   }
+}
+
+class _ConversionCancelled implements Exception {
+  const _ConversionCancelled();
 }
 
 void _assertCurrent(GalleryMediaRequest request) {
@@ -726,12 +754,38 @@ _DecodedImage _decodeAndTransform(_ImageWork work) {
   }
   if (options.brightness != 1 || options.contrast != 1 ||
       options.saturation != 1) {
-    pixels = image.adjustColor(pixels, brightness: options.brightness,
-      contrast: options.contrast, saturation: options.saturation);
+    _adjustExportColor(pixels, options);
   }
   pixels.exif = image.ExifData();
   pixels.textData = null;
   return _DecodedImage(pixels, work.multipleFrames || info.numFrames > 1);
+}
+
+/// The native codecs use this same brightness, HSV saturation and contrast
+/// order. Index by peak and channel to avoid a per-pixel HSV conversion.
+/// The caller has already normalized the first frame to 8-bit RGBA.
+void _adjustExportColor(image.Image pixels, GalleryConversionOptions options) {
+  final table = Uint8List(256 * 256);
+  for (var peak = 0; peak < 256; peak++) {
+    for (var value = 0; value <= peak; value++) {
+      final adjusted = (options.brightness *
+          (peak + (value - peak) * options.saturation)).clamp(0, 255);
+      table[peak * 256 + value] =
+          (127.5 + (adjusted - 127.5) * options.contrast).clamp(0, 255).toInt();
+    }
+  }
+  final rgba = pixels.toUint8List();
+  for (var y = 0; y < pixels.height; y++) {
+    final start = y * pixels.rowStride;
+    final end = start + pixels.width * 4;
+    for (var i = start; i < end; i += 4) {
+      final r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+      final offset = math.max(r, math.max(g, b)) * 256;
+      rgba[i] = table[offset + r];
+      rgba[i + 1] = table[offset + g];
+      rgba[i + 2] = table[offset + b];
+    }
+  }
 }
 
 _ConvertedImage _convertImage(_ImageWork work) {

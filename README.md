@@ -128,9 +128,12 @@ limits are in [provider setup](docs/PROVIDER_SETUP.md).
   time, have no fixed image count and leave existing files intact. ZIPs
   include a per-file report. Cancelling discards the unfinished ZIP and
   leaves any completed individual copies in place.
-  For full-resolution 48 MP photos on Mac and Windows, use HEIC, HEIF, JPEG
-  or PNG sources and leave the editing controls at their defaults. Conversion
-  and downsizing support up to 64 MP, 64 MiB input and 256 MiB output per photo.
+  On Mac and Windows, edit HEIC, HEIF, JPEG and PNG photos at up to 64 MP
+  with a 64 MiB input and 256 MiB output limit per photo. CrispCloud applies
+  camera orientation, rotates clockwise, then flips along the displayed axes.
+  **Resize to fit** uses those final dimensions. Enlargement is optional.
+  **Reset edits** clears resizing, rotation, flips and color adjustments while
+  keeping the output format and JPEG quality.
   Other desktop conversions support up to 40 MP. On mobile and web, **Create ZIP** supports up
   to 100 files, 40 MP input, 16 MP output and 32 MiB per file, with additional
   limits on the combined size.

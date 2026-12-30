@@ -64,6 +64,29 @@ void main() {
     expect(tester.takeException(), isNull);
   }, skip: !GalleryFolderExport.supported);
 
+  testWidgets('reset edits clears the selected flip and resize controls', (tester) async {
+    await _pump(tester, report: _ready(),
+      exporter: (bytes, name, {mimeType, dialogTitle}) async => null);
+    final flip = find.widgetWithText(FilterChip, 'Flip horizontally');
+    final reset = find.text('Reset edits');
+    expect(reset, findsNothing);
+    await tester.ensureVisible(flip);
+    await tester.tap(flip);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilterChip>(flip).selected, isTrue);
+    final resize = find.text('Resize to fit');
+    await tester.ensureVisible(resize);
+    await tester.tap(resize);
+    await tester.pumpAndSettle();
+    expect(find.text('Maximum width'), findsOneWidget);
+    await tester.ensureVisible(reset);
+    await tester.tap(reset);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilterChip>(flip).selected, isFalse);
+    expect(find.text('Maximum width'), findsNothing);
+    expect(reset, findsNothing);
+  });
+
   testWidgets('cancelled save keeps the prepared export and does not claim success', (tester) async {
     var saves = 0;
     await _pump(tester, report: _ready(),

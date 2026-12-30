@@ -4,6 +4,7 @@
 #include <flutter/standard_method_codec.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <deque>
 #include <mutex>
@@ -38,6 +39,19 @@ int PositiveInt(const flutter::EncodableMap& map, const char* name,
   if (!value || value->IsNull()) return default_value;
   const auto* number = std::get_if<int32_t>(value);
   return number && *number > 0 ? *number : 0;
+}
+
+template <typename T>
+std::optional<T> OptionalArg(const flutter::EncodableMap& map, const char* name,
+                             T default_value) {
+  const auto* value = Field(map, name);
+  if (!value) return default_value;
+  const auto* parsed = std::get_if<T>(value);
+  return parsed ? std::optional<T>(*parsed) : std::nullopt;
+}
+
+bool IsColorFactor(std::optional<double> value) {
+  return value && std::isfinite(*value) && *value >= 0 && *value <= 2;
 }
 
 struct WorkerState {
@@ -135,8 +149,15 @@ class HeifConversionChannel::Impl {
       return;
     }
     const int quality = PositiveInt(*map, "quality");
-    const int width = PositiveInt(*map, "maxWidth", kMaxDimension);
-    const int height = PositiveInt(*map, "maxHeight", kMaxDimension);
+    const int width = PositiveInt(*map, "maxWidth", -1);
+    const int height = PositiveInt(*map, "maxHeight", -1);
+    const auto turns = OptionalArg<int32_t>(*map, "quarterTurns", 0);
+    const auto flip_horizontal = OptionalArg(*map, "flipHorizontal", false);
+    const auto flip_vertical = OptionalArg(*map, "flipVertical", false);
+    const auto allow_upscale = OptionalArg(*map, "allowUpscale", false);
+    const auto brightness = OptionalArg(*map, "brightness", 1.0);
+    const auto contrast = OptionalArg(*map, "contrast", 1.0);
+    const auto saturation = OptionalArg(*map, "saturation", 1.0);
     const int max_input_pixels = PositiveInt(*map, "maxInputPixels");
     const int max_output_pixels = PositiveInt(*map, "maxOutputPixels");
     const int max_output_bytes = PositiveInt(*map, "maxOutputBytes");
@@ -144,21 +165,31 @@ class HeifConversionChannel::Impl {
     if (!bytes || bytes->empty() || bytes->size() > kMaxInputBytes || !format ||
         (*format != "png" && *format != "jpeg") || quality < 1 ||
         quality > 100 || !width || !height || !max_input_pixels ||
-        !max_output_pixels || !max_output_bytes || !max_dimension) {
+        !max_output_pixels || !max_output_bytes || !max_dimension || !turns ||
+        *turns < 0 || *turns > 3 || !flip_horizontal || !flip_vertical ||
+        !allow_upscale || !IsColorFactor(brightness) ||
+        !IsColorFactor(contrast) || !IsColorFactor(saturation)) {
       result->Error("invalid");
       return;
     }
     const ConversionOptions options = {
         *format == "jpeg",
         quality,
-        static_cast<UINT>(width),
-        static_cast<UINT>(height),
+        static_cast<UINT>(std::max(0, width)),
+        static_cast<UINT>(std::max(0, height)),
         std::min(max_input_pixels, kMaxPixels),
         std::min(max_output_pixels, kMaxPixels),
         std::min(static_cast<size_t>(max_output_bytes),
                  static_cast<size_t>(kMaxOutputBytes)),
         std::min(static_cast<UINT>(max_dimension), kMaxDimension),
         input_type,
+        static_cast<UINT>(*turns),
+        *flip_horizontal,
+        *flip_vertical,
+        *allow_upscale,
+        *brightness,
+        *contrast,
+        *saturation,
     };
     // Export, viewer and thumbnail requests can briefly share a window.
     constexpr size_t kMaxWaitingJobs = 3;

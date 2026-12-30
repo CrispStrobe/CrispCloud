@@ -1585,7 +1585,8 @@
     "Apple profile separation removes host commands, external packers, native PTY, system mounts, the local SSH agent socket and GitHub update checks from Store execution paths. The iOS native shell and its checksum utilities move to a development-only fixture. The app keeps the built-in sandbox shell, SSH, encrypted archives, backups, vaults, cloud encryption and read-only VeraCrypt handling. No cryptographic primitive or provider dependency was added.",
     "Mounted-volume discovery, folder grant recovery and image batch export use the existing file APIs, Apple Image I/O and Windows Imaging Component. These changes add no cryptographic dependency or feature.",
     "Large photo folder exports use the existing system imaging codecs for JPEG, PNG and HEIF, with per-file limits. The generated CI image and these changes introduce no cryptographic dependency or feature.",
-    "Desktop photo exports stream unencrypted ZIP entries through the existing archive package and publish with the existing exclusive rename primitive. No cryptographic feature or dependency changes."
+    "Desktop photo exports stream unencrypted ZIP entries through the existing archive package and publish with the existing exclusive rename primitive. No cryptographic feature or dependency changes.",
+    "Full-resolution rotation, resizing, mirroring and color edits use existing platform image codecs and the gallery fallback. No new cryptographic dependency or feature."
   ],
   "external_source_manifests": [
     "docs/ebook-source-manifest.json"
