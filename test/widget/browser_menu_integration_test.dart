@@ -1,5 +1,8 @@
 import 'dart:io';
 
+import 'package:image/image.dart' as img;
+import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
+
 import 'package:crisp_cloud/l10n/app_localizations.dart';
 import 'package:crisp_cloud/models/browser_menu_layout.dart';
 import 'package:crisp_cloud/models/panel_side.dart';
@@ -147,6 +150,64 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('F3 pins real JPEG and DOC previews side by side', (
+    tester,
+  ) async {
+    final cloud = (container.read(authProvider) as _Auth).client;
+    cloud.put('/pane-image.jpg', img.encodeJpg(img.Image(width: 8, height: 8)));
+    cloud.put(
+      '/pane-document.doc',
+      File('test/fixtures/word_native/formatting.doc').readAsBytesSync(),
+    );
+    final panel = container.read(panelProvider(PanelSide.remote));
+    await panel.refresh();
+    await mount(tester, size: const Size(1440, 960));
+
+    Future<void> tap(Finder target) async {
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> open(String name) async {
+      await tap(find.text(name));
+      await tester.sendKeyEvent(LogicalKeyboardKey.f3);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> pin(String label) async {
+      await tap(find.byTooltip('Pin viewer to a pane'));
+      await tap(find.widgetWithText(CheckedPopupMenuItem<PanelSide>, label));
+    }
+
+    await open('pane-image.jpg');
+    final photo = find.byWidgetPredicate(
+      (widget) => widget is Image && widget.image is MemoryImage,
+    );
+    expect(photo, findsOneWidget);
+    await pin('Pin to left pane');
+    await open('pane-document.doc');
+    expect(find.byType(HtmlWidget), findsOneWidget);
+    await pin('Pin to right pane');
+    expect(photo, findsOneWidget);
+    expect(find.byType(HtmlWidget), findsOneWidget);
+    expect(
+      tester.getCenter(photo).dx,
+      lessThan(tester.getCenter(find.byType(HtmlWidget)).dx),
+    );
+    await tap(find.byTooltip('Swap pinned viewers').last);
+    expect(
+      tester.getCenter(photo).dx,
+      greaterThan(tester.getCenter(find.byType(HtmlWidget)).dx),
+    );
+    await tap(find.byTooltip('Focus viewer').last);
+    expect(photo, findsOneWidget);
+    expect(find.byType(HtmlWidget), findsNothing);
+    await tap(find.byTooltip('Restore split view'));
+    expect(find.byType(HtmlWidget), findsOneWidget);
+    expect(cloud.downloads, ['/pane-image.jpg', '/pane-document.doc']);
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
   testWidgets('Refresh All updates the shared drive inventory', (tester) async {
     await mount(tester);
     expect(await container.read(drivesProvider.future), isEmpty);
@@ -282,7 +343,10 @@ void main() {
         find.byType(ConfigurableBrowserMenu),
       );
       if (!currentDistribution.canUseExternalTools) {
-        expect(menu.commands.containsKey('workflow:externalComparisonTools'), isFalse);
+        expect(
+          menu.commands.containsKey('workflow:externalComparisonTools'),
+          isFalse,
+        );
         expect(menu.commands.containsKey('workflow:externalCompare'), isFalse);
         return;
       }
@@ -328,7 +392,10 @@ void main() {
         find.byType(ConfigurableBrowserMenu),
       );
       if (!currentDistribution.canUseExternalTools) {
-        expect(menu.commands.containsKey('workflow:externalEditingSessions'), isFalse);
+        expect(
+          menu.commands.containsKey('workflow:externalEditingSessions'),
+          isFalse,
+        );
         expect(menu.commands.containsKey('workflow:externalEdit'), isFalse);
         return;
       }

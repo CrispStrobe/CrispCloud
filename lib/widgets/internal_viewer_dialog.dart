@@ -1,3 +1,4 @@
+import 'viewer_pane_workspace.dart';
 import 'preview_web_link.dart';
 import '../services/viewer_text_decoder.dart';
 import '../services/editor_document.dart';
@@ -192,6 +193,7 @@ Future<InternalViewerAction> showInternalViewer(
   String? displayName,
   PanelFileOrigin? origin,
   ValueChanged<FileItem>? onFileChanged,
+  Future<void> Function()? onRecentEdit,
   bool secondaryPdfViewer = false,
 }) async {
   if (await tryShowCatalogueFile(
@@ -204,21 +206,55 @@ Future<InternalViewerAction> showInternalViewer(
     return InternalViewerAction.close;
   }
   if (!context.mounted) return InternalViewerAction.close;
+  final container = ProviderScope.containerOf(context, listen: false);
+  final workspace = container.read(viewerPaneWorkspaceProvider);
+  final capturedOrigin = bytesOverride == null
+      ? origin ?? container.read(panelProvider(side)).originForOperation(file)
+      : null;
+  final title = displayName ?? file.name;
+
+  Widget viewer(BuildContext _) => _ViewerSessionHost(
+    file: file,
+    side: side,
+    bytesOverride: bytesOverride,
+    displayName: displayName,
+    origin: capturedOrigin ?? origin,
+    onFileChanged: onFileChanged,
+    secondaryPdfViewer: secondaryPdfViewer,
+  );
+
+  if (workspace.available &&
+      capturedOrigin?.isCurrent == true &&
+      ModalRoute.of(context)?.isCurrent != false) {
+    final source = capturedOrigin!;
+    final result = await workspace.open(
+      PaneViewerRequest(
+        identity: (
+          source.storageReference,
+          file.path ?? file.name,
+          secondaryPdfViewer,
+        ),
+        title: title,
+        sourceLabel: container
+            .read(panelProvider(side))
+            .storageDisplayName(source.storageReference),
+        isCurrent: () => source.isCurrent,
+        builder: viewer,
+        onRecentResult: onRecentEdit == null
+            ? null
+            : (result) async {
+                if (result == InternalViewerAction.edit) await onRecentEdit();
+              },
+      ),
+    );
+    return result is InternalViewerAction ? result : InternalViewerAction.close;
+  }
+
   final result = await showDialog<InternalViewerAction>(
     context: context,
     animationStyle: AnimationStyle.noAnimation,
     barrierDismissible: false,
-    builder: (_) => Dialog.fullscreen(
-      child: _ViewerSessionHost(
-        file: file,
-        side: side,
-        bytesOverride: bytesOverride,
-        displayName: displayName,
-        origin: origin,
-        onFileChanged: onFileChanged,
-        secondaryPdfViewer: secondaryPdfViewer,
-      ),
-    ),
+    builder: (context) => Dialog.fullscreen(child: viewer(context)),
   );
   return result ?? InternalViewerAction.close;
 }
@@ -252,6 +288,7 @@ class _ViewerSessionHostState extends ConsumerState<_ViewerSessionHost> {
   @override
   void initState() {
     super.initState();
+    widget.onFileChanged?.call(widget.file);
     if (widget.bytesOverride != null) {
       _items = [(file: widget.file, origin: null)];
       return;
@@ -3264,6 +3301,7 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
         child: Scaffold(
           backgroundColor: theme.colorScheme.surface,
           appBar: AppBar(
+            automaticallyImplyLeading: false,
             title: Text(_title, overflow: TextOverflow.ellipsis),
             titleTextStyle: theme.textTheme.titleMedium,
             actions: [

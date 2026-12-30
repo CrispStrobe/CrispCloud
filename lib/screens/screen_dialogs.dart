@@ -596,6 +596,11 @@ Future<void> _viewFile(
         side: side,
         secondaryPdfViewer: secondaryPdfViewer,
         onFileChanged: (file) => viewedFile = file,
+        onRecentEdit: () async {
+          if (context.mounted && panel.originForOperation(viewedFile) != null) {
+            await _editFile(context, ref, panel, side, viewedFile);
+          }
+        },
       );
     }
     if (action == InternalViewerAction.edit && context.mounted) {

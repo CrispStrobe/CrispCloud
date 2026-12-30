@@ -1,4 +1,5 @@
 import '../widgets/editor_workspace.dart';
+import '../widgets/viewer_pane_workspace.dart';
 import '../services/distribution_capabilities.dart';
 import '../l10n/mount_dialog_strings.dart';
 
@@ -221,6 +222,7 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
   }
 
   bool _browserOwnsInput(BuildContext context, WidgetRef ref) =>
+      !ref.read(viewerPaneWorkspaceProvider).viewerOwnsFocus &&
       ModalRoute.of(context)?.isCurrent != false &&
       !browserTextInputHasFocus() &&
       ref.read(focusAreaProvider) != FocusArea.terminal &&
@@ -277,6 +279,11 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final viewerFocused = ref.watch(
+      viewerPaneWorkspaceProvider.select(
+        (workspace) => workspace.focused != null,
+      ),
+    );
     final shortcutBindings = ref.watch(shortcutBindingsProvider);
     final activeSide = ref.watch(activePanelProvider);
     // Menus reflect the same current input and tab ownership as shortcuts.
@@ -369,8 +376,9 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
       // Windows keeps its application menus even when the optional toolbar is
       // hidden. They share the same row as the primary window actions.
       appBar:
-          (isWindowsDesktop && officeEditor == null) ||
-              (!isWindowsDesktop && showTopToolbar && !_nativeToolbarReady)
+          !viewerFocused &&
+              ((isWindowsDesktop && officeEditor == null) ||
+                  (!isWindowsDesktop && showTopToolbar && !_nativeToolbarReady))
           ? AppBar(
               toolbarHeight: isWindowsDesktop ? 48 : null,
               titleSpacing: isWindowsDesktop ? 8 : 12,
@@ -437,10 +445,14 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
           : null,
       body: Focus(
         autofocus: true,
-        onKeyEvent: (node, event) => handleKeyEvent(context, ref, event),
+        onKeyEvent: (node, event) =>
+            ref.read(viewerPaneWorkspaceProvider).viewerOwnsFocus
+            ? KeyEventResult.ignored
+            : handleKeyEvent(context, ref, event),
         child: Column(
           children: [
-            if (!isWindowsDesktop &&
+            if (!viewerFocused &&
+                !isWindowsDesktop &&
                 !isIosPhone &&
                 (kIsWeb || defaultTargetPlatform != TargetPlatform.macOS) &&
                 browserMenusVisible)
@@ -449,50 +461,63 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
                 commands: _browserMenuBindings(context, ref),
                 fixedCommands: _fixedBrowserMenuBindings(context, ref),
               ),
-            const SynchronizedBrowsingStatus(),
+            if (!viewerFocused) const SynchronizedBrowsingStatus(),
             Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final isWide = constraints.maxWidth > 800;
-                  final dualPanel = ref.watch(showDualPanelProvider);
-                  final showTree = ref.watch(showTreeSidebarProvider);
-                  final Widget layout;
+              child: ViewerPaneHost(
+                files: (context, left, right) => LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isWide = constraints.maxWidth > 800;
+                    final dualPanel = ref.watch(showDualPanelProvider);
+                    final showTree = ref.watch(showTreeSidebarProvider);
+                    final docked = left != null || right != null;
+                    final Widget layout;
 
-                  if (!isWide) {
-                    layout = _buildSinglePanelLayout(context);
-                  } else if (dualPanel) {
-                    layout = _buildTwoPanelLayout(context);
-                  } else {
-                    layout = _buildSingleWideLayout(context);
-                  }
+                    if (!isWide) {
+                      layout = _buildSinglePanelLayout(
+                        context,
+                        left: left,
+                        right: right,
+                      );
+                    } else if (dualPanel || docked) {
+                      layout = _buildTwoPanelLayout(
+                        context,
+                        left: left,
+                        right: right,
+                      );
+                    } else {
+                      layout = _buildSingleWideLayout(context);
+                    }
 
-                  // Tree sidebar overlaid independently (wide only).
-                  if (showTree && isWide) {
-                    return Row(
-                      children: [
-                        const TreeSidebar(),
-                        Expanded(child: layout),
-                      ],
-                    );
-                  }
-                  return layout;
-                },
+                    if (showTree && isWide && !docked && !viewerFocused) {
+                      return Row(
+                        children: [
+                          const TreeSidebar(),
+                          Expanded(child: layout),
+                        ],
+                      );
+                    }
+                    return layout;
+                  },
+                ),
               ),
             ),
-            if (isNarrow)
-              const OperationsPanel(autoDismiss: true)
-            else if (ref.watch(operationsPanelOpenProvider))
-              OperationsPanel(
-                onClose: () =>
-                    ref.read(operationsPanelOpenProvider.notifier).state =
-                        false,
+            if (!viewerFocused) ...[
+              if (isNarrow)
+                const OperationsPanel(autoDismiss: true)
+              else if (ref.watch(operationsPanelOpenProvider))
+                OperationsPanel(
+                  onClose: () =>
+                      ref.read(operationsPanelOpenProvider.notifier).state =
+                          false,
+                ),
+            ],
+            // Hiding the viewport keeps interactive processes running.
+            Offstage(offstage: viewerFocused, child: const TerminalPanelHost()),
+            if (!viewerFocused)
+              FKeyBar(
+                onAction: (action) => _handleFKeyAction(context, ref, action),
               ),
-            // Hiding the viewport must not terminate an interactive process.
-            const TerminalPanelHost(),
-            FKeyBar(
-              onAction: (action) => _handleFKeyAction(context, ref, action),
-            ),
-            const StatusBar(),
+            if (!viewerFocused) const StatusBar(),
           ],
         ),
       ),

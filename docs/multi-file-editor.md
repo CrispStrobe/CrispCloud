@@ -24,6 +24,18 @@ open. On a wide window, use **File manager layout** to return directly to
 **One pane** or **Two panes**. Select an editor tab to resume its buffer.
 The close button runs the active editor's confirmation flow.
 
+## Viewer panes
+
+Select a file and press **F3**. In the viewer, open the pin menu and choose
+**Pin to left pane** or **Pin to right pane**. The other pane remains available
+for browsing. Open a second file there and pin it to see both viewers together.
+
+Use **Swap pinned viewers** to exchange positions. **Focus viewer** gives one
+file the full content area, and **Restore split view** brings back both panes.
+**Show folder** brings the folder back for that pane. **Recent files** reopens
+a previously viewed file in the current slot. The history shows each file's
+original storage source and lasts for the current browser session.
+
 ## CrispOffice source reviewed
 
 CrispOffice HEAD and the existing CrispCloud vendor pin both resolve to

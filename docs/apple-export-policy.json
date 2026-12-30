@@ -13,9 +13,9 @@
     "prior_distribution_review": "no_prior_distribution",
     "reference": "App Store Connect app 6789570314 has only two 1.0.0 PREPARE_FOR_SUBMISSION versions (macOS and iOS), no released App Store version; the public storefront returned 404. On 2026-11-08 availability was created with all territories except France, and FRA is explicitly available=false with contentStatus CANNOT_SELL."
   },
-  "inventory_sha256": "06268148059555d397db3300772ce776594f7ac40d3f6ace14cc7eff46b7aacb",
+  "inventory_sha256": "5774c249a77ac17b6134608ffee7edce6d7a6ad550925f44ff133a160349e9e8",
   "pubspec_lock_sha256": "0b769050e2f544ea6d75ef1e0d61c86012c602c163b24ad5e5d819ca0a41bede",
-  "reviewed_source_sha256": "8253cdd14146fc1cc069a4cc8558d435a0f36ffb880ee182792274528f7e73bb",
+  "reviewed_source_sha256": "2293fbb1f3ef3b50ed1399792fbd3e428021dc0171a1bb44910bf8f10bc42c7b",
   "testflight": {
     "distribution_review": "no_france",
     "reference": "Reviewed external group b044f8c9-394b-47dd-a470-796fd052580a is invitation-only (publicLinkEnabled=false) and contains exactly the project owner (cstr+beta@mailbox.org), who is outside France. The previous public-link group 2649c41c-6c58-4dfd-b07a-03b2f537e73f had its public link disabled on 2026-11-08 and is not used for this release. On 2026-11-15 the existing internal group 66ef90c0-2fa6-4621-a976-c61f6573e1ca also contained exactly the same reviewed project owner. The internal tester resource ID is pinned below and membership is rechecked before assignment; this adds no recipients or public links.",
@@ -114,7 +114,8 @@
       "Photo export previews reuse the image codecs and presets store edit preferences. Windows qualification exercises the packaged app with synthetic images. No cryptographic feature or dependency changes.",
       "DAV transfer metadata checks re-observe only a known missing path after an acknowledged write or previously captured stage. Every read retains source identity, destination vacancy, size and version checks; mismatches and errors fail immediately, no mutation is retried. Added focused synthetic and repeated Windows live qualification. No crypto feature, dependency, Apple distribution declaration or recipient changed.",
       "The CLI adds registered Google Drive and OneDrive OAuth clients with the standard S256 PKCE flow over provider TLS and an ephemeral loopback callback. It uses the existing Dart crypto dependency for SHA-256 and OS permissions for its separate CLI token files. Shared desktop provider helpers expose endpoints and path encoding to the GUI without changing its credential store. Editor tabs preserve existing captured storage targets and save behavior.",
-      "Editor focus and file-pane switching preserve captured save targets and existing credential ownership. CrispOffice 1cbaff2ab refreshes document controllers, layout, PDF rendering, and Arabic proofreading assets. The existing local Zotero dialog test patch was reconciled. The application dependency lock is unchanged."
+      "Editor focus and file-pane switching preserve captured save targets and existing credential ownership. CrispOffice 1cbaff2ab refreshes document controllers, layout, PDF rendering, and Arabic proofreading assets. The existing local Zotero dialog test patch was reconciled. The application dependency lock is unchanged.",
+      "Viewer panes and recent files retain the captured file source across layout changes. Preview loading keeps the existing account availability checks."
     ]
   }
 }

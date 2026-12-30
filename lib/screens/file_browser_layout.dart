@@ -40,7 +40,11 @@ extension _BrowserLayout on _FileBrowserScreenState {
         : panel;
   }
 
-  Widget _buildTwoPanelLayout(BuildContext context) {
+  Widget _buildTwoPanelLayout(
+    BuildContext context, {
+    Widget? left,
+    Widget? right,
+  }) {
     final activePanel = ref.watch(activePanelProvider);
     final focusArea = ref.watch(focusAreaProvider);
     final showPreview = ref.watch(showPreviewProvider);
@@ -55,33 +59,41 @@ extension _BrowserLayout on _FileBrowserScreenState {
       initialRatio: splitRatio,
       onRatioChanged: (r) =>
           ref.read(panelSplitRatioProvider.notifier).state = r,
-      first: RepaintBoundary(
-        child: FilePanel(
-          side: PanelSide.local,
-          isActive: focusArea == FocusArea.local,
-          onTap: () {
-            ref.read(activePanelProvider.notifier).state = PanelSide.local;
-            ref.read(focusAreaProvider.notifier).state = FocusArea.local;
-          },
-        ),
-      ),
-      second: RepaintBoundary(
-        child: FilePanel(
-          side: PanelSide.remote,
-          isActive: focusArea == FocusArea.remote,
-          onTap: () {
-            ref.read(activePanelProvider.notifier).state = PanelSide.remote;
-            ref.read(focusAreaProvider.notifier).state = FocusArea.remote;
-          },
-        ),
-      ),
-      third: showPreview
+      first:
+          left ??
+          RepaintBoundary(
+            child: FilePanel(
+              side: PanelSide.local,
+              isActive: focusArea == FocusArea.local,
+              onTap: () {
+                ref.read(activePanelProvider.notifier).state = PanelSide.local;
+                ref.read(focusAreaProvider.notifier).state = FocusArea.local;
+              },
+            ),
+          ),
+      second:
+          right ??
+          RepaintBoundary(
+            child: FilePanel(
+              side: PanelSide.remote,
+              isActive: focusArea == FocusArea.remote,
+              onTap: () {
+                ref.read(activePanelProvider.notifier).state = PanelSide.remote;
+                ref.read(focusAreaProvider.notifier).state = FocusArea.remote;
+              },
+            ),
+          ),
+      third: left == null && right == null && showPreview
           ? PreviewPane(file: previewFile, side: activePanel)
           : null,
     );
   }
 
-  Widget _buildSinglePanelLayout(BuildContext context) {
+  Widget _buildSinglePanelLayout(
+    BuildContext context, {
+    Widget? left,
+    Widget? right,
+  }) {
     final focusArea = ref.watch(focusAreaProvider);
     final activePanel = ref.watch(activePanelProvider);
 
@@ -170,13 +182,15 @@ extension _BrowserLayout on _FileBrowserScreenState {
             ),
           ),
           Expanded(
-            child: RepaintBoundary(
-              child: FilePanel(
-                side: activePanel,
-                isActive: focusArea.panelSide == activePanel,
-                onTap: () => switchTo(activePanel),
-              ),
-            ),
+            child:
+                (activePanel == PanelSide.local ? left : right) ??
+                RepaintBoundary(
+                  child: FilePanel(
+                    side: activePanel,
+                    isActive: focusArea.panelSide == activePanel,
+                    onTap: () => switchTo(activePanel),
+                  ),
+                ),
           ),
         ],
       ),
