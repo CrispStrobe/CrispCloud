@@ -1557,6 +1557,7 @@
     "windows/runner/heif_codec.h",
     "lib/services/gallery_folder_export.dart",
     "lib/services/gallery_heif.dart",
+    "lib/services/heif_image_format.dart",
     "lib/services/macos_volume_access.dart",
     "lib/providers/local_drives_provider.dart",
     "lib/services/gallery_zip_export.dart",

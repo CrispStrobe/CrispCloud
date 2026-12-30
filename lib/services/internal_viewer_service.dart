@@ -11,7 +11,7 @@ import '../utils/text_content_heuristic.dart';
 import '../widgets/code_highlighting.dart' show highlightLanguageForContent;
 import 'archive_format_registry.dart';
 import 'file_content_detector.dart';
-import 'gallery_heif.dart' show isHeifHeader, isHeifName;
+import 'heif_image_format.dart';
 import 'legacy_text_encoding.dart';
 
 // ---------------------------------------------------------------------------
