@@ -11,6 +11,8 @@ environment:
   sdk: '>=3.10.0 <4.0.0'
 
 dependencies:
+  crisp_oauth:
+    path: ../packages/crisp_oauth
   crisp_catalog:
     path: ../packages/crisp_catalog
   pdf_operations:

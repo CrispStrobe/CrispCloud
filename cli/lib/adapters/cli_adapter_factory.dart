@@ -5,10 +5,14 @@
 //   - S3  (http + crypto)
 //   - SFTP (dartssh2)
 //   - SMB (crisp_storage: libsmb2 or the Rust engine)
+//   - Google Drive, OneDrive (crisp_oauth, HTTP + browser OAuth)
 //   - WebDAV (http)
 //   - Filen, Internxt (crisp_storage Rust engine, rust_cloud/)
 
+import 'package:crisp_oauth/crisp_oauth.dart';
+
 import '../config/cli_config.dart';
+import 'oauth_drive_adapter.dart';
 import 'cli_storage_client.dart';
 import 'internxt_dart_adapter.dart';
 import 'rust_cloud_adapter.dart';
@@ -40,6 +44,11 @@ CliStorageClient createAdapter(
   }
 
   switch (type.toLowerCase()) {
+    case 'gdrive':
+    case 'google-drive':
+      return OAuthDriveCliAdapter.fromConfig(DriveProvider.google, config);
+    case 'onedrive':
+      return OAuthDriveCliAdapter.fromConfig(DriveProvider.microsoft, config);
     case 'smb':
       return SmbCliAdapter.fromConfig(config);
     case 's3':
@@ -57,7 +66,7 @@ CliStorageClient createAdapter(
     default:
       throw CliConfigException(
         'Unsupported provider type "$type". '
-        'Supported types: s3, sftp, smb, webdav, filen, internxt.',
+        'Supported types: s3, sftp, smb, webdav, filen, internxt, gdrive, onedrive.',
       );
   }
 }

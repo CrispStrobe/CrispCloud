@@ -65,6 +65,15 @@ Keep destination collision and account checks on every observation. Exercise
 synthetic missing, collision, permanent absence and mismatched metadata and
 repeat the existing Windows live acceptance in a single focused job.
 
+CLI OAuth providers (#308, 2026-12-30): add Google Drive and OneDrive through
+`packages/crisp_oauth`, sharing Flutter-independent provider helpers with the GUI.
+Browser login uses PKCE/state and loopback callbacks; refresh rotation uses a
+private, atomic token store. Cover file operations and authentication with HTTP
+fixtures in one focused Dart job. The OneDrive client-ID onboarding limitation
+from #1 remains explicit; no bundled app identity is assumed. See
+[CLI OAuth setup and boundaries](docs/cli-oauth.md). Disposable-account checks,
+Windows credential ACLs and signed CLI qualification remain release gates.
+
 | Area | Priority |
 | --- | --- |
 | **Release** | Keep macOS/iOS TestFlight and desktop builds reproducible; verify signed bundles and vendor pins |
