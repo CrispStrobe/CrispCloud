@@ -107,3 +107,8 @@ Provider-specific limits:
 - Remote paths are never treated as local paths.
 - A saved account does not grant filesystem access or external process launch.
 - Provider sharing/permissions are not implied by copy support.
+
+## CLI OAuth providers
+
+For terminal use, see [Google Drive and OneDrive CLI setup](cli-oauth.md), including
+app registration, the OneDrive client-ID prerequisite and separate token storage.

@@ -412,3 +412,15 @@ PDF_CLI_VERIFY_DIR=../build/pdf_cli_verification \
 Hosted CI is required when the current development sandbox cannot execute Dart.
 Successful tests with fake adapters do not establish live provider permissions
 or physical-device behavior.
+
+## Google Drive and OneDrive
+
+`crispcloud connect gdrive <desktop-client-id> --name drive` and
+`crispcloud connect onedrive <application-client-id> --name msdrive` authorize
+through your browser with PKCE. Use `--no-browser` to open the displayed URL
+manually on the same machine. Neither command needs `--secret`.
+
+Read [OAuth setup, client-ID prerequisites, token storage and operation limits](../docs/cli-oauth.md)
+before connecting. Both providers support listing, stat, uploads, downloads,
+directory creation, rename/move and deletion. Expiring share links and Google
+native-document exports are explicitly unsupported by these CLI adapters.

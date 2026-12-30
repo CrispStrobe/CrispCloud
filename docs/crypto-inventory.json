@@ -1563,7 +1563,18 @@
     "lib/services/webdav_client_adapter.dart",
     "test/file_operation_backend_test.dart",
     ".github/actions/windows-uploads/action.yml",
-    ".github/workflows/windows-live.yml"
+    ".github/workflows/windows-live.yml",
+    ".github/workflows/cli-oauth.yml",
+    "cli/lib/adapters/oauth_drive_adapter.dart",
+    "cli/lib/config/oauth_token_store.dart",
+    "lib/services/gdrive_client_adapter.dart",
+    "lib/services/onedrive_client_adapter.dart",
+    "packages/crisp_oauth/lib/crisp_oauth.dart",
+    "packages/crisp_oauth/lib/src/drive.dart",
+    "packages/crisp_oauth/lib/src/oauth.dart",
+    "packages/crisp_oauth/lib/src/provider.dart",
+    "packages/crisp_oauth/pubspec.lock",
+    "packages/crisp_oauth/pubspec.yaml"
   ],
   "technical_review_notes": [
     "CrisperBooks is consumed from a single immutable Git revision with its complete tracked tree and the exact package roots independently verified after Pub resolution. It includes the compressed browser Kindle converter, memory-only WASI source and local platform speech controls. Browser source/tests and native parity controls remain separate from binary distribution approval. The WASI shim has crypto.getRandomValues and a Math.random fallback, which is not treated as a secure RNG. Archive integration and syntax/UI changes add no cipher or credential store.",
@@ -1592,7 +1603,8 @@
     "Large photo folder exports use the existing system imaging codecs for JPEG, PNG and HEIF, with per-file limits. The generated CI image and these changes introduce no cryptographic dependency or feature.",
     "Desktop photo exports stream unencrypted ZIP entries through the existing archive package and publish with the existing exclusive rename primitive. No cryptographic feature or dependency changes.",
     "Full-resolution rotation, resizing, mirroring and color edits use existing platform image codecs and the gallery fallback. No new cryptographic dependency or feature.",
-    "Photo export previews reuse the image codecs and presets store edit preferences. Windows qualification exercises the packaged app with synthetic images. No cryptographic feature or dependency changes."
+    "Photo export previews reuse the image codecs and presets store edit preferences. Windows qualification exercises the packaged app with synthetic images. No cryptographic feature or dependency changes.",
+    "The CLI adds registered Google Drive and OneDrive OAuth clients with the standard S256 PKCE flow over provider TLS and an ephemeral loopback callback. It uses the existing Dart crypto dependency for SHA-256 and OS permissions for its separate CLI token files. Shared desktop provider helpers expose endpoints and path encoding to the GUI without changing its credential store. Editor tabs preserve existing captured storage targets and save behavior."
   ],
   "external_source_manifests": [
     "docs/ebook-source-manifest.json"

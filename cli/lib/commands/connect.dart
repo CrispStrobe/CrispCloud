@@ -10,17 +10,23 @@
 //   crisp connect sftp user@my.server.com --secret pass123 --name home-sftp
 //   crisp connect webdav alice@https://dav.example.com --secret pw --name dav
 
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:args/command_runner.dart';
+import 'package:crisp_oauth/crisp_oauth.dart';
 import 'package:crisp_storage/crisp_storage.dart' show parseSmbBackend;
+import 'package:path/path.dart' as p;
 
 import '../adapters/cli_adapter_factory.dart';
+import '../adapters/oauth_drive_adapter.dart';
 import '../adapters/s3_adapter.dart';
 import '../adapters/smb_adapter.dart';
 import '../adapters/sftp_adapter.dart';
 import '../adapters/webdav_adapter.dart';
 import '../config/cli_config.dart';
+import '../config/oauth_token_store.dart';
 
 class ConnectCommand extends Command<int> {
   @override
@@ -38,6 +44,16 @@ class ConnectCommand extends Command<int> {
 
   ConnectCommand(this.config) {
     argParser
+      ..addFlag(
+        'no-browser',
+        negatable: false,
+        help: 'OAuth: print the login URL without launching a browser.',
+      )
+      ..addOption(
+        'client-secret-env',
+        defaultsTo: 'CRISP_GOOGLE_CLIENT_SECRET',
+        help: 'Google desktop client secret environment variable, if required.',
+      )
       ..addOption(
         'smb-backend',
         allowed: ['libsmb2', 'rust', 'auto'],
@@ -99,6 +115,20 @@ class ConnectCommand extends Command<int> {
     final identity = rest[1];
     final secret = args['secret'] as String?;
     final makeDefault = args['default'] as bool;
+
+    if (['gdrive', 'google-drive', 'onedrive'].contains(type)) {
+      if (secret != null) {
+        usageException(
+          'OAuth uses browser consent, not --secret. For Google use --client-secret-env.',
+        );
+      }
+      return _connectOAuth(
+        type == 'onedrive' ? DriveProvider.microsoft : DriveProvider.google,
+        identity,
+        args['name'] as String?,
+        makeDefault,
+      );
+    }
 
     if (secret == null || secret.isEmpty) {
       // Read from stdin if not provided
@@ -190,7 +220,7 @@ class ConnectCommand extends Command<int> {
       default:
         stderr.writeln(
           'Unknown provider type: $type. '
-          'Supported: s3, sftp, smb, webdav, filen, internxt',
+          'Supported: s3, sftp, smb, webdav, filen, internxt, gdrive, onedrive',
         );
         return 2;
     }
@@ -263,6 +293,87 @@ class ConnectCommand extends Command<int> {
     }
 
     return 0;
+  }
+
+  Future<int> _connectOAuth(
+    DriveProvider provider,
+    String clientId,
+    String? aliasArg,
+    bool makeDefault,
+  ) async {
+    if (clientId.trim().isEmpty || clientId.contains('|')) {
+      stderr.writeln(
+        'A registered desktop application client ID is required. See docs/cli-oauth.md.',
+      );
+      return 2;
+    }
+    final alias =
+        aliasArg ?? _uniqueName(provider.configType, config.providerNames());
+    final nonce = base64UrlEncode(
+      List.generate(24, (_) => Random.secure().nextInt(256)),
+    ).replaceAll('=', '');
+    final tokenFile = p.absolute(
+      p.join(p.dirname(config.configPath), 'oauth', '$nonce.json'),
+    );
+    final providerMap = <String, dynamic>{
+      'type': provider.configType,
+      'client_id': clientId.trim(),
+      'token_file': tokenFile,
+      if (provider == DriveProvider.google)
+        'client_secret_env': argResults!['client-secret-env'],
+    };
+    final session = OAuthSession(
+      provider: provider,
+      clientId: clientId.trim(),
+      clientSecret: provider == DriveProvider.google
+          ? Platform.environment[argResults!['client-secret-env'] as String]
+          : null,
+      store: FileOAuthTokenStore(tokenFile),
+    );
+    final adapter = OAuthDriveCliAdapter(DriveClient(session));
+    var saved = false;
+    try {
+      await session.login((uri) async {
+        stderr.writeln('Authorize this application in your browser:\n$uri');
+        if (argResults!['no-browser'] as bool) return;
+        try {
+          final executable = Platform.isMacOS
+              ? 'open'
+              : Platform.isWindows
+              ? 'rundll32'
+              : 'xdg-open';
+          await Process.start(executable, [
+            if (Platform.isWindows) 'url.dll,FileProtocolHandler',
+            uri.toString(),
+          ], mode: ProcessStartMode.detached);
+        } catch (_) {
+          stderr.writeln(
+            'Could not launch a browser. Open the URL above on this computer.',
+          );
+        }
+      });
+      await adapter.list('/');
+      config.saveProvider(alias, providerMap);
+      saved = true;
+      if (makeDefault) config.defaultProvider = alias;
+      stdout.writeln('Provider "$alias" connected.');
+      return 0;
+    } catch (error) {
+      stderr.writeln(
+        error is DriveException
+            ? '$error'
+            : 'OAuth connection could not be saved or validated.',
+      );
+      return 1;
+    } finally {
+      await adapter.dispose();
+      if (!saved) {
+        for (final path in [tokenFile, '$tokenFile.lock']) {
+          final file = File(path);
+          if (await file.exists()) await file.delete();
+        }
+      }
+    }
   }
 
   String _uniqueName(String type, List<String> existing) {

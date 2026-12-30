@@ -144,6 +144,13 @@ packages:
       relative: true
     source: path
     version: "0.1.0"
+  crisp_oauth:
+    dependency: "direct main"
+    description:
+      path: "../packages/crisp_oauth"
+      relative: true
+    source: path
+    version: "0.1.0"
   crisp_storage:
     dependency: "direct main"
     description:

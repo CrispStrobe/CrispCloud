@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -36,6 +37,8 @@ class _Cloud extends Fake
   Uint8List data = _bytes('original');
   int writes = 0;
   bool unreadable = false;
+  Completer<void>? uploadStarted;
+  Completer<void>? uploadGate;
   @override
   Future<Map<String, dynamic>?> resolvePath(String path) async => {
     'size': data.length,
@@ -57,6 +60,8 @@ class _Cloud extends Fake
     Function(int, int)? onProgress,
   }) async {
     expect('$folder/$name', _file.path);
+    uploadStarted?.complete();
+    await uploadGate?.future;
     data = Uint8List.fromList(bytes);
     writes++;
   }
@@ -169,6 +174,32 @@ void main() {
       expect(other.writes, 0);
     },
   );
+
+  test('overlapping same-path saves remain isolated across accounts', () async {
+    final first = _Cloud(userId: 'first')
+      ..uploadStarted = Completer<void>()
+      ..uploadGate = Completer<void>();
+    final second = _Cloud(userId: 'second')
+      ..uploadStarted = Completer<void>()
+      ..uploadGate = Completer<void>();
+    final a = _target(first);
+    final b = _target(second);
+    await Future.wait([a.load(), b.load()]);
+    final saveA = a.save(_bytes('first account edit'));
+    await first.uploadStarted!.future;
+    final saveB = b.save(_bytes('second account edit'));
+    await second.uploadStarted!.future;
+    second.uploadGate!.complete();
+    expect(await saveB, FileWriteOutcome.savedOriginal);
+    expect(first.data, _bytes('original'));
+    expect(second.data, _bytes('second account edit'));
+    first.uploadGate!.complete();
+    expect(await saveA, FileWriteOutcome.savedOriginal);
+    expect(first.data, _bytes('first account edit'));
+    expect(second.data, _bytes('second account edit'));
+    expect(first.writes, 1);
+    expect(second.writes, 1);
+  });
 
   test(
     'same-size external changes block a save even without revision metadata',

@@ -27,3 +27,12 @@ See the [1.3.15 candidate notes](1.3.15.md).
   Cancel to discard it. Mobile, web and contact sheet limits are unchanged.
 - Batch photo export can preview the first selected image and give its
   output dimensions. Use a built-in JPEG preset or save a named preset.
+
+## CLI cloud drives and editor tabs
+
+- The CLI supports Google Drive and OneDrive browser login with a registered
+  desktop OAuth client. The setup guide covers client registration and CLI
+  token storage.
+- Text and hex editor tabs let you return to the file manager and open another
+  file while keeping previous edits available. Each tab saves to the account
+  and path captured when it opened.

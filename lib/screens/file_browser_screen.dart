@@ -1,3 +1,4 @@
+import '../widgets/editor_workspace.dart';
 import '../services/distribution_capabilities.dart';
 import '../l10n/mount_dialog_strings.dart';
 
@@ -498,6 +499,8 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
       drawer: isNarrow || isIosPhone ? _buildDrawer(context) : null,
     );
 
+    final workspace = EditorWorkspaceHost(child: scaffold);
+
     // macOS: wrap with native menu bar
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS) {
       return StablePlatformMenuBar(
@@ -513,11 +516,11 @@ class _FileBrowserScreenState extends ConsumerState<FileBrowserScreen> {
           mediaEditor,
           terminal,
         ),
-        child: scaffold,
+        child: workspace,
       );
     }
 
-    return scaffold;
+    return workspace;
   }
 
   PanelNotifier _activePanel(WidgetRef ref) =>

@@ -1,0 +1,32 @@
+name: CLI OAuth fixtures
+on:
+  pull_request:
+    paths:
+      - 'packages/crisp_oauth/**'
+      - 'cli/lib/adapters/oauth_drive_adapter.dart'
+      - 'cli/lib/adapters/cli_adapter_factory.dart'
+      - 'cli/lib/config/oauth_token_store.dart'
+      - 'cli/lib/commands/connect.dart'
+      - 'cli/test/oauth_drive_adapter_test.dart'
+      - '.github/workflows/cli-oauth.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cli-oauth-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: '3.13.7'
+      - name: Pure Dart OAuth HTTP fixtures
+        working-directory: packages/crisp_oauth
+        run: |
+          dart pub get
+          dart analyze
+          dart test test ../../cli/test/oauth_drive_adapter_test.dart

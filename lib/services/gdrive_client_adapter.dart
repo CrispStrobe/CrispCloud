@@ -1,3 +1,5 @@
+import 'package:crisp_oauth/crisp_oauth.dart';
+export 'package:crisp_oauth/crisp_oauth.dart' show GDriveNameCodec;
 import 'oauth_callback_page.dart';
 // lib/services/gdrive_client_adapter.dart
 //
@@ -55,8 +57,8 @@ class GDriveClientAdapter extends CloudStorageClient
 
   static const _apiBase = 'https://www.googleapis.com/drive/v3';
   static const _uploadBase = 'https://www.googleapis.com/upload/drive/v3';
-  static const _authUrl = 'https://accounts.google.com/o/oauth2/v2/auth';
-  static const _tokenUrl = 'https://oauth2.googleapis.com/token';
+  static const _authUrl = DriveProvider.googleAuthorizationUrl;
+  static const _tokenUrl = DriveProvider.googleTokenUrl;
   static const _scopes = 'https://www.googleapis.com/auth/drive';
   static const _redirectPort =
       43823; // Arbitrary high port for localhost redirect
@@ -1703,8 +1705,7 @@ class GDriveClientAdapter extends CloudStorageClient
 
   /// Escapes a value for a Drive `q` string literal: backslash first, then
   /// the single quote, as the Drive query grammar requires.
-  String _escapeQuery(String s) =>
-      s.replaceAll('\\', '\\\\').replaceAll("'", "\\'");
+  String _escapeQuery(String s) => escapeDriveQuery(s);
 
   String _nameQuery(String displayName) =>
       _escapeQuery(GDriveNameCodec.toDrive(displayName));
@@ -1778,20 +1779,4 @@ class GDriveClientAdapter extends CloudStorageClient
 
     return json.decode(resp.body) as Map<String, dynamic>;
   }
-}
-
-/// Google Drive allows `/` and `\` inside item names, but CrispCloud addresses
-/// items by path. Like rclone, names are shown with the full-width look-alikes
-/// U+FF0F and U+FF3C, and mapped back whenever a name goes to Drive.
-class GDriveNameCodec {
-  const GDriveNameCodec._();
-
-  static const _slash = '\uFF0F';
-  static const _backslash = '\uFF3C';
-
-  static String fromDrive(String name) =>
-      name.replaceAll('/', _slash).replaceAll('\\', _backslash);
-
-  static String toDrive(String name) =>
-      name.replaceAll(_slash, '/').replaceAll(_backslash, '\\');
 }
