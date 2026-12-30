@@ -199,7 +199,9 @@ void main() {
 
       await tester.tap(layout);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('One pane'));
+      await tester.tap(
+        find.widgetWithText(CheckedPopupMenuItem<bool>, 'One pane'),
+      );
       await tester.pumpAndSettle();
       expect(container.read(showDualPanelProvider), isFalse);
       expect(find.text('Browser'), findsOneWidget);
@@ -213,7 +215,9 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(layout);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Two panes'));
+      await tester.tap(
+        find.widgetWithText(CheckedPopupMenuItem<bool>, 'Two panes'),
+      );
       await tester.pumpAndSettle();
       expect(container.read(showDualPanelProvider), isTrue);
       expect(workspace.tabs, hasLength(2));
