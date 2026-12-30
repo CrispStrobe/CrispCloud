@@ -516,6 +516,26 @@ void main() {
     _clean(controller);
   });
 
+  test('IME cannot change a paragraph-owned citation or its history', () {
+    final paragraph = _paragraph('(Source)');
+    paragraph.properties.fieldInstruction = _citation(
+      'source',
+    ).fieldInstruction;
+    final controller = _controller(
+      WmlDocument(
+        sections: [
+          WmlSection(blocks: [paragraph]),
+        ],
+      ),
+    );
+    final direction = paragraph.properties.rightToLeft;
+
+    expect(() => controller.applyImeText('שלום'), throwsUnsupportedError);
+    expect(paragraph.text, '(Source)');
+    expect(paragraph.properties.rightToLeft, direction);
+    _clean(controller);
+  });
+
   test('navigation refuses to interrupt active Notes composition', () {
     final document = WmlDocument(
       sections: [

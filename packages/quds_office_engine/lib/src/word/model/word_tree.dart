@@ -24,6 +24,7 @@ abstract final class WordTree {
   static Iterable<WmlBlock> descendants(Iterable<WmlBlock> blocks) sync* {
     for (final block in blocks) {
       yield block;
+      if (block is WmlParagraph) continue;
       for (final children in childLists(block)) {
         yield* descendants(children);
       }
@@ -47,12 +48,16 @@ abstract final class WordTree {
 
   /// Live logical paragraphs, including the title and results of a TOC.
   static Iterable<WmlParagraph> paragraphs(Iterable<WmlBlock> blocks) sync* {
-    for (final block in descendants(blocks)) {
+    for (final block in blocks) {
       if (block is WmlParagraph) {
         yield block;
       } else if (block is WmlToc) {
         yield block.titleParagraph;
         yield* block.itemParagraphs;
+      } else {
+        for (final children in childLists(block)) {
+          yield* paragraphs(children);
+        }
       }
     }
   }
@@ -109,7 +114,10 @@ abstract final class WordTree {
         continue;
       }
       if (identical(block, paragraph) ||
-          paragraphs(<WmlBlock>[block]).any((p) => identical(p, paragraph))) {
+          (block is! WmlParagraph &&
+              paragraphs(<WmlBlock>[
+                block,
+              ]).any((p) => identical(p, paragraph)))) {
         return (parent: blocks, index: index);
       }
     }

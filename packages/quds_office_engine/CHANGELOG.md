@@ -4,6 +4,13 @@ All notable changes to `quds_office_engine` are documented here.
 
 ## Unreleased
 
+- Recalculate linked spreadsheet ranges and absolute range names from values
+  stored in the workbook. Preserve saved results when cells are missing, without
+  opening linked files.
+- Share Arabic word lookup and contextual reading fallback with the editor.
+- Separate Word, spreadsheet, presentation and text PDF rendering while
+  preserving the export API.
+
 - Word documents keep their embedded objects, as equations and tables of other programs are. Before,
   a saved file had only a broken link of them, and other programs did not open it. They are pictures
   now (`OfficeVisual.object`), seen on pages and in PDF and OpenDocument files, that can be resized,
@@ -220,6 +227,7 @@ All notable changes to `quds_office_engine` are documented here.
 - `applyNumberFormat` knows exponents, fractions, conditions such as `[>=1000]`,
   text between the digits as in `000-00-0000`, `General` with other text, and `@`
   for texts. It rounds the 15 digits of a number, not its binary value.
+
 - `readTypedCell` reads what is typed into a cell as it is written in a region:
   `1.234,5`, `50 %`, `12 €`, `28.12.2026`. `3-4`, `1/2` and `1.2.3` stay text, and
   so does a number with an apostrophe before it. `writeTypedCell` gives the text
@@ -236,6 +244,7 @@ All notable changes to `quds_office_engine` are documented here.
   `rowHeightAt`. `SmlWorksheet.rowOffsets` gives the places of all rows at once.
 - `GraphemeClusters.after`, `before` and `backspace` find whole characters.
   `backspace` takes only the last mark of a letter, but the whole of an emoji.
+
 - `OfficeFind` finds typographic quotation marks, apostrophes, spaces and hyphens
   with those of a keyboard, and the other way round: `don't` finds `don’t`. A
   query without letters finds its own signs only. Add `withPlainSigns`.
@@ -245,6 +254,7 @@ All notable changes to `quds_office_engine` are documented here.
 - `officeTextCase` writes a text in small letters, capitals, or with a capital at
   the beginning of words or sentences, without changing its length. Greek
   capitals have no accents, and a sigma at the end of a word is ς.
+
 - `compareOfficeText` puts words in the order of a dictionary: letters, then
   their marks, then case. Tables, sheets, formulas, lookups and reports use it.
 - `SmlAnalysis.sort` puts numbers before texts and blank cells last, and equal
@@ -254,6 +264,7 @@ All notable changes to `quds_office_engine` are documented here.
 - `OfficeFind` finds Hebrew, Greek, Arabic and Syriac words with more marks than
   the query has: `שלום` finds `שָׁלוֹם`. `OfficeFindOptions.matchMarks` turns this off.
   Whole words end at letters of all scripts, not only at ASCII and Arabic ones.
+
 - Word: a watermark stays one. Each time a document was saved and opened again,
   its header got one more watermark and one more empty line, and removing the
   watermark had no effect. Documents that already have several are repaired when

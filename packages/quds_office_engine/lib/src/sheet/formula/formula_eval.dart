@@ -719,17 +719,19 @@ class FormulaParser {
     return sign == '-' ? -token.number! : token.number!;
   }
 
+  static bool _inGrid(SmlCellRef ref) =>
+      ref.col >= 0 &&
+      ref.col < SmlWorksheet.excelColumnCount &&
+      ref.row >= 0 &&
+      ref.row < SmlWorksheet.excelRowCount;
+
   static FormulaNode _cell(String lex) {
     final int bang = lex.lastIndexOf('!');
     if (bang >= 0) {
       final qualifier = _unquoteSheet(lex.substring(0, bang));
       final ref = SmlCellRef.parse(lex.substring(bang + 1));
       final external = _externalSheet.firstMatch(qualifier);
-      if (external != null &&
-          ref.col >= 0 &&
-          ref.col < SmlWorksheet.excelColumnCount &&
-          ref.row >= 0 &&
-          ref.row < SmlWorksheet.excelRowCount) {
+      if (external != null && _inGrid(ref)) {
         return ExternalCellNode(int.parse(external[1]!), external[2]!, ref);
       }
       return CellNode(ref, sheetName: _sheetName(lex.substring(0, bang)));
@@ -740,10 +742,13 @@ class FormulaParser {
   static FormulaNode _range(String lex) {
     final int bang = lex.lastIndexOf('!');
     if (bang >= 0) {
-      return RangeNode(
-        SmlRange.parse(lex.substring(bang + 1)),
-        sheetName: _sheetName(lex.substring(0, bang)),
-      );
+      final raw = lex.substring(0, bang);
+      final range = SmlRange.parse(lex.substring(bang + 1));
+      final external = _externalSheet.firstMatch(_unquoteSheet(raw));
+      if (external != null && _inGrid(range.start) && _inGrid(range.end)) {
+        return ExternalRangeNode(int.parse(external[1]!), external[2]!, range);
+      }
+      return RangeNode(range, sheetName: _sheetName(raw));
     }
     return RangeNode(SmlRange.parse(lex));
   }

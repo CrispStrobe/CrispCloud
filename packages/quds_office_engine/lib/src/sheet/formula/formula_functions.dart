@@ -565,12 +565,12 @@ abstract final class FormulaFunctions {
       case 'DATEDIF':
         return _datedif(vals, ctx);
       case 'SHEET':
-        if (args.firstOrNull is ExternalCellNode) {
+        if (_isExternal(args.firstOrNull, ctx)) {
           throw UnsupportedError('SHEET metadata for external references');
         }
         return (ctx.workbook.sheets.indexOf(ctx.sheet) + 1).toDouble();
       case 'SHEETS':
-        if (args.firstOrNull is ExternalCellNode) {
+        if (_isExternal(args.firstOrNull, ctx)) {
           throw UnsupportedError('SHEETS metadata for external references');
         }
         return ctx.workbook.sheets.length.toDouble();
@@ -582,7 +582,7 @@ abstract final class FormulaFunctions {
           final value = vals[i];
           final reference =
               args[i] is CellNode ||
-              args[i] is ExternalCellNode ||
+              args[i] is ExternalReferenceNode ||
               args[i] is RangeNode ||
               args[i] is NamedRangeNode;
           for (final item in flattenValues(value)) {
@@ -774,7 +774,7 @@ abstract final class FormulaFunctions {
             vals.isEmpty ? null : vals[0],
           ).toLowerCase();
           SmlCellRef ref = ctx.origin;
-          if (args.length > 1 && args[1] is ExternalCellNode) {
+          if (args.length > 1 && _isExternal(args[1], ctx)) {
             throw UnsupportedError('CELL metadata for external references');
           }
           if (args.length > 1 && args[1] is CellNode) {
@@ -1044,6 +1044,7 @@ abstract final class FormulaFunctions {
   static bool _arrayParameterMaySpill(String function, List<FormulaNode> args) {
     bool isArray(FormulaNode parameter) =>
         parameter is RangeNode ||
+        parameter is ExternalRangeNode ||
         parameter is NamedRangeNode ||
         maySpill(parameter);
     if (_BatchLegacyInference.functions.contains(function)) {
@@ -1323,10 +1324,14 @@ abstract final class FormulaFunctions {
     );
   }
 
+  static bool _isExternal(FormulaNode? node, FormulaContext ctx) =>
+      node is ExternalReferenceNode ||
+      node is NamedRangeNode && node.externalTarget(ctx) != null;
+
   static bool _isReferenceArgument(FormulaNode node, FormulaContext ctx) {
     switch (node) {
       case CellNode() ||
-          ExternalCellNode() ||
+          ExternalReferenceNode() ||
           RangeNode() ||
           WholeAxisRangeNode():
         return true;
@@ -2007,7 +2012,7 @@ abstract final class FormulaFunctions {
         return _onWorksheet(ctx, range, sheetName);
       case CellNode(:final ref, :final sheetName):
         return _onWorksheet(ctx, SmlRange(ref, ref), sheetName);
-      case ExternalCellNode():
+      case ExternalReferenceNode():
         return const FormulaErrorValue('#VALUE!', isUnsupported: true);
       case NamedRangeNode(:final name, :final sheetName):
         if (sheetName == null) {
@@ -2020,6 +2025,9 @@ abstract final class FormulaFunctions {
         final definition = node.resolve(ctx.workbook, ctx.sheet);
         if (definition is SmlNamedRange) {
           return _onWorksheet(ctx, definition.range, definition.sheetName);
+        }
+        if (ExternalRangeNode.fromDefinition(definition) != null) {
+          return const FormulaErrorValue('#VALUE!', isUnsupported: true);
         }
         final value = node.eval(ctx);
         return value is FormulaErrorValue ? value : null;
@@ -2531,7 +2539,7 @@ abstract final class FormulaFunctions {
     SmlRange? range;
     SmlWorksheet? target = ctx.sheet;
     final FormulaNode first = args[0];
-    if (first is ExternalCellNode) {
+    if (_isExternal(first, ctx)) {
       throw UnsupportedError('OFFSET of external references');
     }
     if (first is CellNode) {
@@ -2636,7 +2644,7 @@ abstract final class FormulaFunctions {
       return const FormulaErrorValue('#N/A');
     }
     final FormulaNode first = args.first;
-    if (first is ExternalCellNode) {
+    if (_isExternal(first, ctx)) {
       throw UnsupportedError('FORMULATEXT of external references');
     }
     if (first is CellNode) {

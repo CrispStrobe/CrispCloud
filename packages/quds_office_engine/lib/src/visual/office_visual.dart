@@ -563,8 +563,8 @@ class ChartDisplay {
     this.ink,
   });
 
-  /// The color behind a chart that has no frame and no color of its own, as
-  /// those on slides. Null for one with a white ground and a frame.
+  /// The underlying page color for a frameless chart. The page itself may
+  /// also contain pictures or gradients. Null for a chart with a white frame.
   String? ground;
 
   /// The color of the letters, or null for dark ones.
@@ -3706,13 +3706,16 @@ class OfficeVisualObject {
     required this.width,
     required this.height,
     required this.picture,
+    this.offsetX = 0,
+    this.offsetY = 0,
   });
 
   final WmlOpaqueBlock content;
   final Uint8List preview;
 
-  /// The size and the look that it has in [content].
+  /// The size, position, and appearance that it has in [content].
   final double width, height;
+  final double offsetX, offsetY;
   final PictureAdjust picture;
 }
 

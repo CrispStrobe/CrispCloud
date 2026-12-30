@@ -298,6 +298,7 @@ final class _OfficeFormulaPreflight {
       case CellNode(:final ref):
         _range(SmlRange(ref, ref));
       case RangeNode(:final range):
+      case ExternalRangeNode(:final range):
         _range(range);
       case BinaryNode(:final left, :final right):
         _visit(left, sheet, bindings, depth + 1);
@@ -335,6 +336,8 @@ final class _OfficeFormulaPreflight {
         try {
           final named = node.resolve(_workbook, sheet);
           if (named is SmlNamedRange) _range(named.range);
+          final external = ExternalRangeNode.fromDefinition(named);
+          if (external != null) _range(external.range);
           _visitDefinedLambda(named, sheet, depth);
         } on UnsupportedError {
           // Ambiguous and unmodeled names follow native cache preservation.

@@ -220,30 +220,26 @@ List<ShapedGlyph> _measureWordRuns({
       glyph.codePoint == 0x0a ||
       glyph.codePoint == 0x0d ||
       pictures.contains(glyph.logicalIndex);
-  Object styleKey(ShapedGlyph glyph) {
-    final run = runIndex.at(glyph.logicalIndex);
-    final props = run?.properties ?? runIndex._fallback;
-    return (
+  String familyOf(ShapedGlyph glyph, WmlRunProps props) =>
       OfficeTypeface.familyForRun(
         props,
         glyph.codePoint == 0 && !labels.containsKey(glyph.logicalIndex)
             ? _sourceCodePoint(text, glyph.logicalIndex)
             : glyph.codePoint,
-      ),
-      props.fontSizeHalfPoints,
-      props.kerningHalfPoints,
-      props.bold,
-      props.italic,
-      props.color,
-      props.underline,
-      props.strike,
-      WmlHighlight.toRgb(props.highlight) ?? props.highlight,
-      props.vertAlign,
-      props.positionHalfPoints,
-      runIndex.commentKey(run),
-      glyph.level,
-    );
-  }
+      );
+  Object styleKey(WmlRun? run, WmlRunProps props) => (
+    props.fontSizeHalfPoints,
+    props.kerningHalfPoints,
+    props.bold,
+    props.italic,
+    props.color,
+    props.underline,
+    props.strike,
+    WmlHighlight.toRgb(props.highlight) ?? props.highlight,
+    props.vertAlign,
+    props.positionHalfPoints,
+    runIndex.commentKey(run),
+  );
 
   var start = 0;
   while (start < glyphs.length) {
@@ -253,19 +249,33 @@ List<ShapedGlyph> _measureWordRuns({
       continue;
     }
     final label = labels[first.logicalIndex];
-    final key = styleKey(first);
+    final run = runIndex.at(first.logicalIndex);
+    final props = run?.properties ?? runIndex._fallback;
+    late final family = familyOf(first, props);
+    Object? style;
     var end = start + 1;
     while (end < glyphs.length && !separator(glyphs[end])) {
       final next = glyphs[end];
       if (label != null) {
         if (next.logicalIndex != first.logicalIndex) break;
-      } else if (labels.containsKey(next.logicalIndex) ||
-          styleKey(next) != key) {
-        break;
+      } else {
+        if (next.level != first.level ||
+            labels.containsKey(next.logicalIndex)) {
+          break;
+        }
+        final nextRun = runIndex.at(next.logicalIndex);
+        final nextProps = nextRun?.properties ?? runIndex._fallback;
+        // A single source run shares paint formatting. Its glyphs can still
+        // select different script fonts, even at the same embedding level.
+        if (familyOf(next, nextProps) != family ||
+            (!identical(nextRun, run) &&
+                styleKey(nextRun, nextProps) !=
+                    (style ??= styleKey(run, props)))) {
+          break;
+        }
       }
       end++;
     }
-    final props = runIndex.propsAt(first.logicalIndex);
     final String runText;
     final offsets = <int>[];
     if (label != null) {

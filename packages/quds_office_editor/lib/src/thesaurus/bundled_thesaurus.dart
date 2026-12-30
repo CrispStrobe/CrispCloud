@@ -2,9 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show FlutterError;
 import 'package:flutter/services.dart';
+import 'package:quds_office_engine/bundled_thesaurus_manifest.dart';
 import 'package:quds_office_engine/quds_office_engine.dart';
-
-import 'bundled_thesaurus_manifest.dart';
 
 /// The installed English and German packs. No document text leaves the device.
 /// Packs and individual shards are read only when a user requests a lookup.

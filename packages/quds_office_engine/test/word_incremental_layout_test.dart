@@ -180,6 +180,59 @@ void main() {
     expect(WordIncrementalLayoutStats.blocksLaidOut, lessThan(15));
   });
 
+  test('an undeclared text edit in a later control still reflows', () {
+    final first = _p('First edit');
+    final wrapped = _p('Original text in the control');
+    document = WmlDocument(
+      sections: [
+        WmlSection(blocks: [_p('Before'), first, _p('After')]),
+        WmlSection(
+          blocks: [
+            _p('Second section'),
+            WmlContentControlBlock(
+              control: WmlContentControlData(
+                xml: '<w:sdtPr/>',
+                sourcePartUri: '/word/document.xml',
+                relationships: const [],
+              ),
+              blocks: [wrapped],
+            ),
+            _p('End'),
+          ],
+        ),
+      ],
+    );
+    laid = engine.layout(document, updateFields: false);
+
+    runOf(first).text += '!';
+    runOf(wrapped).text = 'Updated text in the control';
+    relayout([first]);
+
+    expect(WordIncrementalLayoutStats.incremental, 1);
+    expect(
+      laid.pages.expand((page) => page.lines).map((line) => line.text),
+      contains('Updated text in the control'),
+    );
+  });
+
+  test('incremental layout detects an equal-text paragraph replacement', () {
+    final blocks = document.sections.first.blocks;
+    final original = blocks[10] as WmlParagraph;
+    final replacement = _p(
+      original.text,
+      props: WmlRunProps(fontSizeHalfPoints: 48),
+    );
+    blocks[10] = replacement;
+    relayout([]);
+
+    expect(WordIncrementalLayoutStats.incremental, 1);
+    final sources = laid.pages
+        .expand((page) => page.lines)
+        .map((line) => line.sourceParagraph);
+    expect(sources, contains(same(replacement)));
+    expect(sources, isNot(contains(same(original))));
+  });
+
   test(
     'changing contextual spacing and style invalidates the adjacent gap',
     () {

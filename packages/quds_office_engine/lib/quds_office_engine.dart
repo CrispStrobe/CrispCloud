@@ -74,6 +74,8 @@ export 'src/pdf/pdf_report_builder.dart';
 export 'src/pdf/pdf_save_options.dart';
 export 'src/pdf/pdf_stream.dart';
 export 'src/pdf/raster/pdf_page_raster.dart';
+export 'src/proofing/arabic_classical_glossary.dart' show classicalArabicGloss;
+export 'src/proofing/arabic_classical_rank.dart';
 export 'src/proofing/arabic_morphology.dart';
 export 'src/proofing/arabic_vowel_readings.dart';
 export 'src/proofing/arabic_vowels.dart';

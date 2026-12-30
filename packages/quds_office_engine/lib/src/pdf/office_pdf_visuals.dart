@@ -676,6 +676,15 @@ abstract final class OfficePdfVisuals {
     final pathPrecision = worksheet ? 5 : 3;
     // The title painter can leave a text object open. The slices are paths.
     canvas.endText();
+    final hole = layout.radius * visual.chart.holeSize.clamp(10, 90) / 100;
+    final transparentHole = visual.chart.ring && visual.chart.ground != null;
+    if (transparentHole) {
+      canvas.save();
+      canvas.rect(x, y, w, h);
+      _circle(canvas, cx, cy, hole);
+      canvas.closePath();
+      canvas.clip(evenOdd: true);
+    }
     // White lines keep several rings apart.
     final separated = visual.chart.ring && visual.importedRings != null;
     if (separated) {
@@ -726,9 +735,10 @@ abstract final class OfficePdfVisuals {
       }
     }
     if (separated) canvas.restore();
-    if (visual.chart.ring) {
-      final hole = layout.radius * visual.chart.holeSize.clamp(10, 90) / 100;
-      canvas.setFillColor(visual.chart.ground ?? 'FFFFFF');
+    if (transparentHole) {
+      canvas.restore();
+    } else if (visual.chart.ring) {
+      canvas.setFillColor('FFFFFF');
       _circle(canvas, cx, cy, hole);
       canvas.fill();
     }

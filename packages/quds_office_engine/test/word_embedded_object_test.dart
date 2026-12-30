@@ -10,6 +10,7 @@ const _ns =
     'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
     'xmlns:v="urn:schemas-microsoft-com:vml" '
     'xmlns:o="urn:schemas-microsoft-com:office:office" '
+    'xmlns:w10="urn:schemas-microsoft-com:office:word" '
     'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
 
 final _png = base64Decode(
@@ -111,6 +112,56 @@ void main() {
     expect(again.picture.altDescription, 'a "sum" & more');
   });
 
+  test('border and rotation edits keep the equation and its preview', () async {
+    final document = WordDeserializer().read(_package(_inText(_object())));
+    _picture(document).picture
+      ..rotationDeg = 37.5
+      ..borderColor = '2B579A'
+      ..borderWidth = 2.25;
+    final bytes = await OfficeIsolateSave.word(document);
+    final saved = OpcPackage.openBytes(bytes);
+    _expectWhole(saved);
+    expect(_xml(saved), contains('width:60pt;height:30pt;rotation:37.5'));
+    expect(_xml(saved), contains('strokecolor="#2B579A"'));
+    expect(_xml(saved), contains('strokeweight="2.25pt"'));
+    final reopened = WordDeserializer().readBytes(bytes);
+    final look = _picture(reopened).picture;
+    expect(
+      (look.rotationDeg, look.borderColor, look.borderWidth),
+      (37.5, '2B579A', 2.25),
+    );
+    _expectWhole(WordSerializer().write(reopened));
+  });
+
+  test('reads a native stroke and can remove it and reset rotation', () {
+    final object = _object(style: 'width:60pt;height:30pt;rotation:-15')
+        .replaceFirst(
+          '<v:imagedata',
+          '<v:stroke on="t" color="#268" weight="4px" dashstyle="dash"/>'
+              '<v:imagedata',
+        );
+    final document = WordDeserializer().read(_package(_inText(object)));
+    final look = _picture(document).picture;
+    expect(
+      (look.rotationDeg, look.borderColor, look.borderWidth),
+      (345, '226688', 3),
+    );
+    expect(_xml(WordSerializer().write(document)), contains('rotation:-15'));
+    look
+      ..rotationDeg = 0
+      ..borderColor = ''
+      ..borderWidth = 0;
+    final saved = WordSerializer().write(document);
+    _expectWhole(saved);
+    expect(_xml(saved), contains('dashstyle="dash"'));
+    expect(_xml(saved), contains('stroked="f"'));
+    final again = _picture(WordDeserializer().readBytes(saved.save())).picture;
+    expect(
+      (again.rotationDeg, again.borderColor, again.borderWidth),
+      (0, '', 0),
+    );
+  });
+
   test('another picture in its place is only a picture', () {
     final document = WordDeserializer().read(_package(_inText(_object())));
     final other = Uint8List.fromList([..._png, 0]);
@@ -169,6 +220,91 @@ void main() {
     );
     expect(document.visuals, isEmpty);
     _expectWhole(WordSerializer().write(document));
+  });
+
+  test('a floating preview wraps text and preserves its embedding', () async {
+    final object =
+        _object(
+          style:
+              'position:absolute;margin-left:12pt;margin-top:0pt;'
+              'width:60pt;height:30pt;z-index:9;mso-wrap-distance-right:7pt',
+        ).replaceFirst(
+          '</v:shape>',
+          '<w10:wrap type="square" anchorx="margin" anchory="margin"/></v:shape>',
+        );
+    final document = WordDeserializer().read(_package(_inText(object)));
+    final picture = _picture(document);
+    final anchor = document.paragraphs.single.inlines
+        .whereType<WmlRun>()
+        .singleWhere((run) => run.paragraphAnchoredPicture != null);
+    expect(anchor.text, isEmpty);
+    expect(document.paragraphs.single.text, 'so  holds');
+    final layout = WordLayoutEngine(font: null);
+    final page = layout.layout(document).pages.single;
+    final box = page.frames.single;
+    expect(box.visual, same(picture));
+    expect(box.isParagraphAnchoredPicture, isTrue);
+    expect(box.x, closeTo(document.sections.single.margins.left + 12, .01));
+    expect(page.lines.first.x, greaterThanOrEqualTo(box.x + box.width + 6.99));
+
+    final unchanged = WordSerializer().write(document);
+    _expectWhole(unchanged);
+    expect(_xml(unchanged), contains('z-index:9'));
+    expect(_xml(unchanged), contains('anchory="margin"'));
+    picture
+      ..offsetX = 36.5
+      ..picture.wrap = PictureWrap.topAndBottom
+      ..picture.wrapDistB = 6;
+    final bytes = await OfficeIsolateSave.word(document);
+    _expectWhole(OpcPackage.openBytes(bytes));
+    final reopened = WordDeserializer().readBytes(bytes);
+    final saved = _picture(reopened);
+    expect((saved.offsetX, saved.offsetY), (36.5, 0));
+    expect(saved.picture.wrap, PictureWrap.topAndBottom);
+    expect(saved.picture.wrapDistB, 6);
+    expect(
+      saved.picture.horizontalReference,
+      PictureHorizontalReference.margin,
+    );
+    expect(saved.picture.verticalReference, PictureVerticalReference.margin);
+    final after = layout.layout(reopened).pages.single;
+    expect(
+      after.lines.first.y,
+      greaterThanOrEqualTo(after.frames.single.y + 30),
+    );
+  });
+
+  test('an inline object can become a floating preview and return inline', () {
+    final document = WordDeserializer().read(_package(_inText(_object())));
+    final run = document.paragraphs.single.inlines
+        .whereType<WmlRun>()
+        .singleWhere((run) => run.inlineVisual != null);
+    final visual = run.inlineVisual!.visual;
+    run.text = '';
+    visual
+      ..offsetX = 48
+      ..offsetY = 62
+      ..picture.wrap = PictureWrap.inFront;
+    final floating = WordSerializer().write(document);
+    _expectWhole(floating);
+    final reopened = WordDeserializer().readBytes(floating.save());
+    final moved = _picture(reopened);
+    expect((moved.offsetX, moved.offsetY), (48, 62));
+    expect(moved.picture.wrap, PictureWrap.inFront);
+    expect(moved.picture.horizontalReference, PictureHorizontalReference.page);
+    expect(moved.picture.verticalReference, PictureVerticalReference.page);
+    reopened.paragraphs.single.inlines
+            .whereType<WmlRun>()
+            .singleWhere((run) => run.paragraphAnchoredPicture != null)
+            .text =
+        '\uFFFC';
+    moved.picture.wrap = PictureWrap.inline;
+    final inline = WordSerializer().write(reopened);
+    _expectWhole(inline);
+    expect(_xml(inline), isNot(contains('position:absolute')));
+    final again = WordDeserializer().readBytes(inline.save());
+    expect(again.paragraphs.single.text, 'so \uFFFC holds');
+    expect(_picture(again).picture.wrap, PictureWrap.inline);
   });
 
   test('an old picture with a new look becomes a new picture', () {

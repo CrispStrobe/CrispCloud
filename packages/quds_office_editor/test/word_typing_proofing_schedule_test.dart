@@ -91,6 +91,18 @@ WmlDocument _document({int paragraphs = 40}) => WmlDocument(
   ],
 );
 
+final class _CountedParagraph extends WmlParagraph {
+  _CountedParagraph() : super(inlines: [WmlRun(text: 'Unchanged.')]);
+
+  int reads = 0;
+
+  @override
+  String get text {
+    reads++;
+    return super.text;
+  }
+}
+
 final class _Harness {
   _Harness(this.controller, this.spelling, this.grammar);
   final WordEditorController controller;
@@ -376,6 +388,97 @@ void main() {
     await _drain(tester, h);
   });
 
+  testWidgets('a burst checks the latest sentence once at the first gap', (
+    tester,
+  ) async {
+    final h = _setup();
+    await _settle(tester, h.controller);
+    h.clearCalls();
+    h.caretAtEnd(1);
+    for (final char in ' Feler und und. Weiter'.split('')) {
+      final next = '${h.paragraph(1).text}$char';
+      h.controller.input.updateEditingValue(
+        TextEditingValue(
+          text: next,
+          selection: TextSelection.collapsed(offset: next.length),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 90));
+    }
+    expect(h.calls, 0);
+    await tester.pump(_afterWord);
+    final text = h.paragraph(1).text;
+    expect(h.spellingCalls, [text]);
+    expect(h.grammarCalls, [text]);
+    expect(h.painted(1, 'spelling'), isTrue);
+    expect(h.painted(1, 'repeat'), isTrue);
+    await _drain(tester, h);
+    expect(h.calls, 2);
+    expect(h.session.summary.complete, isTrue);
+  });
+
+  testWidgets('a pause reuses slow spelling and adds only grammar', (
+    tester,
+  ) async {
+    final h = _setup();
+    await _settle(tester, h.controller);
+    h.clearCalls();
+    h.caretAtEnd(1);
+    final gate = h.spelling.gate = Completer<void>();
+    await h.type(tester, ' Feler und und ');
+    await tester.pump(_afterWord);
+    await tester.pump(WordProofingTiming.idle);
+    final text = h.paragraph(1).text;
+    expect(h.spellingCalls, [text]);
+    expect(h.grammarCalls, isEmpty);
+    gate.complete();
+    await _drain(tester, h);
+    expect(h.spellingCalls, [text]);
+    expect(h.grammarCalls, [text]);
+    expect(h.session.summary.complete, isTrue);
+    expect(h.painted(1, 'repeat'), isTrue);
+  });
+
+  testWidgets('a stale provider cannot scan or republish during typing', (
+    tester,
+  ) async {
+    final untouched = _CountedParagraph();
+    final target = WmlParagraph(inlines: [WmlRun(text: 'Start Feler')]);
+    final h = _setup(
+      document: WmlDocument(
+        sections: [
+          WmlSection(blocks: [target, untouched]),
+        ],
+      ),
+    );
+    await _settle(tester, h.controller);
+    h.clearCalls();
+    h.caret(0, 0);
+    final gate = h.grammar.gate = Completer<void>();
+    await h.type(tester, 'und und. ');
+    await tester.pump(_afterWord);
+    expect(h.grammarCalls, [target.text]);
+    // The full pause has elapsed, but this revision is still being checked.
+    await tester.pump(WordProofingTiming.idle);
+    expect(h.grammarCalls, [target.text]);
+    await h.type(tester, 'Weiter');
+    untouched.reads = 0;
+    gate.complete();
+    h.grammar.gate = null;
+    await tester.pump();
+    expect(untouched.reads, 0);
+    final mark = h.session.paintFindingsLookup!(target)!.single;
+    expect(mark.ruleId, 'spelling');
+    expect(target.text.substring(mark.start, mark.end), 'Feler');
+    await h.type(tester, 'text');
+    expect(h.grammarCalls, hasLength(1));
+    await _drain(tester, h);
+    expect(h.grammarCalls, hasLength(2));
+    expect(h.grammarCalls.last, target.text);
+    expect(h.painted(0, 'repeat'), isTrue);
+    expect(h.session.summary.complete, isTrue);
+  });
+
   testWidgets('the word under the caret is never flagged while typing', (
     tester,
   ) async {
@@ -546,6 +649,55 @@ void main() {
     expect(h.flagged(1, 'repeat'), isTrue);
   });
 
+  testWidgets('manual mode cancels pending and in-flight automatic checks', (
+    tester,
+  ) async {
+    final h = _setup();
+    await _settle(tester, h.controller);
+    h.clearCalls();
+    h.caretAtEnd(1);
+    final gate = h.spelling.gate = Completer<void>();
+    await h.type(tester, ' Feler ');
+    await tester.pump(_afterWord);
+    expect(h.spellingCalls, [h.paragraph(1).text]);
+    h.session.schedule = const WordProofingSchedule(
+      mode: WordProofingMode.manual,
+    );
+    expect(h.session.summary.scheduled, isFalse);
+    gate.complete();
+    h.spelling.gate = null;
+    await tester.pump(WordProofingTiming.backgroundIdle);
+    expect(h.calls, 1);
+    expect(h.painted(1, 'spelling'), isFalse);
+    await _complete(tester, h.controller.checkDocumentProofing());
+    expect(h.painted(1, 'spelling'), isTrue);
+    expect(h.session.summary.complete, isTrue);
+  });
+
+  testWidgets('an immediate explicit check keeps the caret word visible', (
+    tester,
+  ) async {
+    final h = _setup();
+    await _settle(tester, h.controller);
+    h.clearCalls();
+    h.caretAtEnd(1);
+    final gate = h.grammar.gate = Completer<void>();
+    h.controller.insertText(' Feler');
+    // Start the explicit check before the queued typing observation runs.
+    final check = h.controller.checkDocumentProofing();
+    await tester.pump(_afterWord);
+    expect(h.grammarCalls, [h.paragraph(1).text]);
+    h.session.schedule = const WordProofingSchedule(
+      mode: WordProofingMode.manual,
+    );
+    expect(h.controller.checkDocumentProofing(), same(check));
+    gate.complete();
+    await _complete(tester, check);
+    expect(h.calls, 2);
+    expect(h.painted(1, 'spelling'), isTrue);
+    expect(h.session.summary.complete, isTrue);
+  });
+
   testWidgets('spelling and grammar while typing can be turned off', (
     tester,
   ) async {
@@ -576,8 +728,8 @@ void main() {
     h.caretAtEnd(3);
     await h.type(tester, ' x');
     await tester.pump(const Duration(seconds: 10));
-    // The word check after the space ran 150 ms later, on the same text the
-    // pause pass saw: the pause pass only added grammar.
+    // The word check waited for the gap after x. The pause sees the same
+    // text, so it only adds grammar.
     expect(h.spellingCalls, ['Paragraph 3 is clean. x']);
     expect(h.grammarCalls, ['Paragraph 3 is clean. x']);
   });

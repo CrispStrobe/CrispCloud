@@ -676,6 +676,43 @@ void main() {
     },
   );
 
+  testWidgets('the embedded Writing pane stays in place during typing', (
+    tester,
+  ) async {
+    final harness = _SurfaceHarness(text: 'Ein Feler.');
+    try {
+      await harness.mount(tester);
+      final controller = harness.controller;
+      controller.openReviewPane();
+      await _flush(tester);
+      controller.caret
+        ..logicalIndex = controller.document.paragraphs.single.text.length
+        ..collapseSelection();
+      controller.refreshView();
+      await harness.focusDocument(tester);
+
+      controller.insertText('a');
+      await tester.pump(const Duration(milliseconds: 80));
+      final pane = tester.widget<Material>(_key('word-review-pane'));
+      for (final char in ['b', 'c']) {
+        controller.insertText(char);
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(tester.widget<Material>(_key('word-review-pane')), same(pane));
+      }
+      expect(harness.focus.hasPrimaryFocus, isTrue);
+      expect(controller.document.paragraphs.single.text, 'Ein Feler.abc');
+
+      controller.setReviewPaneTab(WordReviewPaneTab.changes);
+      await _frames(tester);
+      expect(_key('live-review-track'), findsOneWidget);
+      controller.closeReviewPane();
+      await _frames(tester);
+      expect(_key('word-review-pane'), findsNothing);
+    } finally {
+      await harness.close(tester);
+    }
+  });
+
   testWidgets('Escape closes the pane from its focused reviewer field', (
     tester,
   ) async {

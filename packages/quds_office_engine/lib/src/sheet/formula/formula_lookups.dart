@@ -55,7 +55,8 @@ final class _LookupGrid {
         node is NamedRangeNode &&
         node.sheetName == null &&
         ctx.lets.containsKey(node.name.toUpperCase());
-    final reference = node is CallNode || node is ExternalCellNode || isBinding
+    final reference =
+        node is CallNode || isBinding || FormulaFunctions._isExternal(node, ctx)
         ? null
         : FormulaFunctions._conditionalRange(ctx, node);
     if (reference is FormulaErrorValue) return reference;

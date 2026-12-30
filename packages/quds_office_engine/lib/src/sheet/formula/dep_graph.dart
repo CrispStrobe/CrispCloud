@@ -32,13 +32,20 @@ class FormulaDepGraph {
     _unmodeledDependencies.clear();
     _spillCandidates.clear();
     circular.clear();
+    final externalScan = FormulaBudget();
     for (final SmlWorksheet sheet in workbook.sheets) {
       for (final SmlCell cell in sheet.allCells) {
         if (cell.formula == null || cell.formula!.isEmpty) {
           continue;
         }
         final String key = _key(sheet, cell.ref);
-        final dependencies = _collect(cell.formula!, sheet, cell.ref, key);
+        final dependencies = _collect(
+          cell.formula!,
+          sheet,
+          cell.ref,
+          key,
+          externalScan,
+        );
         if (cell.spillRange != null) _spillCandidates.add(key);
         _deps[key] = dependencies ?? <String>{};
         if (dependencies == null) _unmodeledDependencies.add(key);
@@ -199,6 +206,7 @@ class FormulaDepGraph {
     SmlWorksheet sheet,
     SmlCellRef ref,
     String key,
+    FormulaBudget externalScan,
   ) {
     final Set<String> out = <String>{};
     var tooLarge = false;
@@ -208,14 +216,19 @@ class FormulaDepGraph {
         case ExternalCellNode():
           // A complete stored value is a constant. A missing one makes the
           // dependency set incomplete, so the parent keeps its saved result.
-          node.eval(
-            FormulaContext(
-              workbook: workbook,
-              sheet: sheet,
-              origin: const SmlCellRef(0, 0),
-              budget: FormulaBudget(),
-            ),
-          );
+          node.cachedValue(workbook, node.ref);
+        case ExternalRangeNode(:final range):
+          // Check completeness without building an array or adding local edges.
+          // Otherwise a local cycle could override an unavailable saved result.
+          if (range.cellCount > workbook.externalCellValues.length ||
+              range.cellCount > maxDependencyCells) {
+            tooLarge = true;
+            return;
+          }
+          externalScan.spendRange(range.cellCount);
+          for (final ref in range.cells) {
+            node.cachedValue(workbook, ref);
+          }
         case CellNode(:final SmlCellRef ref, :final String? sheetName):
           final SmlWorksheet? target = sheetName == null
               ? sheet
@@ -330,6 +343,12 @@ class FormulaDepGraph {
             break;
           }
           final named = node.resolve(workbook, sheet);
+          final external = ExternalRangeNode.fromDefinition(named);
+          if (external != null) {
+            _spillCandidates.add(key);
+            walk(external, bindings);
+            break;
+          }
           if (named is! SmlNamedRange) {
             if (named is SmlFormulaName || node.sheetName != null) {
               // Validate only scalar/opaque definitions. An unsupported name

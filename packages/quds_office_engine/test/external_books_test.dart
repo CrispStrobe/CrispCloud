@@ -65,6 +65,139 @@ void main() {
     );
   });
 
+  test(
+    'recalculates stale direct and named ranges across XLS, XLSX and ODS',
+    () {
+      final old = LegacySheetReader.readBytes(links());
+      for (final book in [old, saved(old), openDocument(old)]) {
+        final sheet = book.firstSheet;
+        for (final address in ['A2', 'A7']) {
+          sheet.cellA1(address).value = -1;
+        }
+        FormulaDepGraph(book).recalculate();
+        expect(sheet.cellA1('A2').value, 12.75);
+        expect(sheet.cellA1('A7').value, 12.75);
+        book.externalCellValues[(1, 'prices', 'B2')] = 4;
+        FormulaDepGraph(book).recalculate();
+        expect(sheet.cellA1('A2').value, 14.75);
+        expect(sheet.cellA1('A7').value, 14.75);
+      }
+    },
+  );
+
+  test(
+    'uses the link index, sheet name and rectangle for lookups and arrays',
+    () {
+      final book = SmlWorkbook();
+      book.externalCellValues.addAll({
+        (1, 'prices', 'A1'): 'Tea',
+        (1, 'prices', 'A2'): 'Milk',
+        (1, 'prices', 'B1'): 7,
+        (1, 'prices', 'B2'): 3,
+        (2, "joe's data", 'B1'): 10,
+        (2, "joe's data", 'B2'): 20,
+        (2, "joe's data", 'C1'): 30,
+        (2, "joe's data", 'C2'): 40,
+        (1, "joe's data", 'B1'): 999,
+      });
+      final sheet = book.firstSheet;
+      sheet.cellA1('A1').formula =
+          r'VLOOKUP("Milk",[1]Prices!$A$1:$B$2,2,FALSE)';
+      sheet.cellA1('A2').formula = r"SUM('[2]Joe''s Data'!$C$2:$B$1)";
+      sheet.cellA1('A3').formula = 'SUM([1]PRICES!B1:B2*2)';
+      sheet.cellA1('A4').formula = 'INDEX([1]Prices!A1:B2,1,2)';
+      sheet.cellA1('A5').formula = 'SUM([1]Prices!A1:B2)';
+      sheet.cellA1('A6').formula = 'D2+1';
+      sheet.cellA1('C1').formula = '[1]Prices!A1:B2';
+      FormulaDepGraph(book).recalculate();
+      expect(
+        [for (var i = 1; i <= 6; i++) sheet.cellA1('A$i').value],
+        [3, 100, 20, 7, 10, 4],
+      );
+      expect(sheet.cellA1('C2').value, 'Milk');
+      expect(sheet.cellA1('D1').value, 7);
+      expect(sheet.cellA1('D2').value, 3);
+    },
+  );
+
+  test('keeps native errors distinct from text and missing values', () {
+    final book = SmlWorkbook();
+    book.externalCellValues.addAll({
+      (1, 'data', 'B1'): 4,
+      (1, 'data', 'B2'): '#N/A',
+      (1, 'data', 'B3'): const FormulaErrorValue('#N/A'),
+    });
+    final sheet = book.firstSheet;
+    sheet.cellA1('A1').formula = 'SUM([1]Data!B1:B2)';
+    sheet.cellA1('A2').formula = 'SUM([1]Data!B1:B3)';
+    sheet.cellA1('A3').formula = 'IFNA(SUM([1]Data!B1:B3),5)';
+    FormulaDepGraph(book).recalculate();
+    expect(sheet.cellA1('A1').value, 4);
+    expect(sheet.cellA1('A2').value, '#N/A');
+    expect(sheet.cellA1('A2').type, SmlCellType.error);
+    expect(sheet.cellA1('A3').value, 5);
+  });
+
+  test('incomplete rectangles preserve saved results and dependents', () {
+    final book = SmlWorkbook();
+    book.externalCellValues.addAll({
+      (1, 'data', 'B1'): 4,
+      (1, 'data', 'B3'): 8,
+      (2, 'data', 'B2'): 100,
+    });
+    final sheet = book.firstSheet;
+    final formulas = [
+      'IFERROR(SUM([1]Data!B1:B3),0)',
+      'A1+1',
+      'A3+SUM([1]Data!B1:B3)',
+      'SUM([1]Data!A1:XFD1048576)',
+      'SUM([1]Data!B1:XFE1)',
+      'SUM([1]Data!B:B)',
+      'SHEET([1]Data!B1:B1)',
+    ];
+    for (final (i, formula) in formulas.indexed) {
+      sheet.cellA1('A${i + 1}')
+        ..formula = formula
+        ..value = 90 + i;
+    }
+    final graph = FormulaDepGraph(book)..recalculate();
+    expect(graph.circular, isEmpty);
+    for (final (i, formula) in formulas.indexed) {
+      expect(sheet.cellA1('A${i + 1}').value, 90 + i, reason: formula);
+    }
+    book.externalCellValues[(1, 'data', 'B2')] = 0;
+    graph.recalculate();
+    expect(sheet.cellA1('A1').value, 12);
+    expect(sheet.cellA1('A2').value, 13);
+    expect(sheet.cellA1('A3').value, '#CIRC!');
+  });
+
+  test('respects range limits, local bindings and legacy intersection', () {
+    final book = SmlWorkbook();
+    book.externalCellValues.addAll({
+      (1, 'data', 'B1'): 4,
+      (1, 'data', 'B2'): 8,
+    });
+    book.formulaNames.add(
+      SmlFormulaName(name: 'Rates', formula: r'[1]Data!$B$1:$B$2'),
+    );
+    final sheet = book.firstSheet;
+    sheet.cellA1('A1')
+      ..formula = 'SUM(Rates)'
+      ..value = 99;
+    FormulaDepGraph(book).recalculate(budget: FormulaBudget(maxRangeCells: 1));
+    expect(sheet.cellA1('A1').value, 99);
+    const formula = '[1]Data!B1:B2+1';
+    sheet.cellA1('A2')
+      ..formula = formula
+      ..arrayMode = (formula: formula, scalar: true);
+    sheet.cellA1('A3').formula = 'LET(Rates,42,SUM(Rates))';
+    FormulaDepGraph(book).recalculate();
+    expect(sheet.cellA1('A1').value, 12);
+    expect(sheet.cellA1('A2').value, 9);
+    expect(sheet.cellA1('A3').value, 42);
+  });
+
   test('places of other files are addresses', () {
     String target(String path) {
       final bytes = links();

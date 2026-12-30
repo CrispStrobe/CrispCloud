@@ -4,6 +4,19 @@ All notable changes to `quds_office_editor` are documented here.
 
 ## Unreleased
 
+- Keep Word keyboard actions and focus controls mounted during typing. Update
+  the document canvas directly and skip unchanged status labels.
+
+- Studio now stages native saves, creates automatic recovery copies and offers
+  command search in English, German and Arabic, including the compact menu.
+- Split editing history and each document controller into separate files.
+- Keep the current Exchange mailbox and loaded pages intact across stale refreshes.
+
+- Desktop Studio adds read-only [CrispNLP analysis](../../docs/crispnlp.md)
+  in the Word Review ribbon, including verified model downloads, local
+  inference and navigation from a prediction to the selected source text.
+  Biblical Hebrew and Qurʾanic Arabic have separate optional checkpoints.
+
 - Equations and tables of other programs in Word documents are seen, and are still there after
   saving. Pictures of old Word documents are seen, too.
 - Several pictures in a paragraph, Chinese and Japanese text and very long words go on in the next
@@ -73,6 +86,7 @@ All notable changes to `quds_office_editor` are documented here.
   sorting keeps italics and links.
 - Backspace takes the last point or accent of a letter, and whole emoji, also in
   sheet cells and slides, where it left half a character.
+
 - Typing `geht's` in German gives `geht’s`, not `geht‘s`. French, Italian of
   Switzerland, Greek, Russian, Persian, Polish and more get the quotation marks
   of their language, and Hebrew abbreviations a geresh or gershayim: `צה״ל`.
@@ -82,9 +96,11 @@ All notable changes to `quds_office_editor` are documented here.
   caret in small or capital letters. `cycleTextCase` handles final sigma, ß, and
   words that begin after a bracket, quotation mark or hyphen, and brings Greek
   accents back that capitals do not show.
+
 - `PdfFind` finds Hebrew, Greek and Syriac words however they are marked, ignores
   the case of all letters, not only A to Z, and takes Latin ligatures and the
   long s for their letters. The filters for tracked changes ignore marks, too.
+
 - Everything about Zotero is there in German and Arabic: citations, the
   bibliography, search, notes, tags, and what Zotero answers. The language is
   that of `Localizations`; English is shown for the others. Citations begin in

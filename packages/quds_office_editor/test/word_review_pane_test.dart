@@ -66,6 +66,18 @@ class _PaneProvider extends OfficeProofingProvider {
   }
 }
 
+final class _CountedParagraph extends WmlParagraph {
+  _CountedParagraph() : super(inlines: [WmlRun(text: 'Unchanged Feler.')]);
+
+  int reads = 0;
+
+  @override
+  String get text {
+    reads++;
+    return super.text;
+  }
+}
+
 Finder _key(String value) => find.byKey(ValueKey<String>(value));
 
 WordEditorController _controller({
@@ -296,6 +308,21 @@ void main() {
     final controller = _controller(text: 'Feler is are Feler.');
     await _mount(tester, controller);
     expect(controller.proofing.summary.issues, hasLength(3));
+    final visibleFindings = find.byWidgetPredicate((widget) {
+      final key = widget.key;
+      return widget is ListTile &&
+          key is ValueKey<String> &&
+          key.value.startsWith('live-proofing-item-');
+    });
+    expect(visibleFindings, findsNothing);
+    await _tap(tester, _key('live-proofing-list'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(visibleFindings, findsNWidgets(3));
+    await _tap(tester, visibleFindings.last);
+    expect(controller.selectedProofingIssue?.finding.start, 13);
+    final list = tester.widget<ListView>(_key('live-review-proofing-content'));
+    list.controller!.jumpTo(0);
+    await tester.pump();
     await _tap(tester, _key('live-proofing-filter'));
     await _tap(tester, find.text('Grammar').last);
     expect(_text(tester, 'live-proofing-message'), 'Use one verb.');
@@ -448,6 +475,49 @@ void main() {
       );
     },
   );
+
+  testWidgets('the writing pane waits for a pause before rebinding results', (
+    tester,
+  ) async {
+    final other = _CountedParagraph();
+    final first = WmlParagraph(inlines: [WmlRun(text: 'Ein Feler.')]);
+    final controller = _controller(
+      document: WmlDocument(
+        sections: [
+          WmlSection(blocks: [first, other]),
+        ],
+      ),
+    );
+    controller.proofing.enabled = true;
+    await _mount(tester, controller);
+    controller.caret
+      ..logicalIndex = first.text.length
+      ..collapseSelection();
+    controller.refreshView();
+    await tester.pump();
+
+    Widget? displayedMessage;
+    for (final char in ['a', 'b', 'c']) {
+      controller.insertText(char);
+      // Layout may read the other paragraph while applying the edit. The
+      // pane's rebuild should not scan it again for a proofing report.
+      other.reads = 0;
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(other.reads, 0);
+      expect(_text(tester, 'live-proofing-message'), 'Check this spelling.');
+      expect(_enabled(tester, 'live-proofing-replace-0'), isFalse);
+      final message = tester.widget<Text>(_key('live-proofing-message'));
+      expect(message, same(displayedMessage ?? message));
+      displayedMessage = message;
+    }
+
+    await _drain(tester);
+    expect(_enabled(tester, 'live-proofing-replace-0'), isTrue);
+    expect(
+      controller.proofing.publishedSummary.issues.first.sourceText,
+      'Ein Feler.abc',
+    );
+  });
 
   for (final arabic in <bool>[false, true]) {
     testWidgets(

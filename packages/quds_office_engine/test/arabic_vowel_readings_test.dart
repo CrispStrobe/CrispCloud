@@ -19,6 +19,7 @@ class _Morph implements ArabicContextMorphology {
   final queries = <String>[];
   final contexts = <List<String>>[];
   bool fail = false;
+  bool offline = false;
 
   @override
   Future<Map<String, List<ArabicAnalysis>>> analyzeWords(
@@ -33,6 +34,7 @@ class _Morph implements ArabicContextMorphology {
     List<List<String>> sentences,
   ) async {
     contexts.addAll(sentences);
+    if (offline) throw const FormatException('context model unavailable');
     if (fail) return [];
     return [
       [
@@ -50,6 +52,21 @@ class _Morph implements ArabicContextMorphology {
 
 void main() {
   const word = 'النُّبوة';
+  test('both editor views fall back once after a failed model call', () async {
+    final morph = _Morph()..offline = true;
+    final result = await lookupArabicWord(
+      morph,
+      word,
+      sentence: ['في', word],
+      index: 1,
+    );
+    expect(result.ranked, isNull);
+    expect(result.analyses, _analyses);
+    expect(morph.queries, [word]);
+    expect(morph.contexts, hasLength(1));
+    expect(await arabicVowelReadings(morph, word, -1, 3), isEmpty);
+    expect(await arabicVowelReadings(morph, word, 0, 100), isEmpty);
+  });
   test(
     'preserves letters and marks per position, deduplicates, shows dictionary lemma and root',
     () async {

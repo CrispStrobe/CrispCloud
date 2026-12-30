@@ -105,7 +105,7 @@ abstract final class _BatchUnits {
         return _areaOfSheet(sheetName, ctx);
       case WholeAxisRangeNode(:final sheetName):
         return _areaOfSheet(sheetName, ctx);
-      case ExternalCellNode():
+      case ExternalReferenceNode():
         return 1;
       case NamedRangeNode(:final name, :final sheetName):
         if (sheetName == null &&

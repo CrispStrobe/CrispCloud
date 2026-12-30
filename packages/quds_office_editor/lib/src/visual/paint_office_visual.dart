@@ -713,6 +713,17 @@ abstract final class PaintOfficeVisual {
     final cx = rect.left + layout.cx;
     final cy = rect.top + layout.cy;
     final center = Offset(cx, cy);
+    final hole = layout.radius * visual.chart.holeSize.clamp(10, 90) / 100;
+    final transparentHole = visual.chart.ring && visual.chart.ground != null;
+    if (transparentHole) {
+      canvas.save();
+      canvas.clipPath(
+        Path()
+          ..fillType = PathFillType.evenOdd
+          ..addRect(rect)
+          ..addOval(Rect.fromCircle(center: center, radius: hole)),
+      );
+    }
     for (final slice in layout.slices) {
       if (slice.sweep == 0) continue;
       canvas.drawArc(
@@ -735,12 +746,10 @@ abstract final class PaintOfficeVisual {
           ..strokeWidth = 1.2,
       );
     }
-    if (visual.chart.ring) {
-      canvas.drawCircle(
-        center,
-        layout.radius * visual.chart.holeSize.clamp(10, 90) / 100,
-        Paint()..color = _hex(visual.chart.ground ?? 'FFFFFF'),
-      );
+    if (transparentHole) {
+      canvas.restore();
+    } else if (visual.chart.ring) {
+      canvas.drawCircle(center, hole, Paint()..color = const Color(0xFFFFFFFF));
     }
     for (final label in layout.dataLabels) {
       _label(

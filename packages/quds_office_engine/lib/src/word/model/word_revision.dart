@@ -168,6 +168,7 @@ class WmlRevisionSnapshot {
   /// Restores the original change objects as well as their mutable ranges.
   void restore(WmlDocument document) {
     document.trackRevisions = _tracking;
+    if (_states.isEmpty && document.revisions.isEmpty) return;
     document.revisions
       ..clear()
       ..addAll(_states.map((state) => state.revision));
@@ -409,6 +410,7 @@ abstract final class WordRevisions {
     WmlParagraph paragraph,
     String previousText,
   ) {
+    if (document.revisions.isEmpty) return;
     final text = paragraph.text;
     if (previousText == text) return;
     var start = 0;

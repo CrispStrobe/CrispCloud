@@ -1483,7 +1483,15 @@ class WordDeserializer {
           run.text = '';
         }
         (inlines ??= <WmlInline>[]).add(
-          _readEmbedded(reader, package, docUri, run)!,
+          _readEmbedded(
+            reader,
+            package,
+            docUri,
+            run,
+            allowFloating:
+                pictureScope == _ParagraphPictureScope.body &&
+                _openFields.isEmpty,
+          )!,
         );
       } else if (reader.localName == 'object' &&
           reader.namespaceUri == OfficeNamespaces.w) {
@@ -1493,7 +1501,15 @@ class WordDeserializer {
           );
           run.text = '';
         }
-        final embedded = _readEmbedded(reader, package, docUri, run);
+        final embedded = _readEmbedded(
+          reader,
+          package,
+          docUri,
+          run,
+          allowFloating:
+              pictureScope == _ParagraphPictureScope.body &&
+              _openFields.isEmpty,
+        );
         if (embedded != null) (inlines ??= <WmlInline>[]).add(embedded);
       } else if (reader.localName == 'object' ||
           reader.localName == 'drawing' ||
@@ -5704,19 +5720,26 @@ class WordDeserializer {
   /// RegExp API.
   static final RegExp _cachedPageResult = RegExp(r'^\s*\d+\s*$');
 
-  /// A `w:object` or `w:pict` of [run]: as a picture that keeps it, or as
-  /// something that is not seen, but saved again.
+  /// Keeps an embedded object's preview and its original package references.
   WmlInline? _readEmbedded(
     XmlPullReader reader,
     OpcPackage package,
     String docUri,
-    WmlRun run,
-  ) {
+    WmlRun run, {
+    required bool allowFloating,
+  }) {
     final element = XmlDocument.readElement(reader);
-    final visual = WordObjectIo.read(element, package, docUri);
+    final visual = WordObjectIo.read(
+      element,
+      package,
+      docUri,
+      allowFloating: allowFloating,
+    );
     if (visual != null) {
       return WmlRun(
-        text: _inlinePictureChar,
+        text: visual.picture.wrap == PictureWrap.inline
+            ? _inlinePictureChar
+            : '',
         properties: run.properties.copy(),
         commentIds: List<int>.of(_openCommentIds),
         inlineVisual: WmlVisual(visual: visual),

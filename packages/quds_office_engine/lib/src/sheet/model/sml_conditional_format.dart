@@ -648,7 +648,8 @@ class _ConditionalFormulas {
     LiteralNode() || ValueNode() => true,
     ExternalCellNode() => true,
     CellNode() => _valid(node.ref),
-    RangeNode() => _rangeAllowed(node.range),
+    RangeNode(:final range) ||
+    ExternalRangeNode(:final range) => _rangeAllowed(range),
     WholeAxisRangeNode() || LambdaInvocationNode() => false,
     BinaryNode() => _allowed(node.left, sheet) && _allowed(node.right, sheet),
     UnaryNode() => _allowed(node.expr, sheet),
@@ -664,9 +665,10 @@ class _ConditionalFormulas {
         : null;
     if (table != null) return _rangeAllowed(table);
     final name = node.resolve(workbook, sheet);
-    return name is SmlNamedRange
-        ? _rangeAllowed(name.range)
-        : name is SmlFormulaName && name.formula.length <= 8192;
+    if (name is SmlNamedRange) return _rangeAllowed(name.range);
+    if (name is! SmlFormulaName || name.formula.length > 8192) return false;
+    final external = ExternalRangeNode.fromDefinition(name);
+    return external == null || _rangeAllowed(external.range);
   }
 
   static bool _valid(SmlCellRef ref) =>

@@ -46,6 +46,36 @@ List<LaidOutLine> _body(WmlDocument doc) => WordLayoutEngine(
 ).layout(doc, updateFields: false).pages.expand((page) => page.lines).toList();
 
 void main() {
+  test('documents without note definitions skip the body scan', () {
+    final reference = _ref(7);
+    final paragraph = WmlParagraph(inlines: [reference]);
+    final section = WmlSection(blocks: [paragraph]);
+    final document = WmlDocument(sections: [section]);
+    var scans = 0;
+
+    Iterable<WmlParagraph> bodyParagraphs(WmlSection section) {
+      scans++;
+      return WordTree.paragraphs(section.blocks);
+    }
+
+    final empty = WordNoteNumbering(
+      document,
+      paragraphsForSection: bodyParagraphs,
+    );
+    expect(empty.notes, isEmpty);
+    expect(empty.referenceLabel(reference), isNull);
+    expect(scans, 0);
+
+    document.footnotes.add(_note(7));
+    final numbered = WordNoteNumbering(
+      document,
+      paragraphsForSection: bodyParagraphs,
+    );
+    expect(numbered.notes.single.id, 7);
+    expect(numbered.referenceLabel(reference), '1');
+    expect(scans, 1);
+  });
+
   test('imported note marker keeps its native font size, rise and hanging tab', () {
     final package = WordSerializer().write(_document([2]));
     const w = OfficeNamespaces.w;

@@ -227,7 +227,9 @@ class SlideDeserializer {
                   : light
                   ? '000000'
                   : 'FFFFFF';
-          } else if (light) {
+          } else if (light || NativeCharts.hasTransparentBackground(visual)) {
+            // A picture or gradient has no single color for contrast. Keep
+            // the chart's text color when its authored fill is transparent.
             visual.chart
               ..ground = ground
               ..ink = ink;

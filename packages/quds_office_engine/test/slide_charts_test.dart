@@ -20,7 +20,11 @@ String _chart(String kind, List<String> series, {String more = ''}) =>
     '<c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1800"/></a:pPr></a:p></c:txPr>'
     '</c:chartSpace>';
 
-PmlShape _opened(String xml, {String background = 'E6F0FF'}) {
+PmlShape _opened(
+  String xml, {
+  String background = 'E6F0FF',
+  bool pictureBackground = false,
+}) {
   final package = OpcPackage.openBytes(
     SlideSerializer().writeBytes(
       PmlPresentation(
@@ -48,12 +52,32 @@ PmlShape _opened(String xml, {String background = 'E6F0FF'}) {
     (part) => part.uri.startsWith('/ppt/charts/'),
   );
   package.getPart(part.uri)!.writeText(xml);
-  return SlideDeserializer()
-      .readBytes(package.save())
-      .slides
-      .single
-      .shapes
-      .single;
+  if (pictureBackground) {
+    const slideUri = '/ppt/slides/slide1.xml';
+    package.createPart(
+      '/ppt/media/background.png',
+      'image/png',
+      PngBytes.rgb(width: 1, height: 1, plot: (_, _, rgb) => rgb[1] = 220),
+    );
+    package
+        .relationshipsFor(slideUri)
+        .add(
+          id: 'rId99',
+          type: RelationshipTypes.image,
+          target: '../media/background.png',
+        );
+    final slide = package.getPart(slideUri)!;
+    slide.writeText(
+      slide.readText().replaceFirst(
+        RegExp(r'<p:bg>.*?</p:bg>', dotAll: true),
+        '<p:bg><p:bgPr><a:blipFill><a:blip r:embed="rId99"/>'
+        '<a:stretch><a:fillRect/></a:stretch></a:blipFill></p:bgPr></p:bg>',
+      ),
+    );
+  }
+  final slide = SlideDeserializer().readBytes(package.save()).slides.single;
+  if (pictureBackground) expect(slide.backgroundPicture, isNotNull);
+  return slide.shapes.single;
 }
 
 void main() {
@@ -146,6 +170,62 @@ void main() {
     final chart = String.fromCharCodes(zip.read('Object 1/content.xml'));
     expect(chart, contains('fo:color="#ffffff"'));
     expect(chart, isNot(contains('#d9d9d9')));
+  });
+
+  test('an explicit no-fill chart leaves the slide picture visible', () {
+    final xml = _chart('barChart', [
+      _series(0, 'Share', [1, 2]),
+    ]);
+    final transparent = xml.replaceFirst(
+      '</c:chartSpace>',
+      '<c:spPr><a:noFill/></c:spPr></c:chartSpace>',
+    );
+    final visual = _opened(transparent, pictureBackground: true).visual!;
+    final fills = <String>{};
+    final canvas = PdfCanvas(400, 400);
+    OfficePdfVisuals.paint(
+      canvas,
+      0,
+      0,
+      300,
+      200,
+      visual,
+      [],
+      drawText: (_, _, _, _, color) => fills.add(color),
+    );
+    expect(visual.chart.ground, isNotNull);
+    expect(fills, {'000000'});
+    expect(
+      String.fromCharCodes(canvas.toStream()),
+      isNot(contains('0 0 300 200 re\nf')),
+    );
+    expect(_opened(xml, pictureBackground: true).visual!.chart.ground, isNull);
+  });
+
+  test('a frameless doughnut clips its slices around the transparent hole', () {
+    final visual = OfficeVisual(
+      kind: OfficeVisualKind.chartPie,
+      chart: ChartDisplay(ring: true, ground: 'E6F0FF', showLegend: false),
+      points: [ChartPoint(label: 'Share', value: 1)],
+    );
+    String paint() {
+      final canvas = PdfCanvas(400, 400);
+      OfficePdfVisuals.paint(
+        canvas,
+        0,
+        0,
+        300,
+        200,
+        visual,
+        [],
+        drawText: (_, _, _, _, _) {},
+      );
+      return String.fromCharCodes(canvas.toStream());
+    }
+
+    expect(paint(), contains('W* n\n'));
+    visual.chart.ground = null;
+    expect(paint(), isNot(contains('W* n\n')));
   });
 
   test('a chart with one series looks like those with more', () {

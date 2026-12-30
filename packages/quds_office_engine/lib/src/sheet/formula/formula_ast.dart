@@ -271,21 +271,23 @@ class FormulaContext {
   /// The value of the cell of [range] in the row or column of the formula.
   Object? _intersection(SmlRange range, SmlWorksheet? target) {
     if (target == null) return error('#REF!');
-    final SmlCellRef ref;
+    final ref = _intersectionRef(range);
+    return ref == null ? error('#VALUE!') : valueOf(ref, onSheet: target);
+  }
+
+  SmlCellRef? _intersectionRef(SmlRange range) {
     if (range.isSingleCell) {
-      ref = range.start;
+      return range.start;
     } else if (range.minCol == range.maxCol &&
         origin.row >= range.minRow &&
         origin.row <= range.maxRow) {
-      ref = SmlCellRef(range.minCol, origin.row);
+      return SmlCellRef(range.minCol, origin.row);
     } else if (range.minRow == range.maxRow &&
         origin.col >= range.minCol &&
         origin.col <= range.maxCol) {
-      ref = SmlCellRef(origin.col, range.minRow);
-    } else {
-      return error('#VALUE!');
+      return SmlCellRef(origin.col, range.minRow);
     }
-    return valueOf(ref, onSheet: target);
+    return null;
   }
 
   /// Depth shared by calls within a formula evaluation.
@@ -387,9 +389,16 @@ Object? evaluateOperand(FormulaNode node, FormulaContext ctx) {
       :final range,
       :final sheetName,
     ) => ctx._intersection(range, sheet(sheetName)),
+    ExternalRangeNode() => switch (ctx._intersectionRef(node.range)) {
+      final ref? => node.cachedValue(ctx.workbook, ref),
+      null => ctx.error('#VALUE!'),
+    },
     NamedRangeNode() => switch (node.target(ctx)) {
       (:final range, :final sheet) => ctx._intersection(range, sheet),
-      null => node.eval(ctx),
+      null => switch (node.externalTarget(ctx)) {
+        final external? => evaluateOperand(external, ctx),
+        null => node.eval(ctx),
+      },
     },
     _ => node.eval(ctx),
   };
@@ -464,6 +473,16 @@ class NamedRangeNode extends FormulaNode {
     return book.definedName(name, onSheet: owner, localOnly: sheetName != null);
   }
 
+  /// A local binding or table shadows a workbook name.
+  ExternalRangeNode? externalTarget(FormulaContext ctx) {
+    if (sheetName == null &&
+        (ctx.lets.containsKey(name.toUpperCase()) ||
+            SmlTable.resolveRef(ctx.sheet, name) != null)) {
+      return null;
+    }
+    return ExternalRangeNode.fromDefinition(resolve(ctx.workbook, ctx.sheet));
+  }
+
   /// The range that this name stands for, if any.
   ({SmlRange range, SmlWorksheet? sheet})? target(FormulaContext ctx) {
     if (sheetName == null) {
@@ -515,6 +534,8 @@ class NamedRangeNode extends FormulaNode {
       if (FormulaFunctions.isLambdaDefinition(found.formula)) {
         return FormulaFunctions.namedLambda(found.formula, ctx);
       }
+      final external = ExternalRangeNode.fromDefinition(found);
+      if (external != null) return external.eval(ctx);
       return _scalar(found.formula, ctx);
     }
     found as SmlNamedRange;
@@ -581,23 +602,79 @@ class CellNode extends FormulaNode {
   }
 }
 
-/// A single cell resolved from a saved external workbook cache.
-class ExternalCellNode extends FormulaNode {
-  ExternalCellNode(this.linkIndex, this.sheetName, this.ref);
+/// External references only read the values stored in the current workbook.
+/// A missing entry cannot be distinguished from an uncached nonempty cell.
+sealed class ExternalReferenceNode extends FormulaNode {
+  ExternalReferenceNode(this.linkIndex, this.sheetName);
 
   final int linkIndex;
   final String sheetName;
-  final SmlCellRef ref;
+  late final _sheetKey = sheetName.toLowerCase();
 
-  @override
-  Object eval(FormulaContext ctx) {
-    final value = ctx
-        .workbook
-        .externalCellValues[(linkIndex, sheetName.toLowerCase(), ref.a1)];
+  Object cachedValue(SmlWorkbook book, SmlCellRef ref) {
+    final value = book.externalCellValues[(linkIndex, _sheetKey, ref.a1)];
     if (value == null) {
       throw UnsupportedError('External cell has no stored value');
     }
     return value;
+  }
+}
+
+/// A single cached cell in a linked workbook.
+class ExternalCellNode extends ExternalReferenceNode {
+  ExternalCellNode(super.linkIndex, super.sheetName, this.ref);
+
+  final SmlCellRef ref;
+
+  @override
+  Object eval(FormulaContext ctx) => cachedValue(ctx.workbook, ref);
+}
+
+/// A bounded external rectangle. Preserve its shape for lookups and arrays.
+class ExternalRangeNode extends ExternalReferenceNode {
+  ExternalRangeNode(super.linkIndex, super.sheetName, this.range);
+
+  final SmlRange range;
+
+  // Relative names require an anchor that is not available here. Accept only
+  // a single absolute rectangle, never a computed expression or another name.
+  static final _absolute = RegExp(
+    r'^\$[A-Za-z]{1,3}\$\d{1,7}:\$[A-Za-z]{1,3}\$\d{1,7}$',
+  );
+
+  static ExternalRangeNode? fromDefinition(SmlDefinedName? name) {
+    if (name is! SmlFormulaName) return null;
+    final raw = name.formula.trim();
+    if (!raw.startsWith('[') && !raw.startsWith("'[")) return null;
+    if (!_absolute.hasMatch(raw.substring(raw.lastIndexOf('!') + 1))) {
+      return null;
+    }
+    final tokens = FormulaLexer(raw, strict: true).tokenize();
+    if (tokens.length != 2 || tokens.first.kind != FormulaTokenKind.range) {
+      return null;
+    }
+    final node = FormulaParser(tokens).parse();
+    return node is ExternalRangeNode ? node : null;
+  }
+
+  @override
+  FormulaSpill eval(FormulaContext ctx) {
+    if (range.cellCount > ctx.workbook.externalCellValues.length) {
+      throw UnsupportedError('Incomplete external range');
+    }
+    ctx.budget?.spendRange(range.cellCount);
+    Object read(int col, int row) {
+      ctx.budget?.spendEvaluation();
+      return cachedValue(ctx.workbook, SmlCellRef(col, row));
+    }
+
+    return FormulaSpill([
+      for (var row = range.minRow; row <= range.maxRow; row++)
+        [
+          for (var col = range.minCol; col <= range.maxCol; col++)
+            read(col, row),
+        ],
+    ]);
   }
 }
 

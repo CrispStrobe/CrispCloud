@@ -109,6 +109,16 @@ abstract final class NativeCharts {
           ).root?.firstChild('spPr')?.firstChild('ln')?.firstChild('noFill') !=
           null;
 
+  /// Whether the chart explicitly leaves its background transparent.
+  static bool hasTransparentBackground(OfficeVisual visual) {
+    final source = visual.source;
+    if (source == null) return false;
+    return XmlDocument.parse(
+          source.xml,
+        ).root?.firstChild('spPr')?.firstChild('noFill') !=
+        null;
+  }
+
   /// Whether dark letters can be read on [color].
   static bool isLight(String color) {
     final rgb = int.tryParse(color, radix: 16);

@@ -36,6 +36,9 @@ final class WordNoteNumbering {
     this.emptyReferencesAreAutomatic = false,
     Iterable<WmlParagraph> Function(WmlSection section)? paragraphsForSection,
   }) {
+    // Layout makes a new snapshot after a local edit. A document without
+    // note definitions has no labels to resolve, even if it has orphan marks.
+    if (document.footnotes.isEmpty && document.endnotes.isEmpty) return;
     final definitions = <(bool, int), List<WmlNote>>{};
     for (final note in [...document.footnotes, ...document.endnotes]) {
       definitions.putIfAbsent((note.endnote, note.id), () => []).add(note);

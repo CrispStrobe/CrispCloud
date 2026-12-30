@@ -8,6 +8,54 @@ typedef ArabicVowelReading = ({
   int? rank,
 });
 
+/// The dictionary result and optional contextual evidence for both editor views.
+typedef ArabicWordEvidence = ({
+  List<ArabicAnalysis> analyses,
+  ArabicContextReading? ranked,
+  ArabicContextReading? previous,
+});
+
+Future<ArabicWordEvidence> lookupArabicWord(
+  ArabicMorphology morphology,
+  String word, {
+  List<String> sentence = const [],
+  int index = -1,
+}) async {
+  if (!morphology.isAvailable || word.isEmpty || word.length > 128) {
+    return (analyses: const <ArabicAnalysis>[], ranked: null, previous: null);
+  }
+  if (index >= 0 &&
+      index < sentence.length &&
+      sentence[index] == word &&
+      sentence.length <= 64 &&
+      sentence.fold<int>(0, (n, t) => n + t.length) <= 2048 &&
+      morphology is ArabicContextMorphology &&
+      morphology.canDisambiguate) {
+    try {
+      final result = await morphology.disambiguate([sentence]);
+      if (result.length == 1 && result.single.length == sentence.length) {
+        final row = result.single[index];
+        if (row.analyses.isNotEmpty &&
+            row.analyses.length == row.ranks.length) {
+          return (
+            analyses: row.analyses,
+            ranked: row,
+            previous: index > 0 ? result.single[index - 1] : null,
+          );
+        }
+      }
+    } on Exception {
+      // A context model can fail independently of the dictionary.
+    }
+  }
+  final raw = await morphology.analyzeWords([word]);
+  return (
+    analyses: raw[word] ?? const <ArabicAnalysis>[],
+    ranked: null,
+    previous: null,
+  );
+}
+
 /// Query only the requested word, optionally ranking its sentence locally.
 /// Long selections, tokenization mismatches and model failures still allow
 /// dictionary lookup. No ranking is inferred from database order.
@@ -18,35 +66,28 @@ Future<List<ArabicVowelReading>> arabicVowelReadings(
   int end, {
   bool contextual = false,
 }) async {
-  if (!morphology.isAvailable || end <= start || end - start > 128) return [];
+  if (start < 0 || end > text.length || end <= start || end - start > 128) {
+    return [];
+  }
   final word = text.substring(start, end);
-  ArabicContextReading? ranked;
-  if (contextual &&
-      text.length <= 2048 &&
-      morphology is ArabicContextMorphology &&
-      morphology.canDisambiguate) {
+  List<String> tokens = const [];
+  var index = -1;
+  if (contextual && text.length <= 2048) {
     for (final sentence in arabicContextSentences(text)) {
-      final i = sentence.indexWhere((t) => t.start == start && t.end == end);
-      if (i < 0 || sentence.length > 64) continue;
-      try {
-        final rows = await morphology.disambiguate([
-          [for (final t in sentence) t.text],
-        ]);
-        if (rows.length == 1 &&
-            rows.single.length == sentence.length &&
-            rows.single[i].analyses.isNotEmpty) {
-          ranked = rows.single[i];
-        }
-      } on Exception {
-        // Model unavailable. The underlying dictionary can still be used.
-      }
+      index = sentence.indexWhere((t) => t.start == start && t.end == end);
+      if (index < 0) continue;
+      tokens = [for (final token in sentence) token.text];
       break;
     }
   }
-  final analyses =
-      ranked?.analyses ??
-      (await morphology.analyzeWords([word]))[word] ??
-      const <ArabicAnalysis>[];
+  final evidence = await lookupArabicWord(
+    morphology,
+    word,
+    sentence: tokens,
+    index: index,
+  );
+  final ranked = evidence.ranked;
+  final analyses = evidence.analyses;
   final readings = <(String, String, String), ArabicVowelReading>{};
   for (final (i, analysis) in analyses.indexed) {
     final form = analysis['diac'] ?? '';

@@ -199,6 +199,47 @@ void _captureRichRuns(PmlShape shape) {
 }
 
 void main() {
+  testWidgets('a frameless doughnut reveals the artwork through its center', (
+    tester,
+  ) async {
+    final visual = OfficeVisual(
+      kind: OfficeVisualKind.chartPie,
+      chart: ChartDisplay(ring: true, ground: 'FFFFFF', showLegend: false),
+      points: [ChartPoint(label: 'Share', value: 1, color: 'FF0000')],
+    );
+    const bounds = Rect.fromLTWH(0, 0, 240, 160);
+    final layout = OfficePieLayout(visual, bounds.width, bounds.height);
+    final center = Offset(layout.cx, layout.cy);
+    await tester.runAsync<void>(() async {
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder)
+        ..drawRect(bounds, Paint()..color = const Color(0xFF00A000))
+        ..drawRect(
+          Rect.fromLTRB(center.dx, 0, bounds.right, bounds.bottom),
+          Paint()..color = const Color(0xFF0000A0),
+        );
+      PaintOfficeVisual.paint(canvas, bounds, visual, fontFamily: 'Ahem');
+      final picture = recorder.endRecording();
+      try {
+        final image = await picture.toImage(240, 160);
+        try {
+          final data = (await image.toByteData(
+            format: ui.ImageByteFormat.rawRgba,
+          ))!;
+          int pixel(double x) =>
+              data.getUint32((center.dy.floor() * image.width + x.floor()) * 4);
+          expect(pixel(center.dx - 2), 0x00A000FF);
+          expect(pixel(center.dx + 2), 0x0000A0FF);
+          expect(pixel(center.dx + layout.radius * .75), 0xFF0000FF);
+        } finally {
+          image.dispose();
+        }
+      } finally {
+        picture.dispose();
+      }
+    });
+  });
+
   testWidgets(
     'radial fills shade the center and equal radii in shapes and backgrounds',
     (tester) async {

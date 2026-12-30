@@ -131,6 +131,27 @@ void main() {
     expect(line.sourceText, 'سَلَام');
   });
 
+  test('one source run can use two font slots at the same bidi level', () {
+    final calls = <(String, int)>[];
+    final doc = _doc([
+      WmlRun(
+        text: 'אב גד',
+        properties: WmlRunProps(asciiFont: 'Latin face', csFont: 'Hebrew face'),
+      ),
+    ]);
+    doc.paragraphs.single.properties.rightToLeft = true;
+    final line = WordLayoutEngine(
+      font: null,
+      measureRun: (text, _, _, level) {
+        calls.add((text, level));
+        return _measure(text, 4);
+      },
+    ).layout(doc).pages.single.lines.single;
+
+    expect(calls.toSet(), {('אב', 1), (' ', 1), ('גד', 1)});
+    expect(line.width, 18);
+  });
+
   test('small caps measure presented text at its scaled size', () {
     final calls = <(String, double)>[];
     final line =

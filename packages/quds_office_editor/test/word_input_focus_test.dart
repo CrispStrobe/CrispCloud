@@ -81,6 +81,57 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(OfficeHostFonts.ensureRegistered);
 
+  testWidgets('typing updates the canvas while preserving keyboard actions', (
+    tester,
+  ) async {
+    final controller = _controller('Start');
+    final focus = FocusNode();
+    addTearDown(controller.dispose);
+    addTearDown(focus.dispose);
+    await tester.pumpWidget(_app(_editor(controller, focus)));
+    await _focusEditor(tester, controller, focus);
+    await tester.pump();
+
+    final shortcuts = find.descendant(
+      of: find.byKey(_editorKey),
+      matching: find.byType(Shortcuts),
+    );
+    final keyboard = tester.widget<Shortcuts>(shortcuts);
+    final original = tester.widget<WordCanvas>(find.byType(WordCanvas));
+    controller.insertText(' now');
+    await tester.pump();
+    expect(tester.widget<Shortcuts>(shortcuts), same(keyboard));
+    final updated = tester.widget<WordCanvas>(find.byType(WordCanvas));
+    expect(updated.laidOut, same(controller.documentLaidOut));
+    expect(updated.laidOut, isNot(same(original.laidOut)));
+    expect(focus.hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    await tester.pump();
+    expect(controller.document.paragraphs.first.text, 'Start no');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('custom Word controls still observe each document edit', (
+    tester,
+  ) async {
+    final controller = _controller('Start');
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      _app(
+        QudsWordEditor(
+          controller: controller,
+          enableLiveProofing: false,
+          toolbarBuilder: (_, current) =>
+              Text(current.document.paragraphs.first.text),
+        ),
+      ),
+    );
+    controller.insertText(' now');
+    await tester.pump();
+    expect(find.text('Start now'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('caret blinks without a frame ticker and settles when idle', (
     tester,
   ) async {

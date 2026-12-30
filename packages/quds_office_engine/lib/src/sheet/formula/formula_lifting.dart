@@ -50,7 +50,8 @@ abstract final class _FormulaLifting {
   };
 
   static bool _mayBeArray(FormulaNode node) => switch (node) {
-    RangeNode(:final range) => !range.isSingleCell,
+    RangeNode(:final range) ||
+    ExternalRangeNode(:final range) => !range.isSingleCell,
     LiteralNode(:final value) ||
     ValueNode(:final value) => value is FormulaSpill,
     BinaryNode(:final left, :final right) =>
@@ -69,7 +70,8 @@ abstract final class _FormulaLifting {
     BinaryNode(:final left, :final right) =>
       _mayBeArray(left) || _mayBeArray(right),
     UnaryNode(:final expr) => _mayBeArray(expr),
-    RangeNode(:final range) => !range.isSingleCell,
+    RangeNode(:final range) ||
+    ExternalRangeNode(:final range) => !range.isSingleCell,
     CallNode(:final name, :final args) =>
       switch (_takesOne[FormulaFunctions.stripFutureFunctionPrefix(
             name.toUpperCase(),
@@ -272,11 +274,17 @@ abstract final class _FormulaLifting {
     if (arg case ExternalCellNode(:final ref) || CellNode(:final ref)) {
       return (row ? ref.row : ref.col) + 1;
     }
-    final target = FormulaFunctions._subtotalReference(ctx, arg);
-    if (target is! ({SmlRange range, SmlWorksheet sheet})) {
-      return target is FormulaErrorValue ? target : ctx.error('#VALUE!');
+    final SmlRange range;
+    final external = arg is NamedRangeNode ? arg.externalTarget(ctx) : arg;
+    if (external is ExternalRangeNode) {
+      range = external.range;
+    } else {
+      final target = FormulaFunctions._subtotalReference(ctx, arg);
+      if (target is! ({SmlRange range, SmlWorksheet sheet})) {
+        return target is FormulaErrorValue ? target : ctx.error('#VALUE!');
+      }
+      range = target.range;
     }
-    final range = target.range;
     final first = row ? range.minRow : range.minCol;
     final count = (row ? range.maxRow : range.maxCol) - first + 1;
     if (count == 1 || ctx.intersects) return first + 1;

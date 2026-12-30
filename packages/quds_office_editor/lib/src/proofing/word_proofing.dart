@@ -146,9 +146,8 @@ abstract final class WordProofingTiming {
   /// [WordProofingSchedule.pause].
   static const Duration idle = Duration(milliseconds: 1500);
 
-  /// Delay between completing a word (typing a space or punctuation) and the
-  /// spelling check of its paragraph. Later completions within this window
-  /// share the check: it is not postponed by further typing.
+  /// Minimum quiet interval after completing a word or sentence. Typing
+  /// restarts the interval, which grows to 350 ms during fast input.
   static const Duration wordCompletion = Duration(milliseconds: 150);
 
   /// Input-free time after which the rest of the document is checked in the
@@ -402,13 +401,14 @@ final class WordProofingSession extends ChangeNotifier {
     if (!value.hideTypingErrors && previous.hideTypingErrors) {
       _typing = null;
     }
-    _cancelAutomaticTimers();
-    if (_automatic) {
-      // Pick up whatever the new schedule now covers once typing pauses.
-      _timer = Timer(value.pause, () => _startAutomaticPass(_Trigger.pause));
-    }
-    if (_pendingPublish == null && !_published.checking) {
-      _republish(scheduled: _automatic && _timer != null);
+    // A schedule change supersedes an automatic pass, even if it is
+    // awaiting a provider. An explicit check already covers all groups.
+    if (_explicitCheck == null) {
+      final publishNow = _pendingPublish == null;
+      _invalidate();
+      if (publishNow && _cache.isNotEmpty) {
+        _republish(scheduled: _automatic);
+      }
     }
     notifyListeners();
   }
@@ -458,6 +458,12 @@ final class WordProofingSession extends ChangeNotifier {
   /// A pending word- or sentence-completion check and its trigger.
   Timer? _completionTimer;
   _Trigger? _completionTrigger;
+
+  /// A completion pass the pause can reuse, until another edit invalidates it.
+  Future<void>? _completionPass;
+
+  /// Distinguish an explicit check from automatic work across async gaps.
+  Object? _explicitCheck;
   DateTime? _lastTypingAt;
   Duration _typingGap = const Duration(milliseconds: 1000);
   Timer? _backgroundTimer;
@@ -555,6 +561,15 @@ final class WordProofingSession extends ChangeNotifier {
   }
 
   WordProofingSummary get summary => _summary;
+
+  /// The last published results, including while a text edit is pending.
+  /// Review actions must use the current [summary] and validate their issue.
+  WordProofingSummary get publishedSummary => _published;
+
+  /// A review surface can keep its last results visible until typing pauses.
+  bool get reviewWaitingForTyping =>
+      _pendingPublish != null && (_typingEvaluationQueued || _typing != null);
+
   bool get checking => _pendingPublish == null && _published.checking;
 
   /// Coalesced state for status chrome; see [WordProofingStatus].
@@ -1044,7 +1059,7 @@ final class WordProofingSession extends ChangeNotifier {
     _observedDocument = document;
     _observedRevision = revision;
     _observedConfiguration = configuration;
-    _invalidate();
+    _invalidate(keepCompletion: contentEdit);
     if (contentEdit) _queueTypingEvaluation();
   }
 
@@ -1059,8 +1074,13 @@ final class WordProofingSession extends ChangeNotifier {
     scheduleMicrotask(() {
       _typingEvaluationQueued = false;
       if (_disposed) return;
-      final trigger = _typingTrigger();
-      if (trigger != null) _scheduleCompletion(trigger);
+      // F7 may have been pressed in the same event as the edit. Preserve
+      // its decision to show every finding, including the word at the caret.
+      if (_explicitCheck != null) {
+        _caretSample = _sampleCaret();
+        return;
+      }
+      _scheduleCompletion(_typingTrigger());
     });
   }
 
@@ -1137,7 +1157,7 @@ final class WordProofingSession extends ChangeNotifier {
     );
   }
 
-  Duration get _wordCompletionDelay {
+  Duration get _completionDelay {
     if (_typingGap < const Duration(milliseconds: 180)) {
       return const Duration(milliseconds: 350);
     }
@@ -1147,30 +1167,38 @@ final class WordProofingSession extends ChangeNotifier {
     return WordProofingTiming.wordCompletion;
   }
 
-  void _scheduleCompletion(_Trigger trigger) {
+  void _scheduleCompletion(_Trigger? trigger) {
     if (!_automatic || _schedule.mode != WordProofingMode.whileTyping) return;
-    final kinds = _kindsFor(trigger);
-    if (kinds.isEmpty) return;
-    if (_completionTimer != null) {
-      // A pending word check becomes a sentence check. A word check is a
-      // trailing debounce: while the user keeps typing, postpone it instead
-      // of running a provider pass in the middle of a burst.
-      if (trigger == _Trigger.sentence) {
-        _completionTrigger = trigger;
-        return;
-      }
-      _completionTimer!.cancel();
-    }
-    _completionTrigger = trigger;
-    final delay = trigger == _Trigger.word
-        ? _wordCompletionDelay
-        : WordProofingTiming.wordCompletion;
+    // Once a separator arms a check, *every* keystroke postpones it.
+    // In particular, ". " must keep the sentence check through the space
+    // and the letters of the following word.
+    final pending = _completionTrigger;
+    _cancelCompletion();
+    if (_typing == null || _timer == null) return;
+    final next = pending == _Trigger.sentence ? pending : trigger ?? pending;
+    if (next == null || _kindsFor(next).isEmpty) return;
+    final delay = _completionDelay;
+    // The full pause check covers the same work at short user-set intervals.
+    if (delay >= _schedule.pause) return;
+    _completionTrigger = next;
     _completionTimer = Timer(delay, () {
-      final fired = _completionTrigger ?? _Trigger.word;
       _completionTimer = null;
       _completionTrigger = null;
-      _startAutomaticPass(fired);
+      if (_disposed || !_automatic) return;
+      _completionPass = _runPass(next);
     });
+  }
+
+  Future<void> _afterPause() async {
+    // A slow check may still be running for this very revision. Let it
+    // populate the cache before asking for any missing provider groups.
+    final completion = _completionPass;
+    if (completion != null) {
+      await completion;
+      if (!identical(completion, _completionPass)) return;
+      _completionPass = null;
+    }
+    _startAutomaticPass(_Trigger.pause);
   }
 
   /// A caret move away from where the user typed shows the findings hidden
@@ -1180,7 +1208,7 @@ final class WordProofingSession extends ChangeNotifier {
     _caretSample = _sampleCaret();
     final typing = _typing;
     if (typing == null) return;
-    final caret = _caretPosition?.call();
+    final caret = _caretSample;
     if (caret != null &&
         identical(caret.paragraph, typing.paragraph) &&
         caret.offset == typing.offset) {
@@ -1237,18 +1265,26 @@ final class WordProofingSession extends ChangeNotifier {
     },
   };
 
-  void _cancelAutomaticTimers() {
-    _timer?.cancel();
-    _timer = null;
+  void _cancelCompletion() {
     _completionTimer?.cancel();
     _completionTimer = null;
     _completionTrigger = null;
+  }
+
+  void _cancelAutomaticTimers() {
+    _completionPass = null;
+    _timer?.cancel();
+    _timer = null;
+    _cancelCompletion();
     _backgroundTimer?.cancel();
     _backgroundTimer = null;
   }
 
-  void _invalidate() {
+  void _invalidate({bool keepCompletion = false}) {
     _generation++;
+    _explicitCheck = null;
+    _completionPass = null;
+    if (!keepCompletion) _cancelCompletion();
     _timer?.cancel();
     _timer = null;
     // Input postpones idle-time work; the next pause pass re-arms it.
@@ -1273,10 +1309,7 @@ final class WordProofingSession extends ChangeNotifier {
       _updateStatus();
     }
     if (automatic) {
-      _timer = Timer(
-        _schedule.pause,
-        () => _startAutomaticPass(_Trigger.pause),
-      );
+      _timer = Timer(_schedule.pause, _afterPause);
     } else {
       _cancelAutomaticTimers();
     }
@@ -1875,8 +1908,19 @@ final class WordProofingSession extends ChangeNotifier {
   /// The pass yields to input and frames after each
   /// [WordProofingTiming.sliceBudget] of main-isolate work and publishes
   /// partial results about twenty times per pass over the changed paragraphs.
-  Future<WordProofingSummary> checkNow({bool includeManualProviders = true}) =>
-      _runPass(_Trigger.explicit, includeManual: includeManualProviders);
+  Future<WordProofingSummary> checkNow({
+    bool includeManualProviders = true,
+  }) async {
+    final token = _explicitCheck = Object();
+    try {
+      await _runPass(_Trigger.explicit, includeManual: includeManualProviders);
+      // Only an explicit caller needs the current summary. A cancelled
+      // automatic pass must never flush a newer edit's lazy publication.
+      return _summary;
+    } finally {
+      if (identical(token, _explicitCheck)) _explicitCheck = null;
+    }
+  }
 
   /// The providers of [kinds], or null for all of them.
   bool Function(OfficeProofingProvider)? _filter(Set<_Kind> kinds) =>
@@ -2011,11 +2055,8 @@ final class WordProofingSession extends ChangeNotifier {
   /// scope ([_scope]) and visibility: background, initial document-wide and
   /// explicit passes publish progress and may show "Checking…"; local typing
   /// checks publish their results once, when they finish.
-  Future<WordProofingSummary> _runPass(
-    _Trigger trigger, {
-    bool includeManual = false,
-  }) async {
-    if (_disposed) return _summary;
+  Future<void> _runPass(_Trigger trigger, {bool includeManual = false}) async {
+    if (_disposed) return;
     final explicit = trigger == _Trigger.explicit;
     switch (trigger) {
       case _Trigger.explicit:
@@ -2025,9 +2066,7 @@ final class WordProofingSession extends ChangeNotifier {
       case _Trigger.pause:
         _timer?.cancel();
         _timer = null;
-        _completionTimer?.cancel();
-        _completionTimer = null;
-        _completionTrigger = null;
+        _cancelCompletion();
       case _Trigger.sentence:
       case _Trigger.word:
         break;
@@ -2039,7 +2078,7 @@ final class WordProofingSession extends ChangeNotifier {
     // No configured provider belongs to the requested groups (for example
     // no spelling-only provider for a word check): nothing to run.
     if (kinds.isEmpty || (!explicit && _available(kinds).isEmpty)) {
-      return _summary;
+      return;
     }
     // Nothing checked yet (a document was loaded or the configuration
     // changed): the first pause checks the whole document, like idle time.
@@ -2088,7 +2127,7 @@ final class WordProofingSession extends ChangeNotifier {
       final detected = await _detectMissing(only: wanted);
       // Even a discarded detection yielded control: the session, document
       // or provider configuration may have changed while it was pending.
-      if (!current()) return _summary;
+      if (!current()) return;
       if (detected) {
         _capturedTexts.clear();
         captured = _capture(document);
@@ -2117,7 +2156,7 @@ final class WordProofingSession extends ChangeNotifier {
         notifyListeners();
       }
       _finishAutomatic(trigger, captured, document);
-      return _summary;
+      return;
     }
     passCount++;
     passCountsByTrigger.update(trigger.name, (n) => n + 1, ifAbsent: () => 1);
@@ -2209,7 +2248,7 @@ final class WordProofingSession extends ChangeNotifier {
           ..reset()
           ..start();
       }
-      if (!current()) return _summary;
+      if (!current()) return;
       if (position - batchStart >= batch.length) {
         batchStart = position;
         final end = position + (position == 0 ? 1 : batchSize);
@@ -2224,7 +2263,7 @@ final class WordProofingSession extends ChangeNotifier {
                   evaluate(checkOrder[next]),
               ]);
       }
-      if (!current()) return _summary;
+      if (!current()) return;
       final checked = batch[position - batchStart];
       if (checked == null) continue;
       checkedParagraphCount++;
@@ -2240,7 +2279,7 @@ final class WordProofingSession extends ChangeNotifier {
         // complete story/field/guard snapshot before exposing partial results.
         if (!_matchesCapture(document, captured)) {
           refresh();
-          return _summary;
+          return;
         }
         _publishCached(
           captured,
@@ -2253,12 +2292,12 @@ final class WordProofingSession extends ChangeNotifier {
         notifyListeners();
       }
     }
-    if (!current()) return _summary;
+    if (!current()) return;
     // With no work there was no progress callback or async gap after the
     // current capture, so the settled summary can be published directly.
     if (hasWork && !_matchesCapture(document, captured)) {
       refresh();
-      return _summary;
+      return;
     }
     // What the canvas paints for the checked text right now.
     final painted = showProgress
@@ -2289,7 +2328,6 @@ final class WordProofingSession extends ChangeNotifier {
       silentPassCount++;
     }
     _finishAutomatic(trigger, captured, document);
-    return _summary;
   }
 
   static bool _sameMarks(
@@ -2834,9 +2872,11 @@ final class WordProofingSession extends ChangeNotifier {
         // Ordinary single-run text has no field or control state to rebuild.
         // Compare the inputs to language routing before scanning the text for
         // complex-script letters or normalizing the effective language.
+        // The detector caches immutable ParagraphLanguages by text. The
+        // same instance can reuse its routing without rebuilding JSON keys
+        // for every script segment. A fresh detection always reroutes.
         final simpleKey =
             single is WmlRun &&
-                detection == null &&
                 fieldDepth == 0 &&
                 revisionsByParagraph[paragraph] == null &&
                 !entry.locked &&
@@ -2850,8 +2890,9 @@ final class WordProofingSession extends ChangeNotifier {
                 configuration,
                 name,
                 properties.proofingLanguage,
-                documentLanguage,
+                document.proofingLanguage,
                 document.complexScriptLanguage,
+                detection,
                 single.text,
                 single.properties.proofingLanguage,
                 single.properties.complexScriptLanguage,

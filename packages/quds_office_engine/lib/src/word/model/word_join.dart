@@ -994,6 +994,8 @@ final class _PartPorter {
       width: object.width,
       height: object.height,
       picture: object.picture,
+      offsetX: object.offsetX,
+      offsetY: object.offsetY,
     );
   }
 
