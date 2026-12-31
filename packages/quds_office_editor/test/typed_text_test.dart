@@ -85,6 +85,25 @@ void main() {
   });
 
   group('applyTextChanges', () {
+    test('a paragraph scope cannot silently include other paragraphs', () {
+      final controller = _word([
+        [WmlRun(text: 'abc')],
+        [WmlRun(text: 'def')],
+      ]);
+      addTearDown(controller.dispose);
+      controller.caret
+        ..paragraphIndex = 1
+        ..logicalIndex = 2
+        ..collapseSelection();
+      final scope = controller.captureTextScope(currentParagraphOnly: true)!;
+      expect(scope.texts, ['def']);
+      expect(scope.ranges, [(start: 0, end: 3)]);
+      controller.caret.selectionAnchorParagraph = 0;
+      expect(controller.captureTextScope(currentParagraphOnly: true), isNull);
+      expect(controller.captureTextScope()!.texts, ['abc', 'def']);
+    });
+
+
     test('adds marks across runs in one undo step', () {
       final controller = _word([
         [

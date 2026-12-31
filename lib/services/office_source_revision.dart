@@ -1,6 +1,6 @@
 /// The CrispOffice commit vendored under `packages/`, shown in its About
 /// dialog. A test keeps it equal to `tool/office_fidelity_manifest.json`.
-const officeSourceRevision = '1cbaff2ab35b1dda17dca2bb56a4888ab09eb4d6';
+const officeSourceRevision = 'f0f341842a189cb5aa959c21f979e7d4d41eb916';
 
 const officeSourceUrl =
     'https://github.com/CrispStrobe/CrispOffice/tree/$officeSourceRevision';
