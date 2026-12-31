@@ -1,12 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-bool isHeifName(String name) => const {
-  'heic',
-  'heif',
-  'heics',
-  'heifs',
-}.contains(name.split('.').last.toLowerCase());
+import 'heif_image_format.dart';
+
+export 'heif_image_format.dart';
 
 bool get hasNativeHeifBridge =>
     !kIsWeb &&

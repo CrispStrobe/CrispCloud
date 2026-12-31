@@ -11,6 +11,7 @@ import '../utils/text_content_heuristic.dart';
 import '../widgets/code_highlighting.dart' show highlightLanguageForContent;
 import 'archive_format_registry.dart';
 import 'file_content_detector.dart';
+import 'heif_image_format.dart';
 import 'legacy_text_encoding.dart';
 
 // ---------------------------------------------------------------------------
@@ -491,6 +492,10 @@ class InternalViewerService {
   /// everything else lands in the DC-style binary (safe byte) view.
   ViewerMode detectMode(String filename, {Uint8List? header}) {
     final lower = filename.toLowerCase();
+
+    if (isHeifName(filename) || (header != null && isHeifHeader(header))) {
+      return ViewerMode.image;
+    }
 
     if (lower.endsWith('.stl') || lower.endsWith('.3mf')) {
       return ViewerMode.model3d;
@@ -1257,6 +1262,19 @@ class InternalViewerService {
             header[11] == 0x20) {
           return ViewerMode.media;
         }
+      }
+
+      // ISO BMFF images such as AVIF also have an ftyp box.
+      if (header.length >= 12 &&
+          header[4] == 0x66 &&
+          header[5] == 0x74 &&
+          header[6] == 0x79 &&
+          header[7] == 0x70 &&
+          const {
+            'avif',
+            'avis',
+          }.contains(String.fromCharCodes(header, 8, 12))) {
+        return ViewerMode.image;
       }
 
       // MP4/M4V/M4A: ????ftyp

@@ -97,6 +97,7 @@ jobs:
 
       - name: Resolve vendored analyzer dependencies
         run: |
+          (cd packages/crisp_oauth && dart pub get)
           (cd packages/quds_office_engine && dart pub get)
           (cd packages/quds_reports && dart pub get)
           (cd packages/quds_office_editor && flutter pub get)

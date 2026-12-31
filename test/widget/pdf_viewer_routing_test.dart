@@ -1,3 +1,5 @@
+import '../support/viewer_mode_controls.dart';
+
 import 'dart:convert';
 import 'dart:io';
 
@@ -257,6 +259,12 @@ void main() {
       expect(
         tester.widget<PdfRendererView>(find.byType(PdfRendererView)).backend,
         PdfViewerBackend.crispOffice,
+      );
+      expect(viewerModeItem(tester, 'Pages').checked, isTrue);
+      expect(viewerModeItem(tester, 'Extracted text').checked, isFalse);
+      expect(
+        find.descendant(of: find.byType(AppBar), matching: viewerModeMenu),
+        findsOneWidget,
       );
       final chooser = find.byKey(const ValueKey('pdf-viewer-backend'));
       await tester.tap(chooser);

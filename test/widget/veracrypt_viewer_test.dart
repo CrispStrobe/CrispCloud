@@ -1,3 +1,5 @@
+import '../support/viewer_mode_controls.dart';
+
 import 'package:crisp_cloud/l10n/app_localizations.dart';
 import 'package:crisp_cloud/models/file_item.dart';
 import 'package:crisp_cloud/models/panel_side.dart';
@@ -140,10 +142,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(archive.isClosed, isTrue);
       expect(find.text('HELLO.TXT'), findsNothing);
-      final chip = tester.widget<ChoiceChip>(
-        find.widgetWithText(ChoiceChip, 'Archive'),
-      );
-      chip.onSelected!(true);
+      viewerModeItem(tester, 'Archive').value!();
       await tester.pumpAndSettle();
       expect(find.byType(VeraCryptUnlockDialog), findsOneWidget);
       expect(

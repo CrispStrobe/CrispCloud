@@ -1,3 +1,5 @@
+import '../support/viewer_mode_controls.dart';
+
 import 'dart:typed_data';
 
 import 'package:crisp_cloud/l10n/app_localizations.dart';
@@ -31,7 +33,7 @@ Future<void> _openViewer(WidgetTester tester, Uint8List bytes) async {
     ),
   );
   await tester.pumpAndSettle();
-  await tester.tap(find.widgetWithText(ChoiceChip, 'Hex'));
+  await selectViewerMode(tester, 'Hex');
   await tester.pumpAndSettle();
 }
 

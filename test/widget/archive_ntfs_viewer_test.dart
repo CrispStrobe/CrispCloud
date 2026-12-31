@@ -1,3 +1,5 @@
+import '../support/viewer_mode_controls.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -191,9 +193,6 @@ Future<void> _waitFor(
   );
 }
 
-ChoiceChip _chip(WidgetTester tester, String label) =>
-    tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, label));
-
 Future<void> _revealMember(WidgetTester tester, String path) async {
   await _waitFor(
     tester,
@@ -224,7 +223,7 @@ void main() {
   ) async {
     await _memoryViewer(tester);
     await _revealMember(tester, 'hello.txt');
-    expect(_chip(tester, 'Archive').selected, isTrue);
+    expect(viewerModeItem(tester, 'Archive').checked, isTrue);
     await tester.tap(find.text('hello.txt'));
     await tester.pumpAndSettle();
     expect(find.textContaining(_hello, findRichText: true), findsOneWidget);
@@ -311,10 +310,10 @@ void main() {
         await tester.tap(find.widgetWithText(FilledButton, 'Close'));
         await tester.pumpAndSettle();
 
-        _chip(tester, 'Hex').onSelected!(true);
+        viewerModeItem(tester, 'Hex').value!();
         await tester.pumpAndSettle();
         expect(find.byType(HexViewer), findsOneWidget);
-        _chip(tester, 'Archive').onSelected!(true);
+        viewerModeItem(tester, 'Archive').value!();
         await _revealMember(tester, 'hello.txt');
         await tester.tap(find.text('hello.txt'));
         await _waitFor(
@@ -363,13 +362,13 @@ void main() {
       ),
     );
     tile.onTap!();
-    _chip(tester, 'Hex').onSelected!(true);
+    viewerModeItem(tester, 'Hex').value!();
     await tester.pumpAndSettle();
     expect(find.byType(HexViewer), findsOneWidget);
     expect(find.byType(InternalViewerDialog), findsOneWidget);
     expect(find.byType(SnackBar), findsNothing);
 
-    _chip(tester, 'Archive').onSelected!(true);
+    viewerModeItem(tester, 'Archive').value!();
     await _revealMember(tester, 'hello.txt');
     await tester.tap(find.text('hello.txt'));
     await tester.pumpAndSettle();

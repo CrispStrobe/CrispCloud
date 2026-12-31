@@ -1557,6 +1557,7 @@
     "windows/runner/heif_codec.h",
     "lib/services/gallery_folder_export.dart",
     "lib/services/gallery_heif.dart",
+    "lib/services/heif_image_format.dart",
     "lib/services/macos_volume_access.dart",
     "lib/providers/local_drives_provider.dart",
     "lib/services/gallery_zip_export.dart",
@@ -1608,7 +1609,8 @@
     "The CLI adds registered Google Drive and OneDrive OAuth clients with the standard S256 PKCE flow over provider TLS and an ephemeral loopback callback. It uses the existing Dart crypto dependency for SHA-256 and OS permissions for its separate CLI token files. Shared desktop provider helpers expose endpoints and path encoding to the GUI without changing its credential store. Editor tabs preserve existing captured storage targets and save behavior.",
     "Editor focus and file-pane switching preserve captured save targets and existing credential ownership. CrispOffice 1cbaff2ab refreshes document controllers, layout, PDF rendering, and Arabic proofreading assets. The existing local Zotero dialog test patch was reconciled. The application dependency lock is unchanged.",
     "Viewer panes and recent files retain the captured file source across layout changes. Preview loading keeps the existing account availability checks. Editable EPUB sessions keep their dedicated save and close workflow.",
-    "Viewer pane commands share the existing preview toolbar across desktop and mobile layouts."
+    "Viewer pane commands share the existing preview toolbar across desktop and mobile layouts.",
+    "Preview presentation and HEIF decoding use the captured source. OAuth package tests are resolved during release analysis."
   ],
   "external_source_manifests": [
     "docs/ebook-source-manifest.json"

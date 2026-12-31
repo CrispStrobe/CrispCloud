@@ -92,6 +92,7 @@ import '../services/viewer_tail_service.dart';
 import '../services/viewer_search_service.dart';
 import '../services/veracrypt_container_reader.dart';
 import '../services/veracrypt_service.dart';
+import '../services/gallery_heif.dart';
 import '../services/internal_viewer_service.dart';
 import '../services/lrc_parser.dart';
 import '../services/lrc_source.dart';
@@ -447,6 +448,7 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
   // ---- Mode ----------------------------------------------------------------
   ViewerMode _autoMode = ViewerMode.text;
   bool _imageDecodeFailed = false;
+  Uint8List? _heifPreview;
   ViewerMode _mode = ViewerMode.text;
   int _prepareToken = 0;
   int _bytesPerLine = 16;
@@ -742,6 +744,7 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
     _archiveDiskSectorBytes = null;
     _partitionChoiceSource = null;
     _imageDecodeFailed = false;
+    _heifPreview = null;
     _hasOversizeTextLine = false;
     bool current() => mounted && loadToken == _loadToken;
     try {
@@ -1323,11 +1326,38 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
           setState(() => _preparing = false);
           return;
         case ViewerMode.image:
+          setState(() => _preparing = true);
+          final data = await _ensureFullData();
+          if (!mounted || token != _prepareToken) return;
+          if (_heifPreview == null &&
+              hasNativeHeifBridge &&
+              (isHeifName(_viewName) || isHeifHeader(data))) {
+            try {
+              final preview = await HeifRaster.convert(
+                data,
+                format: 'jpeg',
+                quality: 92,
+                maxInputPixels: 64 * 1024 * 1024,
+                maxOutputPixels: 4096 * 4096,
+                maxOutputBytes: kViewerFullDataCap,
+                maxDimension: 16384,
+                maxWidth: 4096,
+                maxHeight: 4096,
+              );
+              if (!mounted || token != _prepareToken) return;
+              _heifPreview = preview.bytes;
+            } on Exception {
+              // The platform image decoder may still support the original bytes.
+            }
+          }
+          if (!mounted || token != _prepareToken) return;
+          setState(() => _preparing = false);
+          return;
         case ViewerMode.font:
           setState(() => _preparing = true);
           final data = await _ensureFullData();
           if (!mounted || token != _prepareToken) return;
-          if (mode == ViewerMode.font && data.length > _kFontPreviewCap) {
+          if (data.length > _kFontPreviewCap) {
             setState(() {
               _preparing = false;
               _richError =
@@ -3279,9 +3309,13 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
     final theme = Theme.of(context);
     final paneMenu = ViewerPaneMenu.forContext(context);
     final width = MediaQuery.sizeOf(context).width;
-    final actionWidth = paneMenu == null
-        ? math.max(64.0, width - (_canPrintDocument ? 268 : 220))
-        : math.min(math.max(64.0, width - 220), math.max(0.0, width - 144));
+    final showModeMenu = !_loading && _error == null;
+    final fixedActionWidth =
+        48.0 * (1 + (paneMenu == null ? 0 : 1) + (showModeMenu ? 1 : 0));
+    final actionWidth = math.min(
+      math.max(64.0, width - 220),
+      math.max(0.0, width - fixedActionWidth - 44),
+    );
     final printContent = CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
         const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): () =>
@@ -3319,8 +3353,6 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
             title: Text(_title, overflow: TextOverflow.ellipsis),
             titleTextStyle: theme.textTheme.titleMedium,
             actions: [
-              if (paneMenu == null && _canPrintDocument)
-                const DocumentPrintButton(),
               ConstrainedBox(
                 constraints: BoxConstraints(maxWidth: actionWidth),
                 child: SingleChildScrollView(
@@ -3328,8 +3360,8 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (paneMenu != null && _canPrintDocument)
-                        const DocumentPrintButton(),
+                      if (_canPrintDocument) const DocumentPrintButton(),
+                      if (showModeMenu) ..._modeToolbarActions(),
                       if (_autoMode == ViewerMode.pdf ||
                           _viewName.toLowerCase().endsWith('.pdf'))
                         _pdfBackendMenu(),
@@ -3519,6 +3551,7 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
                   ),
                 ),
               ),
+              if (showModeMenu) _viewModeMenu(),
               if (paneMenu != null) paneMenu,
               IconButton(
                 tooltip: InternalViewerStrings(context).text('close'),
@@ -3529,7 +3562,11 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
           ),
           body: Column(
             children: [
-              if (!_loading && _error == null) _buildToolbar(theme),
+              if (showModeMenu && _searchOpen)
+                Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: _inlineSearch(theme),
+                ),
               Expanded(
                 child: _loading
                     ? Center(
@@ -3735,7 +3772,7 @@ class _InternalViewerDialogState extends ConsumerState<InternalViewerDialog> {
   }
 
   Widget _buildImageBody() {
-    final data = _fullData;
+    final data = _heifPreview ?? _fullData;
     if (data == null) {
       return _messagePane(
         InternalViewerStrings(context).text('imageUnavailable'),

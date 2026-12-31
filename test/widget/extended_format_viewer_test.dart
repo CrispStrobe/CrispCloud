@@ -1,3 +1,5 @@
+import '../support/viewer_mode_controls.dart';
+
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -58,14 +60,6 @@ Future<void> _open(
       expect(waitFor, findsOneWidget);
     });
   }
-  await tester.pumpAndSettle();
-}
-
-Future<void> _tapMode(WidgetTester tester, String label) async {
-  final chip = find.widgetWithText(ChoiceChip, label);
-  await tester.ensureVisible(chip);
-  await tester.pumpAndSettle();
-  await tester.tap(chip);
   await tester.pumpAndSettle();
 }
 
@@ -199,13 +193,7 @@ void main() {
         expect(find.text('Pages'), findsNothing);
         expect(find.text('Seiten'), findsNothing);
 
-        final textView = find.descendant(
-          of: find.byWidgetPredicate((widget) => widget is SegmentedButton),
-          matching: find.text('Text'),
-        );
-        await tester.ensureVisible(textView);
-        await tester.tap(textView);
-        await tester.pumpAndSettle();
+        await selectViewerMode(tester, 'Extracted text');
         expect(find.byType(HtmlWidget), findsNothing);
         final text = tester.widgetList<SelectableText>(
           find.byType(SelectableText),
@@ -274,13 +262,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pumpAndSettle();
     expect(find.text('1/1'), findsOneWidget);
-    final emailMode = tester.widget<ChoiceChip>(
-      find.widgetWithText(ChoiceChip, 'Email'),
-    );
-    expect(emailMode.selected, isTrue);
+    expect(viewerModeItem(tester, 'Email').checked, isTrue);
 
-    await _tapMode(tester, 'Text');
-    await _tapMode(tester, 'Email');
+    await selectViewerMode(tester, 'Text');
+    await selectViewerMode(tester, 'Email');
     expect(find.text('1/1'), findsOneWidget);
 
     await tester.enterText(
@@ -401,8 +386,9 @@ void main() {
       ),
     );
     expect(find.byType(XmlTreeView), findsOneWidget);
-    expect(find.widgetWithText(ChoiceChip, 'XML'), findsOneWidget);
-    expect(find.text('Source'), findsOneWidget);
+    await openViewerModes(tester);
+    expect(viewerModeOption('XML'), findsOneWidget);
+    expect(viewerModeOption('Source'), findsOneWidget);
   });
 
   test('MIME source edits retain CRLF and untouched attachment encoding', () {

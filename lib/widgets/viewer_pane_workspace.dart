@@ -255,21 +255,7 @@ class _ViewerPaneHostState extends ConsumerState<ViewerPaneHost> {
           offstage: focused != null,
           child: ExcludeFocus(
             excluding: focused != null,
-            child: TickerMode(
-              enabled: focused == null,
-              child: Column(
-                children: [
-                  if (left == null &&
-                      right == null &&
-                      workspace._recent.isNotEmpty)
-                    Align(
-                      alignment: AlignmentDirectional.centerEnd,
-                      child: _RecentViewers(workspace: workspace),
-                    ),
-                  Expanded(child: files),
-                ],
-              ),
-            ),
+            child: TickerMode(enabled: focused == null, child: files),
           ),
         ),
         if (front != null) front,
@@ -504,17 +490,29 @@ List<PopupMenuItem<PaneViewerRequest>> _recentItems(
     ),
 ];
 
-class _RecentViewers extends StatelessWidget {
-  const _RecentViewers({required this.workspace});
+/// Places viewer history in the active folder pane's existing toolbar.
+class ViewerRecentMenu extends ConsumerWidget {
+  const ViewerRecentMenu({super.key, required this.side});
 
-  final ViewerPaneWorkspace workspace;
+  final PanelSide side;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final visible = ref.watch(
+      viewerPaneWorkspaceProvider.select(
+        (workspace) => workspace._recent.isNotEmpty,
+      ),
+    );
+    if (!visible || ref.watch(activePanelProvider) != side) {
+      return const SizedBox.shrink();
+    }
+    final workspace = ref.read(viewerPaneWorkspaceProvider);
     final german = Localizations.localeOf(context).languageCode == 'de';
     return PopupMenuButton<PaneViewerRequest>(
       tooltip: german ? 'Zuletzt geöffnete Dateien' : 'Recent files',
-      icon: const Icon(Icons.history),
+      icon: const Icon(Icons.history, size: 19),
+      padding: EdgeInsets.zero,
+      useRootNavigator: true,
       onSelected: (request) => unawaited(workspace.reopen(request)),
       itemBuilder: (_) => _recentItems(workspace),
     );

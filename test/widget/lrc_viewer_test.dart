@@ -1,3 +1,5 @@
+import '../support/viewer_mode_controls.dart';
+
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -97,7 +99,7 @@ void main() {
       find.byType(MonoLineListView),
     );
     expect(textView.lines, ['[ti:Example]', '[00:01][00:02]Hello  world', '']);
-    await tester.tap(find.widgetWithText(ChoiceChip, 'Hex'));
+    await selectViewerMode(tester, 'Hex');
     await tester.pumpAndSettle();
     final hex = tester.widget<HexViewer>(find.byType(HexViewer));
     expect(hex.source.readSync(0, bytes.length), orderedEquals(bytes));
