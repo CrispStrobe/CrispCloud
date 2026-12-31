@@ -13,6 +13,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'support/viewer_mode_controls.dart';
+
 void main() {
   test('XML content aliases agree in F3, F4 and syntax language selection', () {
     const viewer = InternalViewerService();
@@ -78,9 +80,7 @@ void main() {
       find.textContaining('fulfillmentToken', findRichText: true),
       findsWidgets,
     );
-    await tester.ensureVisible(find.text('Source'));
-    await tester.tap(find.text('Source'));
-    await tester.pumpAndSettle();
+    await selectViewerMode(tester, 'Source');
     expect(find.byType(XmlTreeView), findsNothing);
     expect(
       find.textContaining('fulfillmentToken', findRichText: true),
