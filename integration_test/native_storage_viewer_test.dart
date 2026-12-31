@@ -32,6 +32,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../test/support/archive_ext_reference_data.dart';
 import '../test/support/archive_ntfs_reference_data.dart';
+import '../test/support/viewer_mode_controls.dart';
 import '../test/support/workflow_fake_client.dart';
 import '../test/support/workspace_fixture.dart' show WorkspaceTestAuth;
 
@@ -137,14 +138,16 @@ void main() {
             0,
             reason: 'Large images must use positional reads',
           );
-          final hex = find.widgetWithText(ChoiceChip, 'Hex');
+          await openViewerModes(tester);
+          final hex = viewerModeOption('Hex');
           await tester.ensureVisible(hex);
           await tester.tap(hex);
           await _until(
             tester,
             () => find.byType(HexViewer).evaluate().isNotEmpty,
           );
-          final archive = find.widgetWithText(ChoiceChip, 'Archive');
+          await openViewerModes(tester);
+          final archive = viewerModeOption('Archive');
           await tester.ensureVisible(archive);
           await tester.tap(archive);
           await _until(
