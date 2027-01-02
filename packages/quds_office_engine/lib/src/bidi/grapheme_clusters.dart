@@ -2,6 +2,10 @@ import 'dart:typed_data';
 
 import 'package:characters/characters.dart';
 
+// Latin-1 and these common punctuation marks each form one grapheme when
+// adjacent only to characters in the same range, except for CRLF.
+final _needsSegmentation = RegExp(r'\r\n|[^\u0000-\u00ff\u2010-\u201f\u2026]');
+
 /// UAX #29 grapheme-cluster segmentation used for caret hit-testing.
 class GraphemeCluster {
   /// GraphemeCluster API.
@@ -44,7 +48,12 @@ abstract final class GraphemeClusters {
   }
 
   /// UTF-16 end offsets without allocating a substring for each grapheme.
-  static Iterable<int> endOffsets(String text) sync* {
+  static Iterable<int> endOffsets(String text) =>
+      _needsSegmentation.hasMatch(text)
+      ? _segmentedEndOffsets(text)
+      : Iterable<int>.generate(text.length, (index) => index + 1);
+
+  static Iterable<int> _segmentedEndOffsets(String text) sync* {
     final range = CharacterRange(text);
     while (range.moveNext()) {
       yield text.length - range.stringAfterLength;
@@ -110,11 +119,6 @@ abstract final class GraphemeClusters {
 final class GraphemeBoundaries {
   GraphemeBoundaries(this._text);
 
-  // Latin-1 and these common punctuation marks each form one grapheme
-  // when adjacent only to characters in the same range, except for CRLF.
-  static final _needsSegmentation = RegExp(
-    r'\r\n|[^\u0000-\u00ff\u2010-\u201f\u2026]',
-  );
   final String _text;
   late final Uint8List? _boundaries = _index();
 

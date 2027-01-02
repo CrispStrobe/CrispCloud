@@ -1861,14 +1861,9 @@ final class WordProofingSession extends ChangeNotifier {
     _ParagraphSnapshot snapshot,
     int start,
     int end,
-  ) {
-    final boundaries = <int>{
-      0,
-      for (final cluster in GraphemeClusters.segment(snapshot.text))
-        cluster.end,
-    };
-    return boundaries.contains(start) && boundaries.contains(end);
-  }
+  ) =>
+      snapshot.graphemeBoundaries.contains(start) &&
+      snapshot.graphemeBoundaries.contains(end);
 
   bool _canEditSnapshotRange(_ParagraphSnapshot snapshot, int start, int end) {
     if (!_hasRangeBoundaries(snapshot, start, end)) {
@@ -2626,7 +2621,10 @@ final class WordProofingSession extends ChangeNotifier {
       final issueStart = issues.length;
       final range = previousRanges[snapshot.paragraph];
       final first = range == null ? null : previousIssues[range.start];
-      final sameSnapshot = first?._snapshot.key == snapshot.key;
+      final canReuseIssues =
+          first != null &&
+          first.finding.revision == revision &&
+          first._snapshot.key == snapshot.key;
       for (var index = 0; index < snapshot.segments.length; index++) {
         final segment = snapshot.segments[index];
         final report = _reportForPublication(
@@ -2661,11 +2659,10 @@ final class WordProofingSession extends ChangeNotifier {
           // Keep a current finding's identity when only progress changes, so
           // an open suggestion menu remains usable while other text is checked.
           WordProofingIssue? existing;
-          if (range != null && sameSnapshot) {
+          if (range != null && canReuseIssues) {
             existing = previousIssue(finding, range, paragraphFindings.length);
             if (existing?.language != segment.language) existing = null;
             if (existing == null &&
-                first!.finding.revision == revision &&
                 !(previousReports ??= HashSet<OfficeProofingReport>.identity()
                       ..addAll(previous.reports))
                     .contains(report)) {
@@ -3097,6 +3094,13 @@ final class WordProofingSession extends ChangeNotifier {
           // alongside the Word runs and resolve each intersection once.
           final detectedSegments =
               detection?.segments ?? const <DetectedSegment>[];
+          // Revision and inline exclusions arrive in separate groups. Keep
+          // their snapshot order and traverse a sorted copy for routing.
+          final orderedExclusions = exclusions.length < 2
+              ? exclusions
+              : (List.of(exclusions)
+                  ..sort((left, right) => left.start.compareTo(right.start)));
+          var exclusionIndex = 0;
           var detectedIndex = 0;
           var languageIndex = 0;
           var routedRun = -1;
@@ -3106,9 +3110,12 @@ final class WordProofingSession extends ChangeNotifier {
           for (final end in GraphemeClusters.endOffsets(text)) {
             final start = nextStart;
             nextStart = end;
-            if (exclusions.any(
-              (range) => start < range.end && end > range.start,
-            )) {
+            while (exclusionIndex < orderedExclusions.length &&
+                orderedExclusions[exclusionIndex].end <= start) {
+              exclusionIndex++;
+            }
+            if (exclusionIndex < orderedExclusions.length &&
+                orderedExclusions[exclusionIndex].start < end) {
               paragraphSkipped = true;
               continue;
             }
@@ -3417,7 +3424,7 @@ final class _Segment {
 }
 
 final class _ParagraphSnapshot {
-  const _ParagraphSnapshot(
+  _ParagraphSnapshot(
     this.paragraph,
     this.story,
     this.text,
@@ -3431,6 +3438,7 @@ final class _ParagraphSnapshot {
   final WmlParagraph paragraph;
   final String story;
   final String text;
+  late final GraphemeBoundaries graphemeBoundaries = GraphemeBoundaries(text);
   final String key;
   final String configuration;
   final bool locked;

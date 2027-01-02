@@ -41,6 +41,25 @@ void main() {
     expect(finding.replacements, contains('Haus'));
     expect(finding.replacements.length, lessThanOrEqualTo(5));
   });
+  test(
+    'warm known words still allow a new correction outside literals',
+    () async {
+      const known = 'Das Haus ist schön.';
+      expect((await provider.check(input(known))).findings, isEmpty);
+      expect(
+        (await provider.check(input('🙂 $known $known'))).findings,
+        isEmpty,
+      );
+
+      const edited = '🙂 $known `Huas` https://example.invalid/Huas Huas';
+      final result = await provider.check(input(edited));
+      expect(result.status, OfficeProofingStatus.success);
+      final finding = result.findings.single;
+      expect(finding.originalText, 'Huas');
+      expect(finding.start, edited.lastIndexOf('Huas'));
+      expect(finding.replacements, contains('Haus'));
+    },
+  );
   test('basic noun supplement preserves ordinary inflected forms', () async {
     const String text =
         'Band Junge Jungen Glaube Glauben Glaubens '

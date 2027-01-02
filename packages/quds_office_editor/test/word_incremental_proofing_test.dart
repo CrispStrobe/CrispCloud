@@ -134,6 +134,7 @@ void main() {
       final h = _Harness(['Feler stable', dense, 'Feler initial']);
       final initial = await h.session.checkNow();
       var previous = initial.reports.first;
+      var previousDenseIssue = initial.issues[1];
 
       for (final text in ['Feler edited', 'Feler edited again']) {
         h.edit(2, text);
@@ -147,6 +148,11 @@ void main() {
         expect(rebound.request.revision, h.revision);
         expect(rebound.results.single.request, same(rebound.request));
         expect(rebound.findings.single.revision, h.revision);
+        expect(
+          partial.issues.map((issue) => issue.finding.revision),
+          everyElement(h.revision),
+        );
+        expect(h.session.isCurrent(previousDenseIssue), isFalse);
 
         gate.complete();
         final finished = await pending;
@@ -155,6 +161,7 @@ void main() {
         expect(finished.issues.take(11), orderedEquals(partial.issues));
         expect(h.session.canCorrect(finished.issues.first), isTrue);
         previous = rebound;
+        previousDenseIssue = finished.issues[1];
       }
 
       expect(h.provider.requests.map((request) => request.text), [

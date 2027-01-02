@@ -31,6 +31,15 @@ void main() {
             'and U+${right.toRadixString(16)}.',
           );
         }
+        final ends = GraphemeClusters.endOffsets(text).toList();
+        if (ends.length != (expected ? 2 : 1) ||
+            ends.first != (expected ? 1 : 2) ||
+            ends.last != 2) {
+          fail(
+            'Grapheme endpoints mismatch for U+${left.toRadixString(16)} '
+            'and U+${right.toRadixString(16)}.',
+          );
+        }
       }
     }
   });
@@ -52,6 +61,7 @@ void main() {
         expected.add(end);
       }
       final boundaries = GraphemeBoundaries(text);
+      expect(GraphemeClusters.endOffsets(text), expected.skip(1));
       for (var offset = -1; offset <= text.length + 1; offset++) {
         expect(boundaries.contains(offset), expected.contains(offset));
       }

@@ -76,6 +76,35 @@ WmlContentControlData _lock({String value = 'contentLocked'}) => WmlContentContr
 
 void main() {
   test(
+    'warm range capture refreshes grapheme boundaries after text changes',
+    () {
+      final paragraph = _paragraph('ab');
+      final h = _Harness(_document([paragraph]));
+      final original = h.session.captureTextRange(paragraph, 0, 1);
+      expect(original.status, WordTextRangeStatus.ready);
+      expect(original.target!.text, 'a');
+
+      final run = paragraph.inlines.single as WmlRun;
+      for (final text in ['a\u0301', '\u{1f600}']) {
+        run.text = text;
+        expect(h.session.isTextRangeCurrent(original.target!), isFalse);
+        expect(
+          h.session.captureTextRange(paragraph, 0, 1).status,
+          WordTextRangeStatus.invalidRange,
+        );
+        final whole = h.session.captureTextRange(paragraph, 0, 2);
+        expect(whole.status, WordTextRangeStatus.ready);
+        expect(whole.target!.text, text);
+      }
+      run.text = 'ab';
+      expect(
+        h.session.captureTextRange(paragraph, 0, 1).status,
+        WordTextRangeStatus.ready,
+      );
+    },
+  );
+
+  test(
     'settled recheck publishes once and reuses the validated report',
     () async {
       final paragraph = _paragraph('Feler');

@@ -66,7 +66,6 @@ abstract final class WordRunMetrics {
   }) {
     if (!sizePoints.isFinite || sizePoints <= 0 || bidiLevel < 0) return null;
     if (text.isEmpty) return const <WordMeasuredCluster>[];
-    if (_layoutControl.hasMatch(text) || !_hasValidUtf16(text)) return null;
 
     final revision = OfficeHostFonts.registrationRevision;
     if (_fontRevision != revision) {
@@ -97,6 +96,9 @@ abstract final class WordRunMetrics {
       _cache[key] = cached;
       return cached;
     }
+    // The full immutable text is in the key. An admitted entry already
+    // passed the layout-control and UTF-16 checks on its first measurement.
+    if (_layoutControl.hasMatch(text) || !_hasValidUtf16(text)) return null;
 
     final family = PaintRunText.familyFor(
       text: text,

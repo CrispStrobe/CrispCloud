@@ -48,17 +48,23 @@ int _sourceCodePoint(String text, int offset) {
 // returning a partial range or NaN must not corrupt line widths/pagination.
 List<double>? _clusterAdvances(
   String text,
-  List<int> offsets,
   List<WordMeasuredCluster>? measured,
-) {
+  List<ShapedGlyph> glyphs,
+  int glyphStart,
+  int glyphEnd, {
+  required bool isLabel,
+}) {
   if (measured == null || measured.isEmpty || measured.length > text.length) {
     return null;
   }
   final boundaries = GraphemeClusters.endOffsets(text).iterator;
+  final advances = List<double>.filled(glyphEnd - glyphStart, 0);
+  final sourceStart = glyphs[glyphStart].logicalIndex;
+  var glyphIndex = glyphStart;
+  var offset = 0;
   var end = 0;
   var total = 0.0;
-  for (var i = 0; i < measured.length; i++) {
-    final cluster = measured[i];
+  for (final cluster in measured) {
     if (cluster.start != end ||
         cluster.end <= cluster.start ||
         cluster.end > text.length ||
@@ -73,25 +79,24 @@ List<double>? _clusterAdvances(
     }
     total += cluster.advance;
     end = cluster.end;
-  }
-  if (end != text.length || !total.isFinite) return null;
-  final advances = List<double>.filled(offsets.length, 0);
-  var index = 0;
-  for (final cluster in measured) {
-    while (index < offsets.length && offsets[index] < cluster.start) {
-      index++;
+    // The next cluster starts at the preceding cluster's end. This skips
+    // continuations while leaving their advances at zero.
+    while (glyphIndex < glyphEnd && offset < cluster.start) {
+      glyphIndex++;
+      if (glyphIndex == glyphEnd) break;
+      // A synthesized label's glyphs share one authored source offset.
+      offset = isLabel
+          ? offset + (glyphs[glyphIndex - 1].codePoint > 0xffff ? 2 : 1)
+          : glyphs[glyphIndex].logicalIndex - sourceStart;
     }
-    if (index == offsets.length || offsets[index] >= cluster.end) {
+    if (glyphIndex == glyphEnd || offset >= end) {
       // Invisible formatting can have no glyph, but must not own an advance.
       if (cluster.advance != 0) return null;
-      continue;
-    }
-    advances[index] = cluster.advance;
-    while (index < offsets.length && offsets[index] < cluster.end) {
-      index++;
+    } else {
+      advances[glyphIndex - glyphStart] = cluster.advance;
     }
   }
-  return advances;
+  return end == text.length && total.isFinite ? advances : null;
 }
 
 ShapedGlyph _withMeasuredAdvance(ShapedGlyph glyph, double advance) =>
@@ -212,8 +217,17 @@ List<ShapedGlyph> _measureWordRuns({
   required Map<int, ({String text, int end, double scale, bool note})> labels,
   required Set<int> pictures,
   required WordRunMeasure measure,
+  double Function(ShapedGlyph glyph)? fallbackAdvance,
 }) {
   final result = List<ShapedGlyph>.of(glyphs);
+  void restoreAdvance(int index) {
+    final glyph = glyphs[index];
+    final advance = fallbackAdvance?.call(glyph);
+    if (advance != null && advance != glyph.advance) {
+      result[index] = _withMeasuredAdvance(glyph, advance);
+    }
+  }
+
   bool separator(ShapedGlyph glyph) =>
       glyph.isDiscretionaryHyphen ||
       glyph.codePoint == 0x09 ||
@@ -245,6 +259,7 @@ List<ShapedGlyph> _measureWordRuns({
   while (start < glyphs.length) {
     final first = glyphs[start];
     if (separator(first)) {
+      if (fallbackAdvance != null) restoreAdvance(start);
       start++;
       continue;
     }
@@ -277,24 +292,16 @@ List<ShapedGlyph> _measureWordRuns({
       end++;
     }
     final String runText;
-    final offsets = <int>[];
     if (label != null) {
       runText = label.text;
-      var offset = 0;
-      for (var i = start; i < end; i++) {
-        offsets.add(offset);
-        offset += glyphs[i].codePoint > 0xffff ? 2 : 1;
-      }
     } else {
       final last = glyphs[end - 1];
       final sourceEnd =
           last.logicalIndex +
           (_sourceCodePoint(text, last.logicalIndex) > 0xffff ? 2 : 1);
       runText = text.substring(first.logicalIndex, sourceEnd);
-      for (var i = start; i < end; i++) {
-        offsets.add(glyphs[i].logicalIndex - first.logicalIndex);
-      }
     }
+    List<double>? advances;
     if (runText.isNotEmpty) {
       final measured = measure(
         runText,
@@ -302,14 +309,25 @@ List<ShapedGlyph> _measureWordRuns({
         props,
         first.level,
       );
-      final advances = _clusterAdvances(runText, offsets, measured);
-      if (advances != null) {
-        for (var i = start; i < end; i++) {
-          final advance = advances[i - start];
-          if (!identical(glyphs[i].advance, advance)) {
-            result[i] = _withMeasuredAdvance(glyphs[i], advance);
-          }
+      advances = _clusterAdvances(
+        runText,
+        measured,
+        glyphs,
+        start,
+        end,
+        isLabel: label != null,
+      );
+    }
+    if (advances != null) {
+      for (var i = start; i < end; i++) {
+        final advance = advances[i - start];
+        if (!identical(glyphs[i].advance, advance)) {
+          result[i] = _withMeasuredAdvance(glyphs[i], advance);
         }
+      }
+    } else if (fallbackAdvance != null) {
+      for (var i = start; i < end; i++) {
+        restoreAdvance(i);
       }
     }
     start = end;

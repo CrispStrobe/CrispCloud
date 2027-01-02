@@ -429,8 +429,8 @@ class GermanSpellingProvider extends OfficeProofingProvider {
     final _GermanLexicon lexicon = await _lexicon();
     final bool swiss = request.language == 'de-CH';
     final List<OfficeProofingFinding> findings = <OfficeProofingFinding>[];
-    final source = _GermanSpellingText(request.text);
-    final literals = GermanLiteralTextRanges(request.text);
+    late final source = _GermanSpellingText(request.text);
+    late final literals = GermanLiteralTextRanges(request.text);
     int examined = 0;
     for (final RegExpMatch token in _tokens.allMatches(request.text)) {
       if (examined++ % 16 == 0) {
@@ -442,12 +442,13 @@ class GermanSpellingProvider extends OfficeProofingProvider {
           );
         }
       }
+      // Exact and ignored words cannot produce a finding in any context.
+      final String original = token.group(0)!;
+      if (knownWords.contains(original)) continue;
       if (source.isProtected(token.start, token.end) ||
           literals.overlaps(token.start, token.end)) {
         continue;
       }
-      final String original = token.group(0)!;
-      if (knownWords.contains(original)) continue;
       final String word = normalizeGermanWord(original);
       if (ignored.contains(word) ||
           lexicon._knownAsWritten(word, swiss, personal)) {

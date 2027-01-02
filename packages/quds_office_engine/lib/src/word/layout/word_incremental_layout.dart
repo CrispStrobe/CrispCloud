@@ -499,15 +499,37 @@ class _BreakCache {
       proofingLanguage == document?.proofingLanguage;
 }
 
+const _blockParagraphSeparator = '\u0000';
+
 /// Paragraph text of a block, as compared between layouts.
 String _blockText(WmlBlock block) {
   if (block is WmlParagraph) return block.text;
-  final List<WmlParagraph> paragraphs = WordTree.paragraphs(<WmlBlock>[
+  return WordTree.paragraphs([
     block,
-  ]).toList();
-  if (paragraphs.isEmpty) return '';
-  if (paragraphs.length == 1) return paragraphs.first.text;
-  return paragraphs.map((WmlParagraph p) => p.text).join('\u0000');
+  ]).map((paragraph) => paragraph.text).join(_blockParagraphSeparator);
+}
+
+/// Checks live text and dirty paragraphs together without rebuilding the
+/// joined text of a table, frame, or other container.
+bool _matchesContainerText(
+  WmlBlock block,
+  String previous,
+  Set<WmlParagraph> dirtyParagraphs,
+) {
+  var offset = 0;
+  var first = true;
+  for (final paragraph in WordTree.paragraphs([block])) {
+    if (dirtyParagraphs.contains(paragraph)) return false;
+    if (!first) {
+      if (!previous.startsWith(_blockParagraphSeparator, offset)) return false;
+      offset++;
+    }
+    first = false;
+    final text = paragraph.text;
+    if (!previous.startsWith(text, offset)) return false;
+    offset += text.length;
+  }
+  return offset == previous.length;
 }
 
 bool _blockContainsAny(WmlBlock block, Set<WmlParagraph> paragraphs) {

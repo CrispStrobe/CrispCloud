@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show listEquals;
@@ -15,6 +16,9 @@ import 'caret_engine.dart';
 /// logical letters plus the run's bidi direction, or the line is drawn
 /// reversed and unjoined.
 abstract final class PaintRunText {
+  static const _maxCachedGeometryUnits = 256;
+  static final _fitGeometry = Expando<_RunGlyphGeometry>();
+
   /// fontFallbacks API.
   static const List<String> fontFallbacks = <String>[
     'Noto Naskh Arabic',
@@ -228,6 +232,9 @@ abstract final class PaintRunText {
     String? themeFamily,
     // If supplied, returns an already laid-out painter owned by the caller.
     TextPainter Function(String text, LaidOutGlyph first)? reusePainter,
+    // Enable only when a borrowed painter keeps the same layout for its
+    // lifetime. Selection positions then depend only on the source offset.
+    bool reusePainterGeometry = false,
   }) {
     // Fitted lines already use the host shaper's advances at the cell scale.
     if (line.glyphs.isEmpty || line.horizontalScale != 1) {
@@ -260,7 +267,13 @@ abstract final class PaintRunText {
           painterFor(text: text, first: first, themeFamily: themeFamily);
       try {
         if (cached == null) painter.layout();
-        _placeRun(run, painter, text, paragraph, x);
+        final geometry =
+            cached != null &&
+                reusePainterGeometry &&
+                text.length <= _maxCachedGeometryUnits
+            ? _fitGeometry[cached] ??= _RunGlyphGeometry(text.length + 1)
+            : null;
+        _placeRun(run, painter, text, paragraph, x, geometry);
         x += painter.width;
       } finally {
         if (cached == null) painter.dispose();
@@ -592,6 +605,7 @@ abstract final class PaintRunText {
     String text,
     String paragraph,
     double originX,
+    _RunGlyphGeometry? geometry,
   ) {
     final double width = painter.width;
     if (text.isEmpty || width <= 0) {
@@ -608,27 +622,37 @@ abstract final class PaintRunText {
         text.length,
         offset + _utf16Len(text, offset),
       );
-      final List<ui.TextBox> boxes = extent > offset
-          ? painter.getBoxesForSelection(
-              TextSelection(baseOffset: offset, extentOffset: extent),
-            )
-          : const <ui.TextBox>[];
+      final (left, advance) =
+          geometry?.at(painter, offset, extent) ??
+          _glyphFitGeometry(painter, offset, extent);
+      glyph.x = originX + left;
+      glyph.advance = advance;
+    }
+  }
+
+  static (double, double) _glyphFitGeometry(
+    TextPainter painter,
+    int start,
+    int end,
+  ) {
+    if (end > start) {
+      final boxes = painter.getBoxesForSelection(
+        TextSelection(baseOffset: start, extentOffset: end),
+      );
       if (boxes.isNotEmpty) {
         var left = boxes.first.left;
         var right = boxes.first.right;
-        for (final ui.TextBox box in boxes) {
+        for (var i = 1; i < boxes.length; i++) {
+          final box = boxes[i];
           left = math.min(left, box.left);
           right = math.max(right, box.right);
         }
-        glyph.x = originX + left;
-        glyph.advance = math.max(0, right - left);
-        continue;
+        return (left, math.max(0, right - left));
       }
-      final double x0 = caretDx(painter, offset);
-      final double x1 = caretDx(painter, extent);
-      glyph.x = originX + math.min(x0, x1);
-      glyph.advance = (x0 - x1).abs();
     }
+    final x0 = caretDx(painter, start);
+    final x1 = caretDx(painter, end);
+    return (math.min(x0, x1), (x0 - x1).abs());
   }
 
   static void _placeRunProportional(
@@ -942,6 +966,34 @@ abstract final class PaintRunText {
   /// caretDx API.
   static double caretDx(TextPainter painter, int index) {
     return painter.getOffsetForCaret(TextPosition(offset: index), Rect.zero).dx;
+  }
+}
+
+/// Positions relative to one laid-out painter, independent of the line origin.
+final class _RunGlyphGeometry {
+  _RunGlyphGeometry(int offsets)
+    : _positions = Float64List(offsets * 2),
+      _measured = Uint8List(offsets);
+
+  final Float64List _positions;
+  final Uint8List _measured;
+
+  (double, double) at(TextPainter painter, int start, int end) {
+    if (start < 0 || start >= _measured.length) {
+      return PaintRunText._glyphFitGeometry(painter, start, end);
+    }
+    final slot = start * 2;
+    if (_measured[start] == 0) {
+      final (left, advance) = PaintRunText._glyphFitGeometry(
+        painter,
+        start,
+        end,
+      );
+      _positions[slot] = left;
+      _positions[slot + 1] = advance;
+      _measured[start] = 1;
+    }
+    return (_positions[slot], _positions[slot + 1]);
   }
 }
 

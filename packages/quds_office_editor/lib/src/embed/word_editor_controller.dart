@@ -6527,7 +6527,10 @@ class WordEditorController extends OfficeController {
   ///
   /// Null when the text cannot be changed as a whole: in a read-only document,
   /// or while changes are tracked, where every point would become a revision.
-  WordTextScope? captureTextScope() {
+  ///
+  /// With [currentParagraphOnly], a collapsed caret captures its paragraph
+  /// and selections spanning multiple paragraphs are rejected.
+  WordTextScope? captureTextScope({bool currentParagraphOnly = false}) {
     if (!config.allowsMutation || document.trackRevisions) return null;
     if (selectedVisual != null || selectedEquation != null) return null;
     final paragraphs = _paragraphs;
@@ -6540,8 +6543,14 @@ class WordEditorController extends OfficeController {
     final own = <WmlParagraph>[];
     final texts = <String>[];
     final ranges = <({int start, int end})>[];
-    final from = selected ? range.startPara : 0;
-    final to = selected ? range.endPara : paragraphs.length - 1;
+    if (currentParagraphOnly &&
+        (range.startPara != range.endPara ||
+            range.startPara < 0 ||
+            range.startPara >= paragraphs.length)) {
+      return null;
+    }
+    final from = selected || currentParagraphOnly ? range.startPara : 0;
+    final to = selected || currentParagraphOnly ? range.endPara : paragraphs.length - 1;
     for (var index = from; index <= to; index++) {
       final text = paragraphs[index].text;
       final start = selected && index == from ? range.startIdx : 0;

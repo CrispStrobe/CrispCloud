@@ -1,3 +1,6 @@
+import 'dart:ui' as ui;
+
+import 'package:flutter/painting.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quds_office_editor/quds_office_editor.dart';
 
@@ -23,14 +26,39 @@ LaidOutGlyph _glyph(
   fontFamily: 'Liberation Sans',
 );
 
-List<LaidOutGlyph> _glyphs(String source) {
+List<LaidOutGlyph> _glyphs(String source, {int level = 0}) {
   final result = <LaidOutGlyph>[];
   var offset = 0;
   for (final cp in source.runes) {
-    result.add(_glyph(source, offset));
+    result.add(_glyph(source, offset, level: level));
     offset += cp > 0xffff ? 2 : 1;
   }
   return result;
+}
+
+final class _CountingPainter extends TextPainter {
+  _CountingPainter(TextPainter template)
+    : super(
+        text: template.text,
+        textDirection: template.textDirection,
+        maxLines: template.maxLines,
+      );
+
+  var selectionCalls = 0;
+
+  @override
+  List<ui.TextBox> getBoxesForSelection(
+    TextSelection selection, {
+    ui.BoxHeightStyle boxHeightStyle = ui.BoxHeightStyle.tight,
+    ui.BoxWidthStyle boxWidthStyle = ui.BoxWidthStyle.tight,
+  }) {
+    selectionCalls++;
+    return super.getBoxesForSelection(
+      selection,
+      boxHeightStyle: boxHeightStyle,
+      boxWidthStyle: boxWidthStyle,
+    );
+  }
 }
 
 void main() {
@@ -253,5 +281,53 @@ void main() {
       PaintRunText.caretXOnLine(line, source.length, paragraph: source),
       closeTo(line.width, 0.001),
     );
+  });
+
+  test('shared painter geometry preserves glyph positions at a new origin', () {
+    for (final (source, level) in [('A😀a\u0301', 0), ('ب\u064eس', 1)]) {
+      LaidOutLine line(double x) => LaidOutLine(
+        glyphs: _glyphs(source, level: level),
+        x: x,
+        y: 0,
+        width: 40,
+        height: 16,
+        pageIndex: 0,
+        justification: WmlJustification.right,
+        sourceText: source,
+      );
+      final template = PaintRunText.painterFor(
+        text: source,
+        first: line(0).glyphs.first,
+      );
+      final painter = _CountingPainter(template)..layout();
+      addTearDown(template.dispose);
+      addTearDown(painter.dispose);
+
+      final warm = line(12);
+      PaintRunText.fitLine(
+        warm,
+        source,
+        reusePainter: (_, _) => painter,
+        reusePainterGeometry: true,
+      );
+      final selectionCalls = painter.selectionCalls;
+      expect(selectionCalls, greaterThan(0));
+
+      final cached = line(56);
+      final fresh = line(56);
+      PaintRunText.fitLine(
+        cached,
+        source,
+        reusePainter: (_, _) => painter,
+        reusePainterGeometry: true,
+      );
+      PaintRunText.fitLine(fresh, source);
+      expect(painter.selectionCalls, selectionCalls);
+      expect((cached.x, cached.width), (fresh.x, fresh.width));
+      expect(
+        [for (final glyph in cached.glyphs) (glyph.x, glyph.advance)],
+        [for (final glyph in fresh.glyphs) (glyph.x, glyph.advance)],
+      );
+    }
   });
 }

@@ -418,6 +418,50 @@ void main() {
     },
   );
 
+  test('out-of-order proofing exclusions preserve whole graphemes', () async {
+    final paragraph = WmlParagraph(
+      inlines: [
+        WmlRun(text: 'Feler '),
+        WmlRun(text: 'a'),
+        WmlRun(text: '', properties: WmlRunProps(noProof: true)),
+        WmlRun(text: '\u0308 kept '),
+        WmlRun(text: 'de', properties: WmlRunProps(noProof: true)),
+        WmlRun(text: 'leted '),
+        WmlRun(
+          text: 'end',
+          properties: WmlRunProps(proofingLanguage: 'en-US'),
+        ),
+      ],
+    );
+    final document = WmlDocument(
+      proofingLanguage: 'de-DE',
+      sections: [
+        WmlSection(blocks: [paragraph]),
+      ],
+    );
+    document.revisions.add(
+      WmlRevision(
+        id: 1,
+        kind: WmlRevisionKind.delete,
+        paragraphIndex: 0,
+        start: 14,
+        end: 22,
+        text: 'deleted ',
+      ),
+    );
+    final h = _Harness(document: document);
+
+    final summary = await h.session.checkNow();
+
+    expect(summary.skippedContentCount, 1);
+    expect(
+      h.provider.requests.map(
+        (request) => (request.text, request.startOffset, request.language),
+      ),
+      [('Feler ', 0, 'de-DE'), (' kept ', 8, 'de-DE'), ('end', 22, 'en-US')],
+    );
+  });
+
   test(
     'review traverses body, nested tables, frames, all headers/footers, notes and comments',
     () async {

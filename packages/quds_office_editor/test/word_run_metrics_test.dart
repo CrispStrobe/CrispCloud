@@ -159,6 +159,8 @@ void main() {
     'layout controls and malformed input decline without invented metrics',
     () {
       final props = WmlRunProps();
+      final valid = WordRunMetrics.measure('AB', 12, props, 0);
+      expect(valid, isNotNull);
       expect(WordRunMetrics.measure('', 12, props, 0), isEmpty);
       for (final text in ['A\tB', 'A\nB', 'A\r\nB', 'A\u2028B']) {
         expect(WordRunMetrics.measure(text, 12, props, 0), isNull);
@@ -166,12 +168,17 @@ void main() {
       for (final text in [
         String.fromCharCode(0xD800),
         String.fromCharCode(0xDC00),
+        String.fromCharCodes([0x41, 0xD800, 0x42]),
       ]) {
         expect(WordRunMetrics.measure(text, 12, props, 0), isNull);
       }
       for (final size in [double.nan, double.infinity, -1.0, 0.0]) {
         expect(WordRunMetrics.measure('Text', size, props, 0), isNull);
       }
+      expect(
+        identical(WordRunMetrics.measure('AB', 12, props, 0), valid),
+        isTrue,
+      );
     },
   );
 }

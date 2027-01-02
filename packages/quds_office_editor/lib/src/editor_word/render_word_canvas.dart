@@ -4077,6 +4077,7 @@ class RenderWordCanvas extends RenderBox
             line.sourceParagraph?.text ??
             _paragraphTextAt(line.paragraphIndex, line: line),
         themeFamily: _theme.fontFamily,
+        reusePainterGeometry: true,
         reusePainter: !_reuseLayoutTextPainters
             ? null
             : (text, first) => _runPainterFor(

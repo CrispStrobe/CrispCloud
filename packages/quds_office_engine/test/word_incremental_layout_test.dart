@@ -180,6 +180,26 @@ void main() {
     expect(WordIncrementalLayoutStats.blocksLaidOut, lessThan(15));
   });
 
+  test('later table text and empty paragraphs are checked before reuse', () {
+    final blocks = document.sections.first.blocks;
+    final edited = blocks[10] as WmlParagraph;
+    final table = blocks.whereType<WmlTable>().single;
+    table.rows.first.cells.first.blocks.insert(0, _p(''));
+    final lastCell = table.rows.last.cells.last.blocks;
+    lastCell.add(_p(''));
+    laid = engine.layout(document, updateFields: false);
+
+    runOf(edited).text = 'Short line 11.';
+    final cellRun = runOf(lastCell.first as WmlParagraph);
+    cellRun.text = cellRun.text.replaceFirst('Cell', 'Data');
+    relayout([edited]);
+
+    runOf(edited).text = 'Short line 12.';
+    lastCell.removeLast();
+    relayout([edited]);
+    expect(WordIncrementalLayoutStats.incremental, 2);
+  });
+
   test('an undeclared text edit in a later control still reflows', () {
     final first = _p('First edit');
     final wrapped = _p('Original text in the control');

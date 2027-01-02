@@ -83,6 +83,22 @@ void main() {
       );
     }
   }
+  test('accepted fragments use the new widths between declined lines', () {
+    const text = 'AA BB CC DD EE';
+    final lines = WordLayoutEngine(
+      font: null,
+      measure: (_, _, _) => 5,
+      measureRun: (source, _, _, _) => source == 'CC'
+          ? const [
+              WordMeasuredCluster(start: 0, end: 1, advance: 3),
+              WordMeasuredCluster(start: 1, end: 2, advance: 3),
+            ]
+          : _measure(source, text, false),
+    ).layout(_doc(text)).pages.expand((page) => page.lines).toList();
+    expect(lines.map((line) => line.text), ['AA', 'BB', 'CC', 'DD', 'EE']);
+    expect(lines.map((line) => line.width), [10, 10, 6, 10, 10]);
+  });
+
   test('declined fragments restore real-font metrics without changing IDs', () {
     const text = 'A B C D E F G';
     final font = SfntFont.parse(

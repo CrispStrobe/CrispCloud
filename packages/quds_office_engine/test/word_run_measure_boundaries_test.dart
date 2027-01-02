@@ -117,6 +117,27 @@ void main() {
     expect(line.text, 'A\u200bV');
   });
 
+  test('measured UTF-16 ranges retain glyphs after an invisible gap', () {
+    const source = '\u{1f600}e\u0301\u200bV';
+    final line = WordLayoutEngine(
+      font: null,
+      measure: (_, _, _) => 20,
+      measureRun: (_, _, _, _) => const [
+        WordMeasuredCluster(start: 0, end: 2, advance: 9),
+        WordMeasuredCluster(start: 2, end: 4, advance: 5),
+        WordMeasuredCluster(start: 4, end: 5, advance: 0),
+        WordMeasuredCluster(start: 5, end: 6, advance: 7),
+      ],
+    ).layout(_document([_paragraph(source)])).pages.single.lines.single;
+
+    expect(line.sourceText, source);
+    expect(line.width, 21);
+    expect(
+      line.glyphs.map((glyph) => (glyph.glyph.logicalIndex, glyph.advance)),
+      [(0, 9.0), (2, 5.0), (3, 0.0), (5, 7.0)],
+    );
+  });
+
   test('generated note labels and nested note cells inherit host metrics', () {
     final nestedParagraph = _paragraph('AVAV');
     final inner = WmlTable(
